@@ -187,6 +187,75 @@ function normalPanelVideoUrls(visible,page){
   return urls;
 }
 
+// Next.js can serialize the Normal Highlights player as page data when a
+// different tab is initially selected. Read the JSON rather than running it.
+function* publisherComponentRows(html) {
+  const chunks=[];
+  for(const [,literal] of html.matchAll(/<script\b[^>]*>\s*self\.__next_f\.push\((\[\s*1\s*,[\s\S]*?\])\)\s*;?\s*<\/script>/gi)){
+    try {
+      const [,chunk]=JSON.parse(literal);
+      if(typeof chunk==='string')chunks.push(chunk);
+    } catch {/* Ignore an invalid publisher chunk. */}
+  }
+  const bytes=new TextEncoder().encode(chunks.join(''));
+  const decoder=new TextDecoder();
+  for(let start=0;start<bytes.length;){
+    const colon=bytes.indexOf(58,start);
+    if(colon===-1||colon-start>12)break;
+    if(bytes[colon+1]===84){ // A T record contains byte-length-prefixed UTF-8 text.
+      const comma=bytes.indexOf(44,colon+2);
+      const size=comma===-1?'':decoder.decode(bytes.subarray(colon+2,comma));
+      if(!/^[\da-f]{1,8}$/i.test(size))break;
+      start=comma+1+parseInt(size,16);
+      continue;
+    }
+    const newline=bytes.indexOf(10,colon+1);
+    const end=newline===-1?bytes.length:newline;
+    if(bytes[colon+1]===91||bytes[colon+1]===123){
+      try {yield JSON.parse(decoder.decode(bytes.subarray(colon+1,end)));}
+      catch {/* Ignore an incomplete publisher record. */}
+    }
+    start=end+1;
+  }
+}
+function* publisherElements(node,depth=0) {
+  if(depth>24||!Array.isArray(node))return;
+  if(node[0]==='$'){
+    if(!node[3]||typeof node[3]!=='object')return;
+    yield node;
+    yield* publisherElements(node[3].children,depth+1);
+  }else{
+    for(const child of node)yield* publisherElements(child,depth+1);
+  }
+}
+function lazyNormalTabVideoUrls(html,page) {
+  const fixture=structuredRecords(html,'SportsEvent').find(event=>matchPage(event.url)===page);
+  const name=clean(fixture?.name).toLowerCase();
+  if(!name)return [];
+  const id=new URL(page).pathname.match(/-(\d+)\/$/)[1];
+  const published=new Set(structuredVideos(html)
+    .filter(video=>clean(video.name).toLowerCase()===name+' highlights'&&(!video.url||matchPage(video.url)===page))
+    .map(video=>publicSourceUrl(video.contentUrl)).filter(Boolean));
+  if(!published.size)return [];
+  const urls=new Set();
+  for(const row of publisherComponentRows(html)){
+    for(const [,tag,,section] of publisherElements(row)){
+      if(tag!=='section'||section.id!=='highlights')continue;
+      for(const [,,,tabs] of publisherElements(section.children)){
+        if(tabs.fixtureId!=='bsd-'+id||tabs.fullMatch!==false||tabs.extendedHighlights!==true||
+           !Array.isArray(tabs.videos)||!tabs.videos.some(item=>item?.kind==='highlights'&&
+             excluded.test(clean(item.label))))continue;
+        const frame=tabs.children;
+        if(!Array.isArray(frame)||frame[1]!=='div'||frame[3]?.className!=='mc-video-frame is-player')continue;
+        const player=frame[3]?.children?.[3];
+        const url=publicSourceUrl(player?.src);
+        if(clean(player?.title).toLowerCase()===name+' highlights'&&published.has(url))urls.add(url);
+      }
+    }
+  }
+  return urls.size===1?[...urls]:[];
+}
+
 // A match with a single Highlights player can publish its direct URL in
 // JSON-LD and leave the rendered video tag's src empty until Play is pressed.
 function singlePlayerFixtureName(html,visible,page){
@@ -254,7 +323,10 @@ export function publicNormalMatchMetadata(html,page,options){
     .replace(/\s*(?:[|–—-]\s*DasFootball.*|\bHighlights(?:\s+and\s+Goals)?\b.*)$/i,'').trim();
   const title=/\bvs\.?\b/i.test(rawTitle)?rawTitle:match[1].replace(/-/g,' ').replace(/\b\w/g,c=>c.toUpperCase()).replace(/\bVs\b/,'vs');
   // Match date is distinct from a verified upload time.
-  const normalPanelUrls=options?.allowPublisherMp4 ? normalPanelVideoUrls(visible,page) : [];
+  let normalPanelUrls=options?.allowPublisherMp4 ? normalPanelVideoUrls(visible,page) : [];
+  if(options?.allowPublisherMp4&&normal&&!singlePlayerName&&!normalPanelUrls.length){
+    normalPanelUrls=lazyNormalTabVideoUrls(html,page);
+  }
   const lines=licensedNormalMp4(html,page,{...options,normalPanelUrls,singlePlayerName});
   return {id:'dasfootball:'+page,provider:'dasfootball',title:title.slice(0,240),
     source_page_url:page,match_date:match[2],published_at:null,

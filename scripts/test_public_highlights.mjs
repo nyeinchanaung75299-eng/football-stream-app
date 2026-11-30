@@ -236,6 +236,37 @@ test('Admin reads the MP4 in the publisher’s Normal Highlights tab only',()=>{
  assert.deepEqual(publicNormalMatchMetadata(unavailable,page,{allowPublisherMp4:true}).lines,[]);
 });
 
+test('Admin reads the lazy Normal Highlights MP4 when the publisher opens Extended HL first',()=>{
+ const page='https://dasfootball.com/match/test-home-vs-test-away-2026-11-29-99000009/';
+ const name='Test Home vs Test Away';
+ const normal='https://media.example.org/normal.mp4';
+ const extended='https://media.example.org/extended.mp4';
+ const event={'@type':'SportsEvent',name,url:page};
+ const video={'@type':'VideoObject',name:name+' highlights',contentUrl:normal};
+ const tabs='<button role="tab" aria-controls="ext" aria-selected="true">Extended HL</button>'+
+  '<button role="tab" aria-controls="normal" aria-selected="false">Highlights</button>'+
+  '<div id="ext" role="tabpanel"><video src="'+extended+'"></video></div>'+
+  '<div id="normal" role="tabpanel" hidden></div>';
+ function html(record,src=normal,fixtureId='bsd-99000009'){
+  const box=['$','div',null,{className:'mc-video-frame is-player',children:
+    ['$', '$L25', null, {src,title:name+' highlights'}]}];
+  const data=['$','section',null,{id:'highlights',children:
+    ['$', '$L24', null, {fixtureId,fullMatch:false,extendedHighlights:true,
+      videos:[{kind:'highlights',label:'Extended highlights',player:'video'}],children:box}]}];
+  const note='Córdoba';
+  const payload='1:T'+new TextEncoder().encode(note).length.toString(16)+','+note+
+    '2:'+JSON.stringify(data)+'\n';
+  return '<script type="application/ld+json">'+JSON.stringify([event,record])+'</script>'+tabs+
+    '<script>self.__next_f.push('+JSON.stringify([1,payload])+')</script>';
+ }
+ const admin={allowPublisherMp4:true};
+ assert.deepEqual(publicNormalMatchMetadata(html(video),page,admin).lines.map(line=>line.stream_url),[normal]);
+ assert.deepEqual(publicNormalMatchMetadata(html(video),page).lines,[]);
+ assert.deepEqual(publicNormalMatchMetadata(html(video,extended),page,admin).lines,[]);
+ assert.deepEqual(publicNormalMatchMetadata(html(video,normal,'bsd-0'),page,admin).lines,[]);
+ assert.deepEqual(publicNormalMatchMetadata(html({...video,requiresSubscription:true}),page,admin).lines,[]);
+});
+
 test('Admin matches a single Highlights player to the fixture MP4 in public JSON-LD',()=>{
  const page='https://dasfootball.com/match/juventus-vs-omonia-nicosia-2026-11-26-601239/';
  const media='https://media.example.org/normal.mp4?Expires=1795992932547&Signature=fixture';
