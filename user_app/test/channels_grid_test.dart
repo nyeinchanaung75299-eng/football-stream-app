@@ -15,6 +15,39 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
+  testWidgets('Altare serves the catalog and manual refresh reads the origin', (
+    tester,
+  ) async {
+    const edgeHost = 'nca-channels.go.altare.global';
+    final catalogRequests = <Uri>[];
+    await http.runWithClient(() async {
+      await tester.pumpWidget(const MaterialApp(home: ChannelsPage()));
+      await tester.pumpAndSettle();
+      expect(find.text('Cached Sports'), findsOneWidget);
+      expect(catalogRequests.map((url) => url.host), [edgeHost]);
+
+      await tester.tap(find.byTooltip('Refresh channels'));
+      await tester.pumpAndSettle();
+      expect(find.text('Live Sports'), findsOneWidget);
+      expect(catalogRequests.last.host, isNot(edgeHost));
+      expect(catalogRequests.last.queryParameters['fresh'], '1');
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, () => MockClient((request) async {
+      final channels = <Map<String, String>>[];
+      if (request.url.path.endsWith('/channels')) {
+        catalogRequests.add(request.url);
+        channels.add({
+          'id': '00000000-0000-0000-0000-000000000001',
+          'name': request.url.host == edgeHost ? 'Cached Sports' : 'Live Sports',
+        });
+      }
+      return http.Response(
+        jsonEncode({'ok': true, 'channels': channels, 'matches': []}),
+        200,
+      );
+    }));
+  });
+
   testWidgets(
     'search finds channels beyond the initial viewport without refetching',
     (tester) async {

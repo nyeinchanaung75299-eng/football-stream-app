@@ -38,6 +38,10 @@ class _ChannelsPageState extends State<ChannelsPage>
       PublicGuideCache<Map<String, dynamic>>();
   static const _savedCatalogKey = 'viewer_public_channel_catalog_v2';
   static const _savedCatalogAge = Duration(hours: 24);
+  static final _edgeCatalogUrl = Uri.https(
+    'nca-channels.go.altare.global',
+    '/channels',
+  );
   int _guideEpoch = 0;
   final search = TextEditingController();
   late Future<List<Map<String, dynamic>>> catalog;
@@ -407,12 +411,33 @@ class _ChannelsPageState extends State<ChannelsPage>
     }
   }
 
-  Future<List<Map<String, dynamic>>> load({bool force = false}) async {
+  Future<Map<String, dynamic>?> _loadEdgeCatalog() async {
+    try {
+      final response = await http
+          .get(_edgeCatalogUrl, headers: const {'Accept': 'application/json'})
+          .timeout(const Duration(milliseconds: 1200));
+      if (response.statusCode != 200) return null;
+      final data = jsonDecode(response.body);
+      if (data is Map && data['ok'] == true && data['channels'] is List) {
+        return Map<String, dynamic>.from(data);
+      }
+    } catch (_) {
+      // Fall back to the regular catalog routes if the edge cache fails.
+    }
+    return null;
+  }
+
+  Future<List<Map<String, dynamic>>> load({
+    bool force = false,
+    bool bypassEdgeCache = false,
+  }) async {
     final rows = await ViewerTabCache.loadChannels(() async {
-      final data = await request(
-        force ? '/channels?fresh=1' : '/channels',
-        expectedChannelList: 'channels',
-      );
+      final cached = bypassEdgeCache ? null : await _loadEdgeCatalog();
+      final data = cached ??
+          await request(
+            force ? '/channels?fresh=1' : '/channels',
+            expectedChannelList: 'channels',
+          );
       return (data['channels'] as List)
           .whereType<Map>()
           .map((row) => Map<String, dynamic>.from(row))
@@ -427,7 +452,7 @@ class _ChannelsPageState extends State<ChannelsPage>
 
   Future<void> refresh({bool silent = false}) async {
     if (!mounted) return;
-    final fresh = load(force: true);
+    final fresh = load(force: true, bypassEdgeCache: !silent);
     setState(() {
       catalog = fresh;
     });
