@@ -242,9 +242,11 @@ function lazyNormalTabVideoUrls(html,page) {
     for(const [,tag,,section] of publisherElements(row)){
       if(tag!=='section'||section.id!=='highlights')continue;
       for(const [,,,tabs] of publisherElements(section.children)){
-        if(tabs.fixtureId!=='bsd-'+id||tabs.fullMatch!==false||tabs.extendedHighlights!==true||
-           !Array.isArray(tabs.videos)||!tabs.videos.some(item=>item?.kind==='highlights'&&
-             excluded.test(clean(item.label))))continue;
+        if(tabs.fixtureId!=='bsd-'+id||!Array.isArray(tabs.videos)||
+           !tabs.videos.some(item=>(
+             (item?.kind==='highlights'&&tabs.extendedHighlights===true)||
+             (item?.kind==='full'&&tabs.fullMatch===true)
+           )&&excluded.test(clean(item.label))))continue;
         const frame=tabs.children;
         if(!Array.isArray(frame)||frame[1]!=='div'||frame[3]?.className!=='mc-video-frame is-player')continue;
         const player=frame[3]?.children?.[3];
