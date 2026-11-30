@@ -247,15 +247,18 @@ test('Admin reads the lazy Normal Highlights MP4 when the publisher opens Extend
   '<button role="tab" aria-controls="normal" aria-selected="false">Highlights</button>'+
   '<div id="ext" role="tabpanel"><video src="'+extended+'"></video></div>'+
   '<div id="normal" role="tabpanel" hidden></div>';
- function html(record,src=normal,fixtureId='bsd-99000009'){
+ function html(record,src=normal,fixtureId='bsd-99000009',{fullMatch=false,extendedHighlights=true,lazyFrame=false}={}){
   const box=['$','div',null,{className:'mc-video-frame is-player',children:
     ['$', '$L25', null, {src,title:name+' highlights'}]}];
+  const videos=[
+    ...(fullMatch?[{kind:'full',label:'Full match',player:'embed'}]:[]),
+    ...(extendedHighlights?[{kind:'highlights',label:'Extended highlights',player:'video'}]:[]),
+  ];
   const data=['$','section',null,{id:'highlights',children:
-    ['$', '$L24', null, {fixtureId,fullMatch:false,extendedHighlights:true,
-      videos:[{kind:'highlights',label:'Extended highlights',player:'video'}],children:box}]}];
+    ['$', '$L24', null, {fixtureId,fullMatch,extendedHighlights,videos,children:lazyFrame?'$L3':box}]}];
   const note='Córdoba';
   const payload='1:T'+new TextEncoder().encode(note).length.toString(16)+','+note+
-    '2:'+JSON.stringify(data)+'\n';
+    '2:'+JSON.stringify(data)+'\n'+(lazyFrame?'3:'+JSON.stringify(box)+'\n':'');
   return '<script type="application/ld+json">'+JSON.stringify([event,record])+'</script>'+tabs+
     '<script>self.__next_f.push('+JSON.stringify([1,payload])+')</script>';
  }
@@ -265,6 +268,16 @@ test('Admin reads the lazy Normal Highlights MP4 when the publisher opens Extend
  assert.deepEqual(publicNormalMatchMetadata(html(video,extended),page,admin).lines,[]);
  assert.deepEqual(publicNormalMatchMetadata(html(video,normal,'bsd-0'),page,admin).lines,[]);
  assert.deepEqual(publicNormalMatchMetadata(html({...video,requiresSubscription:true}),page,admin).lines,[]);
+ for(const extendedHighlights of [true,false]){
+  const withFullMatch={fullMatch:true,extendedHighlights};
+  assert.deepEqual(publicNormalMatchMetadata(html(video,normal,undefined,withFullMatch),page,admin).lines
+    .map(line=>line.stream_url),[normal]);
+  assert.deepEqual(publicNormalMatchMetadata(html(video,extended,undefined,withFullMatch),page,admin).lines,[]);
+ }
+ const detachedPlayer={fullMatch:true,lazyFrame:true};
+ assert.deepEqual(publicNormalMatchMetadata(html(video,normal,undefined,detachedPlayer),page,admin).lines
+  .map(line=>line.stream_url),[normal]);
+ assert.deepEqual(publicNormalMatchMetadata(html(video,extended,undefined,detachedPlayer),page,admin).lines,[]);
 });
 
 test('Admin matches a single Highlights player to the fixture MP4 in public JSON-LD',()=>{
