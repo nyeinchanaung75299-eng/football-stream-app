@@ -1,0 +1,116 @@
+name: Publish signed Viewer APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Successful Build Android APKs run on main
+        type: string
+        required: true
+      release_notes:
+        description: Notes for the Viewer update
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: nca-android-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check the approved Android build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" \
+            --jq '. | select(.path == ".github/workflows/build-apks.yml" and .head_branch == "main" and .conclusion == "success") | [.head_repository.full_name, .head_sha] | @tsv' \
+            > "$RUNNER_TEMP/viewer-build.tsv"
+          read -r repo build_commit < "$RUNNER_TEMP/viewer-build.tsv"
+          test "$repo" = "$GITHUB_REPOSITORY"
+          git merge-base --is-ancestor "$build_commit" HEAD
+          echo "VIEWER_BUILD_COMMIT=$build_commit" >> "$GITHUB_ENV"
+
+      - name: Download the signed Viewer build
+        uses: actions/download-artifact@v7
+        with:
+          name: NCA-V9.8-Release-APKs
+          path: ${{ runner.temp }}/viewer-release
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Verify and publish the Viewer release
+        env:
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          export APK="$RUNNER_TEMP/viewer-release/app-arm64-v8a-release.apk"
+          export TOOLS_DIR="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          export VIEWER_VERSION="$(git show "$VIEWER_BUILD_COMMIT:user_app/pubspec.yaml" | sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+)(\+[0-9]+)?[[:space:]]*$/\1/p')"
+          export PYTHONPATH="$GITHUB_WORKSPACE/scripts"
+          export FEED_DIR="$RUNNER_TEMP/viewer-release-feed"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin feed:refs/remotes/origin/feed
+          git worktree add --detach "$FEED_DIR" origin/feed
+
+          for attempt in 1 2 3; do
+            git fetch origin feed:refs/remotes/origin/feed
+            git -C "$FEED_DIR" switch --detach origin/feed
+            python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+
+          from verify_android_permissions import verify
+          from verify_android_update_signing import check_update, digest_file, published_apk
+          from write_android_release_metadata import release_metadata
+
+          feed = Path(os.environ['FEED_DIR']) / 'public/releases'
+          apk = Path(os.environ['APK'])
+          previous = published_apk(feed, 'Viewer')
+          if digest_file(previous) == digest_file(apk):
+              print('This signed Viewer build is already published.')
+          else:
+              tools = Path(os.environ['TOOLS_DIR'])
+              aapt = str(tools / 'aapt')
+              apksigner = str(tools / 'apksigner')
+              verify(apk, aapt)
+              check_update('Viewer', feed_dir=feed, new_path=apk, apksigner=apksigner, aapt=aapt)
+              manifest = release_metadata('Viewer', apk, os.environ['VIEWER_VERSION'],
+                                          apksigner=apksigner, aapt=aapt)
+              manifest['notes'] = os.environ['RELEASE_NOTES']
+              shutil.copy2(apk, previous)
+              (feed / 'latest.json').write_text(
+                  json.dumps(manifest, separators=(',', ':')) + '\n', encoding='utf-8')
+              print(f"Published Viewer manifest for build {manifest['build_number']}.")
+          PY
+            git -C "$FEED_DIR" add public/releases/NCA-arm64-v8a-latest.apk public/releases/latest.json
+            if git -C "$FEED_DIR" diff --cached --quiet; then
+              exit 0
+            fi
+            git -C "$FEED_DIR" commit -m "Publish signed NCA Viewer from ${VIEWER_BUILD_COMMIT:0:12}"
+            if git -C "$FEED_DIR" push origin HEAD:feed; then
+              exit 0
+            fi
+          done
+          exit 1
