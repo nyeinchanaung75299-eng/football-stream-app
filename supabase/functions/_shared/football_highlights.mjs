@@ -211,8 +211,9 @@ function* publisherComponentRows(html) {
     }
     const newline=bytes.indexOf(10,colon+1);
     const end=newline===-1?bytes.length:newline;
-    if(bytes[colon+1]===91||bytes[colon+1]===123){
-      try {yield JSON.parse(decoder.decode(bytes.subarray(colon+1,end)));}
+    const id=decoder.decode(bytes.subarray(start,colon));
+    if(/^[\da-f]+$/i.test(id)&&(bytes[colon+1]===91||bytes[colon+1]===123)){
+      try {yield [id,JSON.parse(decoder.decode(bytes.subarray(colon+1,end)))];}
       catch {/* Ignore an incomplete publisher record. */}
     }
     start=end+1;
@@ -238,7 +239,8 @@ function lazyNormalTabVideoUrls(html,page) {
     .map(video=>publicSourceUrl(video.contentUrl)).filter(Boolean));
   if(!published.size)return [];
   const urls=new Set();
-  for(const row of publisherComponentRows(html)){
+  const rows=new Map(publisherComponentRows(html));
+  for(const row of rows.values()){
     for(const [,tag,,section] of publisherElements(row)){
       if(tag!=='section'||section.id!=='highlights')continue;
       for(const [,,,tabs] of publisherElements(section.children)){
@@ -247,7 +249,8 @@ function lazyNormalTabVideoUrls(html,page) {
              (item?.kind==='highlights'&&tabs.extendedHighlights===true)||
              (item?.kind==='full'&&tabs.fullMatch===true)
            )&&excluded.test(clean(item.label))))continue;
-        const frame=tabs.children;
+        const reference=typeof tabs.children==='string'&&tabs.children.match(/^\$L([\da-f]+)$/i);
+        const frame=reference?rows.get(reference[1]):tabs.children;
         if(!Array.isArray(frame)||frame[1]!=='div'||frame[3]?.className!=='mc-video-frame is-player')continue;
         const player=frame[3]?.children?.[3];
         const url=publicSourceUrl(player?.src);
