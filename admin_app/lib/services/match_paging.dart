@@ -23,3 +23,9 @@ Future<List<Map<String, dynamic>>> loadAdminMatches(SupabaseClient db,
       throw StateError('Too many matches. Narrow the date range.');
   }
 }
+
+bool adminMatchIsFinished(Map<String, dynamic> match) =>
+    match['is_finished'] == true ||
+    const {'FT', 'AET', 'PEN', 'FINISHED', 'ENDED', 'FULL TIME', 'COMPLETED',
+      'AWD', 'WO', 'CANC', 'ABD'}
+        .contains(match['status_short']?.toString().trim().toUpperCase());

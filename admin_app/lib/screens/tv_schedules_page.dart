@@ -1,4 +1,5 @@
 import 'epg_discrepancies_page.dart';
+import '../services/match_paging.dart';
 import '../widgets/guide_clock.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -125,7 +126,7 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
               r'\b(replay|highlight|recap|cricket|tennis|basketball|formula 1|motorsport|rugby)\b',
               caseSensitive: false)
           .hasMatch(label)) return false;
-      if (match['source'] == 'combat' || _finishedMatch(match) ||
+      if (match['source'] == 'combat' || adminMatchIsFinished(match) ||
           match['is_active'] == false ||
           (match['publish_state'] ?? 'published') != 'published') {
         return false;
@@ -481,11 +482,6 @@ class _ScheduleHeader extends StatelessWidget {
     );
   }
 }
-
-bool _finishedMatch(Map<String, dynamic> match) =>
-    match['is_finished'] == true ||
-    const {'FT', 'AET', 'PEN', 'FINISHED', 'ENDED', 'FULL TIME', 'COMPLETED', 'AWD', 'WO', 'CANC', 'ABD'}
-        .contains(match['status_short']?.toString().trim().toUpperCase());
 
 class _MatchScheduleCard extends StatelessWidget {
   const _MatchScheduleCard({required this.match, required this.guide});

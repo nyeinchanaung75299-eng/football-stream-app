@@ -33,7 +33,7 @@ class _EditLivePageState extends State<EditLivePage> {
   Future<List<Map<String, dynamic>>> _load() async {
     final data = await loadAdminMatches(Supabase.instance.client,
         columns:
-            'id,league,home_team,away_team,home_logo_url,away_logo_url,kickoff_at,sort_order,is_live,is_active,is_featured,publish_state,deleted_at');
+            'id,league,home_team,away_team,home_logo_url,away_logo_url,kickoff_at,sort_order,is_live,is_finished,status_short,is_active,is_featured,publish_state,deleted_at');
 
     final rows = List<Map<String, dynamic>>.from(data)
         .where((row) => row['deleted_at'] == null)
@@ -252,7 +252,7 @@ class _LiveEditCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final kickoff = myanmarTime(_kickoffOf(match));
-    final isLive = match['is_live'] == true;
+    final isLive = match['is_live'] == true && !adminMatchIsFinished(match);
     final home = '${match['home_team'] ?? 'Home'}';
     final away = '${match['away_team'] ?? 'Away'}';
 
