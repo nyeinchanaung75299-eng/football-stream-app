@@ -56,22 +56,34 @@ void main() {
         scrollable: find.byType(Scrollable).first,
       );
       expect(find.text('Channel Health'), findsOneWidget);
-      // Moved tools must no longer be duplicated in Controls.
+      await tester.scrollUntilVisible(
+        find.text('Deleted source lines · Allow again'),
+        140,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Deleted source lines · Allow again'), findsOneWidget);
       expect(find.text('Connect Telegram Bots'), findsNothing);
+      await tester.tap(find.byTooltip('Admin settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('Connect Telegram Bots'), findsOneWidget);
+      expect(find.text('App Version / About'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
 
       await tester.tap(find.text('Tools').last);
       await tester.pumpAndSettle();
       expect(find.text('Repository Matches'), findsOneWidget);
       expect(find.text('Stream Hub'), findsOneWidget);
+      expect(find.text('Stream Detector'), findsOneWidget);
+      expect(find.text('LiveTV Sports'), findsNothing);
+      expect(find.text('Connect Telegram Bots'), findsNothing);
+      expect(find.text('EPG mismatch reports'), findsNothing);
+      await tester.tap(find.text('Stream Hub'));
+      await tester.pumpAndSettle();
+      expect(find.text('Source catalogues'), findsOneWidget);
       expect(find.text('LiveTV Sports'), findsOneWidget);
-      expect(find.text('Deleted source lines • Allow again'), findsOneWidget);
-      expect(find.text('EPG mismatch reports'), findsOneWidget);
-      await tester.scrollUntilVisible(
-        find.text('Connect Telegram Bots'),
-        120,
-        scrollable: find.byType(Scrollable).first,
-      );
-      expect(find.text('Connect Telegram Bots'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
       expect(find.text('Channel Health'), findsNothing);
       // Tools should only rearrange navigation, not invoke any network sync.
       expect(requests, 0);

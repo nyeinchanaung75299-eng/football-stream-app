@@ -306,10 +306,13 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     final lineId = (source['id'] ?? source['lineId'] ?? source['line_id'] ?? '')
         .toString()
         .trim();
-    final uri = Uri.tryParse(
-      (source['url'] ?? source['stream_url'] ?? '').toString().trim(),
-    );
+    final uri = Uri.tryParse((_routeOverrides[_selectedIndex] ??
+        source['url'] ?? source['stream_url'] ?? '').toString().trim());
+    final viewerTab = source['viewerTab']?.toString() ?? '';
     return <String, Object>{
+      if (const {'live', 'live2', 'soco', 'yyzb', 'cola', 'fawa', 'channels', 'hl', 'combat'}
+          .contains(viewerTab))
+        'viewer_tab': viewerTab,
       if (RegExp(r'^[A-Za-z0-9_:-]{1,128}$').hasMatch(widget.matchId))
         'match_id': widget.matchId,
       'selected_index': _selectedIndex,
@@ -554,7 +557,12 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       unawaited(
         AnalyticsService.capture(
           'playback route fallback',
-          properties: const {'route': 'vercel'},
+          properties: {
+            'route': Uri.tryParse(_routeOverrides[_selectedIndex] ?? '')?.host ==
+                    'nca25-live-relay.vercel.app'
+                ? 'vercel'
+                : 'cloudflare',
+          },
         ),
       );
       await _openLine(_selectedIndex, recovery: true);

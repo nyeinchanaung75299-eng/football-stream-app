@@ -24,13 +24,6 @@ void main() {
               region: 'UK',
             ),
           ],
-          possibleAirings: [
-            FootballGuideAiring(
-              channel: 'TSN 3',
-              when: DateTime.utc(2026, 11, 1, 13),
-              title: 'Spanish Primera Division Soccer',
-            ),
-          ],
         ),
       ),
     ));
@@ -42,7 +35,6 @@ void main() {
     expect(find.textContaining('Canal 5'), findsOneWidget);
     expect(find.textContaining('Premier Sports 2 UK'), findsOneWidget);
     expect(find.textContaining('07:30 PM MMT'), findsWidgets);
-    expect(find.textContaining('POSSIBLE FOOTBALL AIRINGS'), findsOneWidget);
-    expect(find.textContaining('TSN 3'), findsOneWidget);
+    expect(find.textContaining('POSSIBLE FOOTBALL AIRINGS'), findsNothing);
   });
 }

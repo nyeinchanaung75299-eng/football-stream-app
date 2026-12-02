@@ -9,14 +9,15 @@ const _protectedPlaybackHosts = <String>{
 };
 const _relayTransports = {'vercel-fallback', 'cloudflare-fallback'};
 
-/// One selectable row per actual stream. Events try Cloudflare first and keep
-/// Vercel as an internal, failure-only route. Channels limit automatic fallback
-/// to lines with a configured ClearKey pair.
+/// One selectable row per actual stream. A verified relay response can be used
+/// first while retaining the other transport for recovery.
 /// Rewriting a protected route preserves its encrypted token, headers and DRM.
 List<Map<String, dynamic>> playbackSources(
   List<Map<String, dynamic>> sources, {
   bool? useVercel,
   bool fallbackForDrmOnly = false,
+  bool preferResponseRoute = false,
+  String? viewerTab,
 }) {
   final output = <Map<String, dynamic>>[];
   final seen = <String>{};
@@ -31,16 +32,19 @@ List<Map<String, dynamic>> playbackSources(
         uri.userInfo.isEmpty &&
         _protectedPlaybackHosts.contains(uri.host) &&
         uri.path.startsWith('/p/');
+    final relay = useVercel ??
+        (preferResponseRoute && uri?.host == Uri.parse(vercelBackupBase).host);
     final url = protected
         ? uri
               .replace(
                 host: Uri.parse(
-                  useVercel == true ? vercelBackupBase : cloudflarePublicBase,
+                  relay ? vercelBackupBase : cloudflarePublicBase,
                 ).host,
               )
               .toString()
         : raw;
-    if (!seen.add(url)) continue;
+    final identity = protected ? uri.replace(host: Uri.parse(cloudflarePublicBase).host).toString() : url;
+    if (!seen.add(identity)) continue;
     if (row.containsKey('url')) row['url'] = url;
     if (row.containsKey('stream_url')) row['stream_url'] = url;
     if (_relayTransports.contains(row['transport'])) {
@@ -54,6 +58,7 @@ List<Map<String, dynamic>> playbackSources(
       );
     }
     row.remove('transport');
+    if (viewerTab != null) row['viewerTab'] = viewerTab;
     // Never trust route metadata from a source response. Derive the fallback
     // solely from our fixed protected hosts, retaining the opaque token.
     row.remove('routeFallbackUrl');
@@ -64,7 +69,7 @@ List<Map<String, dynamic>> playbackSources(
         useVercel == null &&
         (!fallbackForDrmOnly || hasClearKey)) {
       row['routeFallbackUrl'] = uri
-          .replace(host: Uri.parse(vercelBackupBase).host)
+          .replace(host: Uri.parse(relay ? cloudflarePublicBase : vercelBackupBase).host)
           .toString();
     }
     output.add(row);

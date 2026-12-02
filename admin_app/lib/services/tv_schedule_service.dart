@@ -227,11 +227,16 @@ class TvScheduleGuide {
     int days = 8,
   }) {
     final listings = <TvScheduleListing>[];
+    final seen = <(String, String, int)>{};
 
     for (final channel in channels) {
-      listings.addAll(
-        liveAndUpcomingMatchListingsForChannel(channel, now: now, days: days),
-      );
+      for (final listing in liveAndUpcomingMatchListingsForChannel(
+          channel, now: now, days: days)) {
+        final programme = listing.programme;
+        if (seen.add(tvProgrammeIdentity(channel.name, programme.title, programme.start))) {
+          listings.add(listing);
+        }
+      }
     }
 
     listings.sort((a, b) {
@@ -583,8 +588,14 @@ bool _isGenericFootballSlot(String body) => RegExp(
       r'premier league|uefa champions league|football)\b',
     ).hasMatch(body);
 
+(String, String, int) tvProgrammeIdentity(
+  String channel,
+  String programme,
+  DateTime start,
+) => (_normalise(channel), _normalise(programme), start.millisecondsSinceEpoch);
+
 final _replayPattern = RegExp(
-  r'\b(?:replay|repeat|re run|rebroadcast|recorded|highlights?|mini match|full impact|classic|recap|review|magazine|preview|match of the day|z zaznam|zaznam|aufzeichnung|ripetizione|rediffusion|resume|resumen|souhrn)\b',
+  r'\b(?:replay|repeat|re run|rebroadcast|recorded|highlights?|mini match|full impact|classic|recap|review|magazine|preview|match of the day|goals galore|premier league stories|z zaznam|zaznam|aufzeichnung|ripetizione|rediffusion|resume|resumen|souhrn)\b',
   caseSensitive: false,
 );
 bool _isReplay(String body) => _replayPattern.hasMatch(body);
@@ -685,14 +696,19 @@ class _GuideMatchIndex {
           p.start.difference(kickoff).abs() <
               old.start.difference(kickoff).abs()) best[row.channel] = p;
     }
-    final rows = [
-      for (final entry in best.entries)
-        TvScheduleAiring(
-            channel: entry.key.name,
-            when: entry.value.start,
-            title: entry.value.title,
-            region: entry.key.region)
-    ]..sort((a, b) {
+    final distinct = <(String, String, int), TvScheduleAiring>{};
+    for (final entry in best.entries) {
+      final channel = entry.key;
+      final programme = entry.value;
+      final key = tvProgrammeIdentity(channel.name, programme.title, programme.start);
+      distinct.putIfAbsent(key, () => TvScheduleAiring(
+            channel: channel.name,
+            when: programme.start,
+            title: programme.title,
+            region: channel.region,
+          ));
+    }
+    final rows = distinct.values.toList()..sort((a, b) {
         final time = a.when.compareTo(b.when);
         return time != 0 ? time : a.channel.compareTo(b.channel);
       });

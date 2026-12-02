@@ -37,14 +37,16 @@ export function endpointName(raw) {
 export function playbackTimingQuery(range = "timestamp >= now() - INTERVAL 1 DAY") {
   // Old clients have no duration properties. Exclude them explicitly instead
   // of allowing numeric conversion to turn a missing value into zero.
-  return `SELECT event, phase, app, platform, count(), quantile(0.5)(duration_ms), quantile(0.95)(duration_ms)
+  return `SELECT event, phase, app, platform, count(), quantile(0.5)(duration_ms), quantile(0.95)(duration_ms), viewer_tab
 FROM (
   SELECT event,
     coalesce(nullIf(toString(properties.phase), ''), 'unclassified') AS phase,
     coalesce(nullIf(toString(properties.app), ''), 'unknown') AS app,
     coalesce(nullIf(toString(properties.platform), ''), 'unknown') AS platform,
+    coalesce(nullIf(toString(properties.viewer_tab), ''), 'unclassified') AS viewer_tab,
     CASE
       WHEN event = 'playback started' THEN toFloat(properties.startup_ms)
+      WHEN event = 'playback first frame' THEN toFloat(properties.tap_to_first_frame_ms)
       WHEN event = 'playback buffering ended' THEN toFloat(properties.buffering_ms)
       WHEN event = 'stream sources loaded' THEN toFloat(properties.resolution_ms)
       ELSE toFloat(properties.duration_ms)
@@ -53,19 +55,21 @@ FROM (
   WHERE ${range}
     AND (
       (event = 'playback started' AND properties.startup_ms IS NOT NULL)
+      OR (event = 'playback first frame' AND properties.tap_to_first_frame_ms IS NOT NULL)
       OR (event = 'playback buffering ended' AND properties.buffering_ms IS NOT NULL)
       OR (event = 'stream sources loaded' AND properties.resolution_ms IS NOT NULL)
       OR (event = 'admin function completed' AND properties.duration_ms IS NOT NULL)
     )
 )
 WHERE duration_ms >= 0 AND duration_ms <= 600000
-GROUP BY event, phase, app, platform
+GROUP BY event, phase, app, platform, viewer_tab
 ORDER BY count() DESC
-LIMIT 40`;
+LIMIT 120`;
 }
 export function playbackTimingRows(result) {
   if (!Array.isArray(result?.results)) throw new Error("Timing query incomplete");
-  const allowed = new Set(['playback started', 'playback buffering ended', 'stream sources loaded', 'admin function completed']);
+  const allowed = new Set(['playback started', 'playback first frame', 'playback buffering ended', 'stream sources loaded', 'admin function completed']);
+  const tabs = new Set(['live', 'live2', 'soco', 'yyzb', 'cola', 'fawa', 'channels', 'hl', 'combat']);
   return result.results.filter(r => Array.isArray(r) && allowed.has(r[0]) &&
     Number.isFinite(Number(r[4])) && Number(r[4]) > 0 &&
     r[5] !== null && r[6] !== null &&
@@ -73,6 +77,7 @@ export function playbackTimingRows(result) {
     Number(r[5]) >= 0 && Number(r[6]) >= Number(r[5]) && Number(r[6]) <= 600000)
     .map(r => ({event:r[0],phase:['startup','rebuffer'].includes(r[1]) ? r[1] : 'unclassified',
       app:redact(r[2],80),platform:redact(r[3],40),samples:Number(r[4]),
+      ...(tabs.has(r[7]) ? { viewerTab: r[7] } : {}),
       p50Ms:Math.round(Number(r[5])),p95Ms:Math.round(Number(r[6]))}));
 }
 export function lineSummary(rows, total = rows.length, now = Date.now()) {

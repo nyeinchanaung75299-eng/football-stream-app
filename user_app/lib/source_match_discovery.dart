@@ -24,6 +24,16 @@ String? sourceMatchScheduleLabel(SourceMatch match, String source) {
   return clock?.group(1) ?? 'Time unverified';
 }
 
+bool viewerMatchIsFinished(Map<String, dynamic> match) {
+  const terminal = {
+    'FT', 'AET', 'PEN', 'FINISHED', 'ENDED', 'FULL TIME',
+    'COMPLETED', 'AWD', 'WO', 'CANC', 'ABD',
+  };
+  return match['is_finished'] == true ||
+      [match['match_status'], match['status_short'], match['status']]
+          .any((status) => terminal.contains(status?.toString().trim().toUpperCase()));
+}
+
 List<SourceMatch> sourceMatchAnchors(SourceMatch match, String source) {
   final raw = match['anchors'];
   if (raw is List) {

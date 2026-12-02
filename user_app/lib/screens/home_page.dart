@@ -1,4 +1,5 @@
 import '../source_route_policy.dart';
+import '../source_match_discovery.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -8,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../analytics_service.dart';
 import '../backend_endpoint.dart';
@@ -57,12 +59,13 @@ class _PersistedMatchCache {
 }
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, this.backendReady, this.initialMatchId, this.active = true, this.onTabSelected});
+  const HomePage({super.key, this.backendReady, this.initialMatchId, this.active = true, this.onTabSelected, this.combatOnly = false});
 
   final Future<void>? backendReady;
   final String? initialMatchId;
   final bool active;
   final ValueChanged<int>? onTabSelected;
+  final bool combatOnly;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -241,7 +244,7 @@ class _HomePageState extends State<HomePage> {
           (state == null || state == AppLifecycleState.resumed) &&
           ModalRoute.of(context)?.isCurrent != false) {
         final live =
-            _feed.data?.any((match) => match['is_live'] == true) ?? false;
+            _feed.data?.any(_matchLive) ?? false;
         final now = DateTime.now();
         // Keep live matches fresh; avoid repeating unchanged off-air catalog
         // requests every minute when no match is in progress.
@@ -715,7 +718,8 @@ class _HomePageState extends State<HomePage> {
           .from('matches')
           .select('''
             id,league,home_team,away_team,home_logo_url,away_logo_url,
-            kickoff_at,is_live,sort_order,is_featured,publish_state,updated_at
+            kickoff_at,is_live,is_finished,status_short,source,sort_order,
+            is_featured,publish_state,updated_at
           ''')
           .eq('is_active', true)
           .eq('publish_state', 'published')
@@ -1055,7 +1059,7 @@ class _HomePageState extends State<HomePage> {
         properties: {
           'match_id': matchId,
           'league': (match['league'] ?? '').toString(),
-          'is_live': match['is_live'] == true,
+          'is_live': _matchLive(match),
           'advertised_lines': (match['stream_count'] as num?)?.toInt() ?? 0,
         },
       ),
@@ -1072,6 +1076,7 @@ class _HomePageState extends State<HomePage> {
         'stream sources loaded',
         properties: {
           'source': 'featured',
+          'viewer_tab': widget.combatOnly ? 'combat' : 'live',
           'match_id': matchId,
           'resolution_ms': watchToSourcesClock.elapsedMilliseconds,
           'count': links.length,
@@ -1140,6 +1145,8 @@ class _HomePageState extends State<HomePage> {
           })
           .where((x) => (x['url'] as String).trim().isNotEmpty)
           .toList(),
+      preferResponseRoute: true,
+      viewerTab: widget.combatOnly ? 'combat' : 'live',
     );
 
     final visibleIndices = visiblePlaybackIndices(nativeSources);
@@ -1371,15 +1378,31 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Future<void> _openTelegramContact() async {
+    try {
+      final opened = await launchUrl(Uri.https('t.me', '/NyeinCHANAUNG7'),
+          mode: LaunchMode.externalApplication);
+      if (opened) return;
+    } catch (_) {
+      // Keep the Viewer usable when the platform cannot open the link.
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open Telegram.')),
+      );
+    }
+  }
+
   Future<void> _openAppMenu() async {
     if (!mounted) return;
     await showModalBottomSheet<void>(
       context: context,
       useSafeArea: true,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (sheetContext) {
         final colors = Theme.of(sheetContext).colorScheme;
-        return Padding(
+        return SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(18, 0, 18, 22),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1426,6 +1449,19 @@ class _HomePageState extends State<HomePage> {
               const SizedBox(height: 18),
               ListTile(
                 contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.sports_mma_outlined),
+                title: const Text('Combat Sports',
+                    style: TextStyle(fontWeight: FontWeight.w800)),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => const HomePage(combatOnly: true),
+                  ));
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.palette_outlined),
                 title: const Text(
                   'Appearance',
@@ -1470,6 +1506,15 @@ class _HomePageState extends State<HomePage> {
                   AppUpdateService.check(context, force: true);
                 },
               ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.send_outlined),
+                title: const Text('Contact Telegram',
+                    style: TextStyle(fontWeight: FontWeight.w800)),
+                subtitle: const Text('@NyeinCHANAUNG7'),
+                trailing: const Icon(Icons.open_in_new_rounded),
+                onTap: _openTelegramContact,
+              ),
             ],
           ),
         );
@@ -1488,6 +1533,23 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
+  bool _combatMatch(Map<String, dynamic> row) => row['source'] == 'combat' ||
+      (row['source'] == null &&
+          RegExp(r'\b(?:combat sports|mma|ufc|boxing|one championship|one friday fights|one fight night)\b',
+                  caseSensitive: false)
+              .hasMatch(row['league']?.toString() ?? ''));
+
+  bool _matchLive(Map<String, dynamic> row) =>
+      row['is_live'] == true && !viewerMatchIsFinished(row);
+
+  DateTime? _matchKickoff(Map<String, dynamic> row) =>
+      DateTime.tryParse(row['kickoff_at']?.toString() ?? '');
+
+  String _combatGroup(Map<String, dynamic> row, DateTime now) {
+    if (_matchLive(row)) return 'Live Now';
+    return _matchKickoff(row)?.isAfter(now) == true ? 'Upcoming' : 'Scheduled';
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -1495,15 +1557,15 @@ class _HomePageState extends State<HomePage> {
         toolbarHeight: 52,
         titleSpacing: 14,
         title: Text(
-          'Live',
-          style: TextStyle(
+          widget.combatOnly ? 'Combat Sports' : 'Live',
+          style: const TextStyle(
             fontSize: 20,
             fontWeight: FontWeight.w900,
             letterSpacing: -.25,
           ),
         ),
         actions: [
-          IconButton(
+          if (!widget.combatOnly) IconButton(
             tooltip: 'Highlights',
             icon: const Icon(Icons.movie_outlined),
             onPressed: () {
@@ -1516,7 +1578,7 @@ class _HomePageState extends State<HomePage> {
             onPressed: () => refresh(silent: true),
             icon: const Icon(Icons.refresh_rounded),
           ),
-          IconButton(
+          if (!widget.combatOnly) IconButton(
             tooltip: 'Settings',
             onPressed: _openAppMenu,
             icon: const Icon(Icons.tune_rounded),
@@ -1540,7 +1602,21 @@ class _HomePageState extends State<HomePage> {
             );
           }
 
-          final matches = [...?_feed.data];
+          final now = DateTime.now();
+          final recentKickoff = now.subtract(const Duration(hours: 6));
+          final matches = (_feed.data ?? const <Map<String, dynamic>>[])
+              .where((row) {
+            if (_combatMatch(row) != widget.combatOnly) return false;
+            if (!widget.combatOnly) return true;
+            return !viewerMatchIsFinished(row) &&
+                (_matchLive(row) || _matchKickoff(row)?.isAfter(recentKickoff) == true);
+          }).toList();
+          if (widget.combatOnly) {
+            matches.sort((a, b) => _matchLive(a) == _matchLive(b)
+                ? (a['kickoff_at']?.toString() ?? '').compareTo(
+                    b['kickoff_at']?.toString() ?? '')
+                : _matchLive(a) ? -1 : 1);
+          }
           final linkedIndex = matches.indexWhere(
             (m) => m['id'] == widget.initialMatchId,
           );
@@ -1548,7 +1624,7 @@ class _HomePageState extends State<HomePage> {
           if (matches.isEmpty) {
             return _StateMessage(
               icon: Icons.sports_soccer_outlined,
-              title: 'No matches now',
+              title: widget.combatOnly ? 'No combat events now' : 'No matches now',
               subtitle: 'New matches will appear here automatically.',
               onPressed: refresh,
             );
@@ -1577,7 +1653,7 @@ class _HomePageState extends State<HomePage> {
                 )?.toLocal();
                 final canWatch = displayCount > 0;
 
-                return PremiumMatchCard(
+                final card = PremiumMatchCard(
                   league: englishKnownFootballName(
                     (m['league'] ?? 'Football').toString(),
                     kind: 'league',
@@ -1591,7 +1667,7 @@ class _HomePageState extends State<HomePage> {
                   homeLogo: m['home_logo_url']?.toString(),
                   awayLogo: m['away_logo_url']?.toString(),
                   kickoff: kickoff,
-                  isLive: m['is_live'] == true,
+                  isLive: _matchLive(m),
                   canWatch: canWatch,
                   actionLabel: canWatch
                       ? (displayCount > 1
@@ -1602,12 +1678,27 @@ class _HomePageState extends State<HomePage> {
                       : 'NOT READY',
                   onWatch: () => openPlayer(m),
                 );
+                final group = _combatGroup(m, now);
+                final startsGroup = widget.combatOnly &&
+                    (index == 0 || _combatGroup(matches[index - 1], now) != group);
+                if (!startsGroup) return card;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(5, 10, 5, 8),
+                      child: Text(group,
+                          style: Theme.of(context).textTheme.titleMedium),
+                    ),
+                    card,
+                  ],
+                );
               },
             ),
           );
         },
       ),
-      bottomNavigationBar: PremiumBottomNav(
+      bottomNavigationBar: widget.combatOnly ? null : PremiumBottomNav(
         selectedIndex: 0,
         onSelected: (index) async {
           if(index!=0 && widget.onTabSelected!=null){widget.onTabSelected!(index);return;}

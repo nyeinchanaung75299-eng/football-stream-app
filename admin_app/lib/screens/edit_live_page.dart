@@ -63,44 +63,55 @@ class _EditLivePageState extends State<EditLivePage> {
     }
   }
 
-  Future<void> _deleteMatch(String id) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Move match to Highlights?'),
-        content: const Text(
-          'The match details, logos and score move to Highlights. Its live links will be deleted.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('CANCEL'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('MOVE TO HL'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
+  final _deletingMatches = <String>{};
 
+  Future<void> _deleteMatch(String id) async {
+    if (!_deletingMatches.add(id)) return;
     try {
+      final copyToHighlights = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Copy to Highlights?'),
+          content: const Text(
+            'Both choices delete this match and its links from Live. Choose Yes to keep the match details, logos and score in Highlights.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('CANCEL'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('NO'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('YES'),
+            ),
+          ],
+        ),
+      );
+      if (copyToHighlights == null || !mounted) return;
+
       final deleted = await Supabase.instance.client.rpc(
-          'move_live_match_to_highlights',
-          params: {'p_match_id': id}).timeout(const Duration(seconds: 15));
-      if (deleted is! Map || deleted['deleted'] != true)
+        copyToHighlights
+            ? 'move_live_match_to_highlights'
+            : 'permanently_delete_match',
+        params: {'p_match_id': id},
+      ).timeout(const Duration(seconds: 15));
+      if (deleted is! Map || deleted['deleted'] != true) {
         throw StateError('Match deletion was not confirmed.');
+      }
       await AnalyticsService.capture('match deleted',
           properties: {'match_id': id});
-      _message('Match moved to Highlights.');
+      _message(copyToHighlights ? 'Match moved to Highlights.' : 'Match deleted.');
       _reload();
-    } catch (error) {
-      await AnalyticsService.capture(
-        'match delete failed',
-        properties: {'match_id': id},
-      );
-      _message('Delete failed: $error');
+    } catch (_) {
+      await AnalyticsService.capture('match delete failed',
+          properties: {'match_id': id});
+      _message('Could not delete the match. Refresh and try again.');
+    } finally {
+      _deletingMatches.remove(id);
     }
   }
 

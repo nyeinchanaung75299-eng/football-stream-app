@@ -24,10 +24,9 @@ import 'stream_source_picker_page.dart';
 import 'tv_schedules_page.dart';
 import 'telegram_setup_page.dart';
 import 'repository_matches_page.dart';
-import 'epg_discrepancies_page.dart';
+import 'stream_detector_page.dart';
 import 'suppressed_source_lines_page.dart';
 import 'system_health_page.dart';
-import 'source_sync_health_page.dart';
 
 class DashboardPage extends StatefulWidget {
   const DashboardPage({super.key});
@@ -52,7 +51,6 @@ class _DashboardPageState extends State<DashboardPage> {
     'connected-channels',
     'livetv-sports',
     'deleted-source-lines',
-    'epg-discrepancies',
     'stream-sources',
   };
 
@@ -152,9 +150,9 @@ class _DashboardPageState extends State<DashboardPage> {
               title: const Text('NCA Admin'),
               actions: [
                 IconButton(
-                  tooltip: 'App Version',
-                  icon: const Icon(Icons.info_outline_rounded),
-                  onPressed: () => showAdminVersionDialog(context),
+                  tooltip: 'Admin settings',
+                  icon: const Icon(Icons.settings_outlined),
+                  onPressed: () => _openAdminSettings(context),
                 ),
                 IconButton(
                   tooltip: 'Check Admin APK update',
@@ -321,8 +319,62 @@ class _DashboardPageState extends State<DashboardPage> {
             onTap: () =>
                 open(context, const ChannelHealthPage(), 'channel-health'),
           ),
+          const SizedBox(height: 8),
+          _ActionCard(
+            icon: Icons.restore_rounded,
+            title: 'Deleted source lines · Allow again',
+            iconColor: const Color(0xFF6099FF),
+            onTap: () => open(context, const SuppressedSourceLinesPage(),
+                'deleted-source-lines'),
+          ),
         ],
       );
+
+  void _openAdminSettings(BuildContext context) {
+    Navigator.of(context).push<void>(MaterialPageRoute(
+      settings: const RouteSettings(name: '/admin/settings'),
+      builder: (settingsContext) => Scaffold(
+        appBar: AppBar(title: const Text('Admin settings')),
+        body: ListView(padding: const EdgeInsets.all(12), children: [
+          _ActionCard(
+            icon: Icons.send_rounded,
+            title: 'Connect Telegram Bots',
+            iconColor: Theme.of(settingsContext).colorScheme.primary,
+            onTap: () => open(settingsContext, const TelegramSetupPage(), 'telegram-bots'),
+          ),
+          _ActionCard(
+            icon: Icons.info_outline_rounded,
+            title: 'App Version / About',
+            iconColor: Theme.of(settingsContext).colorScheme.primary,
+            onTap: () => showAdminVersionDialog(settingsContext),
+          ),
+        ]),
+      ),
+    ));
+  }
+
+  void _openHub(BuildContext context) {
+    Navigator.of(context).push<void>(MaterialPageRoute(
+      settings: const RouteSettings(name: '/admin/source-catalogues'),
+      builder: (hubContext) => Scaffold(
+        appBar: AppBar(title: const Text('Source catalogues')),
+        body: ListView(padding: const EdgeInsets.all(12), children: [
+          _ActionCard(
+            icon: Icons.sync_rounded,
+            title: 'Stream Hub',
+            iconColor: Theme.of(hubContext).colorScheme.primary,
+            onTap: () => open(hubContext, const ConnectedChannelsPage(), 'connected-channels'),
+          ),
+          _ActionCard(
+            icon: Icons.sports_soccer_rounded,
+            title: 'LiveTV Sports',
+            iconColor: Theme.of(hubContext).colorScheme.primary,
+            onTap: () => open(hubContext, const ConnectedChannelsPage(sportsOnly: true), 'livetv-sports'),
+          ),
+        ]),
+      ),
+    ));
+  }
 
   Widget _tools(BuildContext context, ColorScheme colors) => ListView(
         key: const PageStorageKey('admin-tools'),
@@ -360,16 +412,14 @@ class _DashboardPageState extends State<DashboardPage> {
             icon: Icons.sync_rounded,
             title: 'Stream Hub',
             iconColor: const Color(0xFF54E6C1),
-            onTap: () => open(
-                context, const ConnectedChannelsPage(), 'connected-channels'),
+            onTap: () => _openHub(context),
           ),
           const SizedBox(height: 8),
           _ActionCard(
-            icon: Icons.sports_soccer_rounded,
-            title: 'LiveTV Sports',
-            iconColor: const Color(0xFF54E6C1),
-            onTap: () => open(context,
-                const ConnectedChannelsPage(sportsOnly: true), 'livetv-sports'),
+            icon: Icons.link_rounded,
+            title: 'Stream Detector',
+            iconColor: const Color(0xFF6099FF),
+            onTap: () => open(context, const StreamDetectorPage(), 'stream-detector'),
           ),
           const SizedBox(height: 8),
           _ActionCard(
@@ -378,45 +428,6 @@ class _DashboardPageState extends State<DashboardPage> {
             iconColor: colors.primary,
             onTap: () => open(context, Scaffold(appBar: AppBar(title: const Text('System Health')), body: const SafeArea(child: SystemHealthPage(active: true))),
                 'system-health'),
-          ),
-          const SizedBox(height: 8),
-          _ActionCard(
-            icon: Icons.sync_problem_outlined,
-            title: 'Source Sync Health',
-            iconColor: const Color(0xFFF59E0B),
-            onTap: () => open(context, const SourceSyncHealthPage(),
-                'source-sync-health'),
-          ),
-          const SizedBox(height: 8),
-          _ActionCard(
-            icon: Icons.restore_rounded,
-            title: 'Deleted source lines • Allow again',
-            iconColor: const Color(0xFF6099FF),
-            onTap: () => open(context, const SuppressedSourceLinesPage(),
-                'deleted-source-lines'),
-          ),
-          const SizedBox(height: 8),
-          _ActionCard(
-            icon: Icons.report_problem_outlined,
-            title: 'EPG mismatch reports',
-            iconColor: const Color(0xFFF59E0B),
-            onTap: () => open(
-                context, const EpgDiscrepanciesPage(), 'epg-discrepancies'),
-          ),
-          const SizedBox(height: 8),
-          _ActionCard(
-            icon: Icons.send_rounded,
-            title: 'Connect Telegram Bots',
-            iconColor: const Color(0xFF54E6C1),
-            onTap: () =>
-                open(context, const TelegramSetupPage(), 'telegram-bots'),
-          ),
-          const SizedBox(height: 8),
-          _ActionCard(
-            icon: Icons.info_outline_rounded,
-            title: 'App Version / About',
-            iconColor: colors.primary,
-            onTap: () => showAdminVersionDialog(context),
           ),
         ],
       );

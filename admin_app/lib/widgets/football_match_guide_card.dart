@@ -36,7 +36,6 @@ class FootballMatchGuideCard extends StatelessWidget {
     required this.kickoff,
     required this.live,
     this.airings = const [],
-    this.possibleAirings = const [],
   });
 
   final String league;
@@ -44,7 +43,6 @@ class FootballMatchGuideCard extends StatelessWidget {
   final DateTime? kickoff;
   final bool live;
   final List<FootballGuideAiring> airings;
-  final List<FootballGuideAiring> possibleAirings;
 
   String _clock(DateTime date) =>
       DateFormat('EEE, MMM d • hh:mm a', 'en_US').format(
@@ -95,26 +93,15 @@ class FootballMatchGuideCard extends StatelessWidget {
             ),
           )),
         ]),
-        const SizedBox(height: 15),
-        const Divider(color: FootballGuideColors.border, height: 1),
-        const SizedBox(height: 12),
-        const Text('EPG VERIFIED • YOUR CHANNELS', style: TextStyle(
-          color: FootballGuideColors.muted, fontWeight: FontWeight.w900,
-          fontSize: 11, letterSpacing: 1.1,
-        )),
-        const SizedBox(height: 10),
-        if (airings.isEmpty)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: FootballGuideColors.surface,
-              borderRadius: BorderRadius.circular(11),
-            ),
-            child: const Text('No verified football EPG airing for your channels.',
-              style: TextStyle(color: FootballGuideColors.muted, fontSize: 12)),
-          )
-        else
+        if (airings.isNotEmpty) ...[
+          const SizedBox(height: 15),
+          const Divider(color: FootballGuideColors.border, height: 1),
+          const SizedBox(height: 12),
+          const Text('EPG VERIFIED • YOUR CHANNELS', style: TextStyle(
+            color: FootballGuideColors.muted, fontWeight: FontWeight.w900,
+            fontSize: 11, letterSpacing: 1.1,
+          )),
+          const SizedBox(height: 10),
           for (final airing in airings) Container(
             width: double.infinity,
             margin: const EdgeInsets.only(bottom: 8),
@@ -142,26 +129,7 @@ class FootballMatchGuideCard extends StatelessWidget {
               ],
             ),
           ),
-        if (possibleAirings.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          const Text('POSSIBLE FOOTBALL AIRINGS • NOT VERIFIED',
-            style: TextStyle(color: FootballGuideColors.muted,
-              fontWeight: FontWeight.w900, fontSize: 11)),
-          const SizedBox(height: 5),
-          const Text(
-            'Guide shows football near kickoff but does not name both teams. '
-            'Check the channel before treating it as live coverage.',
-            style: TextStyle(color: FootballGuideColors.muted, fontSize: 11)),
-          const SizedBox(height: 8),
-          for (final airing in possibleAirings)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Text(
-                '📺 ${airing.channel} • ${airing.title} • ${_clock(airing.when)} MMT',
-                style: const TextStyle(
-                  color: FootballGuideColors.muted, fontSize: 12),
-              ),
-            ),
+
         ],
       ],
     ),
