@@ -46,6 +46,7 @@ import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import org.json.JSONArray
@@ -159,6 +160,11 @@ class NativePlayerActivity : Activity() {
     private var sources = JSONArray()
     private val routeOverrides = mutableMapOf<Int, String>()
     private var selectedServerIndex = 0
+    private val bandwidthMeter by lazy {
+        DefaultBandwidthMeter.Builder(applicationContext)
+            .setInitialBitrateEstimate(800000L)
+            .build()
+    }
     private var matchId = ""
     private var watchTappedAtMs = 0L
     private var firstFrameReported = false
@@ -246,6 +252,10 @@ class NativePlayerActivity : Activity() {
             "resolution" to if (resolution.matches(Regex("^(\\d{3,4}p|auto|hd|sd|fhd|uhd|4k)$"))) resolution else "unknown",
             "health_status" to if (healthStatus in setOf("healthy", "unknown", "slow", "failed")) healthStatus else "unknown"
         )
+        val viewerTab = source?.optString("viewerTab").orEmpty()
+        if (viewerTab in setOf("live", "live2", "soco", "yyzb", "cola", "fawa", "channels", "hl", "combat")) {
+            base["viewer_tab"] = viewerTab
+        }
         if (matchId.matches(Regex("^[a-zA-Z0-9_:-]{1,128}$"))) {
             base["match_id"] = matchId
         }
@@ -822,6 +832,7 @@ class NativePlayerActivity : Activity() {
             trackSelector = selector
             val exo = ExoPlayer.Builder(this)
                 .setTrackSelector(selector)
+                .setBandwidthMeter(bandwidthMeter)
                 // Start after one second of media, then build a bounded live
                 // buffer. Rebuffering still waits longer to absorb mobile jitter.
                 .setLoadControl(DefaultLoadControl.Builder()
@@ -1029,7 +1040,9 @@ class NativePlayerActivity : Activity() {
         if (!hasPendingRoute(index)) return false
         val fallback = sources.optJSONObject(index)?.optString("routeFallbackUrl") ?: return false
         routeOverrides[index] = fallback
-        emitPlaybackEvent("playback route fallback", mapOf("route" to "vercel"))
+        emitPlaybackEvent("playback route fallback", mapOf(
+            "route" to if (runCatching { URI(fallback).host }.getOrNull() == "nca25-live-relay.vercel.app") "vercel" else "cloudflare"
+        ))
         playServer(index)
         return true
     }

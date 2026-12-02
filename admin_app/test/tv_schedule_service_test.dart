@@ -344,6 +344,18 @@ void main() {
           ],
         },
         {
+          'id': 'tsn3-duplicate',
+          'name': 'CA - TSN 3',
+          'matchedEPG': true,
+          'programmes': [
+            {
+              'start': kickoff.subtract(const Duration(minutes: 10)).millisecondsSinceEpoch,
+              'end': kickoff.add(const Duration(hours: 2)).millisecondsSinceEpoch,
+              'title': 'Spanish Primera Division Soccer',
+            },
+          ],
+        },
+        {
           'id': 'other',
           'name': 'Other channel',
           'matchedEPG': true,
@@ -357,6 +369,14 @@ void main() {
                   .add(const Duration(minutes: 10))
                   .millisecondsSinceEpoch,
               'title': 'La Liga highlights',
+            },
+            {
+              'start': kickoff.add(const Duration(minutes: 12)).millisecondsSinceEpoch,
+              'title': 'LaLiga Goals Galore',
+            },
+            {
+              'start': kickoff.add(const Duration(minutes: 14)).millisecondsSinceEpoch,
+              'title': 'Premier League Stories',
             },
             {
               'start': kickoff
@@ -448,16 +468,16 @@ void main() {
     final rows = guide.liveAndUpcomingMatchListings(
       now: kickoff.add(const Duration(minutes: 5)),
     );
-    expect(rows, hasLength(2));
-    expect(rows.every((row) => row.isLive), isTrue);
-    expect(rows.every((row) => row.programme.title == 'Espanha x Inglaterra'), isTrue);
+    expect(rows, hasLength(1));
+    expect(rows.single.isLive, isTrue);
+    expect(rows.single.programme.title, 'Espanha x Inglaterra');
     final airings = guide.airingsForMatch({
       'home_team': 'Spain',
       'away_team': 'England',
       'kickoff_at': kickoff.toIso8601String(),
     });
-    expect(airings, hasLength(2));
-    expect(airings.every((airing) => airing.title == 'Espanha x Inglaterra'), isTrue);
+    expect(airings, hasLength(1));
+    expect(airings.single.title, 'Espanha x Inglaterra');
   });
 
   test('French and Turkish country variants in Portuguese EPG match verified fixtures', () {

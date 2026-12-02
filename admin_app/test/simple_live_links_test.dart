@@ -6,10 +6,12 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:football_admin/screens/live_links_page.dart';
+import 'package:football_admin/screens/edit_live_page.dart';
 
 void main() {
   late MockClient client;
   Map<String, dynamic>? saved;
+  final deletionCalls = <String>[];
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
     client = MockClient((request) async {
@@ -27,6 +29,9 @@ void main() {
             'publish_state': 'published'
           }
         ];
+      } else if (request.url.path.contains('/rpc/')) {
+        deletionCalls.add(request.url.pathSegments.last);
+        data = {'deleted': true};
       } else if (request.method == 'POST') {
         saved = Map<String, dynamic>.from(jsonDecode(request.body) as Map);
       }
@@ -43,6 +48,24 @@ void main() {
             detectSessionInUri: false));
   });
   tearDownAll(() async => Supabase.instance.dispose());
+
+  testWidgets('cancel, No and Yes have distinct match deletion actions',
+      (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: EditLivePage()));
+    await tester.pumpAndSettle();
+    for (final choice in ['CANCEL', 'NO', 'YES']) {
+      await tester.tap(find.byTooltip('Delete match'));
+      await tester.pumpAndSettle();
+      expect(find.text('Copy to Highlights?'), findsOneWidget);
+      await tester.tap(find.text(choice));
+      await tester.pumpAndSettle();
+      if (choice == 'CANCEL') expect(deletionCalls, isEmpty);
+    }
+    expect(deletionCalls, [
+      'permanently_delete_match',
+      'move_live_match_to_highlights',
+    ]);
+  });
 
   testWidgets('tap a match opens simple form and saves stream metadata',
       (tester) async {

@@ -7,6 +7,24 @@ const { default: worker, loadMatchRows, fetchJsonWithTimeout } = await import('d
 const env = { SUPABASE_URL: 'https://database.example', SUPABASE_PUBLISHABLE_KEY: 'test-public-key', GITHUB_MIRROR_URL: 'https://mirror.example/matches.json' };
 const match = { id: 'test-match', home_team: 'Team Alpha' };
 
+test('published combat identity is available and a confirmed final fixture loses its LIVE flag', async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async target => {
+    const url = new URL(target);
+    if (url.pathname === '/rest/v1/match_stream_counts') return Response.json([]);
+    assert.equal(url.pathname, '/rest/v1/matches');
+    assert.match(url.searchParams.get('select'), /\bsource\b/);
+    return Response.json([{ ...match, source: 'combat', status_short: 'FT', is_live: true }]);
+  };
+  try {
+    const response = await worker.fetch(new Request('https://api.example/matches'), env, {});
+    assert.equal(response.status, 200);
+    const [published] = (await response.json()).matches;
+    assert.equal(published.source, 'combat');
+    assert.equal(published.is_live, false);
+  } finally { globalThis.fetch = original; }
+});
+
 test('channel catalog pages past the old 250-channel truncation without returning a partial catalog', async()=>{
  const original=globalThis.fetch;
  const rows=Array.from({length:793},(_,i)=>({id:String(i),name:'Channel '+i}));

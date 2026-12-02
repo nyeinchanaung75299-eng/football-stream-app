@@ -660,6 +660,8 @@
     const iosRecoveryAttempts=new Map();
     const startupTimeoutMs=20000, stallTimeoutMs=15000, engineTimeoutMs=5000;
     const scriptLoads=new Map();
+    const warmedMediaRoutes=new Set();
+    const viewerPlaybackTabs=new Set(['live','live2','soco','yyzb','cola','fawa','channels','hl','combat']);
 
     function playbackClock(){
       return window.performance&&typeof window.performance.now==='function'
@@ -671,13 +673,14 @@
       const rawId=String(source.id||source.lineId||source.linkId||'');
       let route='';
       try{
-        const parsed=new URL(String(source.url||''));
+        const parsed=new URL(String(routeOverrides.get(index)||source.url||''));
         if(parsed.protocol==='http:'||parsed.protocol==='https:')route=parsed.hostname;
       }catch(_){}
       return {
         selected_index:index,
         line_count:sources.length,
         stream_type:sourceType(source),
+        ...(viewerPlaybackTabs.has(source.viewerTab)?{viewer_tab:source.viewerTab}:{}),
         ...(/^[A-Za-z0-9_:-]{1,128}$/.test(rawId)?{line_id:rawId}:{}),
         ...(route?{route}:{}),
       };
@@ -1119,8 +1122,10 @@
       clearPlaybackWatchdogs();
       try{video.pause()}catch(_){}
       if(hasPendingRoute(failedIndex) && reason!=='unsupported_browser'){
-        routeOverrides.set(failedIndex,String(sources[failedIndex].routeFallbackUrl));
-        capturePlayerEvent('playback route fallback',{route:'vercel',selected_index:failedIndex});
+        const fallback=String(sources[failedIndex].routeFallbackUrl);
+        routeOverrides.set(failedIndex,fallback);
+        const route=fallback.startsWith('https://nca25-live-relay.vercel.app/')?'vercel':'cloudflare';
+        capturePlayerEvent('playback route fallback',{route,selected_index:failedIndex});
         // loadSource invalidates old events synchronously before awaiting teardown.
         await loadSource(failedIndex,false);
         return;
@@ -2085,12 +2090,24 @@
       if(!menuPanel.classList.contains('hidden')&&menuTitle.textContent==='Choose line')openLineMenu();
     };
 
+    function preconnectMediaRoute(value){
+      let origin;
+      try{origin=new URL(String(value||'')).origin}catch(_){return}
+      if((origin!=='https://football-api.nyeinchanaung.us.ci'&&
+          origin!=='https://nca25-live-relay.vercel.app')||warmedMediaRoutes.has(origin))return;
+      warmedMediaRoutes.add(origin);
+      const link=document.createElement('link');
+      link.rel='preconnect';link.href=origin;link.crossOrigin='anonymous';
+      document.head.appendChild(link);
+    }
+
     window.prewarmFootballPlayer=(sourcesJson)=>{
       let incoming=[];
       try{
         const parsed=JSON.parse(String(sourcesJson||'[]'));
         if(Array.isArray(parsed))incoming=parsed.filter(source=>source&&source.url);
       }catch(_){return}
+      if(incoming.length)preconnectMediaRoute(incoming[0].url);
       const candidate=incoming.find(source=>{
         const type=sourceType(source);
         return type==='hls'||type==='dash'||type==='flv';

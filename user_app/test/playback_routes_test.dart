@@ -50,6 +50,15 @@ void main() {
       '$vercelBackupBase/p/session/index.m3u8',
     );
   });
+  test('a verified Vercel source starts on that route and recovers to Cloudflare', () {
+    final rows = playbackSources([
+      {'url': '$vercelBackupBase/p/token/index.m3u8?session=opaque'},
+      {'url': '$cloudflarePublicBase/p/token/index.m3u8?session=opaque'},
+    ], preferResponseRoute: true, viewerTab: 'live2');
+    expect(rows.single['url'], '$vercelBackupBase/p/token/index.m3u8?session=opaque');
+    expect(rows.single['routeFallbackUrl'], '$cloudflarePublicBase/p/token/index.m3u8?session=opaque');
+    expect(rows.single['viewerTab'], 'live2');
+  });
   test(
     'explicit Vercel channels stay single-route and events are idempotent',
     () {

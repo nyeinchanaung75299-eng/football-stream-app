@@ -11,8 +11,8 @@ import re
 from verify_android_update_signing import RELEASE_BASE, RELEASES, apk_identity
 
 NOTES = {
-    'Viewer': 'Highlights now show Admin-managed matches, team badges, scores and saved videos through the Vercel relay. Repository fixtures use the shared Stream Hub catalog.',
-    'Admin': 'Move Live matches to Highlights, edit scores and highlight lines, publish Combat Sports from Pick Big Matches, and inspect source DRM details.',
+    'Viewer': 'Video uses the reachable playback route sooner. The Live menu adds Combat Sports and Contact Telegram.',
+    'Admin': 'Choose whether to archive a deleted match in Highlights. TV Schedule has a separate Not Verified filter, and Tools shortcuts are grouped.',
 }
 
 

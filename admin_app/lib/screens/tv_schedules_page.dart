@@ -1,3 +1,5 @@
+import 'epg_discrepancies_page.dart';
+import '../services/match_paging.dart';
 import '../widgets/guide_clock.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -90,7 +92,7 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
         .from('matches')
         .select(
           'id,league,home_team,away_team,kickoff_at,sort_order,is_live,'
-          'is_active,is_featured,publish_state,deleted_at',
+          'is_active,is_featured,publish_state,deleted_at,source,is_finished,status_short',
         )
         .timeout(const Duration(seconds: 10));
     final rows = List<Map<String, dynamic>>.from(data)
@@ -124,7 +126,8 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
               r'\b(replay|highlight|recap|cricket|tennis|basketball|formula 1|motorsport|rugby)\b',
               caseSensitive: false)
           .hasMatch(label)) return false;
-      if (match['is_active'] == false ||
+      if (match['source'] == 'combat' || adminMatchIsFinished(match) ||
+          match['is_active'] == false ||
           (match['publish_state'] ?? 'published') != 'published') {
         return false;
       }
@@ -134,6 +137,20 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
           (kickoff != null && !kickoff.toUtc().isBefore(now));
     }).toList(growable: false);
   }
+
+  Future<void> _openEpgReports() async {
+    await Navigator.of(context).push<void>(MaterialPageRoute(
+      settings: const RouteSettings(name: '/admin/epg-discrepancies'),
+      builder: (_) => const EpgDiscrepanciesPage(),
+    ));
+    if (mounted) _refresh();
+  }
+
+  Widget _epgReportsButton() => TextButton.icon(
+        onPressed: _openEpgReports,
+        icon: const Icon(Icons.report_problem_outlined, size: 18),
+        label: const Text('EPG mismatch reports'),
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -174,13 +191,17 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
               // has not been separately published as an NCA match. Keep guide
               // metadata visible in TV Schedule without creating a fixture,
               // stream line, or claiming playback has been verified.
-              final guideListings = guide?.guide?.liveAndUpcomingMatchListings(
-                    days: TvScheduleService.guideDays,
-                  ) ??
-                  const <TvScheduleListing>[];
+              final showPossible = _view == 'not_verified';
+              final guideListings = showPossible
+                  ? const <TvScheduleListing>[]
+                  : guide?.guide?.liveAndUpcomingMatchListings(
+                        days: TvScheduleService.guideDays,
+                      ) ??
+                      const <TvScheduleListing>[];
               // EPG programmes that already appear under a published
               // NCA match card must not be duplicated in the guide-only list.
-              final publishedAirings = <String>{};
+              final publishedAirings = <(String, String, int)>{};
+              final possibleAirings = <(String, String, int), TvScheduleAiring>{};
               final guideData = guide?.guide;
               if (guideData != null) {
                 for (final match in matches) {
@@ -191,19 +212,33 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                     'away_team': englishKnownFootballName(
                         match['away_team']?.toString() ?? ''),
                   };
-                  for (final airing
-                      in guideData.airingsForMatch(normalizedMatch)) {
-                    publishedAirings.add(
-                      '${airing.channel}|${airing.when.millisecondsSinceEpoch}|${airing.title}',
-                    );
+                  for (final airing in guideData.airingsForMatch(normalizedMatch)) {
+                    publishedAirings.add(tvProgrammeIdentity(
+                        airing.channel, airing.title, airing.when));
+                  }
+                  if (showPossible) {
+                    for (final airing in guideData.possibleAiringsForMatch(normalizedMatch)) {
+                      final key = tvProgrammeIdentity(
+                          airing.channel, airing.title, airing.when);
+                      possibleAirings.putIfAbsent(key, () => airing);
+                    }
                   }
                 }
               }
+              final unverified = possibleAirings.entries
+                  .where((entry) => !publishedAirings.contains(entry.key))
+                  .map((entry) => entry.value)
+                  .toList()
+                ..sort((a, b) {
+                  final time = a.when.compareTo(b.when);
+                  return time != 0 ? time : a.channel.compareTo(b.channel);
+                });
+              // The set also consolidates duplicate programmes across guide feeds.
               final eligibleGuideListings = guideListings
                   .where((row) =>
                       (_view != 'live' || row.isLive) &&
-                      !publishedAirings.contains(
-                          '${row.channel.name}|${row.programme.start.millisecondsSinceEpoch}|${row.programme.title}'))
+                      publishedAirings.add(tvProgrammeIdentity(row.channel.name,
+                          row.programme.title, row.programme.start)))
                   .toList(growable: false);
               final visibleGuideListings =
                   eligibleGuideListings.take(60).toList(growable: false);
@@ -216,6 +251,7 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                       onRefresh: _refresh,
                     ),
                   if (widget.embedded) const SizedBox(height: 10),
+                  _epgReportsButton(),
                   if (snapshot.hasError && _lastSchedule != null) ...[
                     Card(
                       color: Theme.of(context).colorScheme.errorContainer,
@@ -247,12 +283,19 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                         selected: _view == 'live',
                         onSelected: (_) => setState(() => _view = 'live'),
                       ),
+                      ChoiceChip(
+                        label: const Text('Not Verified'),
+                        selected: showPossible,
+                        onSelected: (_) => setState(() => _view = 'not_verified'),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 10),
                   Text(
-                    '${matches.length} NCA MATCH${matches.length == 1 ? '' : 'ES'}'
-                    ' • ${visibleGuideListings.length} EPG LISTINGS',
+                    showPossible
+                        ? '${unverified.length} POSSIBLE FOOTBALL AIRINGS'
+                        : '${matches.length} NCA MATCH${matches.length == 1 ? '' : 'ES'}'
+                          ' • ${visibleGuideListings.length} EPG LISTINGS',
                     style: TextStyle(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                       fontSize: 11,
@@ -263,6 +306,38 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                   const SizedBox(height: 7),
                 ],
               );
+              if (showPossible) {
+                return RefreshIndicator(
+                  onRefresh: () async => _refresh(),
+                  child: ListView.builder(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
+                    itemCount: 2 + unverified.length,
+                    itemBuilder: (context, index) {
+                      if (index == 0) return header;
+                      if (index == 1) {
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Text(guideSnapshot.connectionState == ConnectionState.waiting
+                              ? 'Loading EPG…'
+                              : unverified.isEmpty
+                                  ? 'No possible football airings near the scheduled matches.'
+                                  : 'EPG programmes near kickoff. Match coverage is unverified.'),
+                        );
+                      }
+                      final airing = unverified[index - 2];
+                      final start = DateFormat('EEE, MMM d • hh:mm a', 'en_US')
+                          .format(airing.when.toUtc().add(
+                              const Duration(hours: 6, minutes: 30)));
+                      return ListTile(
+                        leading: const Icon(Icons.tv_outlined),
+                        title: Text(airing.channel),
+                        subtitle: Text('${airing.title} • $start MMT'),
+                      );
+                    },
+                  ),
+                );
+              }
               final empty = matches.isEmpty && visibleGuideListings.isEmpty;
               final moreGuide =
                   eligibleGuideListings.length > visibleGuideListings.length &&
@@ -432,8 +507,6 @@ class _MatchScheduleCard extends StatelessWidget {
     };
     final airings =
         guide?.airingsForMatch(normalizedMatch) ?? const <TvScheduleAiring>[];
-    final possibleAirings = guide?.possibleAiringsForMatch(normalizedMatch) ??
-        const <TvScheduleAiring>[];
     return FootballMatchGuideCard(
       league: league,
       match: '$home vs $away',
@@ -441,15 +514,6 @@ class _MatchScheduleCard extends StatelessWidget {
       live: match['is_live'] == true,
       airings: [
         for (final airing in airings)
-          FootballGuideAiring(
-            channel: airing.channel,
-            when: airing.when,
-            region: airing.region,
-            title: airing.title,
-          ),
-      ],
-      possibleAirings: [
-        for (final airing in possibleAirings)
           FootballGuideAiring(
             channel: airing.channel,
             when: airing.when,

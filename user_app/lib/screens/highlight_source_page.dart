@@ -91,11 +91,26 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
 
   Future<void> _play(Map<String, dynamic> row) async {
     if (_opening) return;
+    final watchTappedAtMs = DateTime.now().millisecondsSinceEpoch;
     setState(() => _opening = true);
     try {
       final lines = (row['lines'] as List? ?? []).whereType<Map>().toList();
       if (lines.isEmpty) throw StateError('No reachable video link');
       if (!mounted) return;
+      final playerLines = <Map<String, dynamic>>[
+          for (final line in lines)
+            {
+              'id': line['id'],
+              'label': line['label'],
+              'url': line['stream_url'],
+              'streamType': line['stream_type'],
+              'referer': line['referer'] ?? '',
+              'origin': line['origin'] ?? '',
+              'userAgent': line['user_agent'] ?? '',
+              'viewerTab': 'hl',
+            },
+      ];
+      NativePlayer.prewarm(sources: playerLines);
       int? selected = 0;
       if (lines.length > 1)
         selected = await showModalBottomSheet<int>(
@@ -122,18 +137,9 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
         context: context,
         title: row['title']?.toString(),
         selectedIndex: selected,
-        sources: [
-          for (final line in lines)
-            {
-              'id': line['id'],
-              'label': line['label'],
-              'url': line['stream_url'],
-              'streamType': line['stream_type'],
-              'referer': line['referer'] ?? '',
-              'origin': line['origin'] ?? '',
-              'userAgent': line['user_agent'] ?? '',
-            },
-        ],
+        matchId: row['id']?.toString(),
+        watchTappedAtMs: watchTappedAtMs,
+        sources: playerLines,
       );
     } catch (_) {
       if (mounted)

@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../services/system_monitor_service.dart';
 import 'diagnostics_page.dart';
 import 'monitor_connections_page.dart';
+import 'source_sync_health_page.dart';
 
 class SystemHealthPage extends StatefulWidget {
   const SystemHealthPage({super.key, required this.active, this.loader});
@@ -137,6 +138,12 @@ class _SystemHealthPageState extends State<SystemHealthPage>
                       appBar: _ChecksAppBar(), body: DiagnosticsPage()))),
               icon: const Icon(Icons.network_check),
               label: const Text('Connection checks')),
+          OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                  settings: const RouteSettings(name: '/admin/source-sync-health'),
+                  builder: (_) => const SourceSyncHealthPage())),
+              icon: const Icon(Icons.sync_problem_outlined),
+              label: const Text('Source Sync Health')),
           if (_data != null)
             PopupMenuButton<bool>(
               tooltip: 'Copy report',
@@ -245,6 +252,7 @@ const _eventLabels = {
 
 String _timingLabel(Map row) => switch (row['event']) {
       'playback started' => 'Video startup',
+      'playback first frame' => 'Tap to first frame',
       'playback buffering ended' => row['phase'] == 'startup'
           ? 'Startup buffering'
           : row['phase'] == 'rebuffer'
@@ -254,6 +262,18 @@ String _timingLabel(Map row) => switch (row['event']) {
       'admin function completed' => 'Admin request',
       _ => 'Measured duration',
     };
+
+const _viewerTabLabels = {
+  'live': 'Live',
+  'live2': 'Live 2',
+  'soco': 'Soco',
+  'yyzb': 'YYZB',
+  'cola': 'ColaTV',
+  'fawa': 'Fawa',
+  'channels': 'Channels',
+  'hl': 'HL',
+  'combat': 'Combat Sports',
+};
 
 class _ServiceCard extends StatelessWidget {
   const _ServiceCard({required this.service});
@@ -332,7 +352,11 @@ class _ServiceCard extends StatelessWidget {
                       for (final t in service['timing']['rows'])
                         ListTile(
                           contentPadding: EdgeInsets.zero,
-                          title: Text(_timingLabel(t)),
+                          title: Text([
+                            if (_viewerTabLabels[t['viewerTab']] case final tab?)
+                              tab,
+                            _timingLabel(t),
+                          ].join(' · ')),
                           subtitle: Text(
                               '${t['app']} · ${t['platform']} · ${t['samples']} samples\n'
                               'Median: ${t['p50Ms']} ms · p95: ${t['p95Ms']} ms'),

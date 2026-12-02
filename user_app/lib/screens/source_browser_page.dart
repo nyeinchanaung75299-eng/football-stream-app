@@ -381,7 +381,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   }
 
   bool _live(Map<String, dynamic> m) {
-    if (_stale(m)) return false;
+    if (_stale(m) || viewerMatchIsFinished(m)) return false;
     if (m['is_live'] == true) return true;
 
     // Soco's numeric status/hot fields are availability/featured flags, not a
@@ -738,6 +738,8 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
               },
             )
             .toList(),
+        preferResponseRoute: true,
+        viewerTab: source == 'repository' ? 'live2' : source,
       );
 
   Future<void> _watch(Map<String, dynamic> m) async {
@@ -808,6 +810,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
           'stream sources loaded',
           properties: {
             'source': selectedSource,
+            'viewer_tab': selectedSource == 'repository' ? 'live2' : selectedSource,
             'match_id': '$selectedSource:$safeMatchId',
             'resolution_ms': resolution.elapsedMilliseconds,
             'count': rows.length,

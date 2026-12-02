@@ -6,7 +6,7 @@ const DEFAULT_MIRROR =
 const MATCH_FIELDS = [
   "id", "league", "home_team", "away_team", "home_logo_url",
   "away_logo_url", "kickoff_at", "is_live", "sort_order",
-  "status_short", "is_featured", "publish_state", "updated_at",
+  "status_short", "is_finished", "source", "is_featured", "publish_state", "updated_at",
 ];
 
 const SOFT_RATE_LIMITS = new Map();
@@ -712,7 +712,7 @@ async function handleSourceBrowserStreams(request, source, env, publicOrigin) {
 }
 
 async function handleStreams(request, matchId, env, publicOrigin) {
-  if (!/^[0-9a-fA-F-]{16,64}$/.test(matchId)) {
+  if (!/^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{16,64})$/i.test(matchId)) {
     return json({ error: "Invalid match id." }, 400);
   }
 
@@ -1332,6 +1332,10 @@ function sanitizeMatchMetadata(raw) {
   const links = Array.isArray(source.stream_links) ? source.stream_links : [];
   const result = {};
   for (const field of MATCH_FIELDS) result[field] = source[field];
+  const status = String(result.status_short || "").trim().toUpperCase();
+  if (result.is_finished || /^(?:FT|AET|PEN|FINISHED|ENDED|FULL TIME|COMPLETED|AWD|WO|CANC|ABD)$/.test(status)) {
+    result.is_live = false;
+  }
   const embeddedCount = advertisedLinkCount(links);
   const authoritativeCount = advertisedLinkCount(source.stream_count);
   result.stream_count = Math.max(embeddedCount, authoritativeCount);

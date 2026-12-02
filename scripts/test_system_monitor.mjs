@@ -124,6 +124,14 @@ test('Invalid timing values and unsafe free text cannot enter the shareable moni
   assert.equal(rows.length,1);assert.equal(rows[0].app,'[URL]');
   assert.ok(!JSON.stringify(rows).includes('secret'));
 });
+test('First-frame reports retain the Viewer tab and reject free-text tab names',()=>{
+  const rows=playbackTimingRows({results:[
+    ['playback first frame','unclassified','nca_viewer','web',5,1000,2500,'live2'],
+    ['playback first frame','unclassified','nca_viewer','android',4,1000,2000,'https://example.invalid/'],
+  ]});
+  assert.equal(rows[0].viewerTab,'live2');
+  assert.equal(rows[1].viewerTab,undefined);
+});
 test('Invalid read access or a public SDK token cannot replace a connection',async()=>{
   const f=fixture({providerStatus:403});
   assert.equal((await f.handler(req({action:'connect',provider:'posthog',

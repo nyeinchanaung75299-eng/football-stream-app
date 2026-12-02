@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../channel_library.dart';
+import '../analytics_service.dart';
 
 import '../native_player.dart';
 import '../network_endpoints.dart';
@@ -482,6 +483,7 @@ class _ChannelsPageState extends State<ChannelsPage>
     bool viaVercel = false,
   }) async {
     if (opening) return;
+    final watchTappedAtMs = DateTime.now().millisecondsSinceEpoch;
     FocusManager.instance.primaryFocus?.unfocus();
     final id = channel['id']?.toString() ?? '';
     if (!RegExp(r'^[0-9a-fA-F-]{36}$').hasMatch(id)) return;
@@ -495,6 +497,11 @@ class _ChannelsPageState extends State<ChannelsPage>
         expectedChannelList: 'streams',
         timeout: const Duration(seconds: 12),
       );
+      unawaited(AnalyticsService.capture('stream sources loaded', properties: {
+        'viewer_tab': 'channels',
+        'resolution_ms': DateTime.now().millisecondsSinceEpoch - watchTappedAtMs,
+        'count': (data['streams'] as List).length,
+      }));
       final lines = (data['streams'] as List)
           .whereType<Map>()
           .map((raw) {
@@ -531,6 +538,8 @@ class _ChannelsPageState extends State<ChannelsPage>
         lines,
         useVercel: viaVercel ? true : null,
         fallbackForDrmOnly: true,
+        preferResponseRoute: true,
+        viewerTab: 'channels',
       );
       NativePlayer.prewarm(sources: playerLines);
       unawaited(library.recordRecent(id).catchError((Object _) {}));
@@ -540,6 +549,7 @@ class _ChannelsPageState extends State<ChannelsPage>
         selectedIndex: 0,
         title: channel['name']?.toString() ?? 'Channel',
         matchId: id,
+        watchTappedAtMs: watchTappedAtMs,
       );
     } catch (_) {
       if (mounted) {
