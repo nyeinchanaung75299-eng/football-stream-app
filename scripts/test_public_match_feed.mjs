@@ -442,3 +442,26 @@ test('warm regional guide returns before slow primary refresh and reconciles del
   assert.equal(payload.channels[0].programmes.length,1);assert.equal(primaryStarted,false, 'a warm guide must not invoke Vercel again');
  }finally{release();await Promise.all(background);globalThis.fetch=original;globalThis.caches=previousCaches;}
 });
+
+test('existing Viewer receives discovered combat schedules and can request their lines', async()=>{
+ const original=globalThis.fetch,combatId='c'.repeat(28),requests=[];
+ const settings={...env,PLAYBACK_BACKEND_SECRET:'gateway-for-test'};
+ globalThis.fetch=async(target,init)=>{
+  const path=new URL(target).pathname;
+  if(path==='/rest/v1/matches')return Response.json([match]);
+  if(path==='/rest/v1/match_stream_counts')return Response.json([]);
+  assert.equal(path,'/rest/v1/rpc/get_viewer_combat_for_gateway');
+  const body=JSON.parse(init.body);requests.push(body.p_id);
+  assert.equal(body.p_secret,settings.PLAYBACK_BACKEND_SECRET);
+  return Response.json(body.p_id===null?{matches:[{id:combatId,source:'combat',stream_count:0}]}:{match_valid:true,streams:[]});
+ };
+ try{
+  for(let i=0;i<2;i++){
+   const response=await worker.fetch(new Request('https://api.example/matches'),settings,{});
+   assert((await response.json()).matches.some(row=>row.source==='combat'&&row.id===combatId));
+  }
+  const response=await worker.fetch(new Request('https://api.example/matches/'+combatId+'/streams'),settings,{});
+  assert.equal(response.status,200);assert.equal((await response.json()).stream_count,0);
+  assert.deepEqual(requests,[null,combatId]);
+ }finally{globalThis.fetch=original;}
+});

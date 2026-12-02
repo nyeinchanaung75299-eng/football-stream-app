@@ -3,6 +3,7 @@ import {readRepositoryTrees} from './repository_trees.mjs';
 import {darkbyteFixtureScopeVerified,scopedHubRevision} from './repository_snapshot_removals.mjs';
 import {HUB_GITHUB_SOURCES,readGithubDocuments,publishedEventMeta} from './github_source_formats.mjs';
 import {mpdIdentity} from './repository_mpd.mjs';
+import {combatEventsFromHub} from './combat_sports.mjs';
 const legacy='darkbyteprojects/iptv_png';
 const clean=x=>String(x??'').replace(/<[^>]*>/g,' ').replace(/[\u0000-\u001f\u007f]/g,' ').trim();
 export async function githubCatalogEntries(source,documents,revision){
@@ -45,7 +46,7 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),55000);
  try{
   const trees=await readRepositoryTrees(repositories,{fetcher,signal:controller.signal,allowMissing:true,isolateFailures:true});
-  const digest=await sourceHash('catalog-v5-no-highlights:'+trees.map(x=>x?.sha||'missing').join(':'));
+  const digest=await sourceHash('catalog-v6-viewer-combat:'+trees.map(x=>x?.sha||'missing').join(':'));
   let complete=trees.every(Boolean);
   let partialDarkbytePaths=[],darkbyteFixturesVerified=false;
   const failed=new Set(repositories.filter((_,i)=>!trees[i]));
@@ -82,6 +83,16 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
    }
   }));
   const snapshotRevision=partialDarkbytePaths.length?await sourceHash(digest+':'+partialDarkbytePaths.join(',')):digest;
-  return {revision:scopedHubRevision(snapshotRevision,darkbyteFixturesVerified),unchanged:false,complete,entries:batches.flat(),missingRepositories:repositories.filter(repo=>failed.has(repo))};
+  const entries=batches.flat();
+  // Reuse the Admin grouping ID so imported events always take precedence.
+  const combat=await combatEventsFromHub(entries.filter(row=>row.kind==='event'));
+  const labels=new Map(combat.flatMap(group=>group.source_entries.map(id=>[id,{
+   id:group.id,name:group.event_name,category:group.category_name,
+  }])));
+  for(const row of entries){
+   if(labels.has(row.id))row.event_meta.viewer_combat=labels.get(row.id);
+   else if(row.event_meta)delete row.event_meta.viewer_combat;
+  }
+  return {revision:scopedHubRevision(snapshotRevision,darkbyteFixturesVerified),unchanged:false,complete,entries,missingRepositories:repositories.filter(repo=>failed.has(repo))};
  }finally{clearTimeout(timer);controller.abort();}
 }

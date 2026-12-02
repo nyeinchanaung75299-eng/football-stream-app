@@ -534,8 +534,9 @@ async function handleAdminFunction(request, functionName, env) {
 
 async function handleMatches(env) {
   try {
-    const loaded = await loadMatchRows(env);
-    const matches = loaded.rows
+    const [loaded, combat] = await Promise.all([loadMatchRows(env), loadCombatSchedule(env)]);
+    const rows = loaded.source === 'supabase' ? [...loaded.rows, ...combat] : loaded.rows;
+    const matches = rows
       .map((raw) => sanitizeMatchMetadata(raw))
       .sort(compareMatches);
 
@@ -1172,7 +1173,35 @@ async function handleChannelStreams(request, channelId, env, publicOrigin) {
   }
 }
 
+async function combatGateway(env, id) {
+  const base = env.SUPABASE_URL.trim().replace(/\/+$/, "");
+  const {data} = await fetchJsonWithTimeout(base + "/rest/v1/rpc/get_viewer_combat_for_gateway", {
+    method: "POST",
+    headers: {apikey: env.SUPABASE_PUBLISHABLE_KEY, "Content-Type": "application/json"},
+    body: JSON.stringify({p_id: id, p_secret: env.PLAYBACK_BACKEND_SECRET.trim()}),
+  }, id ? METADATA_TIMEOUT_MS : 1600);
+  return data;
+}
+
+const combatSchedules = new WeakMap();
+async function loadCombatSchedule(env) {
+  if (!env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY || !env.PLAYBACK_BACKEND_SECRET) return [];
+  const cached = combatSchedules.get(env);
+  if (cached?.until > Date.now()) return cached.rows;
+  return coalesceViewerLookup(env, 'combat-schedule', async () => {
+    try {
+      const {matches} = await combatGateway(env, null);
+      if (!Array.isArray(matches)) throw Error('Invalid combat schedule');
+      combatSchedules.set(env, {rows: matches, until: Date.now() + 30000});
+      return matches;
+    } catch {
+      return cached && cached.until > Date.now() - 60000 ? cached.rows : [];
+    }
+  });
+}
+
 async function loadStreamMetadata(env, matchId) {
+  if (/^[0-9a-f]{28}$/.test(matchId)) return combatGateway(env, matchId);
   const base = env.SUPABASE_URL.trim().replace(/\/+$/, "");
   const headers = {
     apikey: env.SUPABASE_PUBLISHABLE_KEY.trim(), Accept: "application/json",

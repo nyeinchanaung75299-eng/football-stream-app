@@ -4,6 +4,7 @@ export const NEW_GITHUB_SOURCES=[
  {repository:'dilzyking/allrounderlive',key:'allrounder',provider:10,name:'Allrounder Live'},
  {repository:'sm-monirulislam/Upcoming-and-Live-Sports-Data',key:'smsports',provider:11,name:'SM Sports Data'},
  {repository:'mdjamsad9/dudetvapi',key:'dudetv',provider:12,name:'DudeTV'},
+ {repository:'sportlive18/NNN',key:'nnn',provider:14,name:'SportLive18 NNN'},
 ];
 export const LEGACY_GITHUB_SOURCES=[
  {repository:'Roshavarma/cfy',key:'cfy',provider:13,name:'CFY'},
@@ -41,6 +42,33 @@ function event(row,eventInfo,streams,category){
 export function normalizeGithubDocument(repository,path,payload,channels=new Map()){
  const source=HUB_GITHUB_SOURCES.find(x=>x.repository===repository);
  if(!source)throw Error('Unsupported connected GitHub source');
+ if(source.key==='nnn'){
+  if(!Array.isArray(payload?.matches))throw Error('Invalid SportLive18 NNN export');
+  const civilDate=text=>{
+   const match=/^(\d{2})\/(\d{2})\/(\d{4})\b/.exec(clean(text));
+   if(!match)return null;
+   const iso=match[3]+'-'+match[2]+'-'+match[1];
+   const date=new Date(iso+'T00:00:00Z');
+   return Number.isFinite(date.getTime())&&date.toISOString().startsWith(iso)?iso:null;
+  };
+  return payload.matches.filter(row=>clean(row?.title)&&clean(row?.category)).map(row=>{
+   const title=clean(row.title),category=clean(row.category);
+   const pair=title.split(/\s+vs\.?\s+/i),paired=pair.length===2&&pair[0].toLowerCase()!==pair[1].toLowerCase();
+   const name=pair.length===2&&!paired?pair[0]:title;
+   const sourceTime=clean(row.time),date=civilDate(sourceTime)||
+    (/\bTODAY\b/i.test(sourceTime)?civilDate(payload.last_updated):null);
+   const clock=sourceTime.match(/\b\d{1,2}:\d{2}\s*[AP]M\b/i)?.[0];
+   // The publisher's civil times have no UTC offset. Anchor TODAY to the
+   // export date so the same fixture keeps its ID after midnight.
+   const id=JSON.stringify([category,name,date,clock||sourceTime]);
+   const lines=list(row.streams).filter(line=>line&&!line.key&&!line.drm&&!line.clearKey&&!line.key_data&&
+    typeof line.url==='string'&&/^https:\/\//i.test(line.url)&&!line.url.includes('|'))
+    .map(line=>({name:clean(line.name),url:line.url}));
+   return event({id,title:name}, {teamA:paired?pair[0]:null,teamB:paired?pair[1]:null,
+    eventName:category.toLowerCase()==='football'?category:name,eventCat:category,
+    sourceCivilDate:date,sourceTime:date&&clock?date+' '+clock:sourceTime},lines,category);
+  });
+ }
  if(source.key==='cfy'){
   if(payload?._m3u){
    const rows=[];let row;
@@ -110,7 +138,7 @@ export async function readGithubDocuments(repository,tree,{fetcher=fetch,signal,
  const source=HUB_GITHUB_SOURCES.find(x=>x.repository===repository);
  if(!source||!tree||tree.truncated||!/^[a-f\d]{40}$/.test(tree.sha||''))throw Error('Invalid source tree');
  const blobs=new Map(tree.tree.filter(x=>x.type==='blob').map(x=>[x.path,x]));
- const patterns={smiptv:/^output\/channels\.json$/,
+ const patterns={nnn:/^sports\.json$/,smiptv:/^output\/channels\.json$/,
   allrounder:/^api\/(?:football|cricket|world-sports|today-events|event)\.json$/,
   smsports:/^Sports_data\.json$/,
   dudetv:/^public_decrypted\/(?:events_with_channels\.json|cats\/[\w-]+\.json)$/,
