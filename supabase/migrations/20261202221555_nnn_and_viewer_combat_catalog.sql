@@ -22,14 +22,10 @@ create index channel_source_viewer_combat_idx on public.channel_source_catalog
 
 -- The current APK accepts hexadecimal match IDs. Keep catalog IDs distinct
 -- from Admin UUIDs, and let an operator's import control its own visibility.
-create function public.get_viewer_combat_for_gateway(p_id text,p_secret text)
-returns jsonb language plpgsql stable security definer set search_path='' as $$
+create function private.viewer_combat_catalog(p_id text)
+returns jsonb language plpgsql stable security invoker set search_path='' as $$
 declare result jsonb;
 begin
- if not exists(select from private.gateway_secrets s where s.name='cloudflare_playback'
-  and s.secret_hash=encode(extensions.digest(coalesce(p_secret,''),'sha256'),'hex')) then
-  raise exception 'unauthorized gateway' using errcode='42501';
- end if;
  if p_id is not null and p_id !~ '^[a-f0-9]{28}$' then raise exception 'Invalid combat id'; end if;
 
  with candidates as materialized (
@@ -42,7 +38,9 @@ begin
    and not exists(select from public.combat_match_imports i where i.event_id=c.event_meta #>> '{viewer_combat,id}')
  ), eligible as materialized (
   select * from candidates
-  where kickoff > now()-interval '6 hours' and (event_end is null or event_end<=kickoff or event_end>now())
+  where (kickoff > now()-interval '6 hours' or (kickoff is null and
+   event_meta->>'source_civil_date' ~ '^\d{4}-\d{2}-\d{2}$' and
+   event_meta->>'source_civil_date' >= to_char(now() at time zone 'UTC','YYYY-MM-DD'))) and (event_end is null or event_end<=kickoff or event_end>now())
    and lower(coalesce(event_meta->>'source_status','')) not in ('ft','finished','ended','completed','cancelled','canceled','abandoned')
  ), fixtures as (
   select distinct on (event_id) * from eligible order by event_id,
@@ -62,7 +60,9 @@ begin
    'home_team',coalesce(nullif(f.event_meta->>'home_team',''),f.event_meta #>> '{viewer_combat,name}'),
    'away_team',coalesce(nullif(f.event_meta->>'away_team',''),f.event_meta #>> '{viewer_combat,category}'),
    'home_logo_url',f.event_meta->>'home_logo_url','away_logo_url',f.event_meta->>'away_logo_url',
-   'kickoff_at',f.kickoff,'is_featured',true,'publish_state','published','is_finished',false,
+   'kickoff_at',f.kickoff,'source_civil_date',f.event_meta->>'source_civil_date',
+   'event_title',case when nullif(f.event_meta->>'home_team','') is null or nullif(f.event_meta->>'away_team','') is null
+     or lower(f.event_meta->>'home_team')=lower(f.event_meta->>'away_team') then f.event_meta #>> '{viewer_combat,name}' end,'is_featured',true,'publish_state','published','is_finished',false,
    'is_live',f.kickoff<=now() and (coalesce(f.event_end>now(),false) or lower(f.event_meta->>'source_status')='live'),
    'stream_count',(select count(*) from lines l where l.event_id=f.event_id)) order by f.kickoff,f.id)
   from fixtures f),'[]'::jsonb))
@@ -71,6 +71,25 @@ begin
    'referer',line->>'referer','origin',line->>'origin','stream_type',line->>'stream_type',
    'is_active',true,'use_webview',false,'health_status','unknown') order by line->>'id') from lines),'[]'::jsonb)) end into result;
  return result;
+end $$;
+revoke all on function private.viewer_combat_catalog(text) from public,anon,authenticated;
+
+-- No arguments: app and mirror callers can only request safe listing metadata.
+create function public.get_viewer_combat_schedule() returns setof jsonb
+ language sql stable security definer set search_path='' as $$
+ select value from jsonb_array_elements(private.viewer_combat_catalog(null)->'matches')
+$$;
+revoke all on function public.get_viewer_combat_schedule() from public;
+grant execute on function public.get_viewer_combat_schedule() to anon,authenticated,service_role;
+
+create function public.get_viewer_combat_for_gateway(p_id text,p_secret text)
+returns jsonb language plpgsql stable security definer set search_path='' as $$
+begin
+ if not exists(select from private.gateway_secrets s where s.name='cloudflare_playback'
+  and s.secret_hash=encode(extensions.digest(coalesce(p_secret,''),'sha256'),'hex')) then
+  raise exception 'unauthorized gateway' using errcode='42501';
+ end if;
+ return private.viewer_combat_catalog(p_id);
 end $$;
 revoke all on function public.get_viewer_combat_for_gateway(text,text) from public;
 grant execute on function public.get_viewer_combat_for_gateway(text,text) to anon,authenticated,service_role;

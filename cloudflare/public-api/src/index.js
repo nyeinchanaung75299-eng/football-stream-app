@@ -1361,6 +1361,10 @@ function sanitizeMatchMetadata(raw) {
   const links = Array.isArray(source.stream_links) ? source.stream_links : [];
   const result = {};
   for (const field of MATCH_FIELDS) result[field] = source[field];
+  if (source.source === 'combat') {
+    result.event_title = source.event_title || null;
+    result.source_civil_date = source.source_civil_date || null;
+  }
   const status = String(result.status_short || "").trim().toUpperCase();
   if (result.is_finished || /^(?:FT|AET|PEN|FINISHED|ENDED|FULL TIME|COMPLETED|AWD|WO|CANC|ABD)$/.test(status)) {
     result.is_live = false;
