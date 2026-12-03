@@ -17,8 +17,8 @@ function fixture(role='admin'){
  const rpcs=[];
  const client={auth:{getUser:async()=>({data:{user:{id:'owner'}}})},from(table){
   const conditions=[];let start=0,end=9999,one=false;
-  const query={select(){return query;},eq(k,v){conditions.push([k,v]);return query;},order(){return query;},range(a,b){start=a;end=b;return query;},single(){one=true;return query;},maybeSingle(){return query;},
-   then(resolve,reject){const data=table==='profiles'?{role}:table==='channel_source_state'?state:rows.filter(row=>conditions.every(([k,v])=>row[k]===v)).slice(start,end+1);return Promise.resolve({data:one&&Array.isArray(data)?data[0]:data,error:null}).then(resolve,reject);}};
+  const query={select(){return query;},eq(k,v){conditions.push(row=>row[k]===v);return query;},gt(k,v){conditions.push(row=>row[k]>v);return query;},limit(n){end=start+n-1;return query;},order(){return query;},range(a,b){start=a;end=b;return query;},single(){one=true;return query;},maybeSingle(){return query;},
+   then(resolve,reject){const data=table==='profiles'?{role}:table==='channel_source_state'?state:rows.filter(row=>conditions.every(match=>match(row))).slice(start,end+1);return Promise.resolve({data:one&&Array.isArray(data)?data[0]:data,error:null}).then(resolve,reject);}};
   return query;
  },async rpc(name,args){rpcs.push({name,args});return {data:name==='begin_connected_channel_source_sync'?{lease:'fixture-lease'}:{ok:true,entry_count:args.p_entries.length},error:null};}};
  return {client,rows,rpcs,sha};
