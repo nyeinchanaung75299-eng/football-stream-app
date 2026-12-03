@@ -731,6 +731,10 @@ class _HomePageState extends State<HomePage> {
           .from('match_stream_counts')
           .select('match_id,stream_count')
           .timeout(const Duration(seconds: 5)),
+      if (widget.combatOnly)
+        client.rpc('get_viewer_combat_schedule').then((value) =>
+            List<Map<String, dynamic>>.from(value as List))
+            .timeout(const Duration(seconds: 5)),
     ]);
 
     final rows = List<Map<String, dynamic>>.from(data[0]);
@@ -746,7 +750,7 @@ class _HomePageState extends State<HomePage> {
           },
         )
         .toList();
-    return _sortMatchesChronologically(_mergeAvailability(rows, counts));
+    return _sortMatchesChronologically([..._mergeAvailability(rows, counts), if (widget.combatOnly) ...data[2]]);
   }
 
   List<Map<String, dynamic>> _mergeMirrorBackupsIntoMatches(
@@ -1609,13 +1613,17 @@ class _HomePageState extends State<HomePage> {
             if (_combatMatch(row) != widget.combatOnly) return false;
             if (!widget.combatOnly) return true;
             return !viewerMatchIsFinished(row) &&
-                (_matchLive(row) || _matchKickoff(row)?.isAfter(recentKickoff) == true);
+                (_matchLive(row) || _matchKickoff(row)?.isAfter(recentKickoff) == true ||
+                (_matchKickoff(row) == null && (row['source_civil_date']?.toString() ?? '')
+                    .compareTo(now.toUtc().toIso8601String().substring(0, 10)) >= 0));
           }).toList();
           if (widget.combatOnly) {
-            matches.sort((a, b) => _matchLive(a) == _matchLive(b)
-                ? (a['kickoff_at']?.toString() ?? '').compareTo(
-                    b['kickoff_at']?.toString() ?? '')
-                : _matchLive(a) ? -1 : 1);
+            String order(Map<String, dynamic> row) {
+              final group = _combatGroup(row, now);
+              final time = _matchKickoff(row)?.toUtc().toIso8601String() ?? row['source_civil_date'] ?? '';
+              return "${group == 'Live Now' ? 0 : group == 'Upcoming' ? 1 : 2} $time ${row['id']}";
+            }
+            matches.sort((a, b) => order(a).compareTo(order(b)));
           }
           final linkedIndex = matches.indexWhere(
             (m) => m['id'] == widget.initialMatchId,
@@ -1654,6 +1662,9 @@ class _HomePageState extends State<HomePage> {
                 final canWatch = displayCount > 0;
 
                 final card = PremiumMatchCard(
+                  eventTitle: widget.combatOnly ? m['event_title']?.toString() : null,
+                  metaLabel: widget.combatOnly && kickoff == null && m['source_civil_date'] != null
+                      ? "Source date · ${m['source_civil_date']}" : null,
                   league: englishKnownFootballName(
                     (m['league'] ?? 'Football').toString(),
                     kind: 'league',

@@ -13,7 +13,7 @@ if not SUPABASE_URL or not PUBLISHABLE_KEY:
     raise SystemExit("SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY are required")
 
 MATCH_SELECT = """
-id,league,home_team,away_team,home_logo_url,away_logo_url,
+id,source,league,home_team,away_team,home_logo_url,away_logo_url,
 kickoff_at,is_live,sort_order,home_score,away_score,status_short,
 status_elapsed,is_finished,is_featured,publish_state,
 last_score_sync_at,updated_at
@@ -109,6 +109,11 @@ for row in data:
     clean["public_stream_count"] = len(direct_lines)
     clean["stream_links"] = direct_lines
     safe_data.append(clean)
+
+combat_schedule = get_json(SUPABASE_URL.rstrip("/") + "/rest/v1/rpc/get_viewer_combat_schedule")
+if not isinstance(combat_schedule, list):
+    raise SystemExit("Combat schedule unavailable")
+safe_data.extend(combat_schedule)
 
 out = sys.argv[1] if len(sys.argv) > 1 else "matches.json"
 

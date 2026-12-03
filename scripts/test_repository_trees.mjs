@@ -47,8 +47,8 @@ test('fresh explicit missing records permit partial sync without anonymous API c
  assert.equal(calls,1);assert.equal(rows[0],null);assert.equal(rows[2].sha,sha);
 });
 
-test('only the six retained repository sources are scheduled; retired sources are rejected without fetching',async()=>{
- assert.equal(REPOSITORY_TREE_SOURCES.length,6);
+test('only the seven retained repository sources are scheduled; retired sources are rejected without fetching',async()=>{
+ assert.equal(REPOSITORY_TREE_SOURCES.length,7);
  for(const repo of ['rohmanabdu/lian','rohmanabdu/deqiaa']){
   let calls=0;
   await assert.rejects(()=>readRepositoryTrees([repo],{fetcher:async()=>{calls++;throw Error('Unexpected fetch');}}),/Unsupported repository/);
@@ -68,7 +68,7 @@ test('shared rate limits defer further anonymous requests until the reset; fresh
  current+=60000;assert((await read()).every(x=>x===null));assert.equal(apiCalls,1);
  fresh=true;assert((await read()).every(x=>x.sha===sha));assert.equal(apiCalls,1);
  fresh=false;blocked=false;current=now+1800001;
- assert((await read()).every(x=>x.sha===sha));assert.equal(apiCalls,7);
+ assert((await read()).every(x=>x.sha===sha));assert.equal(apiCalls,REPOSITORY_TREE_SOURCES.length+1);
 });
 
 test('source-specific access denial does not block unrelated metadata or pretend it was removed',async()=>{

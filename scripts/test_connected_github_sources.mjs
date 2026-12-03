@@ -6,11 +6,12 @@ import {githubCatalogEntries,fetchConnectedGithubCatalog} from '../supabase/func
 import {parseRepositoryMatches,mergeRepositoryMatches} from '../supabase/functions/_shared/repository_matches.mjs';
 const sha='a'.repeat(40),url='https://cdn.example.org/sports.m3u8';
 const eventInfo={teamA:'Newcastle',teamB:'Arsenal',eventName:'Premier League',eventCat:'Football',startTime:'2026/11/21 17:30:00 +0000'};
-test('all four committed formats expose native lines through the existing catalog and fixture flow',async()=>{
+test('connected committed formats expose native lines through the existing catalog and fixture flow',async()=>{
  const payloads=[{channels:[{id:'live',name:'[Live] Newcastle vs Arsenal - HD',category:'live_sports',servers:[{name:'HD',stream_url:url},{name:'Hidden',publish:'0',stream_url:'https://cdn.example.org/hidden.m3u8'}]}]},
   [{id:1,title:'Newcastle vs Arsenal',cat:'Football',event:{...eventInfo,name:'Premier League',category:'Football',startTimeUTC:eventInfo.startTime},dashStreams:[{title:'HD',url}]}],
   {matches:[{event_name:'Newcastle vs Arsenal',Category:'Football',eventInfo,streams:[{channel_name:'HD',stream_url:url}]}]},
-  [{id:1,title:'Newcastle vs Arsenal',cat:'Football',eventInfo,decoded_channels:[{title:'HD',link:url}]}]];
+  [{id:1,title:'Newcastle vs Arsenal',cat:'Football',eventInfo,decoded_channels:[{title:'HD',link:url}]}],
+  {matches:[{title:'Newcastle vs Arsenal',category:'Football',time:'TODAY · 5:30 PM',streams:[{name:'HD',url}]}]}];
  const fixtures=[];
  for(const [i,source] of NEW_GITHUB_SOURCES.entries()){
   const rows=normalizeGithubDocument(source.repository,'fixture.json',payloads[i]);
@@ -20,9 +21,9 @@ test('all four committed formats expose native lines through the existing catalo
   fixtures.push(...parseRepositoryMatches(JSON.stringify(rows),{repository:source.repository,source_file:'fixture.json'}));
  }
  const merged=await mergeRepositoryMatches(fixtures,{now:Date.parse('2026-11-21T17:00:00Z')});
- assert.equal(merged.length,1);assert.equal(merged[0].streams.length,1);
+ assert.equal(merged.length,2);assert(merged.every(row=>row.streams.length===1));
  // The untimed SM IPTV listing supplies no independent kickoff evidence.
- assert.equal(merged[0].event_meta.repositories.length,3);
+ assert.equal(merged.find(row=>row.event_meta.kickoff_at).event_meta.repositories.length,3);
  const row=normalizeGithubDocument(NEW_GITHUB_SOURCES[2].repository,'Sports_data.json',{matches:[{Category:'American football',eventInfo,streams:[{stream_url:url}]}]});
  assert.equal(parseRepositoryMatches(JSON.stringify(row),{repository:NEW_GITHUB_SOURCES[2].repository}).length,0);
 });
@@ -100,4 +101,18 @@ test('retired Stream Hub highlights are excluded from cached snapshots during so
  assert.equal(result.complete,false);
  assert.equal(result.entries.length,repositories.length);
  assert(!result.entries.some(row=>row.id==='unused-hl'));
+});
+test('NNN anchors TODAY to the export date and imports public native URLs',async()=>{
+ const source=HUB_GITHUB_SOURCES.find(row=>row.key==='nnn');
+ const snapshot=(date,time)=>normalizeGithubDocument(source.repository,'sports.json',{
+  last_updated:date,matches:[{category:'Boxing',title:'Fight Night vs Fight Night',time,streams:[
+   {name:'Public HLS',url},{name:'Protected',url:'https://cdn.example.org/private.mpd',key:'private'},
+   {name:'Publisher player',formatted_url:'https://cdn.example.org/player'}]}]});
+ const today=snapshot('02/12/2026, 10:30 PM','🔴 TODAY · 11:30 PM');
+ assert.equal(today[0].id,snapshot('03/12/2026, 01:30 AM','02/12/2026 · 11:30 PM')[0].id);
+ assert.notEqual(today[0].id,snapshot('03/12/2026, 01:30 AM','🔴 TODAY · 11:30 PM')[0].id);
+ const [entry]=await githubCatalogEntries(source,[{path:'sports.json',rows:today}],sha);
+ assert.equal(entry.kind,'event');assert.equal(entry.name,'Fight Night');
+ assert.equal(entry.streams.length,1);assert.equal(entry.event_meta.source_civil_date,'2026-12-02');
+ assert.equal(entry.event_meta.kickoff_at,null);assert.equal(entry.event_meta.home_team,null);
 });

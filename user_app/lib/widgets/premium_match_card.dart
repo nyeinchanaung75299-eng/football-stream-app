@@ -16,6 +16,7 @@ class PremiumMatchCard extends StatelessWidget {
     this.homeLogo,
     this.awayLogo,
     this.metaLabel,
+    this.eventTitle,
     this.timeLabel,
     this.timeZoneLabel = '',
   });
@@ -31,6 +32,7 @@ class PremiumMatchCard extends StatelessWidget {
   final String? homeLogo;
   final String? awayLogo;
   final String? metaLabel;
+  final String? eventTitle;
   final String? timeLabel;
   final String timeZoneLabel;
 
@@ -94,7 +96,9 @@ class PremiumMatchCard extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 10),
-              Row(
+              if (eventTitle?.isNotEmpty == true)
+                Text(eventTitle!, textAlign: TextAlign.center, style: theme.textTheme.titleMedium)
+              else Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Expanded(

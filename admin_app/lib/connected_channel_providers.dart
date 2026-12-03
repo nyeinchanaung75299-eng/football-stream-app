@@ -10,6 +10,7 @@ const connectedChannelProviders = <int, String>{
   11: 'SM Sports Data',
   12: 'DudeTV',
   13: 'CFY',
+  14: 'SportLive18 NNN',
 };
 
 String connectedChannelProviderName(Object? value) =>
