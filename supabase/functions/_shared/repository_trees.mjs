@@ -22,8 +22,8 @@ function activeCooldown(state,repo,now){
   return Object.assign(Error('Repository metadata retry deferred'),{code:value.code,deferred:true});
  return null;
 }
-async function read(url,fetcher,signal){
- const response=await fetcher(url,{redirect:'error',signal,headers:{Accept:'application/json','User-Agent':'NCA-Published-Repository/1.0'}});
+async function read(url,fetcher,signal,token){
+ const response=await fetcher(url,{redirect:'error',signal,headers:{Accept:'application/json','User-Agent':'NCA-Published-Repository/1.0',...(token?{Authorization:'Bearer '+token}:{})}});
  if(!response.ok){const error=httpFailure(response);await response.body?.cancel();throw error;}
  const reader=response.body.getReader(),chunks=[];let size=0;
  try{while(true){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>1024*1024)throw Error('Repository metadata exceeds budget');chunks.push(value);}}
@@ -33,8 +33,8 @@ async function read(url,fetcher,signal){
 // Scheduled Actions publish metadata using the repository-scoped token.
 // A stale mirror is never deletion evidence. The anonymous fallback observes
 // rate-limit headers and backs off within the lifetime of the current isolate.
-export async function readRepositoryTrees(repositories,{fetcher=fetch,signal,now=Date.now(),allowMissing=false,isolateFailures=false}={}){
- if(repositories.some(repo=>!REPOSITORY_TREE_SOURCES.includes(repo)))throw Error('Unsupported repository');
+export async function readRepositoryTrees(repositories,{fetcher=fetch,signal,now=Date.now(),allowMissing=false,isolateFailures=false,additionalRepositories=[],githubToken}={}){
+ if(repositories.some(repo=>!REPOSITORY_TREE_SOURCES.includes(repo)&&!additionalRepositories.includes(repo)))throw Error('Unsupported repository');
  let state=cooldowns.get(fetcher);
  if(!state){state={shared:null,repositories:new Map()};cooldowns.set(fetcher,state);}
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
@@ -55,7 +55,7 @@ export async function readRepositoryTrees(repositories,{fetcher=fetch,signal,now
    if(allowMissing&&mirrored?.status===404){results.push(null);continue;}
    try{
     const deferred=activeCooldown(state,repo,now);if(deferred)throw deferred;
-    const tree=await read('https://api.github.com/repos/'+repo+'/git/trees/HEAD?recursive=1',fetcher,combined);
+    const tree=await read('https://api.github.com/repos/'+repo+'/git/trees/HEAD?recursive=1',fetcher,combined,githubToken);
     if(!validTree(tree))throw Error('Incomplete repository tree');
     results.push(tree);
    }catch(error){

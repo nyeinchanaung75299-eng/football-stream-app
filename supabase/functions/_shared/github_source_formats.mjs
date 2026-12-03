@@ -134,8 +134,9 @@ export function normalizeGithubDocument(repository,path,payload,channels=new Map
   return event(row,row.eventInfo||{},streams,row.cat);
  });
 }
-export async function readGithubDocuments(repository,tree,{fetcher=fetch,signal,fixturesOnly=false}={}){
- const source=HUB_GITHUB_SOURCES.find(x=>x.repository===repository);
+export async function readGithubDocuments(repository,tree,{fetcher=fetch,signal,fixturesOnly=false,source:configured,normalizeMapped}={}){
+ const source=configured||HUB_GITHUB_SOURCES.find(x=>x.repository===repository);
+ const format=source?.format||source?.key;
  if(!source||!tree||tree.truncated||!/^[a-f\d]{40}$/.test(tree.sha||''))throw Error('Invalid source tree');
  const blobs=new Map(tree.tree.filter(x=>x.type==='blob').map(x=>[x.path,x]));
  const patterns={nnn:/^sports\.json$/,smiptv:/^output\/channels\.json$/,
@@ -143,9 +144,9 @@ export async function readGithubDocuments(repository,tree,{fetcher=fetch,signal,
   smsports:/^Sports_data\.json$/,
   dudetv:/^public_decrypted\/(?:events_with_channels\.json|cats\/[\w-]+\.json)$/,
   cfy:/^api\/events\.json$/};
- const paths=[...blobs.keys()].filter(path=>patterns[source.key].test(path)&&(!fixturesOnly||source.key!=='dudetv'||path.endsWith('/events_with_channels.json'))).sort();
+ const paths=[...blobs.keys()].filter(path=>(format==='json'?path===source.mapping.path:patterns[format].test(path))&&(!fixturesOnly||format!=='dudetv'||path.endsWith('/events_with_channels.json'))).sort();
  const required={smiptv:'output/channels.json',allrounder:'api/football.json',smsports:'Sports_data.json',dudetv:'public_decrypted/events_with_channels.json'};
- if(!paths.length||required[source.key]&&!paths.includes(required[source.key]))throw Error('Required published export missing');
+ if(!paths.length||required[format]&&!paths.includes(required[format]))throw Error('Required published export missing');
  const data=new Map();let total=0;
  async function load(files){
   if(files.length>550)throw Error('Source file budget exceeded');
@@ -169,11 +170,11 @@ export async function readGithubDocuments(repository,tree,{fetcher=fetch,signal,
  }
  await load(paths);
  const channels=new Map();
- if(source.key==='dudetv'&&!fixturesOnly){
+ if(format==='dudetv'&&!fixturesOnly){
   const ids=new Set(paths.filter(p=>p.includes('/cats/')).flatMap(p=>list(data.get(p))).map(row=>String(row.id)).filter(id=>/^[a-zA-Z0-9_-]{1,64}$/.test(id)));
   const channelPaths=[...ids].map(id=>'public_decrypted/channels/'+id+'.json').filter(path=>blobs.has(path));
   await load(channelPaths);
   for(const path of channelPaths)channels.set(path.split('/').pop().replace('.json',''),data.get(path));
  }
- return paths.map(path=>({path,rows:normalizeGithubDocument(repository,path,data.get(path),channels)}));
+ return paths.map(path=>({path,rows:format==='json'?normalizeMapped(data.get(path),source.mapping):normalizeGithubDocument(HUB_GITHUB_SOURCES.find(item=>item.key===format).repository,path,data.get(path),channels)}));
 }

@@ -9,7 +9,6 @@ let code=readFileSync(path,'utf8').replace(/^import .*jsr:.*;\n/gm,'')
 code='const createClient=()=>{throw Error("No external database");};\n'+code;
 const before=globalThis.Deno;globalThis.Deno={serve:()=>{},env:{get:()=>''}};
 const {channelSourceRequest}=await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(code)).toString('base64'));
-globalThis.Deno=before;
 function fixture(role='admin'){
  const sha='a'.repeat(40),rows=REPOSITORY_TREE_SOURCES.map((repository,i)=>({id:i===2?'gh:smsports:'+('c'.repeat(28)):'cached-'+i,kind:i===2?'event':'channel',source_id:'darkbyte',is_present:true,provider:1,name:'Catalog '+i,category:'Sports',source_file:'fixture.json',unsupported_count:0,streams:[],event_meta:{source_repository:repository,source_revision:sha,catalog_schema_version:3,
   ...(i===2?{source_category:'UFC',league:'UFC 323',home_team:'Fighter A',away_team:'Fighter B',kickoff_at:'2026-11-22T17:00:00Z',end_at:'2026-11-22T19:00:00Z'}:{})}}));
@@ -18,7 +17,7 @@ function fixture(role='admin'){
  const client={auth:{getUser:async()=>({data:{user:{id:'owner'}}})},from(table){
   const conditions=[];let start=0,end=9999,one=false;
   const query={select(){return query;},eq(k,v){conditions.push(row=>row[k]===v);return query;},gt(k,v){conditions.push(row=>row[k]>v);return query;},limit(n){end=start+n-1;return query;},order(){return query;},range(a,b){start=a;end=b;return query;},single(){one=true;return query;},maybeSingle(){return query;},
-   then(resolve,reject){const data=table==='profiles'?{role}:table==='channel_source_state'?state:rows.filter(row=>conditions.every(match=>match(row))).slice(start,end+1);return Promise.resolve({data:one&&Array.isArray(data)?data[0]:data,error:null}).then(resolve,reject);}};
+   then(resolve,reject){const data=table==='profiles'?{role}:table==='github_source_settings'?null:table==='channel_source_state'?state:rows.filter(row=>conditions.every(match=>match(row))).slice(start,end+1);return Promise.resolve({data:one&&Array.isArray(data)?data[0]:data,error:null}).then(resolve,reject);}};
   return query;
  },async rpc(name,args){rpcs.push({name,args});return {data:name==='begin_connected_channel_source_sync'?{lease:'fixture-lease'}:{ok:true,entry_count:args.p_entries.length},error:null};}};
  return {client,rows,rpcs,sha};
@@ -38,5 +37,5 @@ test('Hub refresh retains channel rows while combat reads only committed events 
   const details=await channelSourceRequest(req({action:'details',entry_id:f.rows[2].id}),f.client);assert.equal(details.status,200);assert.equal((await details.json()).entry.id,f.rows[2].id);
   assert.equal((await channelSourceRequest(req({action:'details',entry_id:'gh:foreign:'+('c'.repeat(28))}),f.client)).status,400);
   assert.equal((await channelSourceRequest(req({action:'combat_catalog'}),fixture('viewer').client)).status,403);
- }finally{globalThis.fetch=previousFetch;}
+ }finally{globalThis.fetch=previousFetch;globalThis.Deno=before;}
 });
