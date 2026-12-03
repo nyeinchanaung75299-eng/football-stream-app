@@ -1,8 +1,9 @@
+import {githubRepository,inspectGithubSource} from '../_shared/github_source_mapping.mjs';
 import {confirmedRepositoryRemovals,unobservedRepositoryEntries,repositoryFixtureScope} from '../_shared/repository_snapshot_removals.mjs';
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import {createClient} from "jsr:@supabase/supabase-js@2";
 import {sourceHash} from "../_shared/darkbyte_catalog.mjs";
-import {fetchConnectedGithubCatalog} from '../_shared/connected_github_catalog.mjs';
+import {fetchConnectedGithubCatalog,githubCatalogEntries} from '../_shared/connected_github_catalog.mjs';
 import {reconcilePriorRepositoryFixtures,repositoryMatchesFromHub} from '../_shared/repository_from_hub.mjs';
 import {combatEventsFromHub,combatMatchesQuery} from '../_shared/combat_sports.mjs';
 import {fetchLiveTvSports,sportsNeedsDrm} from "../_shared/livetv_sports.mjs";
@@ -66,6 +67,10 @@ async function synchronize(client:any,force:boolean,source:string){
   }
   const channels=source==='livetv'?await check(client.from('channels').select('id,name,epg_id,epg_source,is_active').eq('is_active',true).limit(1000)):[];
   stage='saved-catalog';
+  const githubSettings=['darkbyte','repository'].includes(source)
+   ?await check(client.from('github_source_settings').select('repository,format,enabled,mapping').order('repository')):null;
+  const configuredRepositories=githubSettings?.map((row:any)=>row.repository);
+  const activeRepositories=githubSettings?.filter((row:any)=>row.enabled).map((row:any)=>row.repository);
   const previousCatalog:any[]=[];
   if(source==='darkbyte'){
    let afterId='';
@@ -92,10 +97,10 @@ async function synchronize(client:any,force:boolean,source:string){
      .select('id,streams,event_meta,repository_match_imports(entry_id),channel_source_match_links(entry_id),channel_source_links(entry_id)').eq('source_id','repository').eq('is_present',true).order('id').range(page*1000,page*1000+999));
     previousRepository.push(...rows);if(rows.length<1000)break;
    }
-   snapshot=await repositoryMatchesFromHub(hub.entries,{revision:hub.state.revision,
-    ...repositoryFixtureScope(committedState),previous:previousRepository});
+   snapshot=await repositoryMatchesFromHub(hub.entries,{revision:activeRepositories?hub.state.revision+':'+activeRepositories.join(','):hub.state.revision,
+    ...repositoryFixtureScope(committedState),previous:previousRepository,repositories:activeRepositories,useSavedHub:Boolean(githubSettings)});
   }else if(source==='livetv')snapshot=await fetchLiveTvSports({revision:force?null:begun.revision,channels});
-  else snapshot=await fetchConnectedGithubCatalog({revision:force?null:begun.revision,previous:previousCatalog});
+  else snapshot=await fetchConnectedGithubCatalog({revision:force?null:begun.revision,previous:previousCatalog,settings:githubSettings});
   let removedRepositoryIds:string[]=[];
   if(source==='repository'){
    const reconciled=reconcilePriorRepositoryFixtures(snapshot.entries,previousRepository,{partial:!snapshot.complete});
@@ -103,8 +108,8 @@ async function synchronize(client:any,force:boolean,source:string){
    if(!snapshot.complete){
     // Unobserved origins retain their saved lines. The only exceptions are
     // duplicate catalog rows corroborated by exact fixture evidence.
-    snapshot.entries=preserveRepositoryMatchLines(snapshot.entries,unobservedRepositoryEntries(snapshot,previousRepository));
-    removedRepositoryIds=[...new Set([...reconciled.superseded,...confirmedRepositoryRemovals(snapshot,previousRepository)])];
+    snapshot.entries=preserveRepositoryMatchLines(snapshot.entries,unobservedRepositoryEntries(snapshot,previousRepository,configuredRepositories));
+    removedRepositoryIds=[...new Set([...reconciled.superseded,...confirmedRepositoryRemovals(snapshot,previousRepository,configuredRepositories)])];
    }
   }
 
@@ -137,6 +142,20 @@ async function synchronize(client:any,force:boolean,source:string){
   throw new Error("The published channel source is unavailable. Saved channels were kept.");
  }
 }
+function queueGithubRefresh(client:any,refreshHub:boolean){
+ EdgeRuntime.waitUntil(refreshGithubCatalogues(client,refreshHub));
+ return json({ok:true,sync_pending:true});
+}
+async function refreshGithubCatalogues(client:any,refreshHub:boolean){
+ try{
+  if(refreshHub){
+   const hub=await synchronize(client,true,'darkbyte');
+   if(hub.busy||hub.skipped)return false;
+  }
+  const fixtures=await synchronize(client,true,'repository');
+  return !fixtures.busy&&!fixtures.skipped;
+ }catch{return false;}
+}
 export async function channelSourceRequest(req:Request,client:any){
  if(req.method==="OPTIONS")return new Response("ok",{headers:cors});
  if(req.method!=="POST")return json({error:"POST only"},405);
@@ -148,6 +167,43 @@ export async function channelSourceRequest(req:Request,client:any){
  const source=['livetv','repository','repository-imports'].includes(body.source)?body.source:'darkbyte';
  if(role==="scheduler"&&action!=="sync")return json({error:"Scheduler can only sync"},403);
  try{
+  if(action==='github_sources'){
+   const [entries,state]=await Promise.all([
+    check(client.rpc('get_github_source_settings')),
+    check(client.from('channel_source_state').select(stateColumns).eq('id','darkbyte').single()),
+   ]);
+   return json({ok:true,entries,state});
+  }
+  if(action==='github_preview'||action==='github_add'){
+   try{
+    const found=await inspectGithubSource(body);
+    const entries=await githubCatalogEntries(found.source,found.docs,found.revision);
+    if(action==='github_preview'){
+     const [football,combat]=await Promise.all([
+      repositoryMatchesFromHub(entries,{repositories:[found.repository]}),combatEventsFromHub(entries),
+     ]);
+     return json({ok:true,repository:found.repository,format:found.format,files:found.docs.map(doc=>doc.path),
+      count:entries.length,football:football.entries.length,combat:combat.length,
+      sample:entries.slice(0,5).map(row=>({name:row.name,category:row.category}))});
+    }
+    if(!entries.length)return json({ok:false,code:'empty_source'});
+    const added=await check(client.rpc('add_github_source',{
+     p_repository:found.repository,p_format:found.format,p_mapping:found.mapping,
+    }));
+    if(!added)return json({ok:false,code:'source_exists_or_full'});
+   }catch{return json({ok:false,code:'github_preview_failed'});}
+   return queueGithubRefresh(client,true);
+  }
+  if(action==='github_toggle'){
+   if(typeof body.enabled!=='boolean')return json({ok:false,code:'invalid_source'});
+   const requested=githubRepository(body.url);
+   const settings=await check(client.from('github_source_settings').select('repository'));
+   const repository=settings.find((row:any)=>row.repository.toLowerCase()===requested.toLowerCase())?.repository;
+   if(!repository)return json({ok:false,code:'invalid_source'});
+   await check(client.rpc('set_github_source_enabled',{p_repository:repository,p_enabled:body.enabled}));
+   return queueGithubRefresh(client,body.enabled);
+  }
+  if(action==='github_sync')return queueGithubRefresh(client,true);
   if(action==="sync")return json(await synchronize(client,role==="admin",source));
   if(action==='state')return json({ok:true,state:await check(client.from('channel_source_state').select(stateColumns).eq('id',source).single())});
   if(action==='combat_catalog'||action==='combat_details'){
@@ -177,7 +233,7 @@ export async function channelSourceRequest(req:Request,client:any){
     .select("id,provider,kind,name,category,image_url,stream_count,unsupported_count,playlist_url,updated_at,epg_id,epg_source,region,event_meta",{count:"exact"})
     .eq("source_id",source)
     .eq("is_present",true);
-   if([1,2,3,4,5,6,9,10,11,12,13,14].includes(Number(body.provider)))query=query.eq("provider",Number(body.provider));
+   if([1,2,3,4,5,6,9,10,11,12,13,14,15].includes(Number(body.provider)))query=query.eq("provider",Number(body.provider));
    if(["channel","event","video","playlist"].includes(body.kind))query=query.eq("kind",body.kind);
    const search=String(body.query||"").trim().slice(0,120).replace(/[\\%_]/g,"\\$&");
    if(search)query=source==='repository'
@@ -199,7 +255,7 @@ export async function channelSourceRequest(req:Request,client:any){
    return json({ok:true});
   }
   const id=String(body.entry_id||"");
-  if(!(source==='repository'?/^repo:match:[a-f\d]{28}$/:source==='livetv'?/^ltv:channel:[a-f\d]{28}$/:/^(?:db:p[1-6]:(?:channel|event|video|playlist)|gh:(?:smiptv|allrounder|smsports|dudetv|cfy|nnn)):[a-f\d]{28}$/).test(id))return json({error:"Invalid source entry"},400);
+  if(!(source==='repository'?/^repo:match:[a-f\d]{28}$/:source==='livetv'?/^ltv:channel:[a-f\d]{28}$/:/^(?:db:p[1-6]:(?:channel|event|video|playlist)|gh:(?:smiptv|allrounder|smsports|dudetv|cfy|nnn|custom-[a-f0-9]{16})):[a-f\d]{28}$/).test(id))return json({error:"Invalid source entry"},400);
   if(action==="details"){
    const entry=await check(client.from("channel_source_catalog").select("id,name,kind,streams,playlist_url,is_present,event_meta").eq("id",id).eq('source_id',source).single());
    return json({ok:true,entry});

@@ -11,7 +11,13 @@ class ConnectedChannelSource {
       if (data is Map && data['code'] == 'drm_required') {
         throw StateError('This source needs a DRM configuration that is not provided. The saved channel was kept.');
       }
-      throw StateError('Channel source request failed.');
+      final code = data is Map ? data['code'] : null;
+      throw StateError(switch (code) {
+        'github_preview_failed' => 'Could not read the export. Check the public repo link, JSON path and fields.',
+        'empty_source' => 'The export has no readable entries yet.',
+        'source_exists_or_full' => 'This source already exists or the 20-source limit has been reached.',
+        _ => 'Channel source request failed.',
+      });
     }
     return Map<String, dynamic>.from(data);
   }

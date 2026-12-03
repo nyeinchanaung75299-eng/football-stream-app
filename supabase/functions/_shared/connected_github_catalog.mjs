@@ -3,6 +3,7 @@ import {readRepositoryTrees} from './repository_trees.mjs';
 import {darkbyteFixtureScopeVerified,scopedHubRevision} from './repository_snapshot_removals.mjs';
 import {HUB_GITHUB_SOURCES,readGithubDocuments,publishedEventMeta} from './github_source_formats.mjs';
 import {mpdIdentity} from './repository_mpd.mjs';
+import {githubConfiguredSource,mappedGithubRows,publicGithubMedia} from './github_source_mapping.mjs';
 import {combatEventsFromHub} from './combat_sports.mjs';
 const legacy='darkbyteprojects/iptv_png';
 const clean=x=>String(x??'').replace(/<[^>]*>/g,' ').replace(/[\u0000-\u001f\u007f]/g,' ').trim();
@@ -23,7 +24,10 @@ export async function githubCatalogEntries(source,documents,revision){
   if(!media.length)entry.unsupported_count++;
   for(const line of media){
    if(line.visible===false||[false,0,'0'].includes(line.publish))continue;
-   const c=configuration(line);if(!c){entry.unsupported_count++;continue;}
+   const dynamic=source.key.startsWith('custom-');
+   const url=dynamic?publicGithubMedia(line.link||line.url||line.stream_url):null;
+   const c=dynamic?(url&&!line.api&&!line.key&&!line.key_data&&!line.drm&&!line.license_url
+    ?configuration({link:url}):null):configuration(line);if(!c){entry.unsupported_count++;continue;}
    const identity=JSON.stringify([mpdIdentity(c.stream_url),c.stream_type,c.referer,c.origin,c.key_id,c.key_data]);
    const lineId=(await sourceHash(identity)).slice(0,24);
    if(entry.streams.some(x=>x.id===lineId))continue;
@@ -36,23 +40,25 @@ export async function githubCatalogEntries(source,documents,revision){
 }
 // Reuse each unchanged repository's persisted rows. A rotating sports feed must
 // not cause hundreds of unchanged DudeTV channel JSONs to be fetched again.
-export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,previous=[]}={}){
+export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,previous=[],settings=null}={}){
  // Highlights are intentionally outside the Stream Hub scope. Exclude old
  // highlight rows even when the associated source is temporarily unavailable.
  const retained=previous.filter(row=>!(row.event_meta?.source_repository===legacy&&row.kind==='video'&&isDarkbyteHighlightPath(row.source_file)));
  const scopeChanged=retained.length!==previous.length;
  previous=retained;
- const repositories=[legacy,...HUB_GITHUB_SOURCES.map(x=>x.repository)];
+ const active=settings?.filter(row=>row.enabled);
+ const repositories=active?active.map(row=>row.repository):[legacy,...HUB_GITHUB_SOURCES.map(x=>x.repository)];
+ const extra=active?.map(row=>row.repository)||[];
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),55000);
  try{
-  const trees=await readRepositoryTrees(repositories,{fetcher,signal:controller.signal,allowMissing:true,isolateFailures:true});
-  const digest=await sourceHash('catalog-v6-viewer-combat:'+trees.map(x=>x?.sha||'missing').join(':'));
+  const trees=await readRepositoryTrees(repositories,{fetcher,signal:controller.signal,allowMissing:true,isolateFailures:true,additionalRepositories:extra});
+  const digest=await sourceHash('catalog-v6-viewer-combat:'+JSON.stringify(repositories.map((repo,i)=>[repo,trees[i]?.sha||'missing'])));
   let complete=trees.every(Boolean);
   let partialDarkbytePaths=[],darkbyteFixturesVerified=false;
   const failed=new Set(repositories.filter((_,i)=>!trees[i]));
   const fresh=repositories.every((repo,i)=>{const saved=previous.filter(row=>row.event_meta?.source_repository===repo);return saved.length&&saved.every(row=>row.event_meta?.source_revision===trees[i]?.sha&&row.event_meta?.catalog_schema_version===3&&!row.event_meta?.source_partial_fresh);});
   if(!scopeChanged&&complete&&fresh&&digest===revision)return {revision:digest,unchanged:true,complete:true,entries:[],missingRepositories:[]};
-  if(!trees.some(Boolean))throw Error('No connected GitHub source available');
+  if(repositories.length&&!trees.some(Boolean))throw Error('No connected GitHub source available');
   const batches=await Promise.all(repositories.map(async(repo,index)=>{
    const tree=trees[index],old=previous.filter(row=>row.event_meta?.source_repository===repo);
    if(!tree)return old;
@@ -73,8 +79,9 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
     return snapshot.complete ? fresh : [...fresh,...old.filter(row=>partialDarkbytePaths.includes(row.source_file)&&!freshIds.has(row.id))
      .map(row=>({...row,event_meta:{...row.event_meta,source_partial_fresh:false}}))];
    }
-   const source=HUB_GITHUB_SOURCES.find(x=>x.repository===repo);
-   const documents=await readGithubDocuments(repo,tree,{fetcher,signal:controller.signal});
+   const configured=active?.find(row=>row.repository===repo);
+   const source=configured?await githubConfiguredSource(configured):HUB_GITHUB_SOURCES.find(x=>x.repository===repo);
+   const documents=await readGithubDocuments(repo,tree,{fetcher,signal:controller.signal,source,normalizeMapped:mappedGithubRows});
    return await githubCatalogEntries(source,documents,tree.sha);
    }catch(error){
     if(repo===legacy)darkbyteFixturesVerified=false;

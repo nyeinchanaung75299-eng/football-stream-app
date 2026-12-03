@@ -116,3 +116,41 @@ test('NNN anchors TODAY to the export date and imports public native URLs',async
  assert.equal(entry.streams.length,1);assert.equal(entry.event_meta.source_civil_date,'2026-12-02');
  assert.equal(entry.event_meta.kickoff_at,null);assert.equal(entry.event_meta.home_team,null);
 });
+
+test('an unknown public GitHub repository can preview a mapped JSON and reach the fixture pipeline',async()=>{
+ const {inspectGithubSource}=await import('../supabase/functions/_shared/github_source_mapping.mjs');
+ const {repositoryMatchesFromHub}=await import('../supabase/functions/_shared/repository_from_hub.mjs');
+ const repository='another-owner/sports-data';
+ const payload=JSON.stringify({games:[{id:1,game:{name:'Arsenal vs Everton',sport:'Football',utc:'2026-12-06T19:00:00Z'},
+  links:[{href:url},{href:'https://localhost/test.m3u8'}]}]});
+ const blob={type:'blob',path:'feeds/events.json',size:Buffer.byteLength(payload),sha:createHash('sha1').update('blob '+Buffer.byteLength(payload)+'\0').update(payload).digest('hex')};
+ const tree={sha,truncated:false,tree:[blob]};
+ const fetcher=async address=>{
+  if(address.endsWith('repository-trees.json'))return Response.json({fetched_at:new Date().toISOString(),repositories:{}});
+  if(address.startsWith('https://api.github.com/'))return Response.json(tree);
+  assert.equal(address,'https://raw.githubusercontent.com/'+repository+'/'+sha+'/'+blob.path);
+  return new Response(payload);
+ };
+ const mapping={path:blob.path,rows:'games',title:'game.name',category:'game.sport',time:'game.utc',streams:'links',url:'href',id:'id'};
+ const found=await inspectGithubSource({url:'https://github.com/'+repository,mapping},{fetcher});
+ const entries=await githubCatalogEntries(found.source,found.docs,found.revision);
+ assert.equal(entries[0].streams.length,1);
+ const matches=await repositoryMatchesFromHub(entries,{repositories:[repository]});
+ assert.equal(matches.entries[0].event_meta.home_team,'Arsenal');
+ assert.equal(matches.entries[0].event_meta.away_team,'Everton');
+ await assert.rejects(inspectGithubSource({url:'https://github.com.evil.invalid/'+repository},{fetcher}),/public GitHub/);
+});
+
+test('disabled origins are excluded even when their previous rows are cached',async()=>{
+ const active=HUB_GITHUB_SOURCES.find(row=>row.key==='nnn');
+ const disabled=HUB_GITHUB_SOURCES.find(row=>row.key==='cfy');
+ const cached=row=>({id:row.key,kind:'event',streams:[],event_meta:{source_repository:row.repository,source_revision:sha,catalog_schema_version:3}});
+ const result=await fetchConnectedGithubCatalog({
+  settings:[{...active,enabled:true},{...disabled,enabled:false}],previous:[cached(active),cached(disabled)],
+  fetcher:async address=>{
+   assert(address.endsWith('repository-trees.json'));
+   return Response.json({fetched_at:new Date().toISOString(),repositories:{[active.repository]:{sha,truncated:false,tree:[]}}});
+  },
+ });
+ assert.deepEqual(result.entries.map(row=>row.id),['nnn']);
+});

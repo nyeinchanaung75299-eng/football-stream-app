@@ -11,6 +11,7 @@ import '../widgets/tab_swipe_region.dart';
 import '../widgets/admin_version_dialog.dart';
 import 'channels_page.dart';
 import 'connected_channels_page.dart';
+import 'github_sources_page.dart';
 import 'combat_sports_page.dart';
 import 'channel_health_page.dart';
 import 'edit_live_page.dart';
@@ -364,6 +365,12 @@ class _DashboardPageState extends State<DashboardPage> {
             title: 'Stream Hub',
             iconColor: Theme.of(hubContext).colorScheme.primary,
             onTap: () => open(hubContext, const ConnectedChannelsPage(), 'connected-channels'),
+          ),
+          _ActionCard(
+            icon: Icons.settings_outlined,
+            title: 'GitHub Sources',
+            iconColor: Theme.of(hubContext).colorScheme.primary,
+            onTap: () => open(hubContext, const GithubSourcesPage(), 'github-sources'),
           ),
           _ActionCard(
             icon: Icons.sports_soccer_rounded,

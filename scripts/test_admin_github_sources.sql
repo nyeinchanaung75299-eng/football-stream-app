@@ -1,0 +1,33 @@
+begin;
+do $$ begin
+ if current_database()<>'nca_security_test' then raise exception 'Disposable database required'; end if;
+ if has_table_privilege('authenticated','public.github_source_settings','SELECT')
+    or has_function_privilege('anon','public.set_github_source_enabled(text,boolean)','EXECUTE')
+    or has_function_privilege('authenticated','public.add_github_source(text,text,jsonb)','EXECUTE') then
+  raise exception 'GitHub settings are accessible outside service role';
+ end if;
+end $$;
+set local role service_role;
+do $$
+begin
+ if (select count(*) from public.get_github_source_settings())<>7 then raise exception 'Built-in sources missing'; end if;
+ if not public.add_github_source('example-owner/custom','nnn',null)
+    or public.add_github_source('Example-Owner/Custom','nnn',null) then
+  raise exception 'Duplicate source accepted';
+ end if;
+ insert into public.channel_source_catalog(id,provider,kind,name,category,source_file,source_id,revision,event_meta)
+ values
+ ('github-off-test-nnn',14,'event','NNN sample','Football','sports.json','darkbyte','test','{"source_repository":"sportlive18/NNN"}'),
+ ('github-off-test-other',15,'event','Other sample','Football','sports.json','darkbyte','test','{"source_repository":"example-owner/custom"}'),
+ ('github-off-test-repository',8,'event','Shared sample','Football','sports.json','repository','test','{"repositories":["sportlive18/NNN","example-owner/custom"]}');
+ perform public.set_github_source_enabled('sportlive18/NNN',false);
+ if (select count(*) from public.channel_source_catalog where id like 'github-off-test-%' and is_present)<>1
+    or (select enabled from public.get_github_source_settings() where repository='sportlive18/NNN') then
+  raise exception 'Disabled source remains visible or another source was hidden';
+ end if;
+ perform public.set_github_source_enabled('sportlive18/NNN',true);
+ if not (select enabled from public.get_github_source_settings() where repository='sportlive18/NNN') then
+  raise exception 'Source cannot be enabled again';
+ end if;
+end $$;
+rollback;

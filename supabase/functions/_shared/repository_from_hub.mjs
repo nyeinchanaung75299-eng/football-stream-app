@@ -188,12 +188,12 @@ export function reconcilePriorRepositoryFixtures(entries,previous,{partial=false
  }
  return {entries:[...byId.values()],superseded:[...superseded]};
 }
-export async function repositoryMatchesFromHub(entries,{revision='',missingRepositories=[],complete=true,previous=[]}={}){
- const missing=new Set(!complete&&!missingRepositories.length?REPOSITORY_TREE_SOURCES:missingRepositories),rows=[];
+export async function repositoryMatchesFromHub(entries,{revision='',missingRepositories=[],complete=true,previous=[],repositories=REPOSITORY_TREE_SOURCES,useSavedHub=false}={}){
+ const missing=new Set(!complete&&!missingRepositories.length?repositories:missingRepositories),rows=[];
  for(const entry of entries){
   if(entry.kind!=='event')continue;
   const meta=entry.event_meta||{},repository=meta.source_repository;
-  if(!REPOSITORY_TREE_SOURCES.includes(repository)||(missing.has(repository)&&meta.source_partial_fresh!==true)||!meta.home_team||!meta.away_team)continue;
+  if(!repositories.includes(repository)||(!useSavedHub&&missing.has(repository)&&meta.source_partial_fresh!==true)||!meta.home_team||!meta.away_team)continue;
   const event={status:meta.source_status,teamA:meta.home_team,teamB:meta.away_team,cat:meta.source_category,
    unclassified_sports:meta.unclassified_sports===true,
    eventInfo:{teamA:meta.home_team,teamB:meta.away_team,teamAFlag:meta.home_logo_url,teamBFlag:meta.away_logo_url,

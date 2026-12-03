@@ -33,8 +33,8 @@ async function read(url,fetcher,signal){
 // Scheduled Actions publish metadata using the repository-scoped token.
 // A stale mirror is never deletion evidence. The anonymous fallback observes
 // rate-limit headers and backs off within the lifetime of the current isolate.
-export async function readRepositoryTrees(repositories,{fetcher=fetch,signal,now=Date.now(),allowMissing=false,isolateFailures=false}={}){
- if(repositories.some(repo=>!REPOSITORY_TREE_SOURCES.includes(repo)))throw Error('Unsupported repository');
+export async function readRepositoryTrees(repositories,{fetcher=fetch,signal,now=Date.now(),allowMissing=false,isolateFailures=false,additionalRepositories=[]}={}){
+ if(repositories.some(repo=>!REPOSITORY_TREE_SOURCES.includes(repo)&&!additionalRepositories.includes(repo)))throw Error('Unsupported repository');
  let state=cooldowns.get(fetcher);
  if(!state){state={shared:null,repositories:new Map()};cooldowns.set(fetcher,state);}
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);

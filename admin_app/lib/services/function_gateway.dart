@@ -71,7 +71,7 @@ class FunctionGateway {
         bases: await _basesFor(functionName, body),
         totalTimeout: functionName == 'channel-source-sync' &&
                 body is Map &&
-                body['action'] == 'sync'
+                const {'sync', 'github_preview', 'github_add'}.contains(body['action'])
             ? const Duration(seconds: 55)
             : null,
         send: (uri, bearer, timeout) async {
