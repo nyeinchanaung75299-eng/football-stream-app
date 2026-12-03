@@ -129,6 +129,41 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
     await _change('github_remove', {'url': 'https://github.com/$repository'});
   }
 
+  Future<void> _editMapping(String repository) async {
+    setState(() => _busy = true);
+    try {
+      final source = await _service.request(
+        'github_mapping',
+        {'url': 'https://github.com/$repository'},
+      );
+      if (!mounted) return;
+      final saved = await showDialog<bool>(
+        context: context,
+        builder: (_) => _GithubSourceForm(
+          service: _service,
+          repository: repository,
+          initialMapping: source['mapping'] as Map?,
+        ),
+      );
+      if (mounted && saved == true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('JSON mapping saved. Sync requested.')),
+        );
+        await _reload();
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(error is StateError
+              ? error.message.toString()
+              : 'Could not load the saved JSON mapping.'),
+        ));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _add() async {
     final added = await showDialog<bool>(
       context: context,
@@ -171,6 +206,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
             onSelected: (action) {
               if (action == 'rename') _rename(repository, displayName);
               if (action == 'remove') _remove(repository);
+              if (action == 'mapping') _editMapping(repository);
             },
             itemBuilder: (_) => [
               const PopupMenuItem(value: 'rename', child: Text('Rename')),
@@ -309,8 +345,14 @@ class _RenameGithubSourceDialogState extends State<_RenameGithubSourceDialog> {
 }
 
 class _GithubSourceForm extends StatefulWidget {
-  const _GithubSourceForm({required this.service});
+  const _GithubSourceForm({
+    required this.service,
+    this.repository,
+    this.initialMapping,
+  });
   final ConnectedChannelSource service;
+  final String? repository;
+  final Map? initialMapping;
 
   @override
   State<_GithubSourceForm> createState() => _GithubSourceFormState();
@@ -333,11 +375,15 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
     'url': 'Stream URL field',
     'id': 'Stable event ID field',
   };
-  final _url = TextEditingController();
-  final _fields = {
-    for (final key in _labels.keys) key: TextEditingController(),
+  bool get _editing => widget.repository != null;
+  late final _url = TextEditingController(
+    text: _editing ? 'https://github.com/${widget.repository}' : '',
+  );
+  late final _fields = {
+    for (final key in _labels.keys)
+      key: TextEditingController(text: widget.initialMapping?[key]?.toString()),
   };
-  bool _custom = false;
+  late bool _custom = _editing;
   bool _busy = false;
   Map<String, dynamic>? _preview;
   String? _error;
@@ -378,7 +424,9 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
     });
     try {
       final result = await widget.service.request(
-        add ? 'github_add' : 'github_preview',
+        add
+            ? (_editing ? 'github_update_mapping' : 'github_add')
+            : 'github_preview',
         body,
       );
       if (!mounted) return;
@@ -419,7 +467,7 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
     final football = preview?['football'] ?? 0;
     final combat = preview?['combat'] ?? 0;
     return AlertDialog(
-      title: const Text('Add GitHub source'),
+      title: Text(_editing ? 'Edit JSON mapping' : 'Add GitHub source'),
       scrollable: true,
       content: SizedBox(
         width: 440,
@@ -429,7 +477,7 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
           children: [
             TextField(
               controller: _url,
-              enabled: !_busy,
+              enabled: !_busy && !_editing,
               keyboardType: TextInputType.url,
               decoration: const InputDecoration(
                 labelText: 'Public GitHub repository URL',
@@ -437,20 +485,21 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
               ),
               onChanged: (_) => _invalidate(),
             ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Map a custom JSON file'),
-              value: _custom,
-              onChanged: _busy
-                  ? null
-                  : (value) {
-                      setState(() {
-                        _custom = value;
-                        _preview = null;
-                        _error = null;
-                      });
-                    },
-            ),
+            if (!_editing)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Map a custom JSON file'),
+                value: _custom,
+                onChanged: _busy
+                    ? null
+                    : (value) {
+                        setState(() {
+                          _custom = value;
+                          _preview = null;
+                          _error = null;
+                        });
+                      },
+              ),
             if (_custom)
               for (final field in _fields.entries)
                 TextField(
@@ -492,7 +541,7 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
         if (preview != null)
           FilledButton(
             onPressed: _busy || count == 0 ? null : () => _submit(add: true),
-            child: const Text('Enable auto-sync'),
+            child: Text(_editing ? 'Save mapping' : 'Enable auto-sync'),
           ),
       ],
     );

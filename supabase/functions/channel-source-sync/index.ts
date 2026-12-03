@@ -176,6 +176,24 @@ export async function channelSourceRequest(req:Request,client:any){
    ]);
    return json({ok:true,entries,state});
   }
+  if(action==='github_mapping'||action==='github_update_mapping'){
+   let repository;
+   try{repository=githubRepository(body.url).toLowerCase();}catch{return json({ok:false,code:'invalid_source'});}
+   const saved=await check(client.from('github_source_settings').select('format,mapping,built_in')
+    .eq('repository',repository).maybeSingle());
+   if(!saved)return json({ok:false,code:'invalid_source'});
+   if(saved.built_in)return json({ok:false,code:'built_in_source'});
+   if(action==='github_mapping')return json({ok:true,format:saved.format,mapping:saved.mapping});
+   if(!body.mapping)return json({ok:false,code:'github_mapping_required'});
+   let found;
+   try{
+    found=await inspectGithubSource({url:body.url,mapping:body.mapping},{githubToken:githubToken()});
+    const entries=await githubCatalogEntries(found.source,found.docs,found.revision);
+    if(!entries.length)return json({ok:false,code:'empty_source'});
+   }catch{return json({ok:false,code:'github_preview_failed'});}
+   const updated=await check(client.rpc('update_github_source_mapping',{p_repository:repository,p_mapping:found.mapping}));
+   return updated===true?queueGithubRefresh(client,true):json({ok:false,code:'invalid_source'});
+  }
   if(action==='github_preview'||action==='github_add'){
    try{
     const found=await inspectGithubSource(body,{githubToken:githubToken()});

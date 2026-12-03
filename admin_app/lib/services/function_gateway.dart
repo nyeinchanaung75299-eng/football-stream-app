@@ -73,7 +73,7 @@ class FunctionGateway {
             ? const Duration(seconds: 35)
             : functionName == 'channel-source-sync' &&
                 body is Map &&
-                const {'sync', 'github_preview', 'github_add'}.contains(body['action'])
+                const {'sync', 'github_preview', 'github_add', 'github_update_mapping'}.contains(body['action'])
             ? const Duration(seconds: 55)
             : null,
         routeTimeout: functionName == 'channel-source-sync' &&

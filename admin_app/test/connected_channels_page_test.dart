@@ -26,6 +26,7 @@ void main() {
     tester.view.physicalSize=const Size(390,844);tester.view.devicePixelRatio=1;
     addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
     final providers=<int>[];
+    final repositories=<Object?>[];
     await http.runWithClient(() async {
       await tester.pumpWidget(const MaterialApp(home:ConnectedChannelsPage()));
       await tester.pumpAndSettle();
@@ -34,11 +35,32 @@ void main() {
       await tester.tap(find.text('SM IPTV').last);await tester.pumpAndSettle();
       expect(providers,[0,9]);expect(find.text('SM fixture'),findsOneWidget);
       expect(find.textContaining('SM IPTV • Sports'),findsOneWidget);
+      await tester.tap(find.byType(DropdownButton<String>).first);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Source 1').last);
+      await tester.tap(find.text('Source 1').last);
+      await tester.pumpAndSettle();
+      expect(repositories, [null, null, 'example-owner/fixtures']);
+      expect(find.textContaining('Source 1 • Sports'), findsOneWidget);
       expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());
     },()=>MockClient((request) async {
-      final body=jsonDecode(request.body) as Map;expect(body['action'],'catalog');providers.add(body['provider'] as int);
+      final body=jsonDecode(request.body) as Map;
+      if (body['action'] == 'github_sources') {
+        return http.Response(jsonEncode({
+          'ok': true,
+          'entries': [
+            {'repository': 'example-owner/fixtures', 'display_name': 'Source 1', 'enabled': true},
+          ],
+        }), 200, headers: {'content-type': 'application/json'});
+      }
+      expect(body['action'],'catalog');
+      if (body['provider'] is int) providers.add(body['provider'] as int);
+      repositories.add(body['github_repository']);
       return http.Response(jsonEncode({'ok':true,'state':{'enabled':true,'status':'ok'},'total':1,
-        'entries':[{'id':'gh:smiptv:fixture','provider':9,'kind':'channel','name':'SM fixture','category':'Sports','stream_count':1}]}),200,
+        'entries':body['github_repository'] == null
+          ? [{'id':'gh:smiptv:fixture','provider':9,'kind':'channel','name':'SM fixture','category':'Sports','stream_count':1}]
+          : [{'id':'gh:custom:fixture','provider':15,'kind':'event','name':'Fixture', 'category':'Sports','stream_count':1,
+            'event_meta':{'source_repository':'example-owner/fixtures'}}]}),200,
         headers:{'content-type':'application/json'});
     }));
   });

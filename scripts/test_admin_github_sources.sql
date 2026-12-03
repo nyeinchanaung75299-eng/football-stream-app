@@ -6,7 +6,8 @@ do $$ begin
     or has_function_privilege('authenticated','public.add_github_source(text,text,jsonb)','EXECUTE')
     or has_function_privilege('authenticated','public.remove_github_source(text)','EXECUTE')
     or has_function_privilege('anon','public.rename_github_source(text,text)','EXECUTE')
-    or has_function_privilege('authenticated','public.get_github_source_settings_v2()','EXECUTE') then
+    or has_function_privilege('authenticated','public.get_github_source_settings_v2()','EXECUTE')
+    or has_function_privilege('authenticated','public.update_github_source_mapping(text,jsonb)','EXECUTE') then
   raise exception 'GitHub settings are accessible outside service role';
  end if;
 end $$;
@@ -39,6 +40,17 @@ begin
  if (select display_name from public.get_github_source_settings_v2() where repository='example-owner/custom') is distinct from 'Source 1'
     or not (select is_present from public.channel_source_catalog where id='github-off-test-other') then
   raise exception 'Rename changed catalog identity';
+ end if;
+ update public.channel_source_catalog set event_meta = event_meta || '{"source_parser_version":7}'
+ where id = 'github-off-test-other';
+ if public.update_github_source_mapping('sportlive18/NNN','{"path":"fixtures.json","title":"title"}')
+    or not public.update_github_source_mapping('example-owner/custom','{"path":"fixtures.json","title":"title"}') then
+  raise exception 'Editing a custom mapping or protecting a built-in mapping failed';
+ end if;
+ if (select mapping->>'path' from public.github_source_settings where repository='example-owner/custom') is distinct from 'fixtures.json'
+    or (select event_meta ? 'source_parser_version' from public.channel_source_catalog where id='github-off-test-other')
+    or not (select is_present from public.channel_source_catalog where id='github-off-test-other') then
+  raise exception 'Mapping edit did not preserve the visible entry and queue its reparse';
  end if;
  if public.remove_github_source('sportlive18/NNN')<>'built_in'
     or public.remove_github_source('EXAMPLE-OWNER/Custom')<>'removed' then
