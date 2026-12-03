@@ -10,6 +10,7 @@ import '../analytics_service.dart';
 import '../football_english.dart';
 import '../big_match_source_policy.dart';
 import '../services/fixture_badge_enrichment.dart';
+import '../services/repository_fixture_groups.dart';
 import '../widgets/resilient_logo.dart';
 import '../services/function_gateway.dart';
 import '../services/connected_channel_source.dart';
@@ -234,12 +235,14 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       rows.add({
         'fixture_id': _stableSourceFixtureId('repository::$id'),
         'provider': provider,
-        'repository_entry_id': id,
+        'repository_entry_ids': [id],
         'repository_entry': item,
         'league_name': (meta['league'] ?? meta['event_name'] ?? (combat ? 'Combat Sports' : 'Football')).toString(),
         'home_name': home, 'away_name': away,
         'home_logo': meta['home_logo_url'], 'away_logo': meta['away_logo_url'],
         'kickoff_at': mmt == null ? null : utc,
+        'source_time': meta['source_time'],
+        'source_civil_date': meta['source_civil_date'],
         'status_short': mmt == null ? 'TIME PENDING' : 'NS',
         'is_live': false,
       });
@@ -253,7 +256,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
           'Repository has $missingTime fixture(s) without a verified kickoff. '
           'Choose All to set an MMT kickoff when publishing.';
     }
-    return rows;
+    return combat ? rows : groupRepositoryFixtures(rows);
   }
 
   Future<List<Map<String, dynamic>>> _loadSourceFixtures(
@@ -526,7 +529,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
         fixtures = timedRows;
         if (fixtureSource == 'repository' && widget.initialRepositoryEntryId != null) {
           for (final row in timedRows) {
-            if (row['repository_entry_id'] == widget.initialRepositoryEntryId) {
+            if ((row['repository_entry_ids'] as List).contains(widget.initialRepositoryEntryId)) {
               selectedIds.add(row['fixture_id'] as int);
             }
           }
@@ -586,14 +589,13 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
     var published = 0;
     var restored = 0;
     final errors = <String>[];
-    final ids = <String>[];
+    final ids = <String>{};
     final client = Supabase.instance.client;
     final userId = client.auth.currentUser?.id;
     for (final row in chosen) {
       if (!mounted || client.auth.currentUser?.id != userId) return;
-      final entryId = row['repository_entry_id']?.toString() ?? '';
+      final entryIds = (row['repository_entry_ids'] as List).cast<String>();
       final title = '${row['home_name']} vs ${row['away_name']}';
-      if (entryId.isEmpty) continue;
       DateTime? kickoff = DateTime.tryParse(
         row['kickoff_at']?.toString() ?? '',
       )?.toUtc();
@@ -615,38 +617,45 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
           continue;
         }
       }
-      try {
-        final combat = row['provider'] == 'combat';
-        final entry = row['repository_entry'] as Map;
-        final response = await client.rpc(combat ? 'publish_combat_match' : 'publish_repository_match', params: {
-          if (combat) ...{
-            'p_event_id': entryId,
-            'p_entries': entry['source_entries'],
-          } else 'p_entry_id': entryId,
-          'p_kickoff_at': kickoff.toUtc().toIso8601String(),
-        }).timeout(const Duration(seconds: 20));
+      var matchPublished = false;
+      var matchRestored = false;
+      for (final entryId in entryIds) {
         if (!mounted || client.auth.currentUser?.id != userId) return;
-        final result = response is Map ? resultMap(response) : <String, dynamic>{};
-        if (result['ok'] == true) {
-          published++;
-          final id = result['match_id']?.toString() ?? '';
-          if (id.isNotEmpty) ids.add(id);
-          if (result['restored'] == true) restored++;
-        } else {
-          final reason = switch (result['code']) {
-            'previously_finished' => 'existing match already finished',
-            'no_importable_lines' => 'no usable native stream lines',
-            'ambiguous_match' => 'more than one existing match matched',
-            'source_missing' => 'repository entry is no longer available',
-            'metadata_pending' => 'missing team names',
-            'kickoff_required' => 'kickoff confirmation required',
-            _ => 'not published',
-          };
-          errors.add('$title: $reason');
+        try {
+          final combat = row['provider'] == 'combat';
+          final entry = row['repository_entry'] as Map;
+          final response = await client.rpc(combat ? 'publish_combat_match' : 'publish_repository_match', params: {
+            if (combat) ...{
+              'p_event_id': entryId,
+              'p_entries': entry['source_entries'],
+            } else 'p_entry_id': entryId,
+            'p_kickoff_at': kickoff.toUtc().toIso8601String(),
+          }).timeout(const Duration(seconds: 20));
+          if (!mounted || client.auth.currentUser?.id != userId) return;
+          final result = response is Map ? resultMap(response) : <String, dynamic>{};
+          if (result['ok'] == true) {
+            matchPublished = true;
+            final id = result['match_id']?.toString() ?? '';
+            if (id.isNotEmpty) ids.add(id);
+            if (result['restored'] == true) matchRestored = true;
+          } else {
+            final reason = switch (result['code']) {
+              'previously_finished' => 'existing match already finished',
+              'no_importable_lines' => 'no usable native stream lines',
+              'ambiguous_match' => 'more than one existing match matched',
+              'source_missing' => 'repository entry is no longer available',
+              'metadata_pending' => 'missing team names',
+              'kickoff_required' => 'kickoff confirmation required',
+              _ => 'not published',
+            };
+            errors.add('$title: $reason');
+          }
+        } catch (_) {
+          errors.add('$title: request failed; check Controls before retrying');
         }
-      } catch (_) {
-        errors.add('$title: request failed; check Controls before retrying');
       }
+      if (matchPublished) published++;
+      if (matchRestored) restored++;
     }
     if (!mounted || client.auth.currentUser?.id != userId) return;
     if (published > 0) widget.onPublished?.call();
@@ -660,7 +669,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(details), duration: const Duration(seconds: 7)),
     );
-    if (published == 1 && ids.isNotEmpty && errors.isEmpty) {
+    if (published == 1 && ids.length == 1 && errors.isEmpty) {
       await Navigator.of(context).push<void>(MaterialPageRoute(
         settings: const RouteSettings(name: '/admin/stream-servers'),
         builder: (_) => LiveLinksPage(initialMatchId: ids.first),
@@ -1155,6 +1164,12 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
                                     color: colors.onSurfaceVariant,
                                   ),
                                 ),
+                                if (kickoff == null &&
+                                    (f['source_time']?.toString().trim() ?? '').isNotEmpty)
+                                  Text(
+                                    "Source time (timezone unconfirmed): ${f['source_time']}",
+                                    style: const TextStyle(fontSize: 10.5),
+                                  ),
                                 if (f['kickoff_estimated'] == true)
                                   const Text(
                                     'Calculated from source countdown • verify before publishing',
