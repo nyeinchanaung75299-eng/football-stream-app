@@ -24,14 +24,27 @@ export function publishedEventMeta(row){
   source_status:clean(row.status||row.channel_status)||null,source_time:clean(e.startTime||e.sourceTime||row.startTime||[row.date,row.time].filter(Boolean).join(' '))||null,
   kickoff_at:utc(e.startTime||row.startTime),end_at:utc(e.endTime||row.endTime),source_civil_date:e.sourceCivilDate||null};
 }
+export function publishedClearKeyPair(row){
+ if(!row||typeof row!=='object')return null;
+ const drm=row.drm||{};
+ const id=row.kid||row.key_id||row.keyId||drm.kid||drm.key_id||drm.keyId;
+ const data=row.key_data||row.keyData||drm.key||drm.key_data||drm.keyData||(id?row.key:null);
+ const pair=id&&data?`${id}:${data}`:row.api||row.clearKey||row.key;
+ return typeof pair==='string'&&/^[a-f\d]{32}:[a-f\d]{32}$/i.test(pair)?pair.toLowerCase():null;
+}
+export function hasPublishedDrm(row){
+ return Boolean(row?.key||row?.api||row?.clearKey||row?.kid||row?.key_id||row?.keyId||
+  row?.key_data||row?.keyData||row?.drm||row?.license_url||
+  row?.drm_type&&row.drm_type.toLowerCase?.()!=='none');
+}
+export function isDeclaredDash(row){
+ return /^(?:mpd|dash)$/i.test(row?.stream_type||row?.type||'');
+}
 function media(row){
  if(!row||typeof row!=='object')return null;
- const drm=row.drm||{},kid=row.kid||row.key_id||drm.kid||drm.key_id||drm.keyId;
- const key=row.key_data||drm.key||drm.key_data||(kid?row.key:null);
- const pair=kid&&key?`${kid}:${key}`:row.api||row.clearKey||row.key;
  return {...row,title:row.title||row.name||row.channel_name||'Line',
   link:row.link||row.stream_url||row.url,
-  api:typeof pair==='string'&&/^[a-f\d]{32}:[a-f\d]{32}$/i.test(pair)?pair:null,
+  api:publishedClearKeyPair(row),
   referer:row.referer||row.headers?.Referer||row.headers?.referer,
   origin:row.origin||row.headers?.Origin||row.headers?.origin};
 }
@@ -41,15 +54,18 @@ function event(row,eventInfo,streams,category){
 }
 const nnnHttpOrigins=new Set(['193.47.62.41','193.47.62.44','193.47.62.55','193.47.62.59']);
 function nnnLine(line){
- if(!line||line.key||line.api||line.drm||line.clearKey||line.key_data||line.license_url||typeof line.url!=='string')return null;
+ if(!line||typeof line.url!=='string')return null;
  const [url,headers,...extra]=line.url.split('|');
  let target;
  try{target=new URL(url.trim());}catch{return null;}
  if(extra.length||target.port||target.username||target.password||
     (target.protocol!=='https:'&&!(target.protocol==='http:'&&nnnHttpOrigins.has(target.hostname))))return null;
- if(!/\.(?:m3u8|mpd|mp4|flv)(?:\/|$)/i.test(target.pathname))return null;
+ const pair=publishedClearKeyPair(line);
+ const dash=isDeclaredDash(line)||/\.mpd$/i.test(target.pathname);
+ if(hasPublishedDrm(line)&&(!pair||!dash||target.protocol!=='https:'||line.license_url))return null;
+ if(!pair&&!/\.(?:m3u8|mpd|mp4|flv)(?:\/|$)/i.test(target.pathname))return null;
  // Keep the supported playback headers and use the player's User-Agent.
- const result={name:clean(line.name),url:target.href};
+ const result={name:clean(line.name),url:target.href,...(pair?{api:pair,type:'MPD'}:{})};
  for(const [key,value] of new URLSearchParams(headers)){
   const field=key.toLowerCase();
   if(field==='referer'||field==='referrer')result.referer=value;
@@ -60,7 +76,7 @@ function nnnLine(line){
 }
 function nnnRejectedLine(line,index){
  const label=clean(line?.name).slice(0,100)||'Line '+(index+1);
- const protectedLine=line?.key||line?.api||line?.drm||line?.clearKey||line?.key_data||line?.license_url;
+ const protectedLine=hasPublishedDrm(line);
  return {label,reason:protectedLine?'Needs DRM configuration':'Unsupported playback format'};
 }
 export function normalizeGithubDocument(repository,path,payload,channels=new Map()){
