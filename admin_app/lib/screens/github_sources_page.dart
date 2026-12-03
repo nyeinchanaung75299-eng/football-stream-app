@@ -137,6 +137,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
         {'url': 'https://github.com/$repository'},
       );
       if (!mounted) return;
+      setState(() => _busy = false);
       final saved = await showDialog<bool>(
         context: context,
         builder: (_) => _GithubSourceForm(
@@ -146,6 +147,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
         ),
       );
       if (mounted && saved == true) {
+        setState(() => _busy = true);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('JSON mapping saved. Sync requested.')),
         );
@@ -210,8 +212,13 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
             },
             itemBuilder: (_) => [
               const PopupMenuItem(value: 'rename', child: Text('Rename')),
-              if (row['built_in'] == false)
+              if (row['built_in'] == false) ...[
+                const PopupMenuItem(
+                  value: 'mapping',
+                  child: Text('Edit JSON mapping'),
+                ),
                 const PopupMenuItem(value: 'remove', child: Text('Remove')),
+              ],
             ],
           ),
         ],
