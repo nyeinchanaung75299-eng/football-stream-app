@@ -200,8 +200,12 @@ export async function repositoryMatchesFromHub(entries,{revision='',missingRepos
     eventCat:meta.source_category,eventName:reviewedLeague(meta.league)||reviewedLeague(meta.source_category)||meta.league,startTime:meta.kickoff_at||meta.source_time,endTime:meta.end_at,
     sourceCivilDate:meta.source_civil_date,sourceTime:meta.source_time},
    resolved_streams:(entry.streams||[]).map(line=>({...line,title:line.label}))};
-  rows.push(...parseRepositoryMatches(JSON.stringify([event]),{repository,source_file:entry.source_file,source_entry_id:entry.id}));
+  const fixtures=parseRepositoryMatches(JSON.stringify([event]),{repository,source_file:entry.source_file,source_entry_id:entry.id});
+  for(const fixture of fixtures){
+   fixture.source_line_notes=meta.source_line_notes;
+   rows.push(fixture);
+  }
  }
- return {revision:await sourceHash('hub-repository-v9:'+revision),unchanged:false,
+ return {revision:await sourceHash('hub-repository-v10:'+revision),unchanged:false,
   entries:await mergeRepositoryMatches(mergeVerifiedAliases(rows),{previous}),complete,missingRepositories:[...missing]};
 }

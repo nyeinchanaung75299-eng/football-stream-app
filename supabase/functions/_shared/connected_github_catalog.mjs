@@ -7,7 +7,7 @@ import {githubConfiguredSource,mappedGithubRows,publicGithubMedia} from './githu
 import {combatEventsFromHub} from './combat_sports.mjs';
 const legacy='darkbyteprojects/iptv_png';
 const nnnRepository='sportlive18/NNN';
-const nnnParserVersion=2;
+const nnnParserVersion=4;
 function currentSourceRow(row,repository,sha){
  const meta=row.event_meta;
  return meta&&meta.source_revision===sha&&meta.catalog_schema_version===3&&!meta.source_partial_fresh&&
@@ -27,18 +27,30 @@ export async function githubCatalogEntries(source,documents,revision){
    source_file:doc.path,image_url:publicSourceUrl(row.image||row.logo||e.eventLogo,{httpsOnly:true})?.href||null,
    streams:[],unsupported_count:0,event_meta:{...publishedEventMeta(row),repositories:[source.repository],source_repository:source.repository,
     source_revision:revision,source_name:source.name,catalog_schema_version:3,
-    ...(source.repository===nnnRepository?{source_parser_version:nnnParserVersion}:{})}};
+    ...(source.repository===nnnRepository?{source_parser_version:nnnParserVersion,source_line_notes:[]}:{})}};
   const media=Array.isArray(row.resolved_streams)?row.resolved_streams:[];
-  if(!media.length)entry.unsupported_count++;
+  const notes=entry.event_meta.source_line_notes;
+  if(notes){
+   notes.push(...(row.source_line_notes||[]));
+   entry.unsupported_count=notes.length;
+  }else if(!media.length)entry.unsupported_count++;
   for(const line of media){
    if(line.visible===false||[false,0,'0'].includes(line.publish))continue;
    const dynamic=source.key.startsWith('custom-');
    const url=dynamic?publicGithubMedia(line.link||line.url||line.stream_url):null;
    const c=dynamic?(url&&!line.api&&!line.key&&!line.key_data&&!line.drm&&!line.license_url
-    ?configuration({link:url}):null):configuration(line);if(!c){entry.unsupported_count++;continue;}
+    ?configuration({link:url}):null):configuration(line);
+   if(!c){
+    entry.unsupported_count++;
+    notes?.push({label:clean(line.title||line.name||name).slice(0,100),reason:'Unsupported playback format'});
+    continue;
+   }
    const identity=JSON.stringify([mpdIdentity(c.stream_url),c.stream_type,c.referer,c.origin,c.key_id,c.key_data]);
    const lineId=(await sourceHash(identity)).slice(0,24);
-   if(entry.streams.some(x=>x.id===lineId))continue;
+   if(entry.streams.some(x=>x.id===lineId)){
+    if(notes){notes.push({label:clean(line.title||line.name||name).slice(0,100),reason:'Same stream as another line'});entry.unsupported_count++;}
+    continue;
+   }
    entry.streams.push({...c,id:lineId,label:clean(line.title||line.name||name).slice(0,100),
     configuration_status:c.key_data?'configured':'unverified'});
   }

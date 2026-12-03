@@ -39,21 +39,29 @@ function event(row,eventInfo,streams,category){
  return {...row,eventInfo,cat:category||eventInfo.eventCat||row.cat||row.category,
   resolved_streams:streams.map(media).filter(Boolean)};
 }
+const nnnHttpOrigins=new Set(['193.47.62.41','193.47.62.44','193.47.62.55','193.47.62.59']);
 function nnnLine(line){
  if(!line||line.key||line.api||line.drm||line.clearKey||line.key_data||line.license_url||typeof line.url!=='string')return null;
  const [url,headers,...extra]=line.url.split('|');
- if(!/^https:\/\//i.test(url)||extra.length)return null;
- if(!headers)return {name:clean(line.name),url};
- // Only the publisher's regular playback headers are supported. Do not
- // interpret token, cookie, authorization, or license directives.
- const result={name:clean(line.name),url};
+ let target;
+ try{target=new URL(url.trim());}catch{return null;}
+ if(extra.length||target.port||target.username||target.password||
+    (target.protocol!=='https:'&&!(target.protocol==='http:'&&nnnHttpOrigins.has(target.hostname))))return null;
+ if(!/\.(?:m3u8|mpd|mp4|flv)(?:\/|$)/i.test(target.pathname))return null;
+ // Keep the supported playback headers and use the player's User-Agent.
+ const result={name:clean(line.name),url:target.href};
  for(const [key,value] of new URLSearchParams(headers)){
   const field=key.toLowerCase();
   if(field==='referer'||field==='referrer')result.referer=value;
   else if(field==='origin')result.origin=value;
-  else return null;
+  else if(field!=='user-agent')return null;
  }
  return result;
+}
+function nnnRejectedLine(line,index){
+ const label=clean(line?.name).slice(0,100)||'Line '+(index+1);
+ const protectedLine=line?.key||line?.api||line?.drm||line?.clearKey||line?.key_data||line?.license_url;
+ return {label,reason:protectedLine?'Needs DRM configuration':'Unsupported playback format'};
 }
 export function normalizeGithubDocument(repository,path,payload,channels=new Map()){
  const source=HUB_GITHUB_SOURCES.find(x=>x.repository===repository);
@@ -77,8 +85,13 @@ export function normalizeGithubDocument(repository,path,payload,channels=new Map
    // The publisher's civil times have no UTC offset. Anchor TODAY to the
    // export date so the same fixture keeps its ID after midnight.
    const id=JSON.stringify([category,name,date,clock||sourceTime]);
-   const lines=list(row.streams).map(nnnLine).filter(Boolean);
-   return event({id,title:name}, {teamA:paired?pair[0]:null,teamB:paired?pair[1]:null,
+   const lines=[],source_line_notes=[];
+   for(const [index,line] of list(row.streams).slice(0,40).entries()){
+    const native=nnnLine(line);
+    if(native)lines.push(native);
+    else source_line_notes.push(nnnRejectedLine(line,index));
+   }
+   return event({id,title:name,source_line_notes}, {teamA:paired?pair[0]:null,teamB:paired?pair[1]:null,
     eventName:category.toLowerCase()==='football'?category:name,eventCat:category,
     sourceCivilDate:date,sourceTime:date&&clock?date+' '+clock:sourceTime},lines,category);
   });

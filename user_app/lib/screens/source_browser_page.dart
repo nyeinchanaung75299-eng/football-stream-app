@@ -755,7 +755,21 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   }
 
   Future<void> _openSourcePlayer(Map<String, dynamic> m, int watchTappedAtMs) async {
-    if (_anchors(m).isEmpty) return;
+    final lineNotes = (m['source_line_notes'] as List? ?? const []).whereType<Map>().toList();
+    if (_anchors(m).isEmpty || (source == 'repository' && (m['stream_count'] as num? ?? 0) == 0)) {
+      if (lineNotes.isEmpty) return;
+      await showModalBottomSheet<void>(
+        context: context, showDragHandle: true, useSafeArea: true,
+        builder: (sheet) => ListView(
+          shrinkWrap: true,
+          children: [
+            for (final note in lineNotes)
+              ListTile(title: Text(note['label'].toString()), subtitle: Text(note['reason'].toString())),
+          ],
+        ),
+      );
+      return;
+    }
     final generation = _sourceGeneration;
     final selectedSource = source;
     final operation = _streams(m);
@@ -817,7 +831,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
           },
         ),
       );
-      if (rows.isEmpty) {
+      if (rows.isEmpty && lineNotes.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -868,7 +882,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                           ),
                         ),
                         Text(
-                          sources.length.toString() +
+                          (sources.length + lineNotes.length).toString() +
                               (operation.loading ? ' lines…' : ' lines'),
                           style: const TextStyle(fontWeight: FontWeight.w900),
                         ),
@@ -880,9 +894,18 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                     child: ListView.separated(
                       controller: controller,
                       padding: const EdgeInsets.all(14),
-                      itemCount: sources.length,
+                      itemCount: sources.length + lineNotes.length,
                       separatorBuilder: (_, __) => const SizedBox(height: 8),
                       itemBuilder: (_, i) {
+                        if (i >= sources.length) {
+                          final note = lineNotes[i - sources.length];
+                          return ListTile(
+                            enabled: false,
+                            leading: const Icon(Icons.info_outline),
+                            title: Text(note['label'].toString()),
+                            subtitle: Text(note['reason'].toString()),
+                          );
+                        }
                         final x = sources[i];
                         final label = compactStreamLineTitle(
                           label: (x['label'] ?? '').toString(),
@@ -1092,10 +1115,13 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                           final live = _live(m);
                           final anchors = _anchors(m);
                           final ready = anchors.isNotEmpty;
+                          final hasLineNotes = (m['source_line_notes'] as List?)?.isNotEmpty == true;
                           final instant = sourceMatchKickoff(m);
                           final time = instant == null
                               ? null
                               : myanmarTime(instant);
+
+                          final scheduleLabel = sourceMatchScheduleLabel(m, source);
 
                           return PremiumMatchCard(
                             league: (m['league'] ?? 'Football').toString(),
@@ -1110,14 +1136,18 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                                   .toString(),
                             ),
                             kickoff: time,
-                            timeLabel: sourceMatchScheduleLabel(m, source),
+                            timeLabel: scheduleLabel,
+                            metaLabel: source == 'repository' && scheduleLabel != null
+                                ? 'Source time · Timezone unverified'
+                                : null,
                             timeZoneLabel: '',
                             isLive: live,
-                            canWatch: ready,
+                            canWatch: ready || hasLineNotes,
                             actionLabel: source == 'soco'
                                 ? (ready
                                       ? 'CHECK  •  ${anchors.length} ROOMS'
                                       : 'NO STREAM ROOMS YET')
+                                : hasLineNotes ? 'VIEW LINES'
                                 : ready
                                 ? (anchors.length > 1
                                       ? 'WATCH  •  ${anchors.length} SOURCES'

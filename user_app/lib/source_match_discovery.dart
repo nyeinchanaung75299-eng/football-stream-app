@@ -1,3 +1,5 @@
+import 'package:intl/intl.dart';
+
 import 'myanmar_time.dart';
 
 typedef SourceMatch = Map<String, dynamic>;
@@ -5,13 +7,28 @@ typedef SourceMatch = Map<String, dynamic>;
 DateTime? sourceMatchKickoff(SourceMatch match) =>
     DateTime.tryParse(match['match_time']?.toString() ?? '');
 
-// FaWa publishes a source clock but no verified calendar date. The backend
-// converts its explicitly labelled GMT+1 clock to MMT. Show only that verified
-// label, never infer a date or convert a raw/unknown timezone twice.
-String? sourceMatchScheduleLabel(SourceMatch match, String source) {
-  if (source.toLowerCase() != 'fawa' || sourceMatchKickoff(match) != null) {
+DateTime? _repositoryCivilDate(SourceMatch match) {
+  final raw = match['source_civil_date']?.toString() ?? '';
+  if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(raw)) return null;
+  final date = DateTime.tryParse(raw);
+  if (date == null || date.toIso8601String().substring(0, 10) != raw) {
     return null;
   }
+  return date;
+}
+
+String? sourceMatchScheduleLabel(SourceMatch match, String source) {
+  if (sourceMatchKickoff(match) != null) return null;
+  if (source.toLowerCase() == 'repository') {
+    final date = _repositoryCivilDate(match);
+    final raw = match['source_time']?.toString().trim() ?? '';
+    final clock = RegExp(r'\b(0?[1-9]|1[0-2]):([0-5]\d)\s*([AP]M)$',
+        caseSensitive: false).firstMatch(raw);
+    if (date == null || clock == null) return null;
+    return '${DateFormat('d MMM').format(date)} · ${int.parse(clock[1]!)}:${clock[2]} ${clock[3]!.toUpperCase()}';
+  }
+  if (source.toLowerCase() != 'fawa') return null;
+  // FaWa supplies an explicitly labelled GMT+1 clock converted by the API.
   final label = match['time_label']?.toString().trim() ?? '';
   if (label.isEmpty) return null;
   if (match['source_timezone']?.toString().toUpperCase() != 'GMT+1') {
@@ -118,9 +135,10 @@ List<SourceMatch> filterSourceMatches(
       return false;
     if (streamsOnly && sourceMatchAnchors(match, source).isEmpty) return false;
     if (todayOnly) {
-      final kickoff = sourceMatchKickoff(match) == null
-          ? null
-          : myanmarTime(sourceMatchKickoff(match)!);
+      final instant = sourceMatchKickoff(match);
+      final kickoff = instant != null
+          ? myanmarTime(instant)
+          : source == 'repository' ? _repositoryCivilDate(match) : null;
       if (kickoff == null ||
           kickoff.year != today.year ||
           kickoff.month != today.month ||
