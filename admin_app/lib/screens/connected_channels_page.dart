@@ -250,7 +250,14 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
           value: state['enabled'] == true, onChanged: working ? null : (value) => mutate('settings', {'enabled': value})),
         if ((state['unavailable_repositories'] as List? ?? []).isNotEmpty)
           Padding(padding: const EdgeInsets.symmetric(horizontal:12,vertical:4),child:Text(
-            'Unavailable sources: ${(state['unavailable_repositories'] as List).join(', ')}. Saved entries are retained.',style:const TextStyle(fontSize:11))),
+            state['status'] == 'partial'
+                ? 'Partial sync · ${(state['unavailable_repositories'] as List).join(', ')}. Readable files still sync.'
+                : 'Sources unavailable: ${(state['unavailable_repositories'] as List).join(', ')}. Saved entries are retained.',
+            style:const TextStyle(fontSize:11))),
+        if ((state['unavailable_source_files'] as List? ?? []).isNotEmpty)
+          Padding(padding: const EdgeInsets.symmetric(horizontal:12,vertical:4),child:Text(
+            'Unreadable Darkbyte files: ${(state['unavailable_source_files'] as List).take(3).join(', ')}',
+            style:const TextStyle(fontSize:11))),
         Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: TextField(controller: search,
           decoration: const InputDecoration(hintText: 'Search source channels', prefixIcon: Icon(Icons.search), isDense: true),
           onChanged: (_) { _debounce?.cancel(); _debounce = Timer(const Duration(milliseconds: 350), () => refresh(resetPage: true)); })),

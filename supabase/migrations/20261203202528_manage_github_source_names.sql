@@ -59,3 +59,33 @@ grant execute on function public.get_github_source_settings_v2(),
 to service_role;
 
 notify pgrst, 'reload schema';
+
+alter table public.channel_source_state
+  add column unavailable_source_files jsonb not null default '[]'::jsonb
+  check (jsonb_typeof(unavailable_source_files) = 'array');
+
+create function public.commit_stream_hub_snapshot_with_file_status(
+  p_lease uuid, p_revision text, p_entries jsonb,
+  p_unavailable_repositories jsonb, p_unavailable_source_files jsonb
+)
+returns jsonb language plpgsql security invoker set search_path = ''
+set statement_timeout = '45s' as $$
+declare result jsonb;
+begin
+  if jsonb_typeof(p_unavailable_source_files) is distinct from 'array'
+     or jsonb_array_length(p_unavailable_source_files) > 250 then
+    raise exception 'Invalid source file status';
+  end if;
+  result := public.commit_stream_hub_snapshot(
+    p_lease, p_revision, p_entries, p_unavailable_repositories
+  );
+  update public.channel_source_state
+  set unavailable_source_files = p_unavailable_source_files where id = 'darkbyte';
+  return result;
+end
+$$;
+revoke all on function public.commit_stream_hub_snapshot_with_file_status(uuid,text,jsonb,jsonb,jsonb)
+from public, anon, authenticated;
+grant execute on function public.commit_stream_hub_snapshot_with_file_status(uuid,text,jsonb,jsonb,jsonb)
+to service_role;
+notify pgrst, 'reload schema';

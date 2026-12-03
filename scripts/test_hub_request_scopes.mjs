@@ -28,7 +28,7 @@ test('Hub refresh retains channel rows while combat reads only committed events 
  globalThis.fetch=async address=>{assert(String(address).endsWith('repository-trees.json'));return Response.json({fetched_at:new Date().toISOString(),repositories:Object.fromEntries(REPOSITORY_TREE_SOURCES.map(repo=>[repo,{sha:f.sha,truncated:false,tree:[]}]))});};
  try{
   const response=await channelSourceRequest(req({action:'sync'}),f.client);assert.equal(response.status,200);
-  const committed=f.rpcs.find(r=>r.name==='commit_stream_hub_snapshot').args.p_entries;
+  const committed=f.rpcs.find(r=>r.name==='commit_stream_hub_snapshot_with_file_status').args.p_entries;
   assert.equal(committed.length,f.rows.length);assert(committed.some(row=>row.kind==='channel'));
   f.rpcs.length=0;globalThis.fetch=()=>{throw Error('Combat browsing must not fetch GitHub');};
   const combat=await channelSourceRequest(req({action:'combat_catalog'}),f.client);const data=await combat.json();

@@ -84,7 +84,7 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
   let partialDarkbytePaths=[],darkbyteFixturesVerified=false;
   const failed=new Set(repositories.filter((_,i)=>!trees[i]));
   const fresh=repositories.every((repo,i)=>{const saved=previous.filter(row=>row.event_meta?.source_repository===repo);return saved.length&&saved.every(row=>currentSourceRow(row,repo,trees[i]?.sha,managed(repo)));});
-  if(!scopeChanged&&complete&&fresh&&digest===revision)return {revision:digest,unchanged:true,complete:true,entries:[],missingRepositories:[]};
+  if(!scopeChanged&&complete&&fresh&&digest===revision)return {revision:digest,unchanged:true,complete:true,entries:[],missingRepositories:[],darkbyteFailedPaths:[]};
   if(repositories.length&&!trees.some(Boolean))throw Error('No connected GitHub source available');
   const batches=await Promise.all(repositories.map(async(repo,index)=>{
    const tree=trees[index],old=previous.filter(row=>row.event_meta?.source_repository===repo);
@@ -127,6 +127,6 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
    if(labels.has(row.id))row.event_meta.viewer_combat=labels.get(row.id);
    else if(row.event_meta)delete row.event_meta.viewer_combat;
   }
-  return {revision:scopedHubRevision(snapshotRevision,darkbyteFixturesVerified),unchanged:false,complete,entries,missingRepositories:repositories.filter(repo=>failed.has(repo))};
+  return {revision:scopedHubRevision(snapshotRevision,darkbyteFixturesVerified),unchanged:false,complete,entries,missingRepositories:repositories.filter(repo=>failed.has(repo)),darkbyteFailedPaths:partialDarkbytePaths};
  }finally{clearTimeout(timer);controller.abort();}
 }

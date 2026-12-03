@@ -137,15 +137,19 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
     if (mounted && added == true) await _reload();
   }
 
-  Widget _sourceCard(Map row, List failed) {
+  Widget _sourceCard(Map row, List failed, List failedFiles) {
     final repository = row['repository'].toString();
     final displayName = row['display_name']?.toString();
     final enabled = row['enabled'] == true;
     final count = row['entries'] ?? 0;
+    final partialFiles =
+        repository == 'darkbyteprojects/iptv_png' && failedFiles.isNotEmpty;
     final status = !enabled
         ? 'Source off'
         : failed.contains(repository)
-            ? 'Source unavailable · saved entries kept'
+            ? (partialFiles
+                ? 'Partial sync · $count entries · ${failedFiles.take(3).join(', ')}'
+                : 'Source unavailable · saved entries kept')
             : 'Auto-sync on · $count entries';
     return Card(
       child: Row(
@@ -246,7 +250,8 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
                   if (_busy) const LinearProgressIndicator(),
                   for (final row in (data['entries'] as List? ?? const [])
                       .whereType<Map>())
-                    _sourceCard(row, failed),
+                    _sourceCard(row, failed,
+                        state['unavailable_source_files'] as List? ?? const []),
                 ],
               ),
             );

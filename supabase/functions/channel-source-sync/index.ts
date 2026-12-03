@@ -12,7 +12,7 @@ import {repositoryChannelUpdates,publicRepositoryUpdate} from '../_shared/reposi
 
 const cors={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization,apikey,content-type,x-client-info"};
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{...cors,"Cache-Control":"no-store"}});
-const stateColumns="id,enabled,revision,last_checked_at,last_success_at,status,entry_count,unavailable_repositories,catalog_schema_version";
+const stateColumns="id,enabled,revision,last_checked_at,last_success_at,status,entry_count,unavailable_repositories,unavailable_source_files,catalog_schema_version";
 const check=async(query:any)=>{const {data,error}=await query;if(error){const failure:any=new Error("Channel source operation failed");failure.code=error.code;throw failure;}return data;};
 async function readStreamHub(client:any){
  const state=await check(client.from('channel_source_state').select(stateColumns).eq('id','darkbyte').single());
@@ -115,9 +115,10 @@ async function synchronize(client:any,force:boolean,source:string){
   }
 
   stage='commit';
-  if(source==='darkbyte')return await check(client.rpc('commit_stream_hub_snapshot',{
+  if(source==='darkbyte')return await check(client.rpc('commit_stream_hub_snapshot_with_file_status',{
    p_lease:begun.lease,p_revision:snapshot.revision,p_entries:snapshot.entries,
    p_unavailable_repositories:snapshot.missingRepositories||[],
+   p_unavailable_source_files:snapshot.darkbyteFailedPaths||[],
   }));
   const result=source==='repository'&&!snapshot.complete
    ?await check(client.rpc('commit_repository_partial_snapshot',{
@@ -138,7 +139,7 @@ async function synchronize(client:any,force:boolean,source:string){
   return {...result,entry_count:state.entry_count,expired_count:expiry.count};
  }catch(error){
   console.error('Channel source sync failed',{source,stage,code:(error as any)?.code||'source_fetch',reason:(error as Error)?.name});
-  await client.from("channel_source_state").update({status:"unavailable",last_checked_at:new Date().toISOString(),
+  await client.from("channel_source_state").update({status:"unavailable",last_checked_at:new Date().toISOString(),unavailable_source_files:[],
    lease_id:null,lease_until:null}).eq("id",source).eq("lease_id",begun.lease);
   throw new Error("The published channel source is unavailable. Saved channels were kept.");
  }
