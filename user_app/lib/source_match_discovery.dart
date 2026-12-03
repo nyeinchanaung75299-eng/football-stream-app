@@ -24,8 +24,13 @@ String? sourceMatchScheduleLabel(SourceMatch match, String source) {
     final raw = match['source_time']?.toString().trim() ?? '';
     final clock = RegExp(r'\b(0?[1-9]|1[0-2]):([0-5]\d)\s*([AP]M)$',
         caseSensitive: false).firstMatch(raw);
-    if (date == null || clock == null) return null;
-    return '${DateFormat('d MMM').format(date)} · ${int.parse(clock[1]!)}:${clock[2]} ${clock[3]!.toUpperCase()}';
+    if (date == null) return null;
+    final day = DateFormat('d MMM').format(date);
+    if (clock != null) {
+      return '$day · ${int.parse(clock[1]!)}:${clock[2]} ${clock[3]!.toUpperCase()}';
+    }
+    final wallClock = RegExp(r'^(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$');
+    return wallClock.hasMatch(raw) ? '$day · $raw' : day;
   }
   if (source.toLowerCase() != 'fawa') return null;
   // FaWa supplies an explicitly labelled GMT+1 clock converted by the API.

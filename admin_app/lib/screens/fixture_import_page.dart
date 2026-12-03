@@ -1165,9 +1165,10 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
                                   ),
                                 ),
                                 if (kickoff == null &&
-                                    (f['source_time']?.toString().trim() ?? '').isNotEmpty)
+                                    ((f['source_time']?.toString().trim() ?? '').isNotEmpty ||
+                                        (f['source_civil_date']?.toString().trim() ?? '').isNotEmpty))
                                   Text(
-                                    "Source time (timezone unconfirmed): ${f['source_time']}",
+                                    "Source time (timezone unconfirmed): ${[f['source_civil_date'], f['source_time']].whereType<String>().where((value) => value.isNotEmpty).join(' ')}",
                                     style: const TextStyle(fontSize: 10.5),
                                   ),
                                 if (f['kickoff_estimated'] == true)

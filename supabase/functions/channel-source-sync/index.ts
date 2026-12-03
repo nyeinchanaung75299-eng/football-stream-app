@@ -170,7 +170,7 @@ export async function channelSourceRequest(req:Request,client:any){
  try{
   if(action==='github_sources'){
    const [entries,state]=await Promise.all([
-    check(client.rpc('get_github_source_settings')),
+    check(client.rpc('get_github_source_settings_v2')),
     check(client.from('channel_source_state').select(stateColumns).eq('id','darkbyte').single()),
    ]);
    return json({ok:true,entries,state});
@@ -183,7 +183,7 @@ export async function channelSourceRequest(req:Request,client:any){
      const [football,combat]=await Promise.all([
       repositoryMatchesFromHub(entries,{repositories:[found.repository]}),combatEventsFromHub(entries),
      ]);
-     return json({ok:true,repository:found.repository,format:found.format,files:found.docs.map(doc=>doc.path),
+     return json({ok:true,repository:found.repository,format:found.format,mapping:found.mapping,files:found.docs.map(doc=>doc.path),
       count:entries.length,football:football.entries.length,combat:combat.length,
       sample:entries.slice(0,5).map(row=>({name:row.name,category:row.category}))});
     }
@@ -192,7 +192,13 @@ export async function channelSourceRequest(req:Request,client:any){
      p_repository:found.repository,p_format:found.format,p_mapping:found.mapping,
     }));
     if(!added)return json({ok:false,code:'source_exists_or_full'});
-   }catch{return json({ok:false,code:'github_preview_failed'});}
+   }catch(error){
+    const failure=error as {code?:string,suggestedPath?:string};
+    if(failure.code==='github_mapping_required'){
+     return json({ok:false,code:failure.code,suggested_path:failure.suggestedPath});
+    }
+    return json({ok:false,code:'github_preview_failed'});
+   }
    return queueGithubRefresh(client,true);
   }
   if(action==='github_toggle'){
@@ -211,6 +217,23 @@ export async function channelSourceRequest(req:Request,client:any){
     console.warn('GitHub source toggle failed',{code:(error as any)?.code||'toggle_failed'});
     return json({ok:false,error:'Could not change the GitHub source. Refresh before retrying.'},503);
    }
+  }
+  if(action==='github_rename'||action==='github_remove'){
+   let repository;
+   try{repository=githubRepository(body.url).toLowerCase();}catch{return json({ok:false,code:'invalid_source'});}
+   if(action==='github_rename'){
+    const label=typeof body.display_name==='string'?body.display_name.trim():null;
+    if(label===null||[...label].length>60||/[\u0000-\u001f\u007f]/.test(label)){
+     return json({ok:false,code:'invalid_source_name'});
+    }
+    const saved=await check(client.rpc('rename_github_source',{p_repository:repository,p_display_name:label||null}));
+    return saved===true?json({ok:true}):json({ok:false,code:'invalid_source'});
+   }
+   const removed=await check(client.rpc('remove_github_source',{p_repository:repository}));
+   if(removed==='built_in')return json({ok:false,code:'built_in_source'});
+   if(removed==='removed')return queueGithubRefresh(client,true);
+   // An already removed source makes a retried Remove request idempotent.
+   return json({ok:true});
   }
   if(action==='github_sync')return queueGithubRefresh(client,true);
   if(action==="sync")return json(await synchronize(client,role==="admin",source));
@@ -243,6 +266,12 @@ export async function channelSourceRequest(req:Request,client:any){
     .eq("source_id",source)
     .eq("is_present",true);
    if([1,2,3,4,5,6,9,10,11,12,13,14,15].includes(Number(body.provider)))query=query.eq("provider",Number(body.provider));
+   if(source==='darkbyte'&&typeof body.github_repository==='string'){
+    let repository;
+    try{repository=githubRepository('https://github.com/'+body.github_repository);}
+    catch{return json({ok:false,code:'invalid_source'});}
+    query=query.eq('event_meta->>source_repository',repository);
+   }
    if(["channel","event","video","playlist"].includes(body.kind))query=query.eq("kind",body.kind);
    const search=String(body.query||"").trim().slice(0,120).replace(/[\\%_]/g,"\\$&");
    if(search)query=source==='repository'

@@ -146,6 +146,7 @@ export async function mergeRepositoryMatches(rows,{previous=[]}={}){
   if(matches?.size===1)row.league=matches.values().next().value;
  }
  const grouped=new Map(),badgeKeysByName=new Map(),previousIds=new Map();
+ const previousById=new Map(previous.map(entry=>[entry.id,entry]));
  for(const row of rows){
   if(!row.kickoff_at)continue;
   const named=fixtureKey(row,false),identified=fixtureKey(row);
@@ -172,13 +173,21 @@ export async function mergeRepositoryMatches(rows,{previous=[]}={}){
   const fixture=identity(row);
   const existing=previousIds.get(fixture);
   const canonicalId='repo:match:'+(await sourceHash('fixture-v1:'+fixture)).slice(0,28);
-  const id=existing?.size===1?existing.values().next().value:canonicalId;
+  // A separately published date can appear on refresh for an existing
+  // custom-source fixture. Its stable Hub ID proves which saved entry it was.
+  let priorUndated;
+  if(!kickoff&&row.source_civil_date&&row.source_entry_id?.startsWith('gh:custom-')){
+   const legacy=identity({...row,source_civil_date:null});
+   const legacyId='repo:match:'+(await sourceHash('fixture-v1:'+legacy)).slice(0,28);
+   priorUndated=previousById.get(legacyId);
+  }
+  const id=existing?.size===1?existing.values().next().value:priorUndated?.id||canonicalId;
   let entry=grouped.get(id);
   if(!entry){entry={id,provider:8,kind:'event',name:(row.home_team+' vs '+row.away_team).slice(0,120),category:'Football',
    source_file:'reviewed repository fixtures',image_url:null,streams:[],unsupported_count:0,
    event_meta:{home_team:row.home_team,away_team:row.away_team,home_logo_url:null,away_logo_url:null,kickoff_at:kickoff,
     source_civil_date:row.source_civil_date||null,source_time:row.source_time||null,league:row.league,repositories:[],
-    ...(kickoff||row.source_entry_id?{fixture_key:canonicalId}:{})}};grouped.set(id,entry);}
+    ...(kickoff||row.source_entry_id?{fixture_key:priorUndated?.event_meta?.fixture_key||canonicalId}:{})}};grouped.set(id,entry);}
   const meta=entry.event_meta;
   const civilDate=row.source_civil_date||'';
   const civilClock=/^\d{4}-\d{2}-\d{2}$/.test(civilDate)?Date.parse(civilDate):NaN;

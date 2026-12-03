@@ -36,8 +36,13 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
       await _service.request(action, fields);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Sync requested. Refresh to check progress.'),
+        SnackBar(
+          content: Text(switch (action) {
+            'github_rename' => 'Source name saved.',
+            'github_remove' =>
+              'Source removed. Refresh to check sync progress.',
+            _ => 'Sync requested. Refresh to check progress.',
+          }),
         ),
       );
       await _reload();
@@ -46,9 +51,8 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
         final message = error is StateError
             ? error.message.toString()
             : 'Could not connect to the GitHub Sources service.';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(message)),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -85,6 +89,46 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
     });
   }
 
+  Future<void> _rename(String repository, String? currentName) async {
+    final name = await showDialog<String>(
+      context: context,
+      builder: (_) => _RenameGithubSourceDialog(
+        repository: repository,
+        currentName: currentName,
+      ),
+    );
+    if (!mounted || name == null) return;
+    await _change('github_rename', {
+      'url': 'https://github.com/$repository',
+      'display_name': name,
+    });
+  }
+
+  Future<void> _remove(String repository) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text('Remove $repository?'),
+        content: const Text(
+          'This removes the saved source and its mapping. Its catalog entries '
+          'stop syncing. You can add the repository again later.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Remove source'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    await _change('github_remove', {'url': 'https://github.com/$repository'});
+  }
+
   Future<void> _add() async {
     final added = await showDialog<bool>(
       context: context,
@@ -95,6 +139,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
 
   Widget _sourceCard(Map row, List failed) {
     final repository = row['repository'].toString();
+    final displayName = row['display_name']?.toString();
     final enabled = row['enabled'] == true;
     final count = row['entries'] ?? 0;
     final status = !enabled
@@ -103,11 +148,33 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
             ? 'Source unavailable · saved entries kept'
             : 'Auto-sync on · $count entries';
     return Card(
-      child: SwitchListTile(
-        title: Text(repository),
-        subtitle: Text(status),
-        value: enabled,
-        onChanged: _busy ? null : (enabled) => _toggle(repository, enabled),
+      child: Row(
+        children: [
+          Expanded(
+            child: SwitchListTile(
+              title: Text(displayName ?? repository),
+              subtitle: Text(
+                displayName == null ? status : '$repository\n$status',
+              ),
+              value: enabled,
+              onChanged:
+                  _busy ? null : (enabled) => _toggle(repository, enabled),
+            ),
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'Source actions',
+            enabled: !_busy,
+            onSelected: (action) {
+              if (action == 'rename') _rename(repository, displayName);
+              if (action == 'remove') _remove(repository);
+            },
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'rename', child: Text('Rename')),
+              if (row['built_in'] == false)
+                const PopupMenuItem(value: 'remove', child: Text('Remove')),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -174,7 +241,8 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
                   ),
                   if (state['status'] == 'unavailable')
                     const Text(
-                        'Latest sync failed. The saved catalogue is still available.'),
+                      'Latest sync failed. The saved catalogue is still available.',
+                    ),
                   if (_busy) const LinearProgressIndicator(),
                   for (final row in (data['entries'] as List? ?? const [])
                       .whereType<Map>())
@@ -184,6 +252,54 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
             );
           },
         ),
+      );
+}
+
+class _RenameGithubSourceDialog extends StatefulWidget {
+  const _RenameGithubSourceDialog({required this.repository, this.currentName});
+
+  final String repository;
+  final String? currentName;
+
+  @override
+  State<_RenameGithubSourceDialog> createState() =>
+      _RenameGithubSourceDialogState();
+}
+
+class _RenameGithubSourceDialogState extends State<_RenameGithubSourceDialog> {
+  late final _name = TextEditingController(text: widget.currentName);
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Rename source'),
+        content: TextField(
+          controller: _name,
+          autofocus: true,
+          maxLength: 60,
+          decoration: InputDecoration(
+            labelText: 'Display name',
+            hintText: 'Source 1',
+            helperText: 'Leave blank to use ${widget.repository}',
+            helperMaxLines: 2,
+          ),
+          onSubmitted: (name) => Navigator.pop(context, name.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, _name.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
       );
 }
 
@@ -203,7 +319,11 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
     'home': 'Home team field',
     'away': 'Away team field',
     'category': 'Sport or category field',
-    'time': 'Kickoff field with timezone offset',
+    'time': 'Kickoff or clock field',
+    'date': 'Match date field',
+    'timezone': 'Timezone offset field',
+    'homeLogo': 'Home logo field',
+    'awayLogo': 'Away logo field',
     'streams': 'Streams array field',
     'url': 'Stream URL field',
     'id': 'Stable event ID field',
@@ -236,14 +356,16 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
   }
 
   Future<void> _submit({required bool add}) async {
+    final mapping = _custom
+        ? {
+            for (final field in _fields.entries)
+              if (field.value.text.trim().isNotEmpty)
+                field.key: field.value.text.trim(),
+          }
+        : (add ? (_preview?['mapping']) : null);
     final body = {
       'url': _url.text.trim(),
-      if (_custom)
-        'mapping': {
-          for (final field in _fields.entries)
-            if (field.value.text.trim().isNotEmpty)
-              field.key: field.value.text.trim(),
-        },
+      if (mapping != null) 'mapping': mapping,
     };
     setState(() {
       _busy = true;
@@ -259,6 +381,17 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
         Navigator.pop(context, true);
       } else {
         setState(() => _preview = result);
+      }
+    } on GithubMappingRequired catch (error) {
+      if (mounted) {
+        setState(() {
+          _custom = true;
+          if (_fields['path']!.text.isEmpty) {
+            _fields['path']!.text = error.suggestedPath ?? '';
+          }
+          _error =
+              'Choose the fixture JSON file and map an event title or both team fields.';
+        });
       }
     } catch (error) {
       if (mounted) {

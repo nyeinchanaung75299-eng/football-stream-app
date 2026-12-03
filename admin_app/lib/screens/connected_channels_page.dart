@@ -21,12 +21,33 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
   late final service = ConnectedChannelSource(source: widget.sportsOnly ? 'livetv' : 'darkbyte');
   final search = TextEditingController();
   Timer? _debounce;
-  int provider = 0, page = 0;
+  int page = 0;
+  String sourceFilter = '0';
+  late final githubSources = _loadGithubSources();
+
+  Future<Map<String, String>> _loadGithubSources() async {
+    try {
+      final result = await service.request('github_sources');
+      return {
+        for (final row in (result['entries'] as List? ?? []).whereType<Map>())
+          if (row['enabled'] == true && row['repository'] is String)
+            row['repository'] as String:
+              (row['display_name'] ?? row['repository']).toString(),
+      };
+    } catch (_) {
+      return const {};
+    }
+  }
+
   String kind = '';
   bool working = false;
   late Future<Map<String, dynamic>> catalog = load();
   Future<Map<String, dynamic>> load() => service.request('catalog', {
-    'provider': provider, 'kind': kind, 'query': search.text.trim(), 'page': page,
+    if (sourceFilter.startsWith('repo:'))
+      'github_repository': sourceFilter.substring(5)
+    else
+      'provider': int.parse(sourceFilter),
+    'kind': kind, 'query': search.text.trim(), 'page': page,
   });
   void refresh({bool resetPage = false}) {
     if (resetPage) page = 0;
@@ -170,17 +191,20 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
       );
     } catch (_) { notice('Could not load source details.'); }
   }
-  Widget entryTile(Map<String, dynamic> row) {
+  Widget entryTile(Map<String, dynamic> row, Map<String, String> sourceNames) {
     final connection = row['connection'] is Map ? Map<String, dynamic>.from(row['connection'] as Map) : <String, dynamic>{};
     final count = (row['stream_count'] as num?)?.toInt() ?? 0;
     final meta = row['event_meta'] as Map?;
+    final repository = meta?['source_repository']?.toString();
+    final sourceName = sourceNames[repository] ??
+        connectedChannelProviderName(row['provider']);
     final unavailable = (meta?['source_line_notes'] as List?)?.length ?? 0;
     final countLabel = unavailable > 0 ? '${count + unavailable} lines · $count available'
         : count > 0 ? '$count lines' : row['kind'] == 'playlist' ? 'Playlist' : 'Unresolved';
     final linked = connection.isNotEmpty;
     return ListTile(dense: true,
       title: Text(row['name']?.toString() ?? 'Channel', maxLines: 2),
-      subtitle: Text('${connectedChannelProviderName(row['provider'])} • ${row['category']} • '
+      subtitle: Text('$sourceName • ${row['category']} • '
         '${linked ? connection['source_missing'] == true ? 'Source missing' : connection['follow_updates'] == true ? 'Following' : 'Paused' : countLabel}'
         '${widget.sportsOnly ? row['epg_id'] != null ? ' • EPG linked' : ' • No verified EPG' : ''}'),
       onTap: () => details(row),
@@ -198,7 +222,14 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
     );
   }
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => widget.sportsOnly
+      ? _buildCatalog(const {})
+      : FutureBuilder<Map<String, String>>(
+          future: githubSources,
+          builder: (context, snapshot) => _buildCatalog(snapshot.data ?? const {}),
+        );
+
+  Widget _buildCatalog(Map<String, String> sourceNames) => Scaffold(
     appBar: AppBar(title: Text(widget.sportsOnly ? 'LiveTV Sports' : 'Stream Hub'), actions: [
       TextButton.icon(onPressed: working ? null : () => mutate('sync', const {}),
         icon: working ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.sync, size: 18),
@@ -224,10 +255,18 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
           decoration: const InputDecoration(hintText: 'Search source channels', prefixIcon: Icon(Icons.search), isDense: true),
           onChanged: (_) { _debounce?.cancel(); _debounce = Timer(const Duration(milliseconds: 350), () => refresh(resetPage: true)); })),
         if (!widget.sportsOnly) Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Row(children: [
-          Expanded(child: DropdownButton<int>(isExpanded: true, value: provider,
-            items: [const DropdownMenuItem(value: 0, child: Text('All providers')),
-              for (final source in connectedChannelProviders.entries) DropdownMenuItem(value: source.key, child: Text(source.value))],
-            onChanged: (value) { provider = value ?? 0; refresh(resetPage: true); })),
+          Expanded(child: DropdownButton<String>(isExpanded: true, value: sourceFilter,
+            items: [
+              const DropdownMenuItem(value: '0', child: Text('All providers')),
+              for (final source in connectedChannelProviders.entries)
+                DropdownMenuItem(value: '${source.key}', child: Text(source.value)),
+              for (final source in sourceNames.entries)
+                DropdownMenuItem(
+                  value: 'repo:${source.key}',
+                  child: Text(source.value, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (value) { sourceFilter = value ?? '0'; refresh(resetPage: true); })),
           const SizedBox(width: 10),
           Expanded(child: DropdownButton<String>(isExpanded: true, value: kind,
             items: const [DropdownMenuItem(value: '', child: Text('All entries')),
@@ -239,7 +278,7 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
         ])),
         Expanded(child: RefreshIndicator(onRefresh: () async { refresh(); await catalog; },
           child: rows.isEmpty ? ListView(children: const [Padding(padding: EdgeInsets.all(20), child: Text('No source entries. Try Sync now or clear filters.'))])
-            : ListView.separated(itemCount: rows.length, itemBuilder: (_, index) => entryTile(rows[index]),
+            : ListView.separated(itemCount: rows.length, itemBuilder: (_, index) => entryTile(rows[index], sourceNames),
                 separatorBuilder: (_, __) => const Divider(height: 1)))),
         Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
           IconButton(onPressed: page > 0 ? () { page--; refresh(); } : null, icon: const Icon(Icons.chevron_left)),

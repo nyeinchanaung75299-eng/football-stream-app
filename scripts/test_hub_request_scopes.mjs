@@ -68,3 +68,33 @@ test('GitHub toggle confirms an explicit Off state after Admin authorization',as
   await Promise.all(pending);
  }finally{globalThis.EdgeRuntime=oldRuntime;}
 });
+
+test('Admin rename and remove use the saved repository identity',async()=>{
+ const runtime=globalThis.EdgeRuntime;
+ const pending=[];
+ globalThis.EdgeRuntime={waitUntil:task=>pending.push(task)};
+ const calls=[];
+ const client=(role,removal='removed')=>({
+  auth:{getUser:async()=>({data:{user:{id:'owner'}}})},
+  from:()=>({select(){return this;},eq(){return this;},maybeSingle:async()=>({data:{role}})}),
+  rpc:async(name,args)=>{
+   calls.push({name,args});
+   return {data:name==='rename_github_source'?true:name==='remove_github_source'?removal:{busy:true}};
+  },
+ });
+ const url='https://github.com/Example-owner/fixtures';
+ try{
+  const denied=await channelSourceRequest(req({action:'github_remove',url}),client('viewer'));
+  assert.equal(denied.status,403);
+  const rename=await channelSourceRequest(req({action:'github_rename',url,display_name:' Source 1 '}),client('admin'));
+  assert.deepEqual(await rename.json(),{ok:true});
+  assert.deepEqual(calls.shift(),{name:'rename_github_source',args:{p_repository:'example-owner/fixtures',p_display_name:'Source 1'}});
+  const restricted=await channelSourceRequest(req({action:'github_remove',url}),client('admin','built_in'));
+  assert.equal((await restricted.json()).code,'built_in_source');
+  assert.equal(pending.length,0);
+  const removed=await channelSourceRequest(req({action:'github_remove',url}),client('admin'));
+  assert.deepEqual(await removed.json(),{ok:true,sync_pending:true});
+  await Promise.all(pending);
+  assert.deepEqual(calls.map(call=>call.name),['remove_github_source','remove_github_source','begin_connected_channel_source_sync']);
+ }finally{globalThis.EdgeRuntime=runtime;}
+});

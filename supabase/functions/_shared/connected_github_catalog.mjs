@@ -7,11 +7,11 @@ import {githubConfiguredSource,mappedGithubRows,publicGithubMedia} from './githu
 import {combatEventsFromHub} from './combat_sports.mjs';
 const legacy='darkbyteprojects/iptv_png';
 const nnnRepository='sportlive18/NNN';
-const githubParserVersion=6;
+const githubParserVersion=repository=>repository===nnnRepository?6:7;
 function currentSourceRow(row,repository,sha,managed){
  const meta=row.event_meta;
  return meta&&meta.source_revision===sha&&meta.catalog_schema_version===3&&!meta.source_partial_fresh&&
-  (!managed||meta.source_parser_version===githubParserVersion);
+  (!managed||meta.source_parser_version===githubParserVersion(repository));
 }
 const clean=x=>String(x??'').replace(/<[^>]*>/g,' ').replace(/[\u0000-\u001f\u007f]/g,' ').trim();
 export async function githubCatalogEntries(source,documents,revision){
@@ -32,7 +32,7 @@ export async function githubCatalogEntries(source,documents,revision){
     home_logo_url:publicSourceUrl(meta.home_logo_url,{httpsOnly:true})?.href||null,
     away_logo_url:publicSourceUrl(meta.away_logo_url,{httpsOnly:true})?.href||null,repositories:[source.repository],source_repository:source.repository,
     source_revision:revision,source_name:source.name,catalog_schema_version:3,
-    ...(managed?{source_parser_version:githubParserVersion,source_line_notes:[]}:{})}};
+    ...(managed?{source_parser_version:githubParserVersion(source.repository),source_line_notes:[]}:{})}};
   const media=Array.isArray(row.resolved_streams)?row.resolved_streams:[];
   const notes=entry.event_meta.source_line_notes;
   if(notes){
@@ -79,7 +79,7 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),55000);
  try{
   const trees=await readRepositoryTrees(repositories,{fetcher,signal:controller.signal,allowMissing:true,isolateFailures:true,additionalRepositories:extra,githubToken});
-  const digest=await sourceHash('catalog-v6-viewer-combat:'+JSON.stringify(repositories.map((repo,i)=>[repo,trees[i]?.sha||'missing',managed(repo)?githubParserVersion:null])));
+  const digest=await sourceHash('catalog-v6-viewer-combat:'+JSON.stringify(repositories.map((repo,i)=>[repo,trees[i]?.sha||'missing',managed(repo)?githubParserVersion(repo):null])));
   let complete=trees.every(Boolean);
   let partialDarkbytePaths=[],darkbyteFixturesVerified=false;
   const failed=new Set(repositories.filter((_,i)=>!trees[i]));

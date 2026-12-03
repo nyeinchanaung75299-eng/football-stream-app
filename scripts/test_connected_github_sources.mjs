@@ -141,6 +141,54 @@ test('an unknown public GitHub repository can preview a mapped JSON and reach th
  await assert.rejects(inspectGithubSource({url:'https://github.com.evil.invalid/'+repository},{fetcher}),/public GitHub/);
 });
 
+test('URL-only fixture discovery reads separate schedules, logos and published string DRM',async()=>{
+ const {inspectGithubSource}=await import('../supabase/functions/_shared/github_source_mapping.mjs');
+ const {repositoryMatchesFromHub}=await import('../supabase/functions/_shared/repository_from_hub.mjs');
+ const repository='example-owner/fixtures',path='events.json';
+ const logo='https://images.example.net/club.png';
+ const pair='a'.repeat(32)+':'+'b'.repeat(32);
+ const fixture={id:'1',team1:'Example Town',team2:'Other Town',league:'Football | DFB Pokal',
+  date:'04/12/2026',time:'12:30 AM',logo1:logo,logo2:logo,
+  streams:[{name:'DASH',url:'https://cdn.example.net/event.mpd',drm:pair},
+   {name:'HLS',url:'https://cdn.example.net/event.m3u8',drm:'none'}]};
+ const payload=JSON.stringify({events:[fixture,{...fixture,id:'2',team2:'Third Town',timezone:'+06:30'}]});
+ const blob={type:'blob',path,size:Buffer.byteLength(payload),sha:createHash('sha1').update('blob '+Buffer.byteLength(payload)+'\0').update(payload).digest('hex')};
+ const fetcher=async address=>{
+  if(String(address).endsWith('repository-trees.json'))return Response.json({fetched_at:new Date().toISOString(),repositories:{}});
+  if(String(address).startsWith('https://api.github.com/'))return Response.json({sha,truncated:false,tree:[blob]});
+  assert.equal(address,'https://raw.githubusercontent.com/'+repository+'/'+sha+'/'+path);
+  return new Response(payload);
+ };
+ const found=await inspectGithubSource({url:'https://github.com/'+repository+'?utm_source=chatgpt.com'},{fetcher});
+ assert.equal(found.format,'json');
+ assert.equal(found.mapping.rows,'events');
+ const entries=await githubCatalogEntries(found.source,found.docs,found.revision);
+ assert.equal(entries.length,2);
+ assert.equal(entries[0].event_meta.home_logo_url,logo);
+ assert.equal(entries[0].event_meta.away_logo_url,logo);
+ assert.equal(entries[0].event_meta.source_time,'12:30 AM');
+ assert.equal(entries[0].event_meta.source_civil_date,'2026-12-04');
+ assert.equal(entries[0].event_meta.kickoff_at,null);
+ assert.equal(entries[1].event_meta.kickoff_at,'2026-12-03T18:00:00.000Z');
+ assert.deepEqual(entries[0].streams.map(line=>line.configuration_status),['configured','unverified']);
+ const undated={...entries[0],event_meta:{...entries[0].event_meta,source_civil_date:null}};
+ const previous=await repositoryMatchesFromHub([undated],{repositories:[repository]});
+ const current=await repositoryMatchesFromHub(entries,{repositories:[repository],previous:previous.entries});
+ assert.equal(current.entries.find(entry=>entry.event_meta.away_team==='Other Town').id,previous.entries[0].id);
+});
+
+test('mapping supports explicit logo fields and refuses ambiguous fixture arrays',async()=>{
+ const {githubMapping,inferGithubMapping,mappedGithubRows}=await import('../supabase/functions/_shared/github_source_mapping.mjs');
+ const first=[{team1:'Club A',team2:'Club B',sport:'Football',time:'14:30',date:'2026-12-04',
+  art:{homePic:'https://images.example.net/home.png',awayPic:'https://images.example.net/away.png'}}];
+ assert.equal(inferGithubMapping({events:first,matches:first},'events.json'),null);
+ const mapping=githubMapping({path:'events.json',rows:'events',home:'team1',away:'team2',
+  homeLogo:'art.homePic',awayLogo:'art.awayPic',category:'sport',time:'time'});
+ const [row]=mappedGithubRows({events:first},mapping);
+ assert.equal(row.eventInfo.teamAFlag,'https://images.example.net/home.png');
+ assert.equal(row.eventInfo.teamBFlag,'https://images.example.net/away.png');
+});
+
 test('disabled origins are excluded even when their previous rows are cached',async()=>{
  const active=HUB_GITHUB_SOURCES.find(row=>row.key==='nnn');
  const disabled=HUB_GITHUB_SOURCES.find(row=>row.key==='cfy');

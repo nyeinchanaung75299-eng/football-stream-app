@@ -28,10 +28,10 @@ export function publishedEventMeta(row){
  const utc=value=>{const text=clean(value).replace(/^(\d{4})\/(\d{2})\/(\d{2})/,'$1-$2-$3');
   const ms=/(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)?Date.parse(text):NaN;return Number.isFinite(ms)?new Date(ms).toISOString():null;};
  return {home_team:name(row.teamA||e.teamA)||null,away_team:name(row.teamB||e.teamB)||null,
-  home_logo_url:publishedLogo(row.home_logo_url,row.home_logo,row.homeLogo,e.home_logo_url,e.home_logo,e.homeLogo,
+  home_logo_url:publishedLogo(row.home_logo_url,row.home_logo,row.homeLogo,row.logo1,e.home_logo_url,e.home_logo,e.homeLogo,
    e.teamAFlag,row.teamAFlag,row.teamALogo,publishedTeamLogo(row.teamA),publishedTeamLogo(e.teamA),
    publishedTeamLogo(row.home),publishedTeamLogo(e.home),publishedTeamLogo(row.home_team)),
-  away_logo_url:publishedLogo(row.away_logo_url,row.away_logo,row.awayLogo,e.away_logo_url,e.away_logo,e.awayLogo,
+  away_logo_url:publishedLogo(row.away_logo_url,row.away_logo,row.awayLogo,row.logo2,e.away_logo_url,e.away_logo,e.awayLogo,
    e.teamBFlag,row.teamBFlag,row.teamBLogo,publishedTeamLogo(row.teamB),publishedTeamLogo(e.teamB),
    publishedTeamLogo(row.away),publishedTeamLogo(e.away),publishedTeamLogo(row.away_team)),
   unclassified_sports:row.unclassified_sports===true,
@@ -44,12 +44,12 @@ export function publishedClearKeyPair(row){
  const drm=row.drm||{};
  const id=row.kid||row.key_id||row.keyId||drm.kid||drm.key_id||drm.keyId;
  const data=row.key_data||row.keyData||drm.key||drm.key_data||drm.keyData||(id?row.key:null);
- const pair=id&&data?`${id}:${data}`:row.api||row.clearKey||row.key;
+ const pair=id&&data?`${id}:${data}`:row.api||row.clearKey||row.key||(typeof drm==='string'?drm.trim():null);
  return typeof pair==='string'&&/^[a-f\d]{32}:[a-f\d]{32}$/i.test(pair)?pair.toLowerCase():null;
 }
 export function hasPublishedDrm(row){
  return Boolean(row?.key||row?.api||row?.clearKey||row?.kid||row?.key_id||row?.keyId||
-  row?.key_data||row?.keyData||row?.drm||row?.license_url||
+  row?.key_data||row?.keyData||row?.drm&&!(typeof row.drm==='string'&&/^(?:none|null|false|0|n\/a|-)?$/i.test(row.drm.trim()))||row?.license_url||
   row?.drm_type&&row.drm_type.toLowerCase?.()!=='none');
 }
 export function isDeclaredDash(row){

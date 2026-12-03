@@ -22,6 +22,9 @@ class RepositoryMatchCard extends StatelessWidget {
     final kickoff = DateTime.tryParse(meta['kickoff_at']?.toString() ?? '')
         ?.toUtc()
         .add(const Duration(hours: 6, minutes: 30));
+    final sourceDate = meta['source_civil_date']?.toString().trim() ?? '';
+    final sourceTime = meta['source_time']?.toString().trim() ?? '';
+    final hasSourceSchedule = sourceDate.isNotEmpty || sourceTime.isNotEmpty;
     final count = (entry['stream_count'] as num?)?.toInt() ?? 0;
     final home = meta['home_team']?.toString().trim() ?? '';
     final away = meta['away_team']?.toString().trim() ?? '';
@@ -71,7 +74,9 @@ class RepositoryMatchCard extends StatelessWidget {
                           ),
                           child: Text(
                             kickoff == null
-                                ? 'Time pending'
+                                ? (sourceTime.isEmpty
+                                      ? 'Time pending'
+                                      : sourceTime)
                                 : DateFormat('h:mm a', 'en_US').format(kickoff),
                             textAlign: TextAlign.center,
                             style: TextStyle(
@@ -84,7 +89,11 @@ class RepositoryMatchCard extends StatelessWidget {
                         const SizedBox(height: 4),
                         Text(
                           kickoff == null
-                              ? 'Not provided'
+                              ? (hasSourceSchedule
+                                    ? [sourceDate, 'Timezone unconfirmed']
+                                          .where((value) => value.isNotEmpty)
+                                          .join(' · ')
+                                    : 'Not provided')
                               : '${DateFormat('dd MMM', 'en_US').format(kickoff)} · MMT',
                           textAlign: TextAlign.center,
                           style: TextStyle(
@@ -144,27 +153,27 @@ class _RepositoryTeam extends StatelessWidget {
   final String name, logo;
   @override
   Widget build(BuildContext context) => Column(
-        children: [
-          SizedBox(
-            width: 48,
-            height: 48,
-            child: logo.isEmpty
-                ? const Icon(Icons.shield_outlined, size: 36)
-                : Image.network(
-                    repositoryLogoUrl(logo),
-                    fit: BoxFit.contain,
-                    errorBuilder: (_, __, ___) =>
-                        const Icon(Icons.shield_outlined, size: 36),
-                  ),
-          ),
-          const SizedBox(height: 5),
-          Text(
-            name,
-            textAlign: TextAlign.center,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
-          ),
-        ],
-      );
+    children: [
+      SizedBox(
+        width: 48,
+        height: 48,
+        child: logo.isEmpty
+            ? const Icon(Icons.shield_outlined, size: 36)
+            : Image.network(
+                repositoryLogoUrl(logo),
+                fit: BoxFit.contain,
+                errorBuilder: (_, __, ___) =>
+                    const Icon(Icons.shield_outlined, size: 36),
+              ),
+      ),
+      const SizedBox(height: 5),
+      Text(
+        name,
+        textAlign: TextAlign.center,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+      ),
+    ],
+  );
 }
