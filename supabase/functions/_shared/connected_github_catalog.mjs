@@ -6,6 +6,13 @@ import {mpdIdentity} from './repository_mpd.mjs';
 import {githubConfiguredSource,mappedGithubRows,publicGithubMedia} from './github_source_mapping.mjs';
 import {combatEventsFromHub} from './combat_sports.mjs';
 const legacy='darkbyteprojects/iptv_png';
+const nnnRepository='sportlive18/NNN';
+const nnnParserVersion=2;
+function currentSourceRow(row,repository,sha){
+ const meta=row.event_meta;
+ return meta&&meta.source_revision===sha&&meta.catalog_schema_version===3&&!meta.source_partial_fresh&&
+  (repository!==nnnRepository||meta.source_parser_version===nnnParserVersion);
+}
 const clean=x=>String(x??'').replace(/<[^>]*>/g,' ').replace(/[\u0000-\u001f\u007f]/g,' ').trim();
 export async function githubCatalogEntries(source,documents,revision){
  const entries=new Map();
@@ -19,7 +26,8 @@ export async function githubCatalogEntries(source,documents,revision){
   const entry=entries.get(id)||{id,provider:source.provider,kind,name:name.slice(0,120),category:clean(row.cat||row.category||'General TV').slice(0,80),
    source_file:doc.path,image_url:publicSourceUrl(row.image||row.logo||e.eventLogo,{httpsOnly:true})?.href||null,
    streams:[],unsupported_count:0,event_meta:{...publishedEventMeta(row),repositories:[source.repository],source_repository:source.repository,
-    source_revision:revision,source_name:source.name,catalog_schema_version:3}};
+    source_revision:revision,source_name:source.name,catalog_schema_version:3,
+    ...(source.repository===nnnRepository?{source_parser_version:nnnParserVersion}:{})}};
   const media=Array.isArray(row.resolved_streams)?row.resolved_streams:[];
   if(!media.length)entry.unsupported_count++;
   for(const line of media){
@@ -52,17 +60,17 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),55000);
  try{
   const trees=await readRepositoryTrees(repositories,{fetcher,signal:controller.signal,allowMissing:true,isolateFailures:true,additionalRepositories:extra,githubToken});
-  const digest=await sourceHash('catalog-v6-viewer-combat:'+JSON.stringify(repositories.map((repo,i)=>[repo,trees[i]?.sha||'missing'])));
+  const digest=await sourceHash('catalog-v6-viewer-combat:'+JSON.stringify(repositories.map((repo,i)=>[repo,trees[i]?.sha||'missing',repo===nnnRepository?nnnParserVersion:null])));
   let complete=trees.every(Boolean);
   let partialDarkbytePaths=[],darkbyteFixturesVerified=false;
   const failed=new Set(repositories.filter((_,i)=>!trees[i]));
-  const fresh=repositories.every((repo,i)=>{const saved=previous.filter(row=>row.event_meta?.source_repository===repo);return saved.length&&saved.every(row=>row.event_meta?.source_revision===trees[i]?.sha&&row.event_meta?.catalog_schema_version===3&&!row.event_meta?.source_partial_fresh);});
+  const fresh=repositories.every((repo,i)=>{const saved=previous.filter(row=>row.event_meta?.source_repository===repo);return saved.length&&saved.every(row=>currentSourceRow(row,repo,trees[i]?.sha));});
   if(!scopeChanged&&complete&&fresh&&digest===revision)return {revision:digest,unchanged:true,complete:true,entries:[],missingRepositories:[]};
   if(repositories.length&&!trees.some(Boolean))throw Error('No connected GitHub source available');
   const batches=await Promise.all(repositories.map(async(repo,index)=>{
    const tree=trees[index],old=previous.filter(row=>row.event_meta?.source_repository===repo);
    if(!tree)return old;
-   if(old.length&&old.every(row=>row.event_meta?.source_revision===tree.sha&&row.event_meta?.catalog_schema_version===3&&!row.event_meta?.source_partial_fresh))return old;
+   if(old.length&&old.every(row=>currentSourceRow(row,repo,tree.sha)))return old;
    try{if(repo===legacy){
     const snapshot=await fetchDarkbyteCatalog({fetcher,tree,includeHighlights:false});
     if(!snapshot.complete){
