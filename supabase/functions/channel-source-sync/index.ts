@@ -293,9 +293,12 @@ export async function channelSourceRequest(req:Request,client:any){
    }
    if(["channel","event","video","playlist"].includes(body.kind))query=query.eq("kind",body.kind);
    const search=String(body.query||"").trim().slice(0,120).replace(/[\\%_]/g,"\\$&");
-   if(search)query=source==='repository'
-    ?query.or('name.ilike.'+JSON.stringify('%'+search+'%')+',event_meta->>league.ilike.'+JSON.stringify('%'+search+'%'))
-    :query.ilike("name","%"+search+"%");
+   if(search){
+    if(source==='repository'||source==='darkbyte'){
+     const pattern=JSON.stringify('%'+search+'%');
+     query=query.or(['name','event_meta->>league','event_meta->>home_team','event_meta->>away_team'].map(field=>field+'.ilike.'+pattern).join(','));
+    }else query=query.ilike("name","%"+search+"%");
+   }
    if(source==='repository')query=query.order('event_meta->>kickoff_at',{ascending:true,nullsFirst:false});
    const {data,error,count}=await query.order("name").order("id").range(page*100,page*100+99);
    if(error)throw new Error("Catalog unavailable");
