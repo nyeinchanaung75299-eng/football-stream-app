@@ -99,8 +99,8 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
     final status = !enabled
         ? 'Source off'
         : failed.contains(repository)
-        ? 'Source unavailable · saved entries kept'
-        : 'Auto-sync on · $count entries';
+            ? 'Source unavailable · saved entries kept'
+            : 'Auto-sync on · $count entries';
     return Card(
       child: SwitchListTile(
         title: Text(repository),
@@ -113,72 +113,77 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('GitHub Sources'),
-      actions: [
-        IconButton(
-          tooltip: 'Refresh status',
-          onPressed: _busy ? null : _reload,
-          icon: const Icon(Icons.refresh),
-        ),
-      ],
-    ),
-    body: FutureBuilder<Map<String, dynamic>>(
-      future: _listing,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        if (snapshot.hasError || !snapshot.hasData) {
-          return Center(
-            child: FilledButton(
-              onPressed: _reload,
-              child: const Text('Retry loading sources'),
+        appBar: AppBar(
+          title: const Text('GitHub Sources'),
+          actions: [
+            IconButton(
+              tooltip: 'Refresh status',
+              onPressed: _busy ? null : _reload,
+              icon: const Icon(Icons.refresh),
             ),
-          );
-        }
-        final data = snapshot.requireData;
-        final state = data['state'] as Map? ?? const {};
-        final failed = (state['unavailable_repositories'] as List?) ?? const [];
-        final checked = DateTime.tryParse(state['last_checked_at'].toString())
-            ?.toLocal();
-        return RefreshIndicator(
-          onRefresh: _reload,
-          child: ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.all(16),
-            children: [
-              FilledButton.icon(
-                onPressed: _busy ? null : _add,
-                icon: const Icon(Icons.add),
-                label: const Text('Add GitHub source'),
-              ),
-              Row(
+          ],
+        ),
+        body: FutureBuilder<Map<String, dynamic>>(
+          future: _listing,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (snapshot.hasError || !snapshot.hasData) {
+              return Center(
+                child: FilledButton(
+                  onPressed: _reload,
+                  child: const Text('Retry loading sources'),
+                ),
+              );
+            }
+            final data = snapshot.requireData;
+            final state = data['state'] as Map? ?? const {};
+            final failed =
+                (state['unavailable_repositories'] as List?) ?? const [];
+            final checked =
+                DateTime.tryParse(state['last_checked_at'].toString())
+                    ?.toLocal();
+            return RefreshIndicator(
+              onRefresh: _reload,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(16),
                 children: [
-                  Expanded(
-                    child: Text(
-                      checked == null
-                          ? 'Waiting for first sync'
-                          : 'Last check · ' +
-                                DateFormat.MMMd().add_jm().format(checked),
-                    ),
+                  FilledButton.icon(
+                    onPressed: _busy ? null : _add,
+                    icon: const Icon(Icons.add),
+                    label: const Text('Add GitHub source'),
                   ),
-                  TextButton(
-                    onPressed: _busy ? null : () => _change('github_sync'),
-                    child: const Text('Sync now'),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          checked == null
+                              ? 'Waiting for first sync'
+                              : 'Last check · ' +
+                                  DateFormat.MMMd().add_jm().format(checked),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _busy ? null : () => _change('github_sync'),
+                        child: const Text('Sync now'),
+                      ),
+                    ],
                   ),
+                  if (state['status'] == 'unavailable')
+                    const Text(
+                        'Latest sync failed. The saved catalogue is still available.'),
+                  if (_busy) const LinearProgressIndicator(),
+                  for (final row in (data['entries'] as List? ?? const [])
+                      .whereType<Map>())
+                    _sourceCard(row, failed),
                 ],
               ),
-              if (_busy) const LinearProgressIndicator(),
-              for (final row
-                  in (data['entries'] as List? ?? const []).whereType<Map>())
-                _sourceCard(row, failed),
-            ],
-          ),
-        );
-      },
-    ),
-  );
+            );
+          },
+        ),
+      );
 }
 
 class _GithubSourceForm extends StatefulWidget {

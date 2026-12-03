@@ -74,6 +74,10 @@ class FunctionGateway {
                 const {'sync', 'github_preview', 'github_add'}.contains(body['action'])
             ? const Duration(seconds: 55)
             : null,
+        routeTimeout: functionName == 'channel-source-sync' &&
+                body is Map && body['action'] == 'github_preview'
+            ? const Duration(seconds: 18)
+            : null,
         send: (uri, bearer, timeout) async {
           final transport = http.Client();
           try {
