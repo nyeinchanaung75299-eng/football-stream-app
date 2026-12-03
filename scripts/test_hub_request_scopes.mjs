@@ -39,3 +39,32 @@ test('Hub refresh retains channel rows while combat reads only committed events 
   assert.equal((await channelSourceRequest(req({action:'combat_catalog'}),fixture('viewer').client)).status,403);
  }finally{globalThis.fetch=previousFetch;globalThis.Deno=before;}
 });
+
+test('GitHub toggle confirms an explicit Off state after Admin authorization',async()=>{
+ const oldRuntime=globalThis.EdgeRuntime;
+ const pending=[];
+ globalThis.EdgeRuntime={waitUntil:task=>pending.push(task)};
+ const call={action:'github_toggle',url:'https://github.com/sportlive18/NNN',enabled:false};
+ let changes=0;
+ function client(role){
+  return {auth:{getUser:async()=>({data:{user:{id:'owner'}}})},from:table=>({
+   select(){return this;},eq(){return this;},
+   maybeSingle:async()=>({data:{role},error:null}),
+   then(resolve){assert.equal(table,'github_source_settings');resolve({data:[{repository:'sportlive18/NNN'}],error:null});},
+  }),rpc:async(name,args)=>{
+   if(name==='begin_connected_channel_source_sync')return {data:{busy:true},error:null};
+   assert.equal(name,'set_github_source_enabled');
+   assert.deepEqual(args,{p_repository:'sportlive18/NNN',p_enabled:false});
+   changes++;
+   return {data:true,error:null};
+  }};
+ }
+ try{
+  assert.equal((await channelSourceRequest(req(call),client('viewer'))).status,403);
+  const response=await channelSourceRequest(req(call),client('admin'));
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{ok:true,enabled:false,sync_pending:true});
+  assert.equal(changes,1);
+  await Promise.all(pending);
+ }finally{globalThis.EdgeRuntime=oldRuntime;}
+});

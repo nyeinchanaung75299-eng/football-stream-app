@@ -197,12 +197,20 @@ export async function channelSourceRequest(req:Request,client:any){
   }
   if(action==='github_toggle'){
    if(typeof body.enabled!=='boolean')return json({ok:false,code:'invalid_source'});
-   const requested=githubRepository(body.url);
-   const settings=await check(client.from('github_source_settings').select('repository'));
-   const repository=settings.find((row:any)=>row.repository.toLowerCase()===requested.toLowerCase())?.repository;
-   if(!repository)return json({ok:false,code:'invalid_source'});
-   await check(client.rpc('set_github_source_enabled',{p_repository:repository,p_enabled:body.enabled}));
-   return queueGithubRefresh(client,body.enabled);
+   let requested;
+   try{requested=githubRepository(body.url);}catch{return json({ok:false,code:'invalid_source'});}
+   try{
+    const settings=await check(client.from('github_source_settings').select('repository'));
+    const repository=settings.find((row:any)=>row.repository.toLowerCase()===requested.toLowerCase())?.repository;
+    if(!repository)return json({ok:false,code:'invalid_source'});
+    const saved=await check(client.rpc('set_github_source_enabled',{p_repository:repository,p_enabled:body.enabled}));
+    if(saved!==true)return json({ok:false,code:'invalid_source'});
+    EdgeRuntime.waitUntil(refreshGithubCatalogues(client,body.enabled));
+    return json({ok:true,enabled:body.enabled,sync_pending:true});
+   }catch(error){
+    console.warn('GitHub source toggle failed',{code:(error as any)?.code||'toggle_failed'});
+    return json({ok:false,error:'Could not change the GitHub source. Refresh before retrying.'},503);
+   }
   }
   if(action==='github_sync')return queueGithubRefresh(client,true);
   if(action==="sync")return json(await synchronize(client,role==="admin",source));
