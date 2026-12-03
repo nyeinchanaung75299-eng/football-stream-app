@@ -12,13 +12,28 @@ export const LEGACY_GITHUB_SOURCES=[
 export const HUB_GITHUB_SOURCES=[...NEW_GITHUB_SOURCES,...LEGACY_GITHUB_SOURCES];
 const clean=x=>String(x??'').replace(/[\u0000-\u001f\u007f]/g,' ').trim();
 const list=x=>Array.isArray(x)?x:[];
+export function publishedLogo(...candidates){
+ for(const value of candidates){
+  const url=typeof value==='string'?value.trim():value?.url||value?.src;
+  if(typeof url==='string'&&url.startsWith('https://'))return url;
+ }
+ return null;
+}
+export function publishedTeamLogo(team){
+ return publishedLogo(team?.logo,team?.logo_url,team?.badge,team?.flag,team?.image);
+}
 export function publishedEventMeta(row){
  const e=row.eventInfo||{};
  const name=value=>clean(value&&typeof value==='object'?value.name:value);
  const utc=value=>{const text=clean(value).replace(/^(\d{4})\/(\d{2})\/(\d{2})/,'$1-$2-$3');
   const ms=/(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)?Date.parse(text):NaN;return Number.isFinite(ms)?new Date(ms).toISOString():null;};
  return {home_team:name(row.teamA||e.teamA)||null,away_team:name(row.teamB||e.teamB)||null,
-  home_logo_url:clean(row.teamA?.logo||e.teamAFlag)||null,away_logo_url:clean(row.teamB?.logo||e.teamBFlag)||null,
+  home_logo_url:publishedLogo(row.home_logo_url,row.home_logo,row.homeLogo,e.home_logo_url,e.home_logo,e.homeLogo,
+   e.teamAFlag,row.teamAFlag,row.teamALogo,publishedTeamLogo(row.teamA),publishedTeamLogo(e.teamA),
+   publishedTeamLogo(row.home),publishedTeamLogo(e.home),publishedTeamLogo(row.home_team)),
+  away_logo_url:publishedLogo(row.away_logo_url,row.away_logo,row.awayLogo,e.away_logo_url,e.away_logo,e.awayLogo,
+   e.teamBFlag,row.teamBFlag,row.teamBLogo,publishedTeamLogo(row.teamB),publishedTeamLogo(e.teamB),
+   publishedTeamLogo(row.away),publishedTeamLogo(e.away),publishedTeamLogo(row.away_team)),
   unclassified_sports:row.unclassified_sports===true,
   league:clean(e.eventName||row.eventName||row.event_name)||null,discipline:clean(e.discipline||row.discipline)||null,source_category:clean(e.eventCat||row.category||row.cat)||null,
   source_status:clean(row.status||row.channel_status)||null,source_time:clean(e.startTime||e.sourceTime||row.startTime||[row.date,row.time].filter(Boolean).join(' '))||null,
@@ -107,7 +122,9 @@ export function normalizeGithubDocument(repository,path,payload,channels=new Map
     if(native)lines.push(native);
     else source_line_notes.push(nnnRejectedLine(line,index));
    }
-   return event({id,title:name,source_line_notes}, {teamA:paired?pair[0]:null,teamB:paired?pair[1]:null,
+   const logos=publishedEventMeta(row);
+   return event({id,title:name,source_line_notes,image:publishedLogo(row.image,row.logo,row.event_logo)},
+    {teamA:paired?pair[0]:null,teamB:paired?pair[1]:null,teamAFlag:logos.home_logo_url,teamBFlag:logos.away_logo_url,
     eventName:category.toLowerCase()==='football'?category:name,eventCat:category,
     sourceCivilDate:date,sourceTime:date&&clock?date+' '+clock:sourceTime},lines,category);
   });
