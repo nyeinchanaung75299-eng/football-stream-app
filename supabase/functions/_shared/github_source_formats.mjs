@@ -39,6 +39,22 @@ function event(row,eventInfo,streams,category){
  return {...row,eventInfo,cat:category||eventInfo.eventCat||row.cat||row.category,
   resolved_streams:streams.map(media).filter(Boolean)};
 }
+function nnnLine(line){
+ if(!line||line.key||line.api||line.drm||line.clearKey||line.key_data||line.license_url||typeof line.url!=='string')return null;
+ const [url,headers,...extra]=line.url.split('|');
+ if(!/^https:\/\//i.test(url)||extra.length)return null;
+ if(!headers)return {name:clean(line.name),url};
+ // Only the publisher's regular playback headers are supported. Do not
+ // interpret token, cookie, authorization, or license directives.
+ const result={name:clean(line.name),url};
+ for(const [key,value] of new URLSearchParams(headers)){
+  const field=key.toLowerCase();
+  if(field==='referer'||field==='referrer')result.referer=value;
+  else if(field==='origin')result.origin=value;
+  else return null;
+ }
+ return result;
+}
 export function normalizeGithubDocument(repository,path,payload,channels=new Map()){
  const source=HUB_GITHUB_SOURCES.find(x=>x.repository===repository);
  if(!source)throw Error('Unsupported connected GitHub source');
@@ -61,9 +77,7 @@ export function normalizeGithubDocument(repository,path,payload,channels=new Map
    // The publisher's civil times have no UTC offset. Anchor TODAY to the
    // export date so the same fixture keeps its ID after midnight.
    const id=JSON.stringify([category,name,date,clock||sourceTime]);
-   const lines=list(row.streams).filter(line=>line&&!line.key&&!line.drm&&!line.clearKey&&!line.key_data&&
-    typeof line.url==='string'&&/^https:\/\//i.test(line.url)&&!line.url.includes('|'))
-    .map(line=>({name:clean(line.name),url:line.url}));
+   const lines=list(row.streams).map(nnnLine).filter(Boolean);
    return event({id,title:name}, {teamA:paired?pair[0]:null,teamB:paired?pair[1]:null,
     eventName:category.toLowerCase()==='football'?category:name,eventCat:category,
     sourceCivilDate:date,sourceTime:date&&clock?date+' '+clock:sourceTime},lines,category);

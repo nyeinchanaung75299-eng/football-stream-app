@@ -53,7 +53,7 @@ test('DudeTV reads reviewed referenced channel JSONs and verifies each Git blob 
 });
 test('unchanged source rows are reused and unavailable source rows are retained without re-downloading channels',async()=>{
  const repositories=['darkbyteprojects/iptv_png',...HUB_GITHUB_SOURCES.map(x=>x.repository)];
- const previous=repositories.map((repository,i)=>({id:'cached-'+i,streams:[],event_meta:{source_repository:repository,source_revision:sha,catalog_schema_version:3}}));
+ const previous=repositories.map((repository,i)=>({id:'cached-'+i,streams:[],event_meta:{source_repository:repository,source_revision:sha,catalog_schema_version:3,source_parser_version:2}}));
  for(const missing of [false,true]){
   let calls=0;
   const result=await fetchConnectedGithubCatalog({previous,fetcher:async address=>{
@@ -66,7 +66,7 @@ test('unchanged source rows are reused and unavailable source rows are retained 
 });
 test('one failed file leaves its last catalog while a healthy changed repository still updates',async()=>{
  const repos=['darkbyteprojects/iptv_png',...HUB_GITHUB_SOURCES.map(x=>x.repository)];
- const previous=repos.map((repository,i)=>({id:'saved-'+i,streams:[],event_meta:{source_repository:repository,source_revision:sha,catalog_schema_version:3}}));
+ const previous=repos.map((repository,i)=>({id:'saved-'+i,streams:[],event_meta:{source_repository:repository,source_revision:sha,catalog_schema_version:3,source_parser_version:2}}));
  const payload=JSON.stringify({matches:[{event_name:'Newcastle vs Arsenal',Category:'Football',eventInfo,streams:[{stream_url:url}]}]});
  const blob={type:'blob',path:'Sports_data.json',size:Buffer.byteLength(payload),sha:createHash('sha1').update('blob '+Buffer.byteLength(payload)+'\0').update(payload).digest('hex')};
  const trees=Object.fromEntries(repos.map((r,i)=>[r,{sha:i===1?'b'.repeat(40):i===3?'c'.repeat(40):sha,truncated:false,
@@ -92,8 +92,8 @@ test('published combat event titles survive Hub without inventing a fighter pair
 
 test('retired Stream Hub highlights are excluded from cached snapshots during source outages',async()=>{
  const repositories=['darkbyteprojects/iptv_png',...HUB_GITHUB_SOURCES.map(x=>x.repository)];
- const previous=repositories.map((repository,i)=>({id:'scope-cache-'+i,kind:'channel',source_file:'channels.json',streams:[],event_meta:{source_repository:repository,source_revision:sha,catalog_schema_version:3}}));
- previous.push({id:'unused-hl',kind:'video',source_file:'provider_6/highlights.json',streams:[],event_meta:{source_repository:repositories[0],source_revision:sha,catalog_schema_version:3}});
+ const previous=repositories.map((repository,i)=>({id:'scope-cache-'+i,kind:'channel',source_file:'channels.json',streams:[],event_meta:{source_repository:repository,source_revision:sha,catalog_schema_version:3,source_parser_version:2}}));
+ previous.push({id:'unused-hl',kind:'video',source_file:'provider_6/highlights.json',streams:[],event_meta:{source_repository:repositories[0],source_revision:sha,catalog_schema_version:3,source_parser_version:2}});
  const result=await fetchConnectedGithubCatalog({previous,fetcher:async address=>{
   assert(address.endsWith('/repository-trees.json'));
   return Response.json({fetched_at:new Date().toISOString(),repositories:Object.fromEntries(repositories.map((r,i)=>[r,i===0?{status:404}:{sha,truncated:false,tree:[]}]))});
@@ -144,7 +144,7 @@ test('an unknown public GitHub repository can preview a mapped JSON and reach th
 test('disabled origins are excluded even when their previous rows are cached',async()=>{
  const active=HUB_GITHUB_SOURCES.find(row=>row.key==='nnn');
  const disabled=HUB_GITHUB_SOURCES.find(row=>row.key==='cfy');
- const cached=row=>({id:row.key,kind:'event',streams:[],event_meta:{source_repository:row.repository,source_revision:sha,catalog_schema_version:3}});
+ const cached=row=>({id:row.key,kind:'event',streams:[],event_meta:{source_repository:row.repository,source_revision:sha,catalog_schema_version:3,source_parser_version:2}});
  const result=await fetchConnectedGithubCatalog({
   settings:[{...active,enabled:true},{...disabled,enabled:false}],previous:[cached(active),cached(disabled)],
   fetcher:async address=>{
@@ -153,4 +153,24 @@ test('disabled origins are excluded even when their previous rows are cached',as
   },
  });
  assert.deepEqual(result.entries.map(row=>row.id),['nnn']);
+});
+
+
+test('NNN keeps a clear HTTPS HLS line with its published Referer',async()=>{
+ const source=HUB_GITHUB_SOURCES.find(row=>row.key==='nnn');
+ const referer='https://player.example.org/show';
+ const rows=normalizeGithubDocument(source.repository,'sports.json',{matches:[{
+  category:'Mixed Martial Arts',title:'Fighter A vs Fighter B',time:'12/12/2026 · 8:00 PM',streams:[
+   {name:'Clear HLS',url:url+'|Referer='+encodeURIComponent(referer)},
+   {name:'Unsupported credentials',url:url+'|Cookie=hidden'},
+   {name:'Keyed MPD',url:'https://cdn.example.org/locked.mpd',key:'protected'},
+   {name:'Non-HTTPS HLS',url:'http://cdn.example.org/stream.m3u8|Referer='+encodeURIComponent(referer)},
+  ],
+ }]});
+ const [entry]=await githubCatalogEntries(source,[{path:'sports.json',rows}],sha);
+ assert.equal(entry.streams.length,1);
+ assert.equal(entry.streams[0].stream_url,url);
+ assert.equal(entry.streams[0].referer,referer);
+ assert.equal(entry.streams[0].stream_type,'hls');
+ assert.equal(entry.event_meta.source_parser_version,2);
 });
