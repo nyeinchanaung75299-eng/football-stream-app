@@ -1,5 +1,5 @@
 import {publicSourceUrl,sourceHash} from './darkbyte_catalog.mjs';
-import {HUB_GITHUB_SOURCES,readGithubDocuments,publishedClearKeyPair,isDeclaredDash} from './github_source_formats.mjs';
+import {HUB_GITHUB_SOURCES,readGithubDocuments,publishedClearKeyPair,isDeclaredDash,publishedEventMeta,publishedLogo,publishedTeamLogo} from './github_source_formats.mjs';
 import {readRepositoryTrees,REPOSITORY_TREE_SOURCES} from './repository_trees.mjs';
 
 const formats=new Set(HUB_GITHUB_SOURCES.map(source=>source.key));
@@ -24,6 +24,13 @@ export function githubMapping(value){
  }
  if(!map.title&&!(map.home&&map.away))throw Error('Map a title or both team fields');
  return map;
+}
+function mappedTeamLogo(row,path){
+ if(!path)return null;
+ const segments=path.split('.');
+ const field=get(row,path);
+ const parent=segments.length>1?get(row,segments.slice(0,-1).join('.')):null;
+ return publishedTeamLogo(field)||publishedTeamLogo(parent);
 }
 function get(value,path){
  for(const key of (path||'').split('.').filter(Boolean)){
@@ -55,8 +62,11 @@ export function mappedGithubRows(payload,map){
    return url?[{...metadata,name:clean(metadata.name||metadata.title)||'Line',link:url}]:[];
   });
   const id=get(row,map.id||'__missing');
-  return [{id:typeof id==='string'||typeof id==='number'?String(id):JSON.stringify([title,rawTime]),title,cat:category,
-   eventInfo:{teamA:home,teamB:away,eventName:/football|soccer/i.test(category)?category:title,eventCat:category,
+  const logos=publishedEventMeta(row);
+  return [{id:typeof id==='string'||typeof id==='number'?String(id):JSON.stringify([title,rawTime]),title,cat:category,image:publishedLogo(row.image,row.logo,row.event_logo),
+   eventInfo:{teamA:home,teamB:away,
+    teamAFlag:mappedTeamLogo(row,map.home)||logos.home_logo_url,
+    teamBFlag:mappedTeamLogo(row,map.away)||logos.away_logo_url,eventName:/football|soccer/i.test(category)?category:title,eventCat:category,
     startTime:date,sourceTime:rawTime},resolved_streams}];
  });
 }

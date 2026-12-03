@@ -7,7 +7,7 @@ import {githubConfiguredSource,mappedGithubRows,publicGithubMedia} from './githu
 import {combatEventsFromHub} from './combat_sports.mjs';
 const legacy='darkbyteprojects/iptv_png';
 const nnnRepository='sportlive18/NNN';
-const githubParserVersion=5;
+const githubParserVersion=6;
 function currentSourceRow(row,repository,sha,managed){
  const meta=row.event_meta;
  return meta&&meta.source_revision===sha&&meta.catalog_schema_version===3&&!meta.source_partial_fresh&&
@@ -20,14 +20,17 @@ export async function githubCatalogEntries(source,documents,revision){
  const managed=dynamic||source.repository===nnnRepository;
  for(const doc of documents)for(const row of doc.rows){
   if(row.visible===false||[false,0,'0'].includes(row.publish))continue;
-  const e=row.eventInfo||{},home=clean(e.teamA),away=clean(e.teamB);
+  const meta=publishedEventMeta(row);
+  const e=row.eventInfo||{},home=clean(meta.home_team),away=clean(meta.away_team);
   const kind=home&&away||e.eventName||e.startTime?'event':'channel',name=clean(home&&away?home+' vs '+away:row.title||row.name||e.eventName);
   if(!name)continue;
   const stable=String(row.id??[name,row.cat,e.startTime||''].join(':'));
   const id='gh:'+source.key+':'+(await sourceHash(kind+':'+stable)).slice(0,28);
   const entry=entries.get(id)||{id,provider:source.provider,kind,name:name.slice(0,120),category:clean(row.cat||row.category||'General TV').slice(0,80),
    source_file:doc.path,image_url:publicSourceUrl(row.image||row.logo||e.eventLogo,{httpsOnly:true})?.href||null,
-   streams:[],unsupported_count:0,event_meta:{...publishedEventMeta(row),repositories:[source.repository],source_repository:source.repository,
+   streams:[],unsupported_count:0,event_meta:{...meta,
+    home_logo_url:publicSourceUrl(meta.home_logo_url,{httpsOnly:true})?.href||null,
+    away_logo_url:publicSourceUrl(meta.away_logo_url,{httpsOnly:true})?.href||null,repositories:[source.repository],source_repository:source.repository,
     source_revision:revision,source_name:source.name,catalog_schema_version:3,
     ...(managed?{source_parser_version:githubParserVersion,source_line_notes:[]}:{})}};
   const media=Array.isArray(row.resolved_streams)?row.resolved_streams:[];
