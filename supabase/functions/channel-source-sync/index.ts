@@ -67,25 +67,33 @@ async function synchronize(client:any,force:boolean,source:string){
   const channels=source==='livetv'?await check(client.from('channels').select('id,name,epg_id,epg_source,is_active').eq('is_active',true).limit(1000)):[];
   stage='saved-catalog';
   const previousCatalog:any[]=[];
-  if(source==='darkbyte')for(let page=0;page<15;page++){
-   const rows=await check(client.from('channel_source_catalog')
-    .select('id,provider,kind,name,category,image_url,source_file,playlist_url,streams,unsupported_count,event_meta')
-    .eq('source_id','darkbyte').eq('is_present',true).order('id').range(page*1000,page*1000+999));
-   previousCatalog.push(...rows);if(rows.length<1000)break;
+  if(source==='darkbyte'){
+   let afterId='';
+   for(let page=0;page<60;page++){
+    const rows=await check(client.from('channel_source_catalog')
+     .select('id,provider,kind,name,category,image_url,source_file,playlist_url,streams,unsupported_count,event_meta')
+     .eq('source_id','darkbyte').eq('is_present',true).gt('id',afterId).order('id').limit(250));
+    previousCatalog.push(...rows);
+    if(rows.length<250)break;
+    afterId=rows[rows.length-1].id;
+   }
   }
   stage='published-snapshot';
   let snapshot:any;
   const previousRepository:any[]=[];
   if(source==='repository'){
    const hub=await readStreamHub(client);
-   if(!['ok','partial'].includes(hub.state.status))throw Error('Stream Hub snapshot unavailable; retry after refresh');
+   if(!hub.state.revision)throw Error('Stream Hub snapshot unavailable; retry after refresh');
+   // A failed refresh changes the health status but leaves the committed
+   // revision and its source coverage untouched.
+   const committedState={...hub.state,status:hub.state.unavailable_repositories.length?'partial':'ok'};
    for(let page=0;page<15;page++){
     const rows=await check(client.from('channel_source_catalog')
      .select('id,streams,event_meta,repository_match_imports(entry_id),channel_source_match_links(entry_id),channel_source_links(entry_id)').eq('source_id','repository').eq('is_present',true).order('id').range(page*1000,page*1000+999));
     previousRepository.push(...rows);if(rows.length<1000)break;
    }
    snapshot=await repositoryMatchesFromHub(hub.entries,{revision:hub.state.revision,
-    ...repositoryFixtureScope(hub.state),previous:previousRepository});
+    ...repositoryFixtureScope(committedState),previous:previousRepository});
   }else if(source==='livetv')snapshot=await fetchLiveTvSports({revision:force?null:begun.revision,channels});
   else snapshot=await fetchConnectedGithubCatalog({revision:force?null:begun.revision,previous:previousCatalog});
   let removedRepositoryIds:string[]=[];
