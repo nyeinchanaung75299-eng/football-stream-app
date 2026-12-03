@@ -1,21 +1,23 @@
 import {fetchDarkbyteCatalog,configuration,publicSourceUrl,sourceHash,isDarkbyteHighlightPath} from './darkbyte_catalog.mjs';
 import {readRepositoryTrees} from './repository_trees.mjs';
 import {darkbyteFixtureScopeVerified,scopedHubRevision} from './repository_snapshot_removals.mjs';
-import {HUB_GITHUB_SOURCES,readGithubDocuments,publishedEventMeta} from './github_source_formats.mjs';
+import {HUB_GITHUB_SOURCES,readGithubDocuments,publishedEventMeta,publishedClearKeyPair,hasPublishedDrm,isDeclaredDash} from './github_source_formats.mjs';
 import {mpdIdentity} from './repository_mpd.mjs';
 import {githubConfiguredSource,mappedGithubRows,publicGithubMedia} from './github_source_mapping.mjs';
 import {combatEventsFromHub} from './combat_sports.mjs';
 const legacy='darkbyteprojects/iptv_png';
 const nnnRepository='sportlive18/NNN';
-const nnnParserVersion=4;
-function currentSourceRow(row,repository,sha){
+const githubParserVersion=5;
+function currentSourceRow(row,repository,sha,managed){
  const meta=row.event_meta;
  return meta&&meta.source_revision===sha&&meta.catalog_schema_version===3&&!meta.source_partial_fresh&&
-  (repository!==nnnRepository||meta.source_parser_version===nnnParserVersion);
+  (!managed||meta.source_parser_version===githubParserVersion);
 }
 const clean=x=>String(x??'').replace(/<[^>]*>/g,' ').replace(/[\u0000-\u001f\u007f]/g,' ').trim();
 export async function githubCatalogEntries(source,documents,revision){
  const entries=new Map();
+ const dynamic=source.key.startsWith('custom-');
+ const managed=dynamic||source.repository===nnnRepository;
  for(const doc of documents)for(const row of doc.rows){
   if(row.visible===false||[false,0,'0'].includes(row.publish))continue;
   const e=row.eventInfo||{},home=clean(e.teamA),away=clean(e.teamB);
@@ -27,7 +29,7 @@ export async function githubCatalogEntries(source,documents,revision){
    source_file:doc.path,image_url:publicSourceUrl(row.image||row.logo||e.eventLogo,{httpsOnly:true})?.href||null,
    streams:[],unsupported_count:0,event_meta:{...publishedEventMeta(row),repositories:[source.repository],source_repository:source.repository,
     source_revision:revision,source_name:source.name,catalog_schema_version:3,
-    ...(source.repository===nnnRepository?{source_parser_version:nnnParserVersion,source_line_notes:[]}:{})}};
+    ...(managed?{source_parser_version:githubParserVersion,source_line_notes:[]}:{})}};
   const media=Array.isArray(row.resolved_streams)?row.resolved_streams:[];
   const notes=entry.event_meta.source_line_notes;
   if(notes){
@@ -36,13 +38,14 @@ export async function githubCatalogEntries(source,documents,revision){
   }else if(!media.length)entry.unsupported_count++;
   for(const line of media){
    if(line.visible===false||[false,0,'0'].includes(line.publish))continue;
-   const dynamic=source.key.startsWith('custom-');
-   const url=dynamic?publicGithubMedia(line.link||line.url||line.stream_url):null;
-   const c=dynamic?(url&&!line.api&&!line.key&&!line.key_data&&!line.drm&&!line.license_url
-    ?configuration({link:url}):null):configuration(line);
+   const pair=dynamic?publishedClearKeyPair(line):null;
+   const url=dynamic?publicGithubMedia(line.link||line.url||line.stream_url,Boolean(pair)&&isDeclaredDash(line)):null;
+   const usablePair=pair&&(isDeclaredDash(line)||/\.mpd(?:[?#]|$)/i.test(url||''))&&!line.license_url;
+   const c=dynamic?(url&&(!hasPublishedDrm(line)||usablePair)
+    ?configuration({link:url,...(usablePair?{api:pair}:{})}):null):configuration(line);
    if(!c){
     entry.unsupported_count++;
-    notes?.push({label:clean(line.title||line.name||name).slice(0,100),reason:'Unsupported playback format'});
+    notes?.push({label:clean(line.title||line.name||name).slice(0,100),reason:hasPublishedDrm(line)?'Needs DRM configuration':'Unsupported playback format'});
     continue;
    }
    const identity=JSON.stringify([mpdIdentity(c.stream_url),c.stream_type,c.referer,c.origin,c.key_id,c.key_data]);
@@ -69,20 +72,21 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
  const active=settings?.filter(row=>row.enabled);
  const repositories=active?active.map(row=>row.repository):[legacy,...HUB_GITHUB_SOURCES.map(x=>x.repository)];
  const extra=active?.map(row=>row.repository)||[];
+ const managed=repo=>repo===nnnRepository||repo!==legacy&&!HUB_GITHUB_SOURCES.some(source=>source.repository===repo);
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),55000);
  try{
   const trees=await readRepositoryTrees(repositories,{fetcher,signal:controller.signal,allowMissing:true,isolateFailures:true,additionalRepositories:extra,githubToken});
-  const digest=await sourceHash('catalog-v6-viewer-combat:'+JSON.stringify(repositories.map((repo,i)=>[repo,trees[i]?.sha||'missing',repo===nnnRepository?nnnParserVersion:null])));
+  const digest=await sourceHash('catalog-v6-viewer-combat:'+JSON.stringify(repositories.map((repo,i)=>[repo,trees[i]?.sha||'missing',managed(repo)?githubParserVersion:null])));
   let complete=trees.every(Boolean);
   let partialDarkbytePaths=[],darkbyteFixturesVerified=false;
   const failed=new Set(repositories.filter((_,i)=>!trees[i]));
-  const fresh=repositories.every((repo,i)=>{const saved=previous.filter(row=>row.event_meta?.source_repository===repo);return saved.length&&saved.every(row=>currentSourceRow(row,repo,trees[i]?.sha));});
+  const fresh=repositories.every((repo,i)=>{const saved=previous.filter(row=>row.event_meta?.source_repository===repo);return saved.length&&saved.every(row=>currentSourceRow(row,repo,trees[i]?.sha,managed(repo)));});
   if(!scopeChanged&&complete&&fresh&&digest===revision)return {revision:digest,unchanged:true,complete:true,entries:[],missingRepositories:[]};
   if(repositories.length&&!trees.some(Boolean))throw Error('No connected GitHub source available');
   const batches=await Promise.all(repositories.map(async(repo,index)=>{
    const tree=trees[index],old=previous.filter(row=>row.event_meta?.source_repository===repo);
    if(!tree)return old;
-   if(old.length&&old.every(row=>currentSourceRow(row,repo,tree.sha)))return old;
+   if(old.length&&old.every(row=>currentSourceRow(row,repo,tree.sha,managed(repo))))return old;
    try{if(repo===legacy){
     const snapshot=await fetchDarkbyteCatalog({fetcher,tree,includeHighlights:false});
     if(!snapshot.complete){

@@ -1,5 +1,5 @@
 import {publicSourceUrl,sourceHash} from './darkbyte_catalog.mjs';
-import {HUB_GITHUB_SOURCES,readGithubDocuments} from './github_source_formats.mjs';
+import {HUB_GITHUB_SOURCES,readGithubDocuments,publishedClearKeyPair,isDeclaredDash} from './github_source_formats.mjs';
 import {readRepositoryTrees,REPOSITORY_TREE_SOURCES} from './repository_trees.mjs';
 
 const formats=new Set(HUB_GITHUB_SOURCES.map(source=>source.key));
@@ -50,8 +50,9 @@ export function mappedGithubRows(payload,map){
   const links=(Array.isArray(rawStreams)?rawStreams:[rawStreams]).slice(0,24);
   const resolved_streams=links.flatMap(candidate=>{
    const value=typeof candidate==='string'?candidate:map.url?get(candidate,map.url):null;
-   const url=publicGithubMedia(value);
-   return url?[{name:'Line',link:url}]:[];
+   const url=publicGithubMedia(value,isDeclaredDash(candidate)&&Boolean(publishedClearKeyPair(candidate)));
+   const metadata=candidate&&typeof candidate==='object'?candidate:{};
+   return url?[{...metadata,name:clean(metadata.name||metadata.title)||'Line',link:url}]:[];
   });
   const id=get(row,map.id||'__missing');
   return [{id:typeof id==='string'||typeof id==='number'?String(id):JSON.stringify([title,rawTime]),title,cat:category,
@@ -59,10 +60,10 @@ export function mappedGithubRows(payload,map){
     startTime:date,sourceTime:rawTime},resolved_streams}];
  });
 }
-export function publicGithubMedia(value){
+export function publicGithubMedia(value,allowDashEndpoint=false){
  const url=typeof value==='string'&&!value.includes('|')?publicSourceUrl(value,{httpsOnly:true}):null;
  return url&&!url.port&&url.hostname.includes('.')&&!/^\d+(?:\.\d+){3}$/.test(url.hostname)
-  &&/\.(?:m3u8|mpd|mp4|flv)$/i.test(url.pathname)?url.href:null;
+  &&(allowDashEndpoint||/\.(?:m3u8|mpd|mp4|flv)$/i.test(url.pathname))?url.href:null;
 }
 export async function githubConfiguredSource(row){
  const builtin=HUB_GITHUB_SOURCES.find(item=>item.repository===row.repository);
