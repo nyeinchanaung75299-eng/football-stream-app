@@ -309,6 +309,18 @@ void main() {
     );
   });
 
+  test('Live 2 keeps a publisher clock separate from a confirmed kickoff', () {
+    final match = <String, dynamic>{
+      'source_civil_date': '2026-12-03',
+      'source_time': '2026-12-03 03:30 PM',
+    };
+    expect(sourceMatchScheduleLabel(match, 'repository'), '3 Dec · 3:30 PM');
+    expect(filterSourceMatches([match], todayOnly: true, source: 'repository',
+        now: DateTime.utc(2026, 12, 3, 8)), [match]);
+    match['match_time'] = '2026-12-03T16:30:00Z';
+    expect(sourceMatchScheduleLabel(match, 'repository'), isNull);
+  });
+
   group('FaWa source-confirmed MMT label', () {
     test('shows backend converted clock without duplicating competition', () {
       final match = <String, dynamic>{

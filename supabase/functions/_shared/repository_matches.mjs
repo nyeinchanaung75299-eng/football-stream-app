@@ -192,6 +192,10 @@ export async function mergeRepositoryMatches(rows,{previous=[]}={}){
   meta.home_logo_url ||= row.home_logo_url;meta.away_logo_url ||= row.away_logo_url;
   if(row.league&&!/\s(?:vs\.?|versus)\s/i.test(row.league)&&row.league!=='Football'&&!/^live\s*(?:events?|sports)$/i.test(row.league))meta.league=row.league;
   if(!meta.repositories.includes(row.repository))meta.repositories.push(row.repository);
+  if(Array.isArray(row.source_line_notes)&&row.source_line_notes.length){
+   meta.source_line_notes=[...(meta.source_line_notes||[]),...row.source_line_notes].slice(0,40);
+   entry.unsupported_count=meta.source_line_notes.length;
+  }
   for(const line of row.streams){
    const identity=repositoryDisplayLineIdentity(line);
    if(entry.streams.some(l=>l._identity===identity))continue;

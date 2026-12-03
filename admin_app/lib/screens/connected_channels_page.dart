@@ -109,6 +109,8 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
       if (!mounted) return;
       final entry = Map<String, dynamic>.from(response['entry'] as Map);
       final lines = (entry['streams'] as List? ?? []).whereType<Map>().toList();
+      final meta = entry['event_meta'] as Map?;
+      final notes = (meta?['source_line_notes'] as List? ?? const []).whereType<Map>().toList();
       await showModalBottomSheet<void>(context: context, showDragHandle: true,
         isScrollControlled: true, useSafeArea: true,
         builder: (sheet) => SingleChildScrollView(child: Padding(
@@ -154,7 +156,14 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
               icon: const Icon(Icons.open_in_new), label: const Text('Open published playlist'),
               onPressed: () => launchUrl(Uri.parse(entry['playlist_url'].toString()),
                 mode: LaunchMode.platformDefault, webOnlyWindowName: '_blank')),
-            if (lines.isEmpty && entry['playlist_url'] == null)
+            for (final note in notes)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(note['label'].toString()),
+                subtitle: Text(note['reason'].toString()),
+                leading: const Icon(Icons.info_outline),
+              ),
+            if (lines.isEmpty && notes.isEmpty && entry['playlist_url'] == null)
               const Text('This entry has no resolved native video line in the published source.'),
           ]),
         )),
@@ -164,11 +173,15 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
   Widget entryTile(Map<String, dynamic> row) {
     final connection = row['connection'] is Map ? Map<String, dynamic>.from(row['connection'] as Map) : <String, dynamic>{};
     final count = (row['stream_count'] as num?)?.toInt() ?? 0;
+    final meta = row['event_meta'] as Map?;
+    final unavailable = (meta?['source_line_notes'] as List?)?.length ?? 0;
+    final countLabel = unavailable > 0 ? '${count + unavailable} lines · $count available'
+        : count > 0 ? '$count lines' : row['kind'] == 'playlist' ? 'Playlist' : 'Unresolved';
     final linked = connection.isNotEmpty;
     return ListTile(dense: true,
       title: Text(row['name']?.toString() ?? 'Channel', maxLines: 2),
       subtitle: Text('${connectedChannelProviderName(row['provider'])} • ${row['category']} • '
-        '${linked ? connection['source_missing'] == true ? 'Source missing' : connection['follow_updates'] == true ? 'Following' : 'Paused' : count > 0 ? '$count lines' : row['kind'] == 'playlist' ? 'Playlist' : 'Unresolved'}'
+        '${linked ? connection['source_missing'] == true ? 'Source missing' : connection['follow_updates'] == true ? 'Following' : 'Paused' : countLabel}'
         '${widget.sportsOnly ? row['epg_id'] != null ? ' • EPG linked' : ' • No verified EPG' : ''}'),
       onTap: () => details(row),
       trailing: linked ? PopupMenuButton<String>(tooltip: 'Connection settings',
