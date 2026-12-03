@@ -69,7 +69,9 @@ class FunctionGateway {
     try {
       final result = await GatewayRequest(
         bases: await _basesFor(functionName, body),
-        totalTimeout: functionName == 'channel-source-sync' &&
+        totalTimeout: GatewayRequest.isGithubToggle(functionName, body)
+            ? const Duration(seconds: 35)
+            : functionName == 'channel-source-sync' &&
                 body is Map &&
                 const {'sync', 'github_preview', 'github_add'}.contains(body['action'])
             ? const Duration(seconds: 55)

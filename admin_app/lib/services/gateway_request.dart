@@ -34,7 +34,16 @@ class GatewayRequest {
   final Duration? totalTimeout;
   final Duration? routeTimeout;
 
+  // Setting an explicit boolean can be repeated after a dropped response.
+  // Imports and other writes do not share that property.
+  static bool isGithubToggle(String functionName, Object? body) =>
+      functionName == 'channel-source-sync' &&
+      body is Map &&
+      body['action'] == 'github_toggle' &&
+      body['enabled'] is bool;
+
   static bool canRetry(String functionName, Object? body) =>
+      isGithubToggle(functionName, body) ||
       const {
         'source-match-list',
         'football-fixtures',
@@ -61,6 +70,12 @@ class GatewayRequest {
     Object? body,
     dynamic data,
   ) {
+    if (isGithubToggle(functionName, body)) {
+      if (data is! Map || data['ok'] is! bool) return false;
+      // Older live versions already confirm successful changes with ok.
+      return data['enabled'] == null ||
+          data['enabled'] == (body as Map)['enabled'];
+    }
     final expected = _requestedSource(functionName, body);
     if (expected == null) return true;
     if (data is! Map ||

@@ -14,6 +14,7 @@ class ConnectedChannelSource {
       final code = data is Map ? data['code'] : null;
       throw StateError(switch (code) {
         'github_preview_failed' => 'Could not read the export. Check the public repo link, JSON path and fields.',
+        'invalid_source' => 'This GitHub source could not be found. Refresh the list.',
         'empty_source' => 'The export has no readable entries yet.',
         'source_exists_or_full' => 'This source already exists or the 20-source limit has been reached.',
         _ => 'Channel source request failed.',

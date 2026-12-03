@@ -41,12 +41,13 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
         ),
       );
       await _reload();
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
+        final message = error is StateError
+            ? error.message.toString()
+            : 'Could not connect to the GitHub Sources service.';
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Request failed. Refresh before retrying.'),
-          ),
+          SnackBar(content: Text(message)),
         );
       }
     } finally {

@@ -120,6 +120,26 @@ void main() {
     expect(direct, 0);
   });
 
+  test('GitHub toggle retries the requested state on another route', () async {
+    final attempts = <String>[];
+    final result = await GatewayRequest(
+      bases: const ['https://blocked.test', 'https://backup.test', 'https://working.test'],
+      send: (uri, _, __) async {
+        attempts.add(uri.host);
+        return switch (uri.host) {
+          'blocked.test' => http.Response('Unavailable', 503),
+          'backup.test' => http.Response('<html>Unexpected document</html>', 200),
+          _ => http.Response('{"ok":true,"enabled":false}', 200),
+        };
+      },
+      refresh: () async => null,
+      direct: () async => throw StateError('No SDK fallback expected'),
+    ).run('channel-source-sync', 'valid-session',
+        body: {'action': 'github_toggle', 'url': 'https://github.com/sportlive18/NNN', 'enabled': false});
+    expect(result.data['enabled'], isFalse);
+    expect(attempts, ['blocked.test', 'backup.test', 'working.test']);
+  });
+
   test('metadata can fail over sequentially to a healthy route', () async {
     final called = <String>[];
     final result = await GatewayRequest(
