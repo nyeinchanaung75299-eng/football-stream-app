@@ -40,7 +40,7 @@ export async function githubCatalogEntries(source,documents,revision){
 }
 // Reuse each unchanged repository's persisted rows. A rotating sports feed must
 // not cause hundreds of unchanged DudeTV channel JSONs to be fetched again.
-export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,previous=[],settings=null}={}){
+export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,previous=[],settings=null,githubToken}={}){
  // Highlights are intentionally outside the Stream Hub scope. Exclude old
  // highlight rows even when the associated source is temporarily unavailable.
  const retained=previous.filter(row=>!(row.event_meta?.source_repository===legacy&&row.kind==='video'&&isDarkbyteHighlightPath(row.source_file)));
@@ -51,7 +51,7 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
  const extra=active?.map(row=>row.repository)||[];
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),55000);
  try{
-  const trees=await readRepositoryTrees(repositories,{fetcher,signal:controller.signal,allowMissing:true,isolateFailures:true,additionalRepositories:extra});
+  const trees=await readRepositoryTrees(repositories,{fetcher,signal:controller.signal,allowMissing:true,isolateFailures:true,additionalRepositories:extra,githubToken});
   const digest=await sourceHash('catalog-v6-viewer-combat:'+JSON.stringify(repositories.map((repo,i)=>[repo,trees[i]?.sha||'missing'])));
   let complete=trees.every(Boolean);
   let partialDarkbytePaths=[],darkbyteFixturesVerified=false;

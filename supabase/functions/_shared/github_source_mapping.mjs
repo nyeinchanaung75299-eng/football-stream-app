@@ -69,13 +69,13 @@ export async function githubConfiguredSource(row){
  return builtin||{repository:row.repository,key:'custom-'+(await sourceHash(row.repository.toLowerCase())).slice(0,16),
   provider:15,name:row.repository,format:row.format,mapping:row.mapping};
 }
-export async function inspectGithubSource(body,{fetcher=fetch}={}){
+export async function inspectGithubSource(body,{fetcher=fetch,githubToken}={}){
  const requested=githubRepository(body.url);
  if(REPOSITORY_TREE_SOURCES.some(repo=>repo.toLowerCase()===requested.toLowerCase()))throw Error('This repository is already listed');
  const repository=requested.toLowerCase();
  const mapping=body.mapping?githubMapping(body.mapping):null;
  const signal=AbortSignal.timeout(15000);
- const [tree]=await readRepositoryTrees([repository],{fetcher,signal,additionalRepositories:[repository]});
+ const [tree]=await readRepositoryTrees([repository],{fetcher,signal,additionalRepositories:[repository],githubToken});
  const paths=new Set(tree.tree.map(row=>row.path));
  const format=mapping?'json':paths.has('sports.json')?'nnn':paths.has('Sports_data.json')?'smsports':
   paths.has('api/football.json')?'allrounder':paths.has('output/channels.json')?'smiptv':

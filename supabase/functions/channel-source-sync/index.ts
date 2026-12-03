@@ -43,6 +43,7 @@ async function access(req:Request,client:any){
  const profile=await check(client.from("profiles").select("role").eq("id",data.user.id).maybeSingle());
  return profile?.role==="admin"?"admin":null;
 }
+function githubToken(){return Deno.env.get('GITHUB_SOURCE_TOKEN')?.trim()||undefined;}
 async function synchronize(client:any,force:boolean,source:string){
  const begun=await check(client.rpc("begin_connected_channel_source_sync",{p_source:source,p_force:force}));
  if(begun.skipped||begun.busy)return {ok:true,...begun};
@@ -100,7 +101,7 @@ async function synchronize(client:any,force:boolean,source:string){
    snapshot=await repositoryMatchesFromHub(hub.entries,{revision:activeRepositories?hub.state.revision+':'+activeRepositories.join(','):hub.state.revision,
     ...repositoryFixtureScope(committedState),previous:previousRepository,repositories:activeRepositories,useSavedHub:Boolean(githubSettings)});
   }else if(source==='livetv')snapshot=await fetchLiveTvSports({revision:force?null:begun.revision,channels});
-  else snapshot=await fetchConnectedGithubCatalog({revision:force?null:begun.revision,previous:previousCatalog,settings:githubSettings});
+  else snapshot=await fetchConnectedGithubCatalog({revision:force?null:begun.revision,previous:previousCatalog,settings:githubSettings,githubToken:githubToken()});
   let removedRepositoryIds:string[]=[];
   if(source==='repository'){
    const reconciled=reconcilePriorRepositoryFixtures(snapshot.entries,previousRepository,{partial:!snapshot.complete});
@@ -176,7 +177,7 @@ export async function channelSourceRequest(req:Request,client:any){
   }
   if(action==='github_preview'||action==='github_add'){
    try{
-    const found=await inspectGithubSource(body);
+    const found=await inspectGithubSource(body,{githubToken:githubToken()});
     const entries=await githubCatalogEntries(found.source,found.docs,found.revision);
     if(action==='github_preview'){
      const [football,combat]=await Promise.all([
