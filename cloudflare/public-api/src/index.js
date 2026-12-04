@@ -926,8 +926,31 @@ async function handleTvSchedule(request, env, incoming, ctx) {
     // Cloudflare may limit concurrent connections to a single upstream host:
     // starting 18 optional lookups first previously starved this required
     // request and produced a 502 even though the primary guide was healthy.
-    const {data} = await fetchJsonWithTimeout(upstream,
-      {headers: {Accept: "application/json"}}, METADATA_TIMEOUT_MS);
+    let data;
+    try {
+      ({data} = await fetchJsonWithTimeout(upstream,
+        {headers: {Accept: "application/json"}}, METADATA_TIMEOUT_MS));
+    } catch (error) {
+      if (catalog === null) throw error;
+
+      // The station catalogue remains usable while the programme origin is
+      // unavailable. Only reuse cached programmes for an unchanged binding.
+      const boundChannels = new Map(catalog.map(channel => [channel.id, channel]));
+      const saved = sanitizeTvSchedule(cached, date, days);
+      const bound = saved.channels.filter(row => {
+        const channel = boundChannels.get(row.id);
+        return row.epg_id && row.epg_source && channel?.epg_id === row.epg_id &&
+          channel.epg_source === row.epg_source;
+      });
+      const guide = withCatalog({...saved, channels: bound});
+      guide.matched_channels = bound.filter(row => row.matchedEPG && row.programmes.length).length;
+      guide.updated_at = guide.matched_channels ? cached?.updated_at ?? null : null;
+      guide.sources = [...(guide.matched_channels ? saved.sources : []),
+        {name: "Programme guide", ok: false}];
+      return json(guide, 200, {
+        "Cache-Control": bypassPublicCache(request) ? "no-store" : "public, max-age=15",
+      });
+    }
     // Seed the guide with the current catalog before applying supplements.
     // A recently added station may not exist in the upstream catalog yet.
     const baseline = withCatalog(sanitizeTvSchedule(data, date, days));

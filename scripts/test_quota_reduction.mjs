@@ -152,3 +152,52 @@ test('Worker team images use supported manual redirects and never follow a redir
   redirect=true;const blocked=await get();assert.equal(blocked.status,502);assert.equal(blocked.headers.get('Location'),null);
  });
 });
+
+test('unavailable programme origin still refreshes saved channels without claiming fresh programmes', async () => {
+ const station = {id, name:'NBC', epg_source:'US2', epg_id:'current'};
+ const old = Date.now() - 24 * 3600000;
+ const changed = {id:'changed', name:'Changed', epg_source:'US2', epg_id:'new-id'};
+ const removed = {id:'removed', name:'Removed', epg_source:'US2', epg_id:'old-id'};
+ const programmes = [{start: Date.now(), title: 'Cached programme'}];
+ let catalogAvailable = true;
+ await using(async request => {
+  const url = new URL(request);
+  if (url.pathname === '/rest/v1/channels' && catalogAvailable) return Response.json([station, changed]);
+  if (url.hostname === 'raw.githubusercontent.com') {
+   return Response.json({ok:true, updated_at:new Date(old).toISOString(),
+    channels:[{...station, matchedEPG:true, programmes}]});
+  }
+  return new Response('Deployment disabled', {status:402});
+ }, async () => {
+  const base = 'https://worker.example/tv-schedule?date=2026-12-04&days=3';
+  const clean = await worker.fetch(new Request(base), env, {});
+  assert.equal(clean.status, 200);
+  const fallback = await clean.json();
+  assert.deepEqual(fallback.channels.map(row => row.id), [id, 'changed']);
+  assert.equal(fallback.matched_channels, 0);
+  assert.equal(fallback.updated_at, null);
+  assert.equal(fallback.sources.at(-1).ok, false);
+  assert(fallback.channels.every(row => !row.matchedEPG && row.programmes.length === 0));
+
+  const updatedAt = new Date().toISOString();
+  await globalThis.caches.default.put(
+   new Request('https://worker.example/_nca-public-epg-cache?date=2026-12-04&days=3'),
+   Response.json({updated_at:updatedAt, channels:[
+    {...station, matchedEPG:true, programmes},
+    {...changed, epg_id:'old-id', matchedEPG:true, programmes},
+    {...removed, matchedEPG:true, programmes},
+   ]}),
+  );
+  const response = await worker.fetch(new Request(base + '&fresh=1'), env, {});
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  const result = await response.json();
+  assert.equal(result.matched_channels, 1);
+  assert.equal(result.updated_at, updatedAt);
+  assert.deepEqual(result.channels.map(row => [row.id, row.programmes.length]), [[id, 1], ['changed', 0]]);
+
+  catalogAvailable = false;
+  const unavailable = await worker.fetch(new Request(base + '&fresh=1'), env, {});
+  assert.equal(unavailable.status, 502);
+ });
+});
