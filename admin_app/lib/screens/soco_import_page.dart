@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -250,8 +251,10 @@ class _SocoImportPageState extends State<SocoImportPage> {
   static const _statusTtl = Duration(minutes: 2);
   // Check every visible room, but cap simultaneous resolver work so one slow
   // upstream cannot serialize the whole page or overload the gateway.
-  static const _statusProbeConcurrency = 12;
+  static const _statusProbeConcurrency = 3;
   int _anchorStatusEpoch = 0;
+  Timer? _anchorViewportTimer;
+  final _anchorProbesInFlight = <String>{};
   String? _extractingAnchorKey;
   Timer? _sourceRefreshTimer;
   bool _backgroundRefreshBusy = false;
@@ -316,7 +319,8 @@ class _SocoImportPageState extends State<SocoImportPage> {
       availableOnly = _isExperimentalSource ? false : ui.availableOnly;
       sourceMatches = AdminWebSourceCache.rows(source) ?? const [];
     }
-    _sourceScroll = ScrollController(initialScrollOffset: ui.scrollOffset);
+    _sourceScroll = ScrollController(initialScrollOffset: ui.scrollOffset)
+      ..addListener(_scheduleVisibleAnchorProbes);
     if (sourceMatches.isEmpty && !AdminWebSourceCache.fresh(source)) {
       unawaited(_loadSoco());
     } else if (!AdminWebSourceCache.fresh(source)) {
@@ -342,6 +346,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
             scrollOffset: _sourceScroll.hasClients ? _sourceScroll.offset : 0,
           ));
     }
+    _anchorViewportTimer?.cancel();
     _sourceScroll.dispose();
     _sourceSearch.dispose();
     _playzServerName.dispose();
@@ -539,9 +544,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
           _experimentalEmptyReason == loadDiagnostic) {
         // Keep the catalog without repainting. Only TTL-expired statuses
         // are rechecked; unchanged results never trigger a full probe storm.
-        unawaited(
-          Future<void>.delayed(Duration.zero, _probeVisibleAnchorStatuses),
-        );
+        _scheduleVisibleAnchorProbes();
         return;
       }
       final currentKeys = <String>{
@@ -558,9 +561,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
         _anchorStatusCheckedAt
             .removeWhere((key, _) => !currentKeys.contains(key));
       });
-      unawaited(
-        Future<void>.delayed(Duration.zero, _probeVisibleAnchorStatuses),
-      );
+      _scheduleVisibleAnchorProbes();
     } catch (e) {
       unawaited(
         AnalyticsService.capture(
@@ -629,12 +630,30 @@ class _SocoImportPageState extends State<SocoImportPage> {
     return false;
   }
 
+  void _scheduleVisibleAnchorProbes() {
+    _anchorViewportTimer?.cancel();
+    _anchorViewportTimer = Timer(const Duration(milliseconds: 300), () {
+      unawaited(_probeVisibleAnchorStatuses());
+    });
+  }
+
+  bool _matchInViewport(Map<String, dynamic> match) {
+    if (!_sourceScroll.hasClients) return false;
+    final render = GlobalObjectKey(match).currentContext?.findRenderObject();
+    if (render is! RenderBox || !render.attached || !render.hasSize) return false;
+    final viewport = RenderAbstractViewport.maybeOf(render);
+    if (viewport == null) return false;
+    final start = viewport.getOffsetToReveal(render, 0).offset;
+    return start + render.size.height > _sourceScroll.offset &&
+        start < _sourceScroll.offset + _sourceScroll.position.viewportDimension;
+  }
+
   Future<void> _probeVisibleAnchorStatuses() async {
     if (!mounted || loading || !_currentSession) return;
 
     final provider = source;
-    final epoch = ++_anchorStatusEpoch;
-    final matches = _visibleSourceMatches;
+    final epoch = _anchorStatusEpoch;
+    final matches = _visibleSourceMatches.where(_matchInViewport);
     final pending = <Map<String, dynamic>>[];
     final now = DateTime.now();
 
@@ -670,7 +689,8 @@ class _SocoImportPageState extends State<SocoImportPage> {
         if (sourceStatusIsFresh(checked, now, ttl: _statusTtl)) {
           continue;
         }
-        _anchorStatuses[key] = _matchLooksLive(match) ? 'live' : 'checking';
+        if (_anchorProbesInFlight.length >= 8 || !_anchorProbesInFlight.add(key)) continue;
+        _anchorStatuses[key] = 'checking';
         pending.add({'match': match, 'anchor': anchor, 'key': key});
       }
     }
@@ -681,15 +701,18 @@ class _SocoImportPageState extends State<SocoImportPage> {
       pending,
       _statusProbeConcurrency,
       (item) async {
-        if (!mounted ||
-            !_currentSession ||
-            source != provider ||
-            epoch != _anchorStatusEpoch) return;
-        final match = Map<String, dynamic>.from(item['match'] as Map);
-        final anchor = Map<String, dynamic>.from(item['anchor'] as Map);
         final key = item['key'].toString();
-
+        var checked = false;
         try {
+          if (!mounted || !_currentSession || source != provider ||
+              epoch != _anchorStatusEpoch) return;
+          final match = item['match'] as Map<String, dynamic>;
+          final anchor = item['anchor'] as Map<String, dynamic>;
+          if (!_matchInViewport(match)) {
+            if (_anchorStatuses[key] == 'checking') _anchorStatuses.remove(key);
+            return;
+          }
+          checked = true;
           final room = anchor['room_num']?.toString().trim() ?? '';
           if (room.isEmpty) {
             _anchorStatuses[key] = 'offline';
@@ -727,10 +750,13 @@ class _SocoImportPageState extends State<SocoImportPage> {
             _anchorStatuses[key] = 'offline';
           }
         } catch (_) {
-          if (_currentSession) _anchorStatuses[key] = 'unknown';
+          if (_currentSession && source == provider && epoch == _anchorStatusEpoch) {
+            _anchorStatuses[key] = 'unknown';
+          }
         } finally {
+          _anchorProbesInFlight.remove(key);
           // Avoid letting an older status request overwrite fresh data.
-          if (mounted &&
+          if (checked && mounted &&
               _currentSession &&
               source == provider &&
               epoch == _anchorStatusEpoch) {
@@ -1187,7 +1213,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
       // Health/video checks stay explicit in the quality sheet. A batch ADD
       // must not fan out a probe per selected line on Vercel/Edge Functions.
       widget.onMutated?.call();
-      message('Added ${lines.length} line(s). Video playback is not verified.');
+      message('${sourceSaveSummary(result)}. Video playback is not verified.');
       return result;
     } finally {
       if (mounted)
@@ -1757,9 +1783,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
 
     void selectDay() {
       setState(() => dayFilter = value);
-      unawaited(
-        Future<void>.delayed(Duration.zero, _probeVisibleAnchorStatuses),
-      );
+      _scheduleVisibleAnchorProbes();
     }
 
     return selected
@@ -1838,7 +1862,10 @@ class _SocoImportPageState extends State<SocoImportPage> {
                 enableSuggestions: false,
                 textInputAction: TextInputAction.search,
                 style: const TextStyle(fontSize: 13),
-                onChanged: (value) => setState(() => _sourceQuery = value),
+                onChanged: (value) {
+                  setState(() => _sourceQuery = value);
+                  _scheduleVisibleAnchorProbes();
+                },
                 decoration: InputDecoration(
                   hintText: 'Search teams or leagues',
                   isDense: true,
@@ -1850,10 +1877,13 @@ class _SocoImportPageState extends State<SocoImportPage> {
                       : IconButton(
                           tooltip: 'Clear search',
                           icon: const Icon(Icons.close, size: 18),
-                          onPressed: () => setState(() {
-                            _sourceSearch.clear();
-                            _sourceQuery = '';
-                          }),
+                          onPressed: () {
+                            setState(() {
+                              _sourceSearch.clear();
+                              _sourceQuery = '';
+                            });
+                            _scheduleVisibleAnchorProbes();
+                          },
                         ),
                 ),
               ),
@@ -1949,6 +1979,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
                 });
 
               return Card(
+                key: GlobalObjectKey(match),
                 margin: const EdgeInsets.only(bottom: 10),
                 child: Padding(
                   padding: const EdgeInsets.all(14),

@@ -453,13 +453,14 @@ class _ChannelsPageState extends State<ChannelsPage>
 
   Future<void> refresh({bool silent = false}) async {
     if (!mounted) return;
-    final fresh = load(force: true, bypassEdgeCache: !silent);
+    if (silent && ViewerTabCache.channelsFresh()) return;
+    final fresh = load(force: !silent, bypassEdgeCache: !silent);
     setState(() {
       catalog = fresh;
     });
-    unawaited(_loadGroupPositions(force: true));
-    unawaited(_loadChannelEpg(refresh: true));
-    unawaited(_loadMatchChoices(force: true));
+    unawaited(_loadGroupPositions(force: !silent));
+    unawaited(_loadChannelEpg(refresh: !silent));
+    unawaited(_loadMatchChoices(force: !silent));
     try {
       await fresh;
     } catch (_) {

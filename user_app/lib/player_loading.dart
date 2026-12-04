@@ -52,7 +52,10 @@ Future<T?> loadPlayerSources<T>(
   Object? failure;
   var cancelled = false;
   try {
-    result = await load();
+    result = await load().timeout(const Duration(seconds: 9));
+  } on TimeoutException catch (error) {
+    onCancelled?.call();
+    failure = error;
   } catch (error) {
     failure = error;
   } finally {

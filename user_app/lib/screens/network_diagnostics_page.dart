@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -500,6 +502,22 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     return text.length <= 110 ? text : '${text.substring(0, 107)}...';
   }
 
+  Future<void> _copyReport() async {
+    final info = await PackageInfo.fromPlatform();
+    final lines = [
+      'NCA Viewer ${info.version} (${info.buildNumber})',
+      'Checked at ${DateTime.now().toUtc().toIso8601String()}',
+      for (final row in _results)
+        '${row.title}: ${row.status.name}'
+            "${RegExp(r'\bHTTP [0-9]{3}\b|\b[0-9]+ ms\b', caseSensitive: false).allMatches(row.detail).map((m) => ' · ${m[0]}').join()}",
+    ];
+    await Clipboard.setData(ClipboardData(text: lines.join('\n')));
+    if (mounted)
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Connection report copied.')),
+      );
+  }
+
   @override
   Widget build(BuildContext context) {
     final okCount = _results.where((x) => x.status == _DiagStatus.ok).length;
@@ -511,6 +529,11 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
       appBar: AppBar(
         title: const Text('VPN-Free Diagnostics'),
         actions: [
+          IconButton(
+            tooltip: 'Copy report',
+            icon: const Icon(Icons.copy),
+            onPressed: _results.isEmpty || _running ? null : _copyReport,
+          ),
           IconButton(
             tooltip: 'Run again',
             onPressed: _running ? null : _run,

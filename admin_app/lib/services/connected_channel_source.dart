@@ -33,6 +33,7 @@ class ConnectedChannelSource {
         );
       }
       throw StateError(switch (code) {
+        'invalid_source_backup' => 'Invalid backup or the source limit was reached.',
         'invalid_source_name' => 'Use a source name of up to 60 characters.',
         'built_in_source' =>
           'Built-in sources can be turned off in GitHub Sources.',

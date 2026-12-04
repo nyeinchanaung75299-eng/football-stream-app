@@ -188,7 +188,7 @@ export function reconcilePriorRepositoryFixtures(entries,previous,{partial=false
  }
  return {entries:[...byId.values()],superseded:[...superseded]};
 }
-export async function repositoryMatchesFromHub(entries,{revision='',missingRepositories=[],complete=true,previous=[],repositories=REPOSITORY_TREE_SOURCES,useSavedHub=false}={}){
+export async function repositoryMatchesFromHub(entries,{revision='',missingRepositories=[],complete=true,previous=[],repositories=REPOSITORY_TREE_SOURCES,useSavedHub=false,priorities={}}={}){
  const missing=new Set(!complete&&!missingRepositories.length?repositories:missingRepositories),rows=[];
  for(const entry of entries){
   if(entry.kind!=='event')continue;
@@ -197,7 +197,7 @@ export async function repositoryMatchesFromHub(entries,{revision='',missingRepos
   const event={status:meta.source_status,teamA:meta.home_team,teamB:meta.away_team,cat:meta.source_category,
    unclassified_sports:meta.unclassified_sports===true,
    eventInfo:{teamA:meta.home_team,teamB:meta.away_team,teamAFlag:meta.home_logo_url,teamBFlag:meta.away_logo_url,
-    eventCat:meta.source_category,eventName:reviewedLeague(meta.league)||reviewedLeague(meta.source_category)||meta.league,startTime:meta.kickoff_at||meta.source_time,endTime:meta.end_at,
+    eventCat:meta.source_category,eventName:reviewedLeague(meta.league)||reviewedLeague(meta.source_category)||String(meta.league||'').replace(/^(?:football|soccer)\s*\|\s*/i,''),startTime:meta.kickoff_at||meta.source_time,endTime:meta.end_at,
     sourceCivilDate:meta.source_civil_date,sourceTime:meta.source_time},
    resolved_streams:(entry.streams||[]).map(line=>({...line,title:line.label}))};
   const fixtures=parseRepositoryMatches(JSON.stringify([event]),{repository,source_file:entry.source_file,source_entry_id:entry.id});
@@ -207,5 +207,5 @@ export async function repositoryMatchesFromHub(entries,{revision='',missingRepos
   }
  }
  return {revision:await sourceHash('hub-repository-v10:'+revision),unchanged:false,
-  entries:await mergeRepositoryMatches(mergeVerifiedAliases(rows),{previous}),complete,missingRepositories:[...missing]};
+  entries:await mergeRepositoryMatches(mergeVerifiedAliases(rows).sort((a,b)=>(priorities[b.repository]||0)-(priorities[a.repository]||0)),{previous}),complete,missingRepositories:[...missing]};
 }

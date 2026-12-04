@@ -1,4 +1,4 @@
-import {githubRepository,inspectGithubSource} from '../_shared/github_source_mapping.mjs';
+import {githubMapping,githubRepository,inspectGithubSource} from '../_shared/github_source_mapping.mjs';
 import {confirmedRepositoryRemovals,unobservedRepositoryEntries,repositoryFixtureScope} from '../_shared/repository_snapshot_removals.mjs';
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import {createClient} from "jsr:@supabase/supabase-js@2";
@@ -69,9 +69,10 @@ async function synchronize(client:any,force:boolean,source:string){
   const channels=source==='livetv'?await check(client.from('channels').select('id,name,epg_id,epg_source,is_active').eq('is_active',true).limit(1000)):[];
   stage='saved-catalog';
   const githubSettings=['darkbyte','repository'].includes(source)
-   ?await check(client.from('github_source_settings').select('repository,format,enabled,mapping').order('repository')):null;
+   ?await check(client.from('github_source_settings').select('repository,format,enabled,mapping,priority').order('repository')):null;
   const configuredRepositories=githubSettings?.map((row:any)=>row.repository);
   const activeRepositories=githubSettings?.filter((row:any)=>row.enabled).map((row:any)=>row.repository);
+  const priorities=Object.fromEntries((githubSettings||[]).map((row:any)=>[row.repository,row.priority||0]));
   const previousCatalog:any[]=[];
   if(source==='darkbyte'){
    let afterId='';
@@ -98,8 +99,8 @@ async function synchronize(client:any,force:boolean,source:string){
      .select('id,streams,event_meta,repository_match_imports(entry_id),channel_source_match_links(entry_id),channel_source_links(entry_id)').eq('source_id','repository').eq('is_present',true).order('id').range(page*1000,page*1000+999));
     previousRepository.push(...rows);if(rows.length<1000)break;
    }
-   snapshot=await repositoryMatchesFromHub(hub.entries,{revision:activeRepositories?hub.state.revision+':'+activeRepositories.join(','):hub.state.revision,
-    ...repositoryFixtureScope(committedState),previous:previousRepository,repositories:activeRepositories,useSavedHub:Boolean(githubSettings)});
+   snapshot=await repositoryMatchesFromHub(hub.entries,{revision:activeRepositories?hub.state.revision+':'+JSON.stringify(activeRepositories.map((repo:string)=>[repo,priorities[repo]])):hub.state.revision,
+    ...repositoryFixtureScope(committedState),previous:previousRepository,repositories:activeRepositories,useSavedHub:Boolean(githubSettings),priorities});
   }else if(source==='livetv')snapshot=await fetchLiveTvSports({revision:force?null:begun.revision,channels});
   else snapshot=await fetchConnectedGithubCatalog({revision:force?null:begun.revision,previous:previousCatalog,settings:githubSettings,githubToken:githubToken()});
   let removedRepositoryIds:string[]=[];
@@ -115,10 +116,11 @@ async function synchronize(client:any,force:boolean,source:string){
   }
 
   stage='commit';
-  if(source==='darkbyte')return await check(client.rpc('commit_stream_hub_snapshot_with_file_status',{
+  if(source==='darkbyte')return await check(client.rpc('commit_stream_hub_source_health',{
    p_lease:begun.lease,p_revision:snapshot.revision,p_entries:snapshot.entries,
    p_unavailable_repositories:snapshot.missingRepositories||[],
    p_unavailable_source_files:snapshot.darkbyteFailedPaths||[],
+   p_source_results:snapshot.sourceResults||[],
   }));
   const result=source==='repository'&&!snapshot.complete
    ?await check(client.rpc('commit_repository_partial_snapshot',{
@@ -170,11 +172,50 @@ export async function channelSourceRequest(req:Request,client:any){
  if(role==="scheduler"&&action!=="sync")return json({error:"Scheduler can only sync"},403);
  try{
   if(action==='github_sources'){
-   const [entries,state]=await Promise.all([
+   const [entries,state,health]=await Promise.all([
     check(client.rpc('get_github_source_settings_v2')),
     check(client.from('channel_source_state').select(stateColumns).eq('id','darkbyte').single()),
+    check(client.from('github_source_settings').select('repository,priority,sync_checked_at,sync_status,sync_files')),
    ]);
-   return json({ok:true,entries,state});
+   const metadata=new Map<string,Record<string,unknown>>((health||[]).map((row:any)=>[row.repository,row]));
+   return json({ok:true,entries:(entries||[]).map((row:any)=>({...row,...(metadata.get(row.repository)||{})})),state});
+  }
+  if(action==='github_backup'){
+   const entries=await check(client.from('github_source_settings')
+    .select('repository,format,mapping,display_name,enabled,priority').order('repository'));
+   return json({ok:true,backup:{version:1,sources:entries}});
+  }
+  if(action==='github_restore'){
+   const raw=body.backup;
+   if(raw?.version!==1||!Array.isArray(raw.sources)||raw.sources.length<1||raw.sources.length>20)
+    return json({ok:false,code:'invalid_source_backup'});
+   let entries;
+   try{
+    entries=raw.sources.map((row:any)=>{
+     const repository=githubRepository('https://github.com/'+row.repository).toLowerCase();
+     const format=row.format;
+     const priority=row.priority??0;
+     const name=row.display_name??null;
+     if(!['darkbyte','cfy','smiptv','allrounder','smsports','dudetv','nnn','json'].includes(format)
+       ||typeof row.enabled!=='boolean'||!Number.isInteger(priority)||priority<0||priority>100
+       ||name!==null&&(typeof name!=='string'||!name.trim()||[...name].length>60||/[\u0000-\u001f\u007f]/.test(name)))throw Error('Invalid source config');
+     if(format==='darkbyte'&&repository!=='darkbyteprojects/iptv_png')throw Error('Invalid source config');
+     return {repository,format,priority,display_name:name,enabled:row.enabled,mapping:format==='json'?githubMapping(row.mapping):null};
+    });
+    if(new Set(entries.map((row:any)=>row.repository)).size!==entries.length)throw Error('Duplicate repo');
+   }catch{return json({ok:false,code:'invalid_source_backup'});}
+   try{
+    const restored=await check(client.rpc('restore_github_sources',{p_entries:entries}));
+    EdgeRuntime.waitUntil(refreshGithubCatalogues(client,true));
+    return json({ok:true,sync_pending:true,restored});
+   }catch{return json({ok:false,code:'invalid_source_backup'});}
+  }
+  if(action==='github_priority'){
+   let repository;
+   try{repository=githubRepository(body.url).toLowerCase();}catch{return json({ok:false,code:'invalid_source'});}
+   if(!Number.isInteger(body.priority)||body.priority<0||body.priority>100)return json({ok:false,code:'invalid_source'});
+   const saved=await check(client.rpc('set_github_source_priority',{p_repository:repository,p_priority:body.priority}));
+   return saved===true?queueGithubRefresh(client,false):json({ok:false,code:'invalid_source'});
   }
   if(action==='github_mapping'||action==='github_update_mapping'){
    let repository;
@@ -204,7 +245,13 @@ export async function channelSourceRequest(req:Request,client:any){
      ]);
      return json({ok:true,repository:found.repository,format:found.format,mapping:found.mapping,files:found.docs.map(doc=>doc.path),
       count:entries.length,football:football.entries.length,combat:combat.length,
-      sample:entries.slice(0,5).map(row=>({name:row.name,category:row.category}))});
+      sample:entries.slice(0,5).map(row=>({
+       name:row.name,category:row.category,
+       home:row.event_meta.home_team,away:row.event_meta.away_team,
+       home_logo:row.event_meta.home_logo_url,away_logo:row.event_meta.away_logo_url,
+       kickoff_at:row.event_meta.kickoff_at,source_date:row.event_meta.source_civil_date,source_time:row.event_meta.source_time,
+       lines:row.streams.length,
+      }))});
     }
     if(!entries.length)return json({ok:false,code:'empty_source'});
     const added=await check(client.rpc('add_github_source',{
@@ -298,6 +345,12 @@ export async function channelSourceRequest(req:Request,client:any){
      const pattern=JSON.stringify('%'+search+'%');
      query=query.or(['name','event_meta->>league','event_meta->>home_team','event_meta->>away_team'].map(field=>field+'.ilike.'+pattern).join(','));
     }else query=query.ilike("name","%"+search+"%");
+   }
+   if(source==='repository'&&typeof body.kickoff_day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(body.kickoff_day)){
+    const start=Date.parse(body.kickoff_day+'T00:00:00+06:30');
+    if(!Number.isFinite(start))return json({ok:false,error:'Invalid kickoff date'},400);
+    query=query.gte('event_meta->>kickoff_at',new Date(start).toISOString())
+     .lt('event_meta->>kickoff_at',new Date(start+86400000).toISOString());
    }
    if(source==='repository')query=query.order('event_meta->>kickoff_at',{ascending:true,nullsFirst:false});
    const {data,error,count}=await query.order("name").order("id").range(page*100,page*100+99);

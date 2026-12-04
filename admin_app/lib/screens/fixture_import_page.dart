@@ -192,14 +192,27 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
   // Do not manufacture start times or stream URLs. Existing native lines
   // continue through publish_repository_match, not publish_featured_matches.
   Future<List<Map<String, dynamic>>> _loadHubFixtures(
-      String provider, String requestedMode, DateTime requestedDate) async {
+      String provider, String requestedMode, DateTime requestedDate, {
+      int repositoryPage = 0,
+      String repositoryQuery = '',
+      void Function(int)? onTotal,
+    }) async {
     final combat = provider == 'combat';
     final hub = combat ? ConnectedChannelSource() : _repository;
     final entries = <Map<String, dynamic>>[];
-    // The server paginates 100 at a time. Bound to 5 requests/500 entries.
-    for (var page = 0; page < 5; page++) {
+    if (!combat && requestedMode == 'live') {
+      onTotal?.call(0);
+      return [];
+    }
+    final firstPage = combat ? 0 : repositoryPage;
+    final pageCount = combat ? 5 : 1;
+    for (var page = firstPage; page < firstPage + pageCount; page++) {
       final payload = await hub.request(combat ? 'combat_catalog' : 'catalog', {
-        if (!combat) 'kind': 'event', 'page': page,
+        if (!combat) 'kind': 'event',
+        if (!combat && repositoryQuery.isNotEmpty) 'query': repositoryQuery,
+        if (!combat && requestedMode == 'date')
+          'kickoff_day': DateFormat('yyyy-MM-dd').format(requestedDate),
+        'page': page,
       });
       final raw = payload['entries'];
       if (raw is! List) throw const FormatException('Repository catalog is invalid.');
@@ -207,6 +220,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
         if (item is Map) entries.add(Map<String, dynamic>.from(item));
       }
       final total = (payload['total'] as num?)?.toInt() ?? entries.length;
+      onTotal?.call(total);
       if (raw.isEmpty || entries.length >= total) break;
     }
 
@@ -479,8 +493,15 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
         .toList();
   }
 
-  Future<void> loadFixtures() async {
+  int _repositoryPage = 0;
+  bool _repositoryHasMore = false;
+  String _repositoryQuery = '';
+
+  Future<void> loadFixtures({bool nextPage = false}) async {
     if (importing) return;
+    if (nextPage && loading) return;
+    final page = nextPage ? _repositoryPage + 1 : 0;
+    final previous = nextPage ? fixtures : const <Map<String, dynamic>>[];
     final requestedMode = mode;
     final requestedDate = selectedDate;
     final epoch = ++_loadEpoch;
@@ -490,7 +511,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       errorText = null;
       _sourceFixtureDiagnostic = null;
       _offerAllDates = false;
-      selectedIds.clear();
+      if (!nextPage) selectedIds.clear();
     });
 
     String provider = fixtureSource;
@@ -498,7 +519,13 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       List<Map<String, dynamic>> rows = const [];
 
       try {
-        rows = await _loadSourceFixtures(provider, requestedMode, requestedDate);
+        rows = provider == 'repository'
+            ? await _loadHubFixtures(provider, requestedMode, requestedDate,
+                repositoryPage: page, repositoryQuery: _repositoryQuery,
+                onTotal: (total) {
+                  if (current()) _repositoryHasMore = (page + 1) * 100 < total;
+                })
+            : await _loadSourceFixtures(provider, requestedMode, requestedDate);
       } catch (_) {
         if (provider != 'cola') rethrow;
         rows = const [];
@@ -526,7 +553,10 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
           _myanmarKickoff(row['kickoff_at']) != null).toList();
       if (!current()) return;
       setState(() {
-        fixtures = timedRows;
+        _repositoryPage = page;
+        fixtures = nextPage
+            ? groupRepositoryFixtures([...previous, ...timedRows])
+            : timedRows;
         if (fixtureSource == 'repository' && widget.initialRepositoryEntryId != null) {
           for (final row in timedRows) {
             if ((row['repository_entry_ids'] as List).contains(widget.initialRepositoryEntryId)) {
@@ -534,7 +564,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
             }
           }
         }
-        if (timedRows.isEmpty) {
+        if (fixtures.isEmpty) {
           errorText = _sourceFixtureDiagnostic ??
               'No matches with confirmed or fresh countdown-based Myanmar kickoff times '
               'were returned by ${_providerLabel(fixtureSource)}.';
@@ -550,7 +580,8 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       ));
       if (!current()) return;
       setState(() {
-        fixtures = [];
+        fixtures = previous;
+        if (!nextPage) _repositoryHasMore = false;
         final raw = e.toString();
         final lower = raw.toLowerCase();
         if (fixtureSource != 'cola') {
@@ -589,6 +620,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
     var published = 0;
     var restored = 0;
     final errors = <String>[];
+    final retryIds = <int>{};
     final ids = <String>{};
     final client = Supabase.instance.client;
     final userId = client.auth.currentUser?.id;
@@ -596,6 +628,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       if (!mounted || client.auth.currentUser?.id != userId) return;
       final entryIds = (row['repository_entry_ids'] as List).cast<String>();
       final title = '${row['home_name']} vs ${row['away_name']}';
+      final errorCount = errors.length;
       DateTime? kickoff = DateTime.tryParse(
         row['kickoff_at']?.toString() ?? '',
       )?.toUtc();
@@ -613,6 +646,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
         );
         if (!mounted || client.auth.currentUser?.id != userId) return;
         if (kickoff == null) {
+          retryIds.add(row['fixture_id'] as int);
           errors.add('$title: kickoff was not selected');
           continue;
         }
@@ -654,21 +688,35 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
           errors.add('$title: request failed; check Controls before retrying');
         }
       }
+      if (errors.length > errorCount) retryIds.add(row['fixture_id'] as int);
       if (matchPublished) published++;
       if (matchRestored) restored++;
     }
     if (!mounted || client.auth.currentUser?.id != userId) return;
     if (published > 0) widget.onPublished?.call();
-    setState(() => selectedIds.clear());
+    setState(() => selectedIds..clear()..addAll(retryIds));
     final details = <String>[
       '$published Repository match(es) processed.',
       if (restored > 0)
         '$restored previously deleted match(es) restored and re-published.',
-      for (final issue in errors.take(3)) issue,
+      if (retryIds.isNotEmpty) '${retryIds.length} need attention and remain selected.',
     ].join(' ');
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(details), duration: const Duration(seconds: 7)),
     );
+    if (errors.isNotEmpty) {
+      await showDialog<void>(context: context, builder: (dialog) => AlertDialog(
+        title: const Text('Publish results'),
+        scrollable: true,
+        content: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          for (final issue in errors) Padding(
+            padding: const EdgeInsets.only(bottom: 8), child: Text(issue)),
+        ]),
+        actions: [TextButton(
+          onPressed: () => Navigator.pop(dialog), child: const Text('Close'))],
+      ));
+    }
+    if (!mounted) return;
     if (published == 1 && ids.length == 1 && errors.isEmpty) {
       await Navigator.of(context).push<void>(MaterialPageRoute(
         settings: const RouteSettings(name: '/admin/stream-servers'),
@@ -1023,6 +1071,28 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
               ),
             ),
           const SizedBox(height: 10),
+          if (fixtureSource == 'repository') ...[
+            TextFormField(
+              initialValue: _repositoryQuery,
+              enabled: !importing,
+              textInputAction: TextInputAction.search,
+              maxLength: 120,
+              decoration: const InputDecoration(
+                labelText: 'Search repository matches',
+                prefixIcon: Icon(Icons.search),
+                counterText: '',
+              ),
+              onFieldSubmitted: (value) {
+                _repositoryQuery = value.trim();
+                loadFixtures();
+              },
+            ),
+            if (_repositoryHasMore && !loading && mode != 'live')
+              OutlinedButton(
+                onPressed: importing ? null : () => loadFixtures(nextPage: true),
+                child: const Text('LOAD MORE FIXTURES'),
+              ),
+          ],
           if (fixtures.isEmpty && !loading)
             FilledButton.tonalIcon(
               onPressed: loadFixtures,

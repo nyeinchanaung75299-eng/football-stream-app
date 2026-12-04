@@ -23,6 +23,8 @@ class EditLivePage extends StatefulWidget {
 
 class _EditLivePageState extends State<EditLivePage> {
   late Future<List<Map<String, dynamic>>> _matchesFuture;
+  String _query = '';
+  bool _finishedOnly = false;
 
   @override
   void initState() {
@@ -72,9 +74,9 @@ class _EditLivePageState extends State<EditLivePage> {
         context: context,
         builder: (dialogContext) => AlertDialog(
           title: const Text('Copy to Highlights?'),
-          content: const Text(
-            'Both choices delete this match and its links from Live. Choose Yes to keep the match details, logos and score in Highlights.',
-          ),
+          content: Text(_finishedOnly
+              ? 'Move to HL keeps the match details, logos and score. Both choices remove the match and its links from Live.'
+              : 'Both choices delete this match and its links from Live. Choose Yes to keep the match details, logos and score in Highlights.'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
@@ -82,11 +84,11 @@ class _EditLivePageState extends State<EditLivePage> {
             ),
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('NO'),
+              child: Text(_finishedOnly ? 'DELETE MATCH' : 'NO'),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('YES'),
+              child: Text(_finishedOnly ? 'MOVE TO HL' : 'YES'),
             ),
           ],
         ),
@@ -104,7 +106,8 @@ class _EditLivePageState extends State<EditLivePage> {
       }
       await AnalyticsService.capture('match deleted',
           properties: {'match_id': id});
-      _message(copyToHighlights ? 'Match moved to Highlights.' : 'Match deleted.');
+      _message(
+          copyToHighlights ? 'Match moved to Highlights.' : 'Match deleted.');
       _reload();
     } catch (_) {
       await AnalyticsService.capture('match delete failed',
@@ -208,26 +211,56 @@ class _EditLivePageState extends State<EditLivePage> {
             if (!snapshot.hasData) {
               return const Center(child: CircularProgressIndicator());
             }
-            final rows = snapshot.data!;
-            if (rows.isEmpty)
-              return const Center(child: Text('No matches yet.'));
-
-            return ListView.separated(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 28),
-              itemCount: rows.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 8),
-              itemBuilder: (context, index) {
-                final match = rows[index];
-                final id = match['id'].toString();
-                return _LiveEditCard(
-                  match: match,
-                  onEditMatch: () => _editMatch(match),
-                  onDeleteMatch: () => _deleteMatch(id),
-                  onEditLinks: () => _openLinks(id),
-                  onDeleteLinks: () => _deleteLinks(id),
-                );
-              },
-            );
+            final rows = snapshot.data!.where((match) {
+              if (_finishedOnly && match['is_finished'] != true) return false;
+              final text =
+                  "${match['home_team']} ${match['away_team']} ${match['league']}"
+                      .toLowerCase();
+              return _query.split(RegExp(r'\s+')).every(text.contains);
+            }).toList();
+            return Column(children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                child: TextField(
+                  onChanged: (value) =>
+                      setState(() => _query = value.trim().toLowerCase()),
+                  decoration: const InputDecoration(
+                    hintText: 'Search teams or leagues',
+                    prefixIcon: Icon(Icons.search),
+                  ),
+                ),
+              ),
+              Wrap(spacing: 8, children: [
+                ChoiceChip(
+                    label: const Text('All matches'),
+                    selected: !_finishedOnly,
+                    onSelected: (_) => setState(() => _finishedOnly = false)),
+                ChoiceChip(
+                    label: const Text('Finished'),
+                    selected: _finishedOnly,
+                    onSelected: (_) => setState(() => _finishedOnly = true)),
+              ]),
+              Expanded(
+                  child: rows.isEmpty
+                      ? const Center(child: Text('No matching matches.'))
+                      : ListView.separated(
+                          padding: const EdgeInsets.fromLTRB(12, 10, 12, 28),
+                          itemCount: rows.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 8),
+                          itemBuilder: (context, index) {
+                            final match = rows[index];
+                            final id = match['id'].toString();
+                            return _LiveEditCard(
+                              match: match,
+                              onEditMatch: () => _editMatch(match),
+                              onDeleteMatch: () => _deleteMatch(id),
+                              onEditLinks: () => _openLinks(id),
+                              onDeleteLinks: () => _deleteLinks(id),
+                            );
+                          },
+                        )),
+            ]);
           },
         ),
       );

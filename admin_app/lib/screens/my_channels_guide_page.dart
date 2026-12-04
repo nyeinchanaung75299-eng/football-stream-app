@@ -15,10 +15,14 @@ import 'epg_discrepancies_page.dart';
 /// Controls -> Channel Management. Replay programmes are filtered.
 class MyChannelsGuidePage extends StatefulWidget {
   const MyChannelsGuidePage(
-      {super.key, this.embedded = false, this.active = true});
+      {super.key,
+      this.embedded = false,
+      this.active = true,
+      this.initialChannelId});
 
   final bool embedded;
   final bool active;
+  final String? initialChannelId;
 
   @override
   State<MyChannelsGuidePage> createState() => _MyChannelsGuidePageState();
@@ -46,6 +50,8 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
   DateTime? _lastSuccessfulAt;
   String selectedGroup = 'All';
   String epgFilter = 'all';
+  String _channelQuery = '';
+  late String? _focusedChannel = widget.initialChannelId;
   DateTime _lastRefreshAt = DateTime.now();
   Map<String, int> groupPositions = const {};
 
@@ -115,6 +121,8 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
       _loadingGuide,
       selectedGroup,
       epgFilter,
+      _channelQuery,
+      _focusedChannel,
       groupPositions,
       widget.embedded,
       guideClockRevision,
@@ -162,6 +170,10 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
               channel.id: channel.coverageAt(now)
           };
           final channelListings = guide.channels
+              .where((channel) =>
+                  _focusedChannel == null || channel.id == _focusedChannel)
+              .where((channel) =>
+                  channel.name.toLowerCase().contains(_channelQuery))
               .where((channel) =>
                   activeGroup == 'All' || categoryOf(channel) == activeGroup)
               .where((channel) =>
@@ -344,6 +356,24 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
                           height: 1.5),
                     ),
                     const SizedBox(height: 14),
+                    if (_focusedChannel != null)
+                      TextButton(
+                          onPressed: () =>
+                              setState(() => _focusedChannel = null),
+                          child: const Text('Show all channels')),
+                    if (_focusedChannel == null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: TextField(
+                          key: const ValueKey('channel-guide-search'),
+                          decoration: const InputDecoration(
+                            hintText: 'Search channels',
+                            prefixIcon: Icon(Icons.search),
+                          ),
+                          onChanged: (value) => setState(
+                              () => _channelQuery = value.trim().toLowerCase()),
+                        ),
+                      ),
                     const Text('📺 YOUR CHANNELS • FOOTBALL EPG',
                         style: TextStyle(
                             color: FootballGuideColors.mint,

@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
@@ -1661,7 +1662,7 @@ class _HomePageState extends State<HomePage> {
                 )?.toLocal();
                 final canWatch = displayCount > 0;
 
-                final card = PremiumMatchCard(
+                final matchCard = PremiumMatchCard(
                   eventTitle: widget.combatOnly ? m['event_title']?.toString() : null,
                   metaLabel: widget.combatOnly && kickoff == null && m['source_civil_date'] != null
                       ? "Source date · ${m['source_civil_date']}" : null,
@@ -1689,6 +1690,27 @@ class _HomePageState extends State<HomePage> {
                       : 'NOT READY',
                   onWatch: () => openPlayer(m),
                 );
+                final title = widget.combatOnly && m['event_title'] != null
+                    ? m['event_title'].toString()
+                    : "${m['home_team'] ?? 'Home'} vs ${m['away_team'] ?? 'Away'}";
+                final canRemind = !kIsWeb &&
+                    defaultTargetPlatform == TargetPlatform.android &&
+                    m['id'] != null &&
+                    m['is_finished'] != true &&
+                    kickoff != null &&
+                    kickoff.isAfter(now);
+                final card = canRemind
+                    ? Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                        matchCard,
+                        TextButton.icon(
+                          onPressed: () => _scheduleKickoffReminder(
+                            context, m['id'].toString(), title, kickoff,
+                          ),
+                          icon: const Icon(Icons.notifications_none),
+                          label: const Text('Remind me'),
+                        ),
+                      ])
+                    : matchCard;
                 final group = _combatGroup(m, now);
                 final startsGroup = widget.combatOnly &&
                     (index == 0 || _combatGroup(matches[index - 1], now) != group);
@@ -1851,4 +1873,31 @@ class _StateMessage extends StatelessWidget {
       ),
     );
   }
+}
+
+Future<void> _scheduleKickoffReminder(
+  BuildContext context, String id, String title, DateTime kickoff,
+) async {
+  String? status;
+  try {
+    status = await const MethodChannel('football_stream/reminders')
+        .invokeMethod<String>('schedule', {
+          'id': id,
+          'title': title,
+          'kickoff': kickoff.millisecondsSinceEpoch,
+        });
+  } on PlatformException {
+    status = null;
+  } on MissingPluginException {
+    status = null;
+  }
+  if (!context.mounted) return;
+  final message = switch (status) {
+    'scheduled' => 'Reminder scheduled for near kickoff.',
+    'permission' => 'Allow notifications, then tap Remind me again.',
+    'disabled' => 'Enable notifications in Android settings to use reminders.',
+    'invalid' => 'A reminder is unavailable for this kickoff time.',
+    _ => 'Could not schedule the reminder.',
+  };
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
 }

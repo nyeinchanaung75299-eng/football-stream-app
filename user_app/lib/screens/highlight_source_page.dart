@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import '../analytics_service.dart';
 import '../highlight_source_service.dart';
 import '../native_player.dart';
 import '../viewer_navigation.dart';
@@ -110,6 +113,17 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
               'viewerTab': 'hl',
             },
       ];
+      unawaited(
+        AnalyticsService.capture(
+          'viewer lines resolved',
+          properties: {
+            'viewer_tab': 'hl',
+            'line_count': playerLines.length,
+            'resolution_ms':
+                DateTime.now().millisecondsSinceEpoch - watchTappedAtMs,
+          },
+        ),
+      );
       NativePlayer.prewarm(sources: playerLines);
       int? selected = 0;
       if (lines.length > 1)

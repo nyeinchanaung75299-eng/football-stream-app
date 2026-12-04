@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
 import '../analytics_service.dart';
 import '../football_english.dart';
 import '../services/manual_source_url.dart';
@@ -37,6 +39,7 @@ class LiveLinksPage extends StatefulWidget {
 class _LiveLinksPageState extends State<LiveLinksPage> {
   final _formExit = FormExitHandle();
   final _drafts = <String, Map<String, String>>{};
+  final _pendingLineIds = <String, String>{};
   Map<String, String> get _draft => {
         'name': serverName.text,
         'url': link.text,
@@ -457,7 +460,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
           ? 'auto'
           : detectStreamType(link.text, fallback: streamType);
 
-      await Supabase.instance.client.from('stream_links').insert({
+      final payload = <String, dynamic>{
         'match_id': savedMatchId,
         if (!useWebView && selectedChannel?.channelLineId != null)
           'channel_id': selectedChannel!.channelId,
@@ -479,7 +482,13 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
         'webview_url': useWebView ? webViewUrl.text.trim() : null,
         'send_notification': false,
         'is_active': true,
-      }).timeout(const Duration(seconds: 12));
+      };
+      final identity = jsonEncode(payload);
+      final requestId = _pendingLineIds.putIfAbsent(identity, () => const Uuid().v4());
+      await Supabase.instance.client.from('stream_links').upsert(
+        {...payload, 'id': requestId}, onConflict: 'id', ignoreDuplicates: true,
+      ).timeout(const Duration(seconds: 12));
+      _pendingLineIds.remove(identity);
 
       unawaited(AnalyticsService.capture(
         'stream added',

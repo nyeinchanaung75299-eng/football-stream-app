@@ -197,6 +197,13 @@ jobs:
               xml = xml.replace('    </application>',
                   '        <activity android:name=".NativePlayerActivity" android:exported="false" />' + chr(10) +
                   '    </application>')
+          if 'KickoffReminderReceiver' not in xml:
+              xml = xml.replace('    </application>',
+                  '        <receiver android:name=".KickoffReminderReceiver" android:exported="false" />' + chr(10) +
+                  '    </application>')
+          if 'android.permission.POST_NOTIFICATIONS' not in xml:
+              xml = xml.replace('<application',
+                  '<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>' + chr(10) + '    <application', 1)
           manifest.write_text(xml)
           PY2
       - name: Install Viewer dependencies

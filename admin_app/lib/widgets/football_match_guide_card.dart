@@ -20,12 +20,14 @@ class FootballGuideAiring {
     this.region = '',
     this.source = 'EPG schedule',
     this.title = '',
+    this.onOpenChannel,
   });
   final String channel;
   final DateTime when;
   final String region;
   final String source;
   final String title;
+  final VoidCallback? onOpenChannel;
 }
 
 class FootballMatchGuideCard extends StatelessWidget {
@@ -51,87 +53,112 @@ class FootballMatchGuideCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    margin: const EdgeInsets.only(bottom: 12),
-    padding: const EdgeInsets.all(16),
-    decoration: BoxDecoration(
-      color: FootballGuideColors.card,
-      border: Border.all(color: FootballGuideColors.border),
-      borderRadius: BorderRadius.circular(18),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(children: [
-          Expanded(child: Text(league,
-            maxLines: 1, overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: FootballGuideColors.muted,
-              fontWeight: FontWeight.w800, fontSize: 13,
-            ),
-          )),
-          Text(live ? 'LIVE' : 'UPCOMING',
-            style: const TextStyle(
-              color: FootballGuideColors.mint,
-              fontWeight: FontWeight.w900, fontSize: 12,
-            ),
-          ),
-        ]),
-        const SizedBox(height: 14),
-        Text(match, style: const TextStyle(
-          color: FootballGuideColors.text,
-          fontSize: 19, fontWeight: FontWeight.w900, height: 1.28,
-        )),
-        const SizedBox(height: 12),
-        Row(children: [
-          const Icon(Icons.schedule_rounded, size: 15,
-              color: FootballGuideColors.muted),
-          const SizedBox(width: 5),
-          Flexible(child: Text(
-            kickoff == null ? 'Kickoff time unavailable' : '${_clock(kickoff!)} MMT',
-            style: const TextStyle(
-              color: FootballGuideColors.muted, fontSize: 12,
-            ),
-          )),
-        ]),
-        if (airings.isNotEmpty) ...[
-          const SizedBox(height: 15),
-          const Divider(color: FootballGuideColors.border, height: 1),
-          const SizedBox(height: 12),
-          const Text('EPG VERIFIED • YOUR CHANNELS', style: TextStyle(
-            color: FootballGuideColors.muted, fontWeight: FontWeight.w900,
-            fontSize: 11, letterSpacing: 1.1,
-          )),
-          const SizedBox(height: 10),
-          for (final airing in airings) Container(
-            width: double.infinity,
-            margin: const EdgeInsets.only(bottom: 8),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: FootballGuideColors.inner,
-              border: Border.all(color: const Color(0xFF305067)),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('📺 ${airing.channel}', style: const TextStyle(
-                  color: FootballGuideColors.text, fontWeight: FontWeight.w800,
-                  fontSize: 15,
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: FootballGuideColors.card,
+          border: Border.all(color: FootballGuideColors.border),
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              Expanded(
+                  child: Text(
+                league,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: FootballGuideColors.muted,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 13,
+                ),
+              )),
+              Text(
+                live ? 'LIVE' : 'UPCOMING',
+                style: const TextStyle(
+                  color: FootballGuideColors.mint,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 12,
+                ),
+              ),
+            ]),
+            const SizedBox(height: 14),
+            Text(match,
+                style: const TextStyle(
+                  color: FootballGuideColors.text,
+                  fontSize: 19,
+                  fontWeight: FontWeight.w900,
+                  height: 1.28,
                 )),
-                const SizedBox(height: 4),
-                Text(
-                  '${airing.source} • ${_clock(airing.when)} MMT'
-                  '${airing.region.isEmpty ? '' : ' • ${airing.region.toUpperCase()}'}',
-                  style: const TextStyle(
-                    color: Color(0xFFA9D7D2), fontSize: 12, height: 1.5,
+            const SizedBox(height: 12),
+            Row(children: [
+              const Icon(Icons.schedule_rounded,
+                  size: 15, color: FootballGuideColors.muted),
+              const SizedBox(width: 5),
+              Flexible(
+                  child: Text(
+                kickoff == null
+                    ? 'Kickoff time unavailable'
+                    : '${_clock(kickoff!)} MMT',
+                style: const TextStyle(
+                  color: FootballGuideColors.muted,
+                  fontSize: 12,
+                ),
+              )),
+            ]),
+            if (airings.isNotEmpty) ...[
+              const SizedBox(height: 15),
+              const Divider(color: FootballGuideColors.border, height: 1),
+              const SizedBox(height: 12),
+              const Text('EPG VERIFIED • YOUR CHANNELS',
+                  style: TextStyle(
+                    color: FootballGuideColors.muted,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 11,
+                    letterSpacing: 1.1,
+                  )),
+              const SizedBox(height: 10),
+              for (final airing in airings)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: FootballGuideColors.inner,
+                    border: Border.all(color: const Color(0xFF305067)),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('📺 ${airing.channel}',
+                          style: const TextStyle(
+                            color: FootballGuideColors.text,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 15,
+                          )),
+                      if (airing.onOpenChannel != null)
+                        TextButton(
+                          onPressed: airing.onOpenChannel,
+                          child: const Text('Open My Channels'),
+                        ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${airing.source} • ${_clock(airing.when)} MMT'
+                        '${airing.region.isEmpty ? '' : ' • ${airing.region.toUpperCase()}'}',
+                        style: const TextStyle(
+                          color: Color(0xFFA9D7D2),
+                          fontSize: 12,
+                          height: 1.5,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ],
-            ),
-          ),
-
-        ],
-      ],
-    ),
-  );
+            ],
+          ],
+        ),
+      );
 }

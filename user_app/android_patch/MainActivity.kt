@@ -1,6 +1,17 @@
 package com.example.football_viewer
 
+import android.Manifest
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -33,6 +44,45 @@ class MainActivity : FlutterActivity() {
             channelName
         )
         playerEventChannel = channel
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "football_stream/reminders")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "schedule") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 427)
+                    result.success("permission")
+                    return@setMethodCallHandler
+                }
+                val notifications = getSystemService(NotificationManager::class.java)
+                if (!notifications.areNotificationsEnabled()) {
+                    result.success("disabled")
+                    return@setMethodCallHandler
+                }
+
+                val id = call.argument<String>("id").orEmpty()
+                val title = call.argument<String>("title").orEmpty().take(120)
+                val kickoff = call.argument<Number>("kickoff")?.toLong() ?: 0L
+                val now = System.currentTimeMillis()
+                if (id.isBlank() || kickoff <= now || kickoff - now > 90L * 24 * 60 * 60 * 1000) {
+                    result.success("invalid")
+                    return@setMethodCallHandler
+                }
+                val alarm = Intent(this, KickoffReminderReceiver::class.java).apply {
+                    data = Uri.Builder().scheme("nca-reminder").authority("match").appendPath(id).build()
+                    putExtra("title", title)
+                    putExtra("kickoff", kickoff)
+                }
+                val pending = PendingIntent.getBroadcast(this, 0, alarm,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP, maxOf(now, kickoff - 10 * 60 * 1000), pending)
+                result.success("scheduled")
+            }
 
         channel.setMethodCallHandler { call, result ->
             if (call.method == "updatePlayerSources") {
@@ -74,5 +124,30 @@ class MainActivity : FlutterActivity() {
 
             result.success(null)
         }
+    }
+}
+
+class KickoffReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val kickoff = intent.getLongExtra("kickoff", 0L)
+        if (System.currentTimeMillis() >= kickoff) return
+        val notifications = context.getSystemService(NotificationManager::class.java)
+        val channel = "kickoff_reminders"
+        if (Build.VERSION.SDK_INT >= 26) {
+            notifications.createNotificationChannel(
+                NotificationChannel(channel, "Kickoff reminders", NotificationManager.IMPORTANCE_DEFAULT))
+        }
+        val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        @Suppress("DEPRECATION")
+        val notification = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, channel)
+            else Notification.Builder(context)
+        notifications.notify(intent.dataString, 0, notification
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(intent.getStringExtra("title") ?: "Match kickoff")
+            .setContentText("Kickoff is coming up.")
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build())
     }
 }

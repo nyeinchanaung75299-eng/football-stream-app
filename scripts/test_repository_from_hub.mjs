@@ -226,3 +226,15 @@ test('explicit finished status with a source ID and civil date starts retention 
  const [invalid]=(await repositoryMatchesFromHub([{...fixture,event_meta:{...fixture.event_meta,source_civil_date:'2026-02-31'}}])).entries;
  assert.equal(invalid.event_meta.source_finished,undefined);
 });
+
+test('a preferred source orders unique lines in a verified fixture without duplicating cards',async()=>{
+ const preferred={
+  ...entry,id:'preferred',
+  event_meta:{...entry.event_meta,league:'Football | Premier League',source_category:'Football',
+   source_repository:'mdjamsad9/dudetvapi'},
+  streams:[{id:'two',label:'Preferred',stream_url:'https://hub.example.org/two.m3u8',stream_type:'hls'}],
+ };
+ const result=await repositoryMatchesFromHub([entry,preferred],{priorities:{'mdjamsad9/dudetvapi':80}});
+ assert.equal(result.entries.length,1);
+ assert.deepEqual(result.entries[0].streams.map(line=>line.label),['Preferred','HD']);
+});

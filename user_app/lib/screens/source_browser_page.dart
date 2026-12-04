@@ -197,6 +197,8 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     );
   }
 
+  bool _forceSourceRefresh = false;
+
   Future<List<Map<String, dynamic>>> _loadRemembered() {
     final requestedSource = source;
     return ViewerTabCache.loadSource(requestedSource, () async {
@@ -206,7 +208,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
         throw StateError('Source tab was changed during refresh');
       }
       return rows;
-    }, force: true);
+    }, force: _forceSourceRefresh);
   }
 
   void _cancelSourceOperation() {
@@ -602,7 +604,10 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
 
   Future<void> _refresh({bool silent = false}) async {
     if (!mounted) return;
-    await _feed.refresh();
+    _forceSourceRefresh = !silent;
+    final refresh = _feed.refresh();
+    _forceSourceRefresh = false;
+    await refresh;
     if (!silent && mounted && _feed.hasData && _feed.error != null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(

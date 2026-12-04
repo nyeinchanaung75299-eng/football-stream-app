@@ -1,6 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+String sourceSaveSummary(Map<String, dynamic> result) {
+  final rows = result['lines'];
+  final saved = (result['saved_count'] as num?)?.toInt() ?? 0;
+  if (rows is! List ||
+      rows.any((row) => row is! Map || !row.containsKey('already_present'))) {
+    return '$saved saved';
+  }
+  final existing = rows.where((row) => row['already_present'] == true).length;
+  return '${rows.length - existing} added · $existing already saved';
+}
+
+bool _requiresDrm(Map<String, dynamic> line) {
+  final drm = '${line['drm_type'] ?? ''}'.toLowerCase();
+  return line['configuration_status'] == 'requires_drm' ||
+      (drm.isNotEmpty && drm != 'none' && drm != 'clear') ||
+      '${line['key_id'] ?? ''}'.isNotEmpty ||
+      '${line['key_data'] ?? ''}'.isNotEmpty;
+}
+
 class SourceQualitySheet extends StatefulWidget {
   const SourceQualitySheet(
       {super.key,
@@ -40,7 +59,7 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
         added.addAll(indices);
         selected.removeAll(indices);
         matchId = result['match_id']?.toString();
-        message = 'Added ✓ • ${indices.length} line(s)';
+        message = sourceSaveSummary(result);
       });
     } catch (_) {
       if (mounted)
@@ -186,6 +205,9 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
                                                       TextOverflow.ellipsis,
                                                   style: const TextStyle(
                                                       fontSize: 11)),
+                                          if (_requiresDrm(line))
+                                            const Text(
+                                                'Not tested · DRM player required'),
                                           Text(
                                               added.contains(i)
                                                   ? 'ADDED ✓'
@@ -215,6 +237,7 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
                                             child: const Text('Details')),
                                         TextButton(
                                             onPressed: working ||
+                                                    _requiresDrm(line) ||
                                                     testing.contains(i)
                                                 ? null
                                                 : () async {

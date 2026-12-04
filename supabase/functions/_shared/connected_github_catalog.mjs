@@ -82,10 +82,10 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
   const digest=await sourceHash('catalog-v6-viewer-combat:'+JSON.stringify(repositories.map((repo,i)=>[repo,trees[i]?.sha||'missing',managed(repo)?githubParserVersion(repo):null])));
   let complete=trees.every(Boolean);
   let partialDarkbytePaths=[],darkbyteFixturesVerified=false;
+  const failedFiles=new Map();
   const failed=new Set(repositories.filter((_,i)=>!trees[i]));
   const fresh=repositories.every((repo,i)=>{const saved=previous.filter(row=>row.event_meta?.source_repository===repo);return saved.length&&saved.every(row=>currentSourceRow(row,repo,trees[i]?.sha,managed(repo)));});
-  if(!scopeChanged&&complete&&fresh&&digest===revision)return {revision:digest,unchanged:true,complete:true,entries:[],missingRepositories:[],darkbyteFailedPaths:[]};
-  if(repositories.length&&!trees.some(Boolean))throw Error('No connected GitHub source available');
+  if(!scopeChanged&&complete&&fresh&&digest===revision)return {revision:digest,unchanged:true,complete:true,entries:[],missingRepositories:[],darkbyteFailedPaths:[],sourceResults:repositories.map(repository=>({repository,status:"ok",files:[]}))};
   const batches=await Promise.all(repositories.map(async(repo,index)=>{
    const tree=trees[index],old=previous.filter(row=>row.event_meta?.source_repository===repo);
    if(!tree)return old;
@@ -96,6 +96,7 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
      complete=false;
      failed.add(repo);
      partialDarkbytePaths=snapshot.failed_paths;
+     failedFiles.set(repo,partialDarkbytePaths);
      darkbyteFixturesVerified=darkbyteFixtureScopeVerified(tree,partialDarkbytePaths);
      console.warn('Darkbyte exports partially available',{failed_paths:partialDarkbytePaths});
     }
@@ -112,6 +113,8 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
    return await githubCatalogEntries(source,documents,tree.sha);
    }catch(error){
     if(repo===legacy)darkbyteFixturesVerified=false;
+    const mapped=active?.find(row=>row.repository===repo)?.mapping?.path;
+    if(typeof mapped==='string')failedFiles.set(repo,[mapped]);
     console.warn('Published repository data failed',{repository:repo,code:error?.code||error?.name||'invalid_export'});
     complete=false;failed.add(repo);return old;
    }
@@ -127,6 +130,12 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
    if(labels.has(row.id))row.event_meta.viewer_combat=labels.get(row.id);
    else if(row.event_meta)delete row.event_meta.viewer_combat;
   }
-  return {revision:scopedHubRevision(snapshotRevision,darkbyteFixturesVerified),unchanged:false,complete,entries,missingRepositories:repositories.filter(repo=>failed.has(repo)),darkbyteFailedPaths:partialDarkbytePaths};
+  return {revision:scopedHubRevision(snapshotRevision,darkbyteFixturesVerified),unchanged:false,complete,entries,missingRepositories:repositories.filter(repo=>failed.has(repo)),darkbyteFailedPaths:partialDarkbytePaths,
+   sourceResults:repositories.map((repository,index)=>({
+    repository,
+    status:failed.has(repository)?repository===legacy&&partialDarkbytePaths.length?'partial':'failed':
+     batches[index].length?'ok':'empty',
+    files:failedFiles.get(repository)||[],
+   }))};
  }finally{clearTimeout(timer);controller.abort();}
 }

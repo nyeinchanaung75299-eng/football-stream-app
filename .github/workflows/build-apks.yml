@@ -296,6 +296,11 @@ jobs:
           if missing: s=s.replace(marker, marker+'\n    '+'\n    '.join(missing))
           activity='        <activity android:name=".NativePlayerActivity" android:screenOrientation="unspecified" android:configChanges="orientation|screenSize|keyboardHidden" android:exported="false" android:theme="@style/LaunchTheme" />\n'
           if 'NativePlayerActivity' not in s: s=s.replace('    </application>', activity+'    </application>')
+          reminder='        <receiver android:name=".KickoffReminderReceiver" android:exported="false" />'
+          if 'KickoffReminderReceiver' not in s:
+              s=s.replace('    </application>', reminder+chr(10)+'    </application>')
+          if 'android.permission.POST_NOTIFICATIONS' not in s:
+              s=s.replace(marker, marker+chr(10)+'    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>')
           posthog_meta='        <meta-data android:name="com.posthog.posthog.AUTO_INIT" android:value="false" />\n'
           if 'com.posthog.posthog.AUTO_INIT' not in s:
               s=s.replace('    </application>', posthog_meta+'    </application>')

@@ -993,6 +993,7 @@ class NativePlayerActivity : Activity() {
 
     private fun startProgressCheck(exo: ExoPlayer, generation: Int) {
         stopProgressCheck()
+        var showedSlowStartupActions = false
         val check = object : Runnable {
             override fun run() {
                 if (generation != playbackGeneration || player !== exo || isFinishing || isDestroyed) return
@@ -1008,6 +1009,15 @@ class NativePlayerActivity : Activity() {
                 if (active && exo.playbackState == Player.STATE_BUFFERING) beginBuffering()
                 if (active && progressWatchdog.started && progressWatchdog.stalledForMs(SystemClock.elapsedRealtime()) >= 2000L) {
                     beginBuffering()
+                }
+                if (active && !startedReported && !showedSlowStartupActions &&
+                    progressWatchdog.stalledForMs(SystemClock.elapsedRealtime()) >= 5000L) {
+                    showedSlowStartupActions = true
+                    showStatus("Still connecting… Tap the status for options")
+                    statusText.setOnClickListener {
+                        if (!startedReported && generation == playbackGeneration) showServerMenu()
+                    }
+                    setControlsVisible(true)
                 }
                 if (active && timedOut) {
                     beginBuffering()
@@ -1132,6 +1142,11 @@ class NativePlayerActivity : Activity() {
             .setSingleChoiceItems(labels, indices.indexOf(displayServerIndex())) { dialog, position ->
                 selectServer(indices[position])
                 dialog.dismiss()
+                setControlsVisible(true)
+            }
+            .setNeutralButton("Retry") { _, _ ->
+                autoFallbackTried.clear()
+                playServer(selectedServerIndex)
                 setControlsVisible(true)
             }
             .setNegativeButton("Close") { _, _ -> setControlsVisible(true) }
@@ -1617,7 +1632,11 @@ class NativePlayerActivity : Activity() {
 
     private fun hideStatus() {
         runOnUiThread {
-            if (::statusText.isInitialized) statusText.visibility = View.GONE
+            if (::statusText.isInitialized) {
+                statusText.visibility = View.GONE
+                statusText.setOnClickListener(null)
+                statusText.isClickable = false
+            }
         }
     }
 

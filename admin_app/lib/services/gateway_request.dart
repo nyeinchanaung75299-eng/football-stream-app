@@ -51,7 +51,7 @@ class GatewayRequest {
         'stream-health',
       }.contains(functionName) ||
       (functionName == 'channel-source-sync' && body is Map &&
-          const {'catalog', 'details', 'github_sources', 'github_preview', 'github_mapping'}.contains(body['action'])) ||
+          const {'catalog', 'details', 'github_sources', 'github_preview', 'github_mapping', 'github_backup'}.contains(body['action'])) ||
       (functionName == 'system-monitor' &&
           body is Map &&
           body['action'] == 'summary');

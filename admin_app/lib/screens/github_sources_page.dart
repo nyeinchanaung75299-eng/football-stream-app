@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../services/connected_channel_source.dart';
@@ -140,6 +143,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
       setState(() => _busy = false);
       final saved = await showDialog<bool>(
         context: context,
+        barrierDismissible: false,
         builder: (_) => _GithubSourceForm(
           service: _service,
           repository: repository,
@@ -166,9 +170,70 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
     }
   }
 
+  Future<void> _backup() async {
+    setState(() => _busy = true);
+    try {
+      final data = await _service.request('github_backup');
+      await Clipboard.setData(ClipboardData(
+        text: const JsonEncoder.withIndent('  ').convert(data['backup']),
+      ));
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Source backup JSON copied.')),
+        );
+    } catch (_) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not copy the source backup.')),
+        );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _restore() async {
+    final backup = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (_) => const _RestoreSourcesDialog(),
+    );
+    if (backup != null && mounted)
+      await _change('github_restore', {'backup': backup});
+  }
+
+  Future<void> _priority(String repository, int current) async {
+    var selected = current.toDouble();
+    final priority = await showDialog<int>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+          builder: (context, update) => AlertDialog(
+                title: Text('Source priority · ${selected.round()}'),
+                content: Slider(
+                  value: selected,
+                  min: 0,
+                  max: 100,
+                  divisions: 20,
+                  label: '${selected.round()}',
+                  onChanged: (value) => update(() => selected = value),
+                ),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(dialog),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(dialog, selected.round()),
+                      child: const Text('Save')),
+                ],
+              )),
+    );
+    if (priority == null || !mounted) return;
+    await _change('github_priority',
+        {'url': 'https://github.com/$repository', 'priority': priority});
+  }
+
   Future<void> _add() async {
     final added = await showDialog<bool>(
       context: context,
+      barrierDismissible: false,
       builder: (_) => _GithubSourceForm(service: _service),
     );
     if (mounted && added == true) await _reload();
@@ -179,24 +244,38 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
     final displayName = row['display_name']?.toString();
     final enabled = row['enabled'] == true;
     final count = row['entries'] ?? 0;
-    final partialFiles =
-        repository == 'darkbyteprojects/iptv_png' && failedFiles.isNotEmpty;
+    final files = (row['sync_files'] as List? ??
+        (repository == 'darkbyteprojects/iptv_png' ? failedFiles : const []));
+    final checked = DateTime.tryParse('${row['sync_checked_at']}')?.toLocal();
+    final priority = (row['priority'] as num?)?.toInt() ?? 0;
     final status = !enabled
         ? 'Source off'
-        : failed.contains(repository)
-            ? (partialFiles
-                ? 'Partial sync · $count entries · ${failedFiles.take(3).join(', ')}'
-                : 'Source unavailable · saved entries kept')
-            : 'Auto-sync on · $count entries';
+        : switch (row['sync_status']) {
+            'partial' => 'Partial sync · $count entries',
+            'failed' => 'Sync failed · $count saved entries',
+            'empty' => 'Sync complete · export is empty',
+            'ok' => 'Auto-sync on · $count entries',
+            _ => failed.contains(repository)
+                ? 'Sync failed · $count saved entries'
+                : count == 0
+                    ? 'Waiting for first sync'
+                    : 'Auto-sync on · $count entries',
+          };
+    final detail = [
+      if (displayName != null) repository,
+      status,
+      if (checked != null)
+        'Last check · ${DateFormat.MMMd().add_jm().format(checked)}',
+      if (files.isNotEmpty) 'Unreadable · ${files.take(3).join(', ')}',
+      if (priority > 0) 'Priority $priority',
+    ].join('\n');
     return Card(
       child: Row(
         children: [
           Expanded(
             child: SwitchListTile(
               title: Text(displayName ?? repository),
-              subtitle: Text(
-                displayName == null ? status : '$repository\n$status',
-              ),
+              subtitle: Text(detail),
               value: enabled,
               onChanged:
                   _busy ? null : (enabled) => _toggle(repository, enabled),
@@ -209,9 +288,12 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
               if (action == 'rename') _rename(repository, displayName);
               if (action == 'remove') _remove(repository);
               if (action == 'mapping') _editMapping(repository);
+              if (action == 'priority') _priority(repository, priority);
             },
             itemBuilder: (_) => [
               const PopupMenuItem(value: 'rename', child: Text('Rename')),
+              const PopupMenuItem(
+                  value: 'priority', child: Text('Line priority')),
               if (row['built_in'] == false) ...[
                 const PopupMenuItem(
                   value: 'mapping',
@@ -231,6 +313,17 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
         appBar: AppBar(
           title: const Text('GitHub Sources'),
           actions: [
+            PopupMenuButton<String>(
+              tooltip: 'Source backup',
+              enabled: !_busy,
+              onSelected: (action) =>
+                  action == 'backup' ? _backup() : _restore(),
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'backup', child: Text('Copy backup JSON')),
+                PopupMenuItem(
+                    value: 'restore', child: Text('Restore backup JSON')),
+              ],
+            ),
             IconButton(
               tooltip: 'Refresh status',
               onPressed: _busy ? null : _reload,
@@ -300,6 +393,60 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
             );
           },
         ),
+      );
+}
+
+class _RestoreSourcesDialog extends StatefulWidget {
+  const _RestoreSourcesDialog();
+  @override
+  State<_RestoreSourcesDialog> createState() => _RestoreSourcesDialogState();
+}
+
+class _RestoreSourcesDialogState extends State<_RestoreSourcesDialog> {
+  final _text = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _restore() {
+    try {
+      final value = jsonDecode(_text.text);
+      if (value is! Map<String, dynamic> ||
+          value['version'] != 1 ||
+          value['sources'] is! List ||
+          (value['sources'] as List).isEmpty) {
+        throw const FormatException();
+      }
+      Navigator.pop(context, value);
+    } catch (_) {
+      setState(() => _error = 'Paste a valid NCA source backup.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Restore source backup'),
+        content: TextField(
+          controller: _text,
+          minLines: 3,
+          maxLines: 7,
+          decoration: InputDecoration(
+            labelText: 'Backup JSON',
+            helperText: 'Existing entries included here are updated.',
+            helperMaxLines: 2,
+            errorText: _error,
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel')),
+          FilledButton(onPressed: _restore, child: const Text('Restore')),
+        ],
       );
 }
 
@@ -404,6 +551,59 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
     super.dispose();
   }
 
+  bool get _dirty =>
+      (!_editing && _url.text.trim().isNotEmpty) ||
+      _fields.entries.any((entry) =>
+          entry.value.text.trim() !=
+          (widget.initialMapping?[entry.key]?.toString() ?? ''));
+
+  Future<void> _cancel() async {
+    if (_busy) return;
+    if (_dirty) {
+      final discard = await showDialog<bool>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+                title: const Text('Discard unsaved mapping?'),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(dialog, false),
+                      child: const Text('Keep editing')),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(dialog, true),
+                      child: const Text('Discard')),
+                ],
+              ));
+      if (discard != true || !mounted) return;
+    }
+    if (mounted) Navigator.pop(context);
+  }
+
+  Widget _previewMatch(Map item) {
+    final kickoff = DateTime.tryParse('${item['kickoff_at']}')?.toUtc();
+    final schedule = kickoff == null
+        ? [item['source_date'], item['source_time']]
+            .whereType<String>()
+            .join(' ')
+        : '${DateFormat('dd MMM h:mm a').format(kickoff.add(const Duration(hours: 6, minutes: 30)))} MMT';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('${item['name'] ?? ''}'),
+        if (schedule.isNotEmpty)
+          Text(kickoff == null ? '$schedule · Source time' : schedule),
+        if (item['lines'] != null) Text("${item['lines']} readable lines"),
+        Row(children: [
+          for (final value in [item['home_logo'], item['away_logo']])
+            if (value is String && value.startsWith('https://'))
+              Image.network(value,
+                  height: 24,
+                  width: 28,
+                  errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+        ]),
+      ]),
+    );
+  }
+
   void _invalidate() {
     if (_preview != null || _error != null) {
       setState(() {
@@ -473,84 +673,93 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
     final format = preview?['format'];
     final football = preview?['football'] ?? 0;
     final combat = preview?['combat'] ?? 0;
-    return AlertDialog(
-      title: Text(_editing ? 'Edit JSON mapping' : 'Add GitHub source'),
-      scrollable: true,
-      content: SizedBox(
-        width: 440,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: _url,
-              enabled: !_busy && !_editing,
-              keyboardType: TextInputType.url,
-              decoration: const InputDecoration(
-                labelText: 'Public GitHub repository URL',
-                hintText: 'https://github.com/owner/repo',
-              ),
-              onChanged: (_) => _invalidate(),
-            ),
-            if (!_editing)
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Map a custom JSON file'),
-                value: _custom,
-                onChanged: _busy
-                    ? null
-                    : (value) {
-                        setState(() {
-                          _custom = value;
-                          _preview = null;
-                          _error = null;
-                        });
-                      },
-              ),
-            if (_custom)
-              for (final field in _fields.entries)
+    return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _cancel();
+        },
+        child: AlertDialog(
+          title: Text(_editing ? 'Edit JSON mapping' : 'Add GitHub source'),
+          scrollable: true,
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
                 TextField(
-                  controller: field.value,
-                  enabled: !_busy,
-                  decoration: InputDecoration(labelText: _labels[field.key]),
+                  controller: _url,
+                  enabled: !_busy && !_editing,
+                  keyboardType: TextInputType.url,
+                  decoration: const InputDecoration(
+                    labelText: 'Public GitHub repository URL',
+                    hintText: 'https://github.com/owner/repo',
+                  ),
                   onChanged: (_) => _invalidate(),
                 ),
-            if (_busy) const LinearProgressIndicator(),
-            if (_error case final error?)
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: Text(
-                  error,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-              ),
-            if (preview != null) ...[
-              const SizedBox(height: 12),
-              Text('$count entries · $format'),
-              Text('Repository Matches / Live 2 · $football'),
-              Text('Combat Sports · $combat'),
-              Text((preview['files'] as List).take(3).join(', ')),
-              for (final item in (preview['sample'] as List).whereType<Map>())
-                Text((item['name'] ?? '').toString()),
-            ],
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: _busy ? null : () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        TextButton(
-          onPressed: _busy ? null : () => _submit(add: false),
-          child: const Text('Preview'),
-        ),
-        if (preview != null)
-          FilledButton(
-            onPressed: _busy || count == 0 ? null : () => _submit(add: true),
-            child: Text(_editing ? 'Save mapping' : 'Enable auto-sync'),
+                if (!_editing)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Map a custom JSON file'),
+                    value: _custom,
+                    onChanged: _busy
+                        ? null
+                        : (value) {
+                            setState(() {
+                              _custom = value;
+                              _preview = null;
+                              _error = null;
+                            });
+                          },
+                  ),
+                if (_custom)
+                  for (final field in _fields.entries)
+                    TextField(
+                      controller: field.value,
+                      enabled: !_busy,
+                      decoration:
+                          InputDecoration(labelText: _labels[field.key]),
+                      onChanged: (_) => _invalidate(),
+                    ),
+                if (_busy) const LinearProgressIndicator(),
+                if (_error case final error?)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Text(
+                      error,
+                      style:
+                          TextStyle(color: Theme.of(context).colorScheme.error),
+                    ),
+                  ),
+                if (preview != null) ...[
+                  const SizedBox(height: 12),
+                  Text('$count entries · $format'),
+                  Text('Repository Matches / Live 2 · $football'),
+                  Text('Combat Sports · $combat'),
+                  Text((preview['files'] as List).take(3).join(', ')),
+                  for (final item
+                      in (preview['sample'] as List).whereType<Map>())
+                    _previewMatch(item),
+                ],
+              ],
+            ),
           ),
-      ],
-    );
+          actions: [
+            TextButton(
+              onPressed: _busy ? null : _cancel,
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: _busy ? null : () => _submit(add: false),
+              child: const Text('Preview'),
+            ),
+            if (preview != null)
+              FilledButton(
+                onPressed:
+                    _busy || count == 0 ? null : () => _submit(add: true),
+                child: Text(_editing ? 'Save mapping' : 'Enable auto-sync'),
+              ),
+          ],
+        ));
   }
 }

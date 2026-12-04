@@ -108,9 +108,11 @@ class TvScheduleAiring {
     required this.when,
     required this.title,
     required this.region,
+    this.channelId,
   });
 
   final String channel;
+  final String? channelId;
   final DateTime when;
   final String title;
   final String region;
@@ -703,6 +705,7 @@ class _GuideMatchIndex {
       final key = tvProgrammeIdentity(channel.name, programme.title, programme.start);
       distinct.putIfAbsent(key, () => TvScheduleAiring(
             channel: channel.name,
+        channelId: channel.id,
             when: programme.start,
             title: programme.title,
             region: channel.region,

@@ -39,8 +39,28 @@ class AdminUpdateService {
         RegExp(r'^[0-9a-f]{64}$').hasMatch(digest);
   }
 
+  static Future<Map<String, dynamic>?> latest() async {
+    final suffix = DateTime.now().millisecondsSinceEpoch;
+    for (final url in _manifestUrls) {
+      try {
+        final response = await http.get(Uri.parse('$url?t=$suffix'),
+            headers: const {
+              'Accept': 'application/json',
+              'Cache-Control': 'no-cache'
+            }).timeout(const Duration(seconds: 8));
+        if (response.statusCode != 200) continue;
+        final data = jsonDecode(response.body);
+        if (data is Map) {
+          final release = Map<String, dynamic>.from(data);
+          if (validAdminRelease(release)) return release;
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
   static Future<void> check(BuildContext context,
-      {bool automatic = false}) async {
+      {bool automatic = false, Map<String, dynamic>? preparedRelease}) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
       if (!automatic && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -54,22 +74,7 @@ class AdminUpdateService {
     try {
       final info = await PackageInfo.fromPlatform();
       final installed = int.tryParse(info.buildNumber) ?? 0;
-      Map<String, dynamic>? release;
-      final suffix = DateTime.now().millisecondsSinceEpoch;
-      for (final url in _manifestUrls) {
-        try {
-          final response = await http.get(Uri.parse('$url?t=$suffix'),
-              headers: const {
-                'Accept': 'application/json'
-              }).timeout(const Duration(seconds: 8));
-          if (response.statusCode != 200) continue;
-          final decoded = jsonDecode(response.body);
-          if (decoded is Map) {
-            release = Map<String, dynamic>.from(decoded);
-            break;
-          }
-        } catch (_) {/* Try the alternate public mirror. */}
-      }
+      final release = preparedRelease ?? await latest();
       if (!context.mounted) return;
       if (release == null) {
         if (!automatic) {
