@@ -108,7 +108,7 @@ async function synchronize(client:any,force:boolean,source:string){
   if(source==='repository'){
    const reconciled=reconcilePriorRepositoryFixtures(snapshot.entries,previousRepository,{partial:!snapshot.complete});
    snapshot.entries=collectLive2Mpds(reconciled.entries);
-   snapshot.revision=await sourceHash('live2-mpd-v2:'+snapshot.revision);
+   snapshot.revision=await sourceHash('live2-mpd-v3:'+snapshot.revision);
    if(!snapshot.complete){
     // Unobserved origins retain their saved lines. The only exceptions are
     // duplicate catalog rows corroborated by exact fixture evidence.
