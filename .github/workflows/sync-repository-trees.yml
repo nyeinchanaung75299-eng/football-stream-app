@@ -2,7 +2,6 @@ name: Refresh GitHub source metadata
 
 on:
   workflow_dispatch:
-  workflow_call:
   schedule:
     - cron: '7,22,37,52 * * * *'
   push:
