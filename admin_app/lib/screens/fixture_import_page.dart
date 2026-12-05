@@ -196,6 +196,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       int repositoryPage = 0,
       String repositoryQuery = '',
       void Function(int)? onTotal,
+      void Function(String)? onEmptyDiagnostic,
     }) async {
     final combat = provider == 'combat';
     final hub = combat ? ConnectedChannelSource() : _repository;
@@ -221,6 +222,18 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       }
       final total = (payload['total'] as num?)?.toInt() ?? entries.length;
       onTotal?.call(total);
+      if (!combat && total == 0) {
+        final detail = switch (payload['repository_empty_reason']) {
+          'source_sync_incomplete' =>
+            'Some GitHub sources could not sync. Refresh to check for new matches.',
+          'kickoff_unconfirmed' =>
+            'Matches were found for this date, but their kickoff time is still unconfirmed.',
+          _ => requestedMode == 'date'
+              ? 'No Repository matches found for this date.'
+              : 'No Repository matches found.',
+        };
+        onEmptyDiagnostic?.call(detail);
+      }
       if (raw.isEmpty || entries.length >= total) break;
     }
 
@@ -240,7 +253,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       // show these only in All, never claim they are live or on a given day.
       if (mmt == null) {
         missingTime++;
-        if (requestedMode != 'all') continue;
+        if (!combat || requestedMode != 'all') continue;
       } else {
         if (requestedMode == 'live') continue; // catalog does not verify playback
         if (requestedMode == 'date' &&
@@ -524,6 +537,9 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
                 repositoryPage: page, repositoryQuery: _repositoryQuery,
                 onTotal: (total) {
                   if (current()) _repositoryHasMore = (page + 1) * 100 < total;
+                },
+                onEmptyDiagnostic: (detail) {
+                  if (current()) _sourceFixtureDiagnostic = detail;
                 })
             : await _loadSourceFixtures(provider, requestedMode, requestedDate);
       } catch (_) {
@@ -546,8 +562,8 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
         },
       ));
 
-      // Cola/football API requires confirmed kickoff. Repository supports
-      // untimed events in All mode, but asks the Admin for an explicit MMT time.
+      // Repository and ordinary fixture feeds show confirmed kickoffs.
+      // Combat can still offer manual kickoff entry.
       final timedRows = rows.where((row) =>
           fixtureSource == 'repository' || fixtureSource == 'combat' ||
           _myanmarKickoff(row['kickoff_at']) != null).toList();
@@ -1048,12 +1064,14 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
                 icon: Icons.calendar_month_rounded,
               ),
               const SizedBox(width: 8),
-              modeButton(
-                value: 'live',
-                label: 'Live',
-                icon: Icons.podcasts_rounded,
-              ),
-              const SizedBox(width: 8),
+              if (fixtureSource != 'repository') ...[
+                modeButton(
+                  value: 'live',
+                  label: 'Live',
+                  icon: Icons.podcasts_rounded,
+                ),
+                const SizedBox(width: 8),
+              ],
               modeButton(
                 value: 'all',
                 label: 'All',
