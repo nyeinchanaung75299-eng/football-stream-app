@@ -14,14 +14,29 @@ function teamClass(name) {
  ];
 }
 
+function fixtureDay(meta) {
+ const kickoff = Date.parse(meta.kickoff_at ?? '');
+ if (Number.isFinite(kickoff)) return timeZone.format(kickoff);
+ const day = meta.source_civil_date;
+ return typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : null;
+}
+
+function nameGroup(entry) {
+ const meta = entry.event_meta ?? {};
+ const normalizeName = name => key(name).normalize('NFKD').replace(/\p{M}/gu,'');
+ const home = normalizeName(meta.home_team);
+ const away = normalizeName(meta.away_team);
+ const day = fixtureDay(meta);
+ return day && home && away && home !== away ? JSON.stringify([day, home, away]) : null;
+}
+
 function fixtureGroup(entry) {
  const meta = entry.event_meta ?? {};
  const home = badge(meta.home_logo_url);
  const away = badge(meta.away_logo_url);
  if (!home || !away || home === away) return null;
- const instant = Date.parse(meta.kickoff_at ?? '');
- const day = Number.isFinite(instant) ? timeZone.format(instant) : meta.source_civil_date;
- if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+ const day = fixtureDay(meta);
+ if (!day) return null;
  return JSON.stringify([day, home, away, teamClass(meta.home_team), teamClass(meta.away_team)]);
 }
 
@@ -40,12 +55,35 @@ function eligibleMpd(line) {
 // Offset-free times contribute a source date without setting the kickoff.
 export function collectLive2Mpds(entries) {
  const groups = new Map();
+ const groupsByName = new Map();
+ const withoutTeamIds = [];
  for (const entry of entries) {
   const group = fixtureGroup(entry);
-  if (!group) continue;
+  if (!group) {
+   withoutTeamIds.push(entry);
+   continue;
+  }
   const peers = groups.get(group) ?? [];
   peers.push(entry);
   groups.set(group, peers);
+  const name = nameGroup(entry);
+  if (!name) continue;
+  const matching = groupsByName.get(name) ?? new Set();
+  matching.add(group);
+  groupsByName.set(name, matching);
+ }
+ for (const entry of withoutTeamIds) {
+  // An undated source with no badge can follow exactly one ordered name pair.
+  // A supplied team ID still has to agree with that pair.
+  if (entry.event_meta?.kickoff_at) continue;
+  const matching = groupsByName.get(nameGroup(entry));
+  if (matching?.size !== 1) continue;
+  const peers = groups.get(matching.values().next().value);
+  const meta = entry.event_meta ?? {};
+  const home = badge(meta.home_logo_url), away = badge(meta.away_logo_url);
+  if (home && home !== badge(peers[0].event_meta.home_logo_url) ||
+      away && away !== badge(peers[0].event_meta.away_logo_url)) continue;
+  peers.push(entry);
  }
  const updated = new Map();
  for (const peers of groups.values()) {
