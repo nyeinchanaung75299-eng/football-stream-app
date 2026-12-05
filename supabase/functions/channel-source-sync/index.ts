@@ -132,7 +132,10 @@ async function synchronize(client:any,force:boolean,source:string){
    p_complete:snapshot.complete,p_unchanged:snapshot.unchanged||source==='repository'&&snapshot.revision===begun.revision,
     }));
   if(source!=='repository')return result;
-  const mpd=await syncRepositoryMpds(client,snapshot.entries,previousRepository,check);
+  const mpd=await syncRepositoryMpds(client,snapshot.entries,previousRepository,check).catch(error=>{
+   console.warn('Repository MPD sync failed',{reason:error?.name||'unknown'});
+   return {mpd_lines_added:0,mpd_sync_failures:1};
+  });
   const expiry=await check(client.rpc('prune_finished_repository_fixtures',{p_preview:false})).catch(error=>{
    console.warn('Repository retention failed',{code:error.code||'unknown'});
    return null;
