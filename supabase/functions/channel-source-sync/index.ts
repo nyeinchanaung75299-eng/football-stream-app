@@ -9,7 +9,7 @@ import {combatEventsFromHub,combatMatchesQuery} from '../_shared/combat_sports.m
 import {fetchLiveTvSports,sportsNeedsDrm} from "../_shared/livetv_sports.mjs";
 import {preserveRepositoryMatchLines} from '../_shared/repository_matches.mjs';
 import {repositoryChannelUpdates,publicRepositoryUpdate} from '../_shared/repository_updates.mjs';
-import {syncRepositoryMpds} from '../_shared/repository_mpd_sync.mjs';
+import {collectLive2Mpds} from '../_shared/repository_mpd_sync.mjs';
 
 const cors={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization,apikey,content-type,x-client-info"};
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{...cors,"Cache-Control":"no-store"}});
@@ -97,7 +97,7 @@ async function synchronize(client:any,force:boolean,source:string){
    const committedState={...hub.state,status:hub.state.unavailable_repositories.length?'partial':'ok'};
    for(let page=0;page<15;page++){
     const rows=await check(client.from('channel_source_catalog')
-     .select('id,streams,event_meta,repository_match_imports(entry_id,match_id,matches(kickoff_at,is_active,is_finished,deleted_at,publish_state)),channel_source_match_links(entry_id),channel_source_links(entry_id)').eq('source_id','repository').eq('is_present',true).order('id').range(page*1000,page*1000+999));
+     .select('id,streams,event_meta,repository_match_imports(entry_id),channel_source_match_links(entry_id),channel_source_links(entry_id)').eq('source_id','repository').eq('is_present',true).order('id').range(page*1000,page*1000+999));
     previousRepository.push(...rows);if(rows.length<1000)break;
    }
    snapshot=await repositoryMatchesFromHub(hub.entries,{revision:activeRepositories?hub.state.revision+':'+JSON.stringify(activeRepositories.map((repo:string)=>[repo,priorities[repo]])):hub.state.revision,
@@ -107,7 +107,8 @@ async function synchronize(client:any,force:boolean,source:string){
   let removedRepositoryIds:string[]=[];
   if(source==='repository'){
    const reconciled=reconcilePriorRepositoryFixtures(snapshot.entries,previousRepository,{partial:!snapshot.complete});
-   snapshot.entries=reconciled.entries;
+   snapshot.entries=collectLive2Mpds(reconciled.entries);
+   snapshot.revision=await sourceHash('live2-mpd-v1:'+snapshot.revision);
    if(!snapshot.complete){
     // Unobserved origins retain their saved lines. The only exceptions are
     // duplicate catalog rows corroborated by exact fixture evidence.
@@ -132,18 +133,14 @@ async function synchronize(client:any,force:boolean,source:string){
    p_complete:snapshot.complete,p_unchanged:snapshot.unchanged||source==='repository'&&snapshot.revision===begun.revision,
     }));
   if(source!=='repository')return result;
-  const mpd=await syncRepositoryMpds(client,snapshot.entries,previousRepository,check).catch(error=>{
-   console.warn('Repository MPD sync failed',{reason:error?.name||'unknown'});
-   return {mpd_lines_added:0,mpd_sync_failures:1};
-  });
   const expiry=await check(client.rpc('prune_finished_repository_fixtures',{p_preview:false})).catch(error=>{
    console.warn('Repository retention failed',{code:error.code||'unknown'});
    return null;
   });
-  if(expiry===null)return {...result,...mpd,retention_status:'unavailable'};
-  if(!expiry.count)return {...result,...mpd,expired_count:0};
+  if(expiry===null)return {...result,retention_status:'unavailable'};
+  if(!expiry.count)return {...result,expired_count:0};
   const state=await check(client.from('channel_source_state').select('entry_count').eq('id','repository').single());
-  return {...result,...mpd,entry_count:state.entry_count,expired_count:expiry.count};
+  return {...result,entry_count:state.entry_count,expired_count:expiry.count};
  }catch(error){
   console.error('Channel source sync failed',{source,stage,code:(error as any)?.code||'source_fetch',reason:(error as Error)?.name});
   await client.from("channel_source_state").update({status:"unavailable",last_checked_at:new Date().toISOString(),unavailable_source_files:[],
