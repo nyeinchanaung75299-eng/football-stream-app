@@ -7,6 +7,7 @@ const leagues = new Map([
  ['epl', 'Premier League'], ['premier league', 'Premier League'],
  ['laliga', 'LaLiga'], ['la liga', 'LaLiga'],
  ['laliga 2', 'LaLiga 2'], ['la liga 2', 'LaLiga 2'],
+ ['championship', 'Championship'], ['efl championship', 'Championship'],
  ['mls', 'MLS'], ['major league soccer', 'MLS'],
  ['ligue 1', 'Ligue 1'], ['serie a', 'Serie A'], ['bundesliga', 'Bundesliga'],
  ["ucl","UEFA Champions League"],
@@ -81,7 +82,7 @@ function corroborateGenericLeagues(rows) {
   byFixture.set(identity,named);
  }
  for(const row of rows){
-  if(!genericSportLeague(row.league))continue;
+  if(!genericSportLeague(row.league)&&!/\b(?:vs\.?|versus)\b/i.test(row.league||''))continue;
   const identity=fixtureIdentity(row);
   const named=identity&&byFixture.get(identity);
   if(named?.size===1)row.league=named.values().next().value;
@@ -206,6 +207,6 @@ export async function repositoryMatchesFromHub(entries,{revision='',missingRepos
    rows.push(fixture);
   }
  }
- return {revision:await sourceHash('hub-repository-v10:'+revision),unchanged:false,
+ return {revision:await sourceHash('hub-repository-v11:'+revision),unchanged:false,
   entries:await mergeRepositoryMatches(mergeVerifiedAliases(rows).sort((a,b)=>(priorities[b.repository]||0)-(priorities[a.repository]||0)),{previous}),complete,missingRepositories:[...missing]};
 }
