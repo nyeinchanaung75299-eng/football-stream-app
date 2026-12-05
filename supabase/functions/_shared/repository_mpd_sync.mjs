@@ -101,6 +101,7 @@ export function collectLive2Mpds(entries) {
    if (peer === anchor) continue;
    const league = key(peer.event_meta.league);
    if (league !== key(anchor.event_meta.league) && !generic.has(league)) continue;
+   updated.set(peer.id, {...peer, event_meta:{...peer.event_meta, live2_anchor_id:anchor.id}});
    for (const line of peer.streams ?? []) {
     if (!eligibleMpd(line)) continue;
     const identity = repositoryLineIdentity(line);
