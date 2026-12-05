@@ -22,5 +22,8 @@ const saved=[dash('already')], added=[];
 const client={from(){return {select(){return {eq(){return Promise.resolve(saved)}}}}},rpc(name,args){assert.equal(name,'add_connected_source_line_to_match');assert.equal(args.p_match_id,'m1');saved.push(dash(args.p_source_line_id));added.push(args.p_source_line_id);return Promise.resolve({already_exists:false})}};
 assert.deepEqual(await syncRepositoryMpds(client,entries,[mapped('anchor','m1')],value=>value),{mpd_lines_added:2});
 assert.deepEqual(added,['new','third']);
+const sameImport={id:'anchor',repository_match_imports:mapped('anchor','m1').repository_match_imports[0]};
+assert.deepEqual([...planRepositoryMpdSync(entries,[sameImport]).keys()],['m1']);
+assert.deepEqual(await syncRepositoryMpds(client,entries,[sameImport],value=>value),{mpd_lines_added:0});
 assert.deepEqual(await syncRepositoryMpds(client,entries,[mapped('anchor','m1')],value=>value),{mpd_lines_added:0});
 console.log('Automatic MPD sync tests passed');
