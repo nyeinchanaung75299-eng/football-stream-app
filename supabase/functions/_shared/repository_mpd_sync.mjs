@@ -36,86 +36,42 @@ function eligibleMpd(line) {
  return /^[a-f0-9]{32}$/i.test(kid) && /^[a-f0-9]{32}$/i.test(data);
 }
 
-// Existing imports are the authority for the destination match. A source
-// time without a zone contributes its date but never changes the kickoff.
-export function planRepositoryMpdSync(entries, previous) {
- const byId = new Map(entries.map(row => [row.id, row]));
+// A single dated entry in a named competition anchors the Live 2 card.
+// Offset-free times contribute a source date without setting the kickoff.
+export function collectLive2Mpds(entries) {
  const groups = new Map();
- const namedLeagues = new Map();
  for (const entry of entries) {
   const group = fixtureGroup(entry);
-  const league = key(entry.event_meta?.league);
-  if (!group || !league || generic.has(league)) continue;
-  const leagues = namedLeagues.get(group) ?? new Set();
-  leagues.add(league);
-  namedLeagues.set(group, leagues);
+  if (!group) continue;
+  const peers = groups.get(group) ?? [];
+  peers.push(entry);
+  groups.set(group, peers);
  }
- const importsByEntry = new Map();
- for (const row of previous) {
-  const entry = byId.get(row.id);
-  if (!entry) continue;
-  const group = fixtureGroup(entry);
-  const relation = row.repository_match_imports;
-  const links = Array.isArray(relation) ? relation : relation ? [relation] : [];
-  importsByEntry.set(row.id, links.map(link => link.match_id));
-  if (!group || !links.length) continue;
-  const targets = groups.get(group) ?? new Map();
-  for (const link of links) targets.set(link.match_id, {entry, match:link.matches});
-  groups.set(group, targets);
- }
- const plans = new Map();
- for (const entry of entries) {
-  if (importsByEntry.get(entry.id)?.length) continue;
-  const group = fixtureGroup(entry);
-  const targets = groups.get(group);
-  if (targets?.size !== 1) continue;
-  const [matchId, target] = targets.entries().next().value;
-  const match = target.match;
-  const confirmed = Date.parse(target.entry.event_meta.kickoff_at ?? '');
-  const league = key(target.entry.event_meta.league);
-  const sourceLeague = key(entry.event_meta.league);
-  if (!match?.is_active || match.deleted_at || match.is_finished ||
-      match.publish_state !== 'published' ||
-      !Number.isFinite(confirmed) || Date.parse(match.kickoff_at ?? '') !== confirmed ||
-      !league || generic.has(league) ||
-      (sourceLeague !== league && (!generic.has(sourceLeague) || namedLeagues.get(group)?.size !== 1))) continue;
-  const lines = plans.get(matchId) ?? [];
-  for (const line of entry.streams ?? []) {
-   if (eligibleMpd(line)) lines.push({entryId:entry.id, line});
-  }
-  if (lines.length) plans.set(matchId, lines);
- }
- return plans;
-}
-
-export async function syncRepositoryMpds(client, entries, previous, check) {
- const plans = planRepositoryMpdSync(entries, previous);
- let added = 0;
- let failed = 0;
- for (const [matchId, candidates] of plans) {
-  try {
-   const saved = await check(client.from('stream_links')
-    .select('stream_type,stream_url,key_id,key_data,use_webview,channel_lines(stream_type,stream_url,key_id,key_data)')
-    .eq('match_id', matchId));
-   const seen = new Set(saved.filter(row => !row.use_webview)
-    .map(row => row.channel_lines ?? row).filter(row => row.stream_type === 'dash')
-    .map(repositoryLineIdentity));
-   for (const {entryId, line} of candidates) {
+ const updated = new Map();
+ for (const peers of groups.values()) {
+  const named = peers.filter(entry => {
+   const league = key(entry.event_meta.league);
+   return league && !generic.has(league);
+  });
+  const leagues = new Set(named.map(entry => key(entry.event_meta.league)));
+  const timed = named.filter(entry => Number.isFinite(Date.parse(entry.event_meta.kickoff_at ?? '')));
+  if (leagues.size !== 1 || timed.length !== 1) continue;
+  const anchor = timed[0];
+  const streams = [...(anchor.streams ?? [])];
+  const seen = new Set(streams.filter(line => line.stream_type === 'dash').map(repositoryLineIdentity));
+  for (const peer of peers) {
+   if (peer === anchor) continue;
+   const league = key(peer.event_meta.league);
+   if (league !== key(anchor.event_meta.league) && !generic.has(league)) continue;
+   for (const line of peer.streams ?? []) {
+    if (!eligibleMpd(line)) continue;
     const identity = repositoryLineIdentity(line);
     if (seen.has(identity)) continue;
-    try {
-     const result = await check(client.rpc('add_connected_source_line_to_match', {
-      p_entry_id:entryId, p_source_line_id:line.id, p_match_id:matchId,
-     }));
-     seen.add(identity);
-     if (result && result.already_exists === false) added++;
-    } catch {
-     failed++;
-    }
+    streams.push(line);
+    seen.add(identity);
    }
-  } catch {
-   failed++;
   }
+  if (streams.length > (anchor.streams?.length ?? 0)) updated.set(anchor.id, {...anchor, streams});
  }
- return {mpd_lines_added:added, ...(failed ? {mpd_sync_failures:failed} : {})};
+ return entries.map(entry => updated.get(entry.id) ?? entry);
 }
