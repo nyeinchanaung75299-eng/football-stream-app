@@ -365,7 +365,24 @@ export async function channelSourceRequest(req:Request,client:any){
     .select("entry_id,channel_id,follow_updates,source_missing,last_synced_at").in("entry_id",ids)):[];
    const byId=new Map(linked.map((row:any)=>[row.entry_id,row]));
    const state=await check(client.from("channel_source_state").select(stateColumns).eq("id",source).single());
-   return json({ok:true,state,total:count||0,page,entries:(data||[]).map((row:any)=>({...row,connection:byId.get(row.id)||null}))});
+   let repositoryEmptyReason:string|undefined;
+   if(source==='repository'&&body.kind==='event'&&!count&&page===0){
+    if(state.status==='unavailable'||state.status==='partial'){
+     repositoryEmptyReason='source_sync_incomplete';
+    }else if(typeof body.kickoff_day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(body.kickoff_day)){
+     let pending=client.from('repository_current_catalog').select('id',{count:'exact',head:true})
+      .is('event_meta->>kickoff_at',null).eq('event_meta->>source_civil_date',body.kickoff_day);
+     if(search){
+      const pattern=JSON.stringify('%'+search+'%');
+      pending=pending.or(['name','event_meta->>league','event_meta->>home_team','event_meta->>away_team'].map(field=>field+'.ilike.'+pattern).join(','));
+     }
+     const status=await pending;
+     if(!status.error&&status.count>0)repositoryEmptyReason='kickoff_unconfirmed';
+    }
+    repositoryEmptyReason??='no_matches';
+   }
+   return json({ok:true,state,total:count||0,page,...(repositoryEmptyReason?{repository_empty_reason:repositoryEmptyReason}:{}),
+    entries:(data||[]).map((row:any)=>({...row,connection:byId.get(row.id)||null}))});
   }
   if(action==="settings"){
    if(typeof body.enabled!=="boolean")return json({error:"Invalid sync setting"},400);
