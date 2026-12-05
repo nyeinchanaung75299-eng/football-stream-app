@@ -23,4 +23,10 @@ assert.deepEqual(collectLive2Mpds([...source,anotherLeague]),[...source,anotherL
 const anotherMatch=row('other-anchor',{home_logo_url:badge(150),away_logo_url:badge(190)});
 const itsSource=row('other-source',{home_logo_url:badge(150),away_logo_url:badge(190),league:'Football'},[dash('other-extra')]);
 assert.deepEqual(collectLive2Mpds([...source,anotherMatch,itsSource]).at(-2).streams.map(line=>line.id),['other-extra']);
+const noBadges=row('names-only',{home_logo_url:null,away_logo_url:null,kickoff_at:null,source_civil_date:'2026-12-05'},[dash('by-name')]);
+assert.deepEqual(collectLive2Mpds([anchor,noBadges])[0].streams.map(line=>line.id),['saved','keep-hls','by-name']);
+const mismatched=row('wrong-badge',{home_logo_url:badge(88),away_logo_url:null,kickoff_at:null,source_civil_date:'2026-12-05'},[dash('wrong-badge')]);
+assert.deepEqual(collectLive2Mpds([anchor,mismatched])[0].streams,anchor.streams);
+const differentTeamIds=row('another-pair',{home_logo_url:badge(10),away_logo_url:badge(20)});
+assert.deepEqual(collectLive2Mpds([anchor,differentTeamIds,noBadges])[0].streams,anchor.streams);
 console.log('Live 2 MPD consolidation tests passed');
