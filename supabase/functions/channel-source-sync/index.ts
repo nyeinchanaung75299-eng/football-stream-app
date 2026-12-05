@@ -329,9 +329,7 @@ export async function channelSourceRequest(req:Request,client:any){
   }
   if(action==="catalog"){
    const page=Math.max(0,Math.min(1000,Number(body.page)||0));
-   const catalogTable = source !== "repository" ? "channel_source_catalog"
-    // Pick Big Matches explicitly requests events for manual kickoff entry.
-    : body.kind === "event" ? "repository_current_catalog" : "repository_confirmed_catalog";
+   const catalogTable = source === "repository" ? "repository_confirmed_catalog" : "channel_source_catalog";
    let query=client.from(catalogTable)
     .select("id,provider,kind,name,category,image_url,stream_count,unsupported_count,playlist_url,updated_at,epg_id,epg_source,region,event_meta",{count:"exact"})
     .eq("source_id",source)
