@@ -1,7 +1,9 @@
 import {writeFile,rename} from 'node:fs/promises';
 import {REPOSITORY_TREE_SOURCES} from '../supabase/functions/_shared/repository_trees.mjs';
 const repositories={};
-await Promise.all(REPOSITORY_TREE_SOURCES.map(async repo=>{
+// Include the active API1Event export so the edge rarely needs an anonymous tree lookup.
+const sources=[...new Set([...REPOSITORY_TREE_SOURCES,'jbuc50/api1event'])];
+await Promise.all(sources.map(async repo=>{
  try{
  const response=await fetch('https://api.github.com/repos/'+repo+'/git/trees/HEAD?recursive=1',{
   headers:{Accept:'application/vnd.github+json',...(process.env.GH_TOKEN?{Authorization:'Bearer '+process.env.GH_TOKEN}:{})},signal:AbortSignal.timeout(15000)});
