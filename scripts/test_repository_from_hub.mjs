@@ -238,3 +238,20 @@ test('a preferred source orders unique lines in a verified fixture without dupli
  assert.equal(result.entries.length,1);
  assert.deepEqual(result.entries[0].streams.map(line=>line.label),['Preferred','HD']);
 });
+
+
+test('an event title in the league field inherits a uniquely corroborated Championship',async()=>{
+ const make=(id,league,kickoff,url)=>({...entry,id,streams:[{id,label:id,stream_url:url,stream_type:'dash'}],
+  event_meta:{...entry.event_meta,league,source_category:'Football',home_team:'Norwich',away_team:'Wrexham',
+   home_logo_url:'https://img.sofascore.com/api/v1/team/263/image',
+   away_logo_url:'https://img.sofascore.com/api/v1/team/64/image',kickoff_at:kickoff}});
+ const kickoff='2026-12-05T15:00:00Z';
+ const named=make('named','Championship',kickoff,'https://media.example/named.mpd');
+ const title=make('title','Norwich City vs Wrexham',kickoff,'https://media.example/title.mpd');
+ const merged=await repositoryMatchesFromHub([named,title]);
+ assert.equal(merged.entries.length,1);
+ assert.equal(merged.entries[0].event_meta.league,'Championship');
+ assert.equal(merged.entries[0].streams.length,2);
+ const differentTime={...title,event_meta:{...title.event_meta,kickoff_at:'2026-12-05T18:00:00Z'}};
+ assert.equal((await repositoryMatchesFromHub([named,differentTime])).entries.length,2);
+});
