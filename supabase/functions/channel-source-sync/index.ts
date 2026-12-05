@@ -108,7 +108,7 @@ async function synchronize(client:any,force:boolean,source:string){
   if(source==='repository'){
    const reconciled=reconcilePriorRepositoryFixtures(snapshot.entries,previousRepository,{partial:!snapshot.complete});
    snapshot.entries=collectLive2Mpds(reconciled.entries);
-   snapshot.revision=await sourceHash('live2-mpd-v1:'+snapshot.revision);
+   snapshot.revision=await sourceHash('live2-mpd-v2:'+snapshot.revision);
    if(!snapshot.complete){
     // Unobserved origins retain their saved lines. The only exceptions are
     // duplicate catalog rows corroborated by exact fixture evidence.
@@ -329,7 +329,10 @@ export async function channelSourceRequest(req:Request,client:any){
   }
   if(action==="catalog"){
    const page=Math.max(0,Math.min(1000,Number(body.page)||0));
-   let query=client.from(source==="repository"?"repository_current_catalog":"channel_source_catalog")
+   const catalogTable = source !== "repository" ? "channel_source_catalog"
+    // Pick Big Matches explicitly requests events for manual kickoff entry.
+    : body.kind === "event" ? "repository_current_catalog" : "repository_confirmed_catalog";
+   let query=client.from(catalogTable)
     .select("id,provider,kind,name,category,image_url,stream_count,unsupported_count,playlist_url,updated_at,epg_id,epg_source,region,event_meta",{count:"exact"})
     .eq("source_id",source)
     .eq("is_present",true);
