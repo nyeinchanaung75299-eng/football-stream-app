@@ -55,7 +55,8 @@ export function planRepositoryMpdSync(entries, previous) {
   const entry = byId.get(row.id);
   if (!entry) continue;
   const group = fixtureGroup(entry);
-  const links = row.repository_match_imports ?? [];
+  const relation = row.repository_match_imports;
+  const links = Array.isArray(relation) ? relation : relation ? [relation] : [];
   importsByEntry.set(row.id, links.map(link => link.match_id));
   if (!group || !links.length) continue;
   const targets = groups.get(group) ?? new Map();
