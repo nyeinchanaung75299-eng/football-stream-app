@@ -2,7 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
 import '../analytics_service.dart';
+import '../backend_endpoint.dart';
+import '../services/admin_auth_feedback.dart';
 import '../widgets/theme_mode_button.dart';
 
 class LoginPage extends StatefulWidget {
@@ -20,6 +23,7 @@ class _LoginPageState extends State<LoginPage> {
   final password = TextEditingController();
   bool loading = false;
   bool hidePassword = true;
+  String? signInError;
 
   @override
   void dispose() {
@@ -38,56 +42,43 @@ class _LoginPageState extends State<LoginPage> {
       return;
     }
 
-    setState(() => loading = true);
+    setState(() {
+      loading = true;
+      signInError = null;
+    });
+    final watch = Stopwatch()..start();
+    final route = Uri.tryParse(selectedBackend ?? '')?.host;
     unawaited(AnalyticsService.capture('admin login attempted'));
     try {
       await Supabase.instance.client.auth
-          .signInWithPassword(
-            email: email.text.trim(),
-            password: password.text,
-          )
-          .timeout(const Duration(seconds: 12));
-
-      final uid = Supabase.instance.client.auth.currentUser!.id;
-      final row = await Supabase.instance.client
-          .from('profiles')
-          .select('role')
-          .eq('id', uid)
-          .maybeSingle()
-          .timeout(const Duration(seconds: 8));
-
-      if (row == null || row['role'] != 'admin') {
-        await Supabase.instance.client.auth.signOut();
-        throw Exception('This account is not an admin.');
-      }
-
-      unawaited(AnalyticsService.capture('admin login succeeded'));
-    } catch (e) {
-      if (!mounted) return;
-      final raw = e.toString().toLowerCase();
-      final networkProblem = raw.contains('socketexception') ||
-          raw.contains('timeoutexception') ||
-          raw.contains('failed to fetch') ||
-          raw.contains('clientexception') ||
-          raw.contains('network is unreachable') ||
-          raw.contains('connection failed') ||
-          raw.contains('failed host lookup');
-      unawaited(AnalyticsService.capture(
-        'admin login failed',
-        properties: {
-          'reason': networkProblem ? 'network' : 'credentials_or_role',
-        },
-      ));
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            networkProblem
-                ? 'Can’t reach the sign-in server. Check your connection and try again.'
-                : 'Login failed. Check your email and password.',
-          ),
+          .signInWithPassword(email: email.text.trim(), password: password.text)
+          .timeout(const Duration(seconds: 20));
+      unawaited(
+        AnalyticsService.capture(
+          'admin password verified',
+          properties: {
+            'stage': 'password',
+            'duration_ms': watch.elapsedMilliseconds,
+            if (route != null && route.isNotEmpty) 'route': route,
+          },
         ),
       );
+    } catch (error) {
+      final issue = classifySignInError(error);
+      final status = adminAuthHttpStatus(error);
+      unawaited(
+        AnalyticsService.capture(
+          'admin login failed',
+          properties: {
+            'stage': 'password',
+            'reason': issue.name,
+            'duration_ms': watch.elapsedMilliseconds,
+            if (route != null && route.isNotEmpty) 'route': route,
+            if (status != null) 'http_status': status,
+          },
+        ),
+      );
+      if (mounted) setState(() => signInError = issue.message);
     } finally {
       if (mounted) setState(() => loading = false);
     }
@@ -102,11 +93,7 @@ class _LoginPageState extends State<LoginPage> {
       body: SafeArea(
         child: Stack(
           children: [
-            Positioned(
-              top: 8,
-              right: 8,
-              child: const ThemeModeButton(),
-            ),
+            Positioned(top: 8, right: 8, child: const ThemeModeButton()),
             Center(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.all(22),
@@ -171,7 +158,7 @@ class _LoginPageState extends State<LoginPage> {
                           const SizedBox(height: 28),
                           TextField(
                             controller: email,
-                            enabled: !widget.connecting,
+                            enabled: !widget.connecting && !loading,
                             keyboardType: TextInputType.emailAddress,
                             textInputAction: TextInputAction.next,
                             decoration: const InputDecoration(
@@ -182,13 +169,14 @@ class _LoginPageState extends State<LoginPage> {
                           const SizedBox(height: 14),
                           TextField(
                             controller: password,
-                            enabled: !widget.connecting,
+                            enabled: !widget.connecting && !loading,
                             obscureText: hidePassword,
                             onSubmitted: (_) => loading ? null : login(),
                             decoration: InputDecoration(
                               labelText: 'Password',
-                              prefixIcon:
-                                  const Icon(Icons.lock_outline_rounded),
+                              prefixIcon: const Icon(
+                                Icons.lock_outline_rounded,
+                              ),
                               suffixIcon: IconButton(
                                 onPressed: () => setState(
                                   () => hidePassword = !hidePassword,
@@ -201,11 +189,23 @@ class _LoginPageState extends State<LoginPage> {
                               ),
                             ),
                           ),
+                          if (signInError case final message?) ...[
+                            const SizedBox(height: 12),
+                            Semantics(
+                              liveRegion: true,
+                              child: Text(
+                                message,
+                                style: TextStyle(color: colors.error),
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 20),
                           SizedBox(
                             width: double.infinity,
                             child: FilledButton.icon(
-                              onPressed: (loading || widget.connecting) ? null : login,
+                              onPressed: (loading || widget.connecting)
+                                  ? null
+                                  : login,
                               icon: loading
                                   ? const SizedBox(
                                       width: 18,
@@ -216,7 +216,13 @@ class _LoginPageState extends State<LoginPage> {
                                     )
                                   : const Icon(Icons.login_rounded),
                               label: Text(
-                                widget.connecting ? 'CONNECTING...' : loading ? 'SIGNING IN...' : 'SIGN IN',
+                                widget.connecting
+                                    ? 'CONNECTING...'
+                                    : loading
+                                    ? 'SIGNING IN...'
+                                    : signInError == null
+                                    ? 'SIGN IN'
+                                    : 'TRY AGAIN',
                               ),
                             ),
                           ),

@@ -4,7 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../analytics_service.dart';
+import '../backend_endpoint.dart';
 import 'dashboard_page.dart';
+import '../services/admin_auth_feedback.dart';
 import '../services/admin_web_source_cache.dart';
 import '../services/admin_private_route_guard.dart';
 import '../services/tv_schedule_service.dart';
@@ -72,20 +75,53 @@ class _AuthGateState extends State<AuthGate> {
   }
 
   Future<_AdminAccess> _checkAccess(String userId) async {
-    try {
-      final profile = await Supabase.instance.client
-          .from('profiles')
-          .select('role')
-          .eq('id', userId)
-          .maybeSingle()
-          .timeout(const Duration(seconds: 8));
-      return profile?['role'] == 'admin'
-          ? _AdminAccess.allowed
-          : _AdminAccess.denied;
-    } catch (_) {
-      // A temporary network/profile error must never bypass the Admin gate.
-      return _AdminAccess.failed;
+    final client = Supabase.instance.client;
+    final route = Uri.tryParse(selectedBackend ?? '')?.host;
+    for (var attempt = 1; attempt <= 2; attempt++) {
+      if (!mounted || client.auth.currentUser?.id != userId) {
+        return _AdminAccess.failed;
+      }
+      final watch = Stopwatch()..start();
+      _AdminAccess result;
+      int? status;
+      var retry = false;
+      try {
+        final profile = await client
+            .from('profiles')
+            .select('role')
+            .eq('id', userId)
+            .maybeSingle()
+            .timeout(const Duration(seconds: 8));
+        result = profile?['role'] == 'admin'
+            ? _AdminAccess.allowed
+            : _AdminAccess.denied;
+        status = 200;
+      } catch (error) {
+        result = _AdminAccess.failed;
+        status = adminAuthHttpStatus(error);
+        retry = isTransientAdminAuthError(error);
+      }
+
+      if (!mounted || client.auth.currentUser?.id != userId) {
+        return _AdminAccess.failed;
+      }
+      unawaited(
+        AnalyticsService.capture(
+          'admin access checked',
+          properties: {
+            'stage': 'admin_role',
+            'result': result.name,
+            'attempt': attempt,
+            'duration_ms': watch.elapsedMilliseconds,
+            if (route != null && route.isNotEmpty) 'route': route,
+            if (status != null) 'http_status': status,
+          },
+        ),
+      );
+      if (!retry || attempt == 2) return result;
+      await Future<void>.delayed(const Duration(milliseconds: 350));
     }
+    return _AdminAccess.failed;
   }
 
   void _ensureCheck(String userId) {
@@ -119,6 +155,7 @@ class _AuthGateState extends State<AuthGate> {
         _ensureCheck(userId);
 
         return FutureBuilder<_AdminAccess>(
+          key: ValueKey(userId),
           future: _accessFuture,
           builder: (context, accessSnapshot) {
             if (accessSnapshot.connectionState != ConnectionState.done) {
@@ -145,7 +182,7 @@ class _AuthGateState extends State<AuthGate> {
                       const SizedBox(height: 14),
                       Text(
                         lookupFailed
-                            ? 'Could not verify Admin access.'
+                            ? 'Could not verify Admin access. Tap Retry to check again.'
                             : 'This account does not have Admin access.',
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.titleMedium,
