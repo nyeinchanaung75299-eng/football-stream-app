@@ -272,6 +272,26 @@ test('The header timeout does not cut a healthy continuous media stream after 20
   });
 });
 
+test('Password sign-in accepts a healthy Supabase response after 20 seconds', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await withFetch(async (_, { signal }) => {
+    await new Promise((resolve, reject) => {
+      setTimeout(resolve, 24500);
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+    return Response.json({ fixture: 'completed' });
+  }, async () => {
+    const pending = proxy(new Request(origin + '/auth/v1/token?grant_type=password', {
+      method: 'POST',
+      body: '{}',
+    }));
+    t.mock.timers.tick(24500);
+    const response = await pending;
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).fixture, 'completed');
+  });
+});
+
 test('Metadata body stalls time out and public service probes cannot claim an OAuth connection', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const logged = [];

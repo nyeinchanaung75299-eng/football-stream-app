@@ -103,7 +103,11 @@ async function proxy(request) {
   // enforces authentication, Admin roles, and RLS; no privileged key is added.
   const controller = new AbortController();
   const signal = AbortSignal.any([request.signal, controller.signal]);
-  const timer = setTimeout(() => controller.abort(), path.endsWith('/channel-source-sync') ? 50000 : 20000);
+  const passwordSignIn = request.method === "POST" && path === "/auth/v1/token" &&
+    incoming.searchParams.get("grant_type") === "password";
+  // Supabase Auth may take over 20 seconds to return a password sign-in.
+  const timeoutMs = passwordSignIn ? 42000 : path.endsWith('/channel-source-sync') ? 50000 : 20000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   let bodyOwnsTimer = false;
   try {
     const method = request.method === "HEAD" && !path.startsWith("/p/") ? "GET" : request.method;

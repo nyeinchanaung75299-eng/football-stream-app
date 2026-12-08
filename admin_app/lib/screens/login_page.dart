@@ -52,7 +52,8 @@ class _LoginPageState extends State<LoginPage> {
     try {
       await Supabase.instance.client.auth
           .signInWithPassword(email: email.text.trim(), password: password.text)
-          .timeout(const Duration(seconds: 20));
+          // Allow the Auth relay to finish waiting on Supabase.
+          .timeout(const Duration(seconds: 45));
       unawaited(
         AnalyticsService.capture(
           'admin password verified',
