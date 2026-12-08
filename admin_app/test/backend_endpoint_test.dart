@@ -75,7 +75,7 @@ void main() {
       if (request.url.host == 'database.example') {
         return http.Response('{"name":"GoTrue"}', 200);
       }
-      throw http.ClientException('Blocked Cloudflare relay');
+      throw http.ClientException('Unexpected Auth route');
     }));
   });
 
@@ -137,27 +137,26 @@ void main() {
     }));
   });
 
-  test('generic public relay health cannot be used instead of GoTrue', () async {
+  test('a remembered Cloudflare URL is ignored for Admin Auth', () async {
     final routes = <Uri>[];
     await http.runWithClient(() async {
       final resolved = await resolveSupabaseUrl(
         directUrl: 'https://database.example',
         publishableKey: 'test-public-key',
+        preferredBase: cloudflarePublicBase,
       );
-      expect(resolved, 'https://database.example');
-      expect(routes.where((url) => url.host.contains('supabase-api')),
-          everyElement(isA<Uri>()));
-      expect(routes.where((url) => url.host.contains('supabase-api')),
-          isNotEmpty);
-      expect(routes.where((url) => url.host.contains('supabase-api')),
-          everyElement(predicate<Uri>(
-              (url) => url.path == '/auth/v1/health')));
+      expect(resolved, vercelBackupBase);
+      expect(routes, [
+        Uri.parse('https://database.example/auth/v1/health'),
+        Uri.parse('$vercelBackupBase/backend-health'),
+      ]);
+      expect(publicApiBases(), contains(cloudflarePublicBase));
     }, () => MockClient((request) async {
       routes.add(request.url);
       if (request.url.host == 'database.example') {
-        return http.Response('{"name":"GoTrue"}', 200);
+        return http.Response('{"error":"not available"}', 503);
       }
-      return http.Response('{"ok":true,"service":"supabase-relay"}', 200);
+      return http.Response('{"name":"GoTrue"}', 200);
     }));
   });
 

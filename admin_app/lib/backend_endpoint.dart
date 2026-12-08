@@ -6,13 +6,7 @@ import 'network_endpoints.dart';
 
 // Admin authentication must use a verified Supabase Auth endpoint. A generic
 // public /health response is not proof that a relay can serve GoTrue sign-in.
-const vpnFreeSupabaseRelays = <String>[
-  cloudflarePublicBase,
-  vercelBackupBase,
-  'https://supabase-api.nyeinchanaung.ccwu.cc',
-  'https://supabase-api.nyeinchanaung.us.ci',
-];
-
+// The Admin SDK uses only direct Supabase and the Vercel Auth relay.
 String? _selectedBackend;
 String? get selectedBackend => _selectedBackend;
 bool get usesVercelBackend => _selectedBackend == vercelBackupBase;
@@ -27,12 +21,6 @@ Future<String> resolveSupabaseUrl({
 }) async {
   final direct = directUrl.replaceAll(RegExp(r'/+$'), '');
   final candidates = <({String base, Uri health, Duration timeout})>[
-    for (final relay in vpnFreeSupabaseRelays.where((base) => base != vercelBackupBase))
-      (
-        base: relay,
-        health: Uri.parse('$relay/auth/v1/health'),
-        timeout: const Duration(seconds: 3),
-      ),
     (
       base: direct,
       health: Uri.parse('$direct/auth/v1/health'),
