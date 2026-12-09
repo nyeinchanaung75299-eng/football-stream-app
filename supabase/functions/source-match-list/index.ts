@@ -46,28 +46,22 @@ Deno.serve(async (req) => {
       },
     });
 
-    const {
-      data: { user },
-      error: userError,
-    } = await userClient.auth.getUser();
+    // PostgREST verifies the bearer JWT. The RPC checks its session and Admin
+    // role in Postgres without depending on a separate GoTrue /user request.
+    const { data: access, error: accessError, status: accessStatus } =
+      await userClient.rpc("check_source_match_admin_session")
+        .abortSignal(AbortSignal.timeout(5000));
 
-    if (userError && ![400, 401, 403].includes(userError.status ?? 0)) {
-      return json({ error: "Could not verify Admin access. Try again." }, 503);
-    }
-    if (userError || !user) {
+    if (accessStatus === 401) {
       return json({ error: "Invalid session." }, 401);
     }
-
-    const { data: profile, error: profileError } = await userClient
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (profileError) {
+    if (accessError) {
       return json({ error: "Could not verify Admin access. Try again." }, 503);
     }
-    if (profile?.role !== "admin") {
+    if (access === "invalid_session") {
+      return json({ error: "Invalid session." }, 401);
+    }
+    if (access !== "admin") {
       return json({ error: "Admin access required." }, 403);
     }
 
