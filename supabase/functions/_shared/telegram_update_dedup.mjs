@@ -18,6 +18,14 @@ export function withTelegramUpdateDedup(handler, {mode, env, fetcher = fetch}) {
         !(env.TG_ADMIN_USER_IDS||'').split(',').map(x=>x.trim()).includes(String(from.id)))) {
       return handler(req);
     }
+    if (mode === 'admin') {
+      const raw = String(update.callback_query?.data ?? update.message?.text ?? '').trim();
+      const command = raw.split(/\s+/)[0].split('@')[0].toLowerCase();
+      // Menu commands only display static buttons. Keep them available while
+      // the update store is offline. The handler still validates the webhook
+      // and allowlist. Commands that read or write data retain their lease.
+      if (['/start', '/menu', '/help'].includes(command)) return handler(req);
+    }
     const claim = crypto.randomUUID();
     const base = env.SUPABASE_URL.replace(/\/+$/, '')+'/rest/v1/';
     const headers = {'Content-Type':'application/json',apikey:env.SUPABASE_SERVICE_ROLE_KEY,

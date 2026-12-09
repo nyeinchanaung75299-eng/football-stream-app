@@ -25,3 +25,41 @@ test('unpaired users and groups cannot trigger a source download or database cal
   assert.equal(response.status,200);assert.equal(calls,0);
  }
 });
+
+test('the private Admin start menu responds when the update store is unavailable', async () => {
+  const sent = [];
+  let databaseCalls = 0;
+  const handler = createTelegramHandler({
+    mode: 'admin',
+    env: {
+      TG_ADMIN_BOT_TOKEN: 'fixture-token',
+      TG_ADMIN_WEBHOOK_SECRET: 'fixture-secret',
+      TG_ADMIN_USER_IDS: '123',
+      SUPABASE_URL: 'https://db.example',
+      SUPABASE_SERVICE_ROLE_KEY: 'fixture-service',
+    },
+    fetcher: async (input, options) => {
+      if (new URL(input).host !== 'api.telegram.org') {
+        databaseCalls++;
+        return Response.json({}, { status: 503 });
+      }
+      sent.push(JSON.parse(options.body));
+      return Response.json({ ok: true });
+    },
+  });
+  const request = (text, secret = 'fixture-secret') => new Request('https://bot.example', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': secret },
+    body: JSON.stringify({
+      update_id: 42,
+      message: { text, from: { id: 123 }, chat: { id: 123, type: 'private' } },
+    }),
+  });
+
+  assert.equal((await handler(request('/start@NCAPrivate_bot'))).status, 200);
+  assert.ok(sent.some(message => message.reply_markup?.inline_keyboard && /NCA PRIVATE ADMIN/.test(message.text)));
+  assert.equal(databaseCalls, 0);
+  assert.equal((await handler(request('/start', 'wrong'))).status, 401);
+  assert.equal((await handler(request('/health'))).status, 503);
+  assert.equal(databaseCalls, 1);
+});
