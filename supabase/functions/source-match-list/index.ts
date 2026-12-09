@@ -51,16 +51,22 @@ Deno.serve(async (req) => {
       error: userError,
     } = await userClient.auth.getUser();
 
+    if (userError && ![400, 401, 403].includes(userError.status ?? 0)) {
+      return json({ error: "Could not verify Admin access. Try again." }, 503);
+    }
     if (userError || !user) {
       return json({ error: "Invalid session." }, 401);
     }
 
-    const { data: profile } = await userClient
+    const { data: profile, error: profileError } = await userClient
       .from("profiles")
       .select("role")
       .eq("id", user.id)
-      .single();
+      .maybeSingle();
 
+    if (profileError) {
+      return json({ error: "Could not verify Admin access. Try again." }, 503);
+    }
     if (profile?.role !== "admin") {
       return json({ error: "Admin access required." }, 403);
     }
