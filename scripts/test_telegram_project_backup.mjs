@@ -60,6 +60,13 @@ test('the private Admin start menu responds when the update store is unavailable
   assert.ok(sent.some(message => message.reply_markup?.inline_keyboard && /NCA PRIVATE ADMIN/.test(message.text)));
   assert.equal(databaseCalls, 0);
   assert.equal((await handler(request('/start', 'wrong'))).status, 401);
-  assert.equal((await handler(request('/health'))).status, 503);
-  assert.equal(databaseCalls, 1);
+  assert.equal((await handler(request('/tools'))).status, 200);
+  assert.equal((await handler(request('/downloads'))).status, 200);
+  assert.equal(databaseCalls, 0);
+  assert.equal((await handler(request('/channels'))).status, 200);
+  assert.match(sent.at(-1).text, /temporarily unavailable/);
+  const replies = sent.length;
+  assert.equal((await handler(request('/subscribe'))).status, 503);
+  assert.equal(sent.length, replies);
+  assert.equal(databaseCalls, 3);
 });

@@ -18,14 +18,21 @@ export function withTelegramUpdateDedup(handler, {mode, env, fetcher = fetch}) {
         !(env.TG_ADMIN_USER_IDS||'').split(',').map(x=>x.trim()).includes(String(from.id)))) {
       return handler(req);
     }
-    if (mode === 'admin') {
-      const raw = String(update.callback_query?.data ?? update.message?.text ?? '').trim();
-      const command = raw.split(/\s+/)[0].split('@')[0].toLowerCase();
-      // Menu commands only display static buttons. Keep them available while
-      // the update store is offline. The handler still validates the webhook
-      // and allowlist. Commands that read or write data retain their lease.
-      if (['/start', '/menu', '/help'].includes(command)) return handler(req);
-    }
+    const raw = String(update.callback_query?.data ?? update.message?.text ?? '').trim();
+    const command = raw.split(/\s+/)[0].split('@')[0].toLowerCase();
+    // These Admin menus and diagnostics do not access the update store.
+    if (mode === 'admin' && [
+      '/start', '/menu', '/help', '/tools', '/apk', '/downloads', '/build',
+      '/whoami', '/testbot', '/security',
+    ].includes(command)) return handler(req);
+
+    // A read can still be attempted when the dedup store fails before any
+    // handler runs. Allow a repeated reply without retrying a mutation.
+    const readOnlyAdmin = mode === 'admin' && (
+      ['/channels', '/categories', '/bein', '/search', '/health', '/status',
+        '/matches', '/schedule', '/reports'].includes(command) ||
+      /^(?:(?:all|cats|bein):\d{1,4}|cat:\d{1,4}:\d{1,4}|search:[A-Za-z0-9_-]{1,43}:\d{1,4}|channel:[0-9a-f-]{36})$/.test(raw)
+    );
     const claim = crypto.randomUUID();
     const base = env.SUPABASE_URL.replace(/\/+$/, '')+'/rest/v1/';
     const headers = {'Content-Type':'application/json',apikey:env.SUPABASE_SERVICE_ROLE_KEY,
@@ -50,6 +57,7 @@ export function withTelegramUpdateDedup(handler, {mode, env, fetcher = fetch}) {
       await run(path,'PATCH',{completed:true});
       return response;
     } catch (_) {
+      if (!claimed && readOnlyAdmin) return handler(req);
       if (claimed) {
         try {await run(path,'DELETE');} catch (_) { /* Lease expires for retry. */ }
       }

@@ -105,6 +105,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
   async function database(path, env) {
     const url = (env.SUPABASE_URL || "").replace(/\/+$/, "") + "/rest/v1/" + path;
     const response = await fetcher(url, {
+      signal: AbortSignal.timeout(7000),
       headers: {
         apikey: env.SUPABASE_SERVICE_ROLE_KEY,
         Authorization: "Bearer " + env.SUPABASE_SERVICE_ROLE_KEY,
