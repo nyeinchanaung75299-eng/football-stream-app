@@ -12,18 +12,11 @@ try {
   for (const name of ['source-match-list', 'soco-links', 'football-fixtures']) {
     let handler;
     globalThis.Deno = { serve(fn) { handler = fn; } };
-    let source = readFileSync(new URL(`../supabase/functions/${name}/index.ts`, import.meta.url), 'utf8')
+    const sourceUrl = new URL(`../supabase/functions/${name}/index.ts`, import.meta.url);
+    let source = readFileSync(sourceUrl, 'utf8')
       .replace(/^import .*jsr:.*;\n/gm, '')
-      .replace('"../_shared/website_sources.mjs"', JSON.stringify(new URL('../supabase/functions/_shared/website_sources.mjs', import.meta.url).href))
-      .replace('"../_shared/football_names.mjs"', JSON.stringify(new URL('../supabase/functions/_shared/football_names.mjs', import.meta.url).href))
-      .replace('"../_shared/source_match_rows.mjs"', JSON.stringify(new URL('../supabase/functions/_shared/source_match_rows.mjs', import.meta.url).href))
-      .replace('"../_shared/source_team_logos.mjs"', JSON.stringify(new URL('../supabase/functions/_shared/source_team_logos.mjs', import.meta.url).href))
-      .replace("'../_shared/yyzb_schedule.mjs'", JSON.stringify(new URL('../supabase/functions/_shared/yyzb_schedule.mjs', import.meta.url).href))
-      .replace("'../_shared/fawa_schedule_time.mjs'", JSON.stringify(new URL('../supabase/functions/_shared/fawa_schedule_time.mjs', import.meta.url).href))
-    .replace("'../_shared/fawa_catalog.mjs'", JSON.stringify(new URL('../supabase/functions/_shared/fawa_catalog.mjs', import.meta.url).href))
-      .replace("'../_shared/football_highlights.mjs'", JSON.stringify(new URL('../supabase/functions/_shared/football_highlights.mjs', import.meta.url).href))
-      .replace("'../_shared/crichd_combat.mjs'", JSON.stringify(new URL('../supabase/functions/_shared/crichd_combat.mjs', import.meta.url).href))
-      .replace('"../_shared/stream_probe.mjs"', JSON.stringify(new URL('../supabase/functions/_shared/stream_probe.mjs', import.meta.url).href));
+      .replace(/(['"])(\.\.\/_shared\/[^'"]+\.mjs)\1/g, (_, quote, path) =>
+        JSON.stringify(new URL(path, sourceUrl).href));
     source += name === 'football-fixtures'
       ? '\nexport { loadSourceFallbackFixtures, sourceFixtureId };'
       : name === 'soco-links'
