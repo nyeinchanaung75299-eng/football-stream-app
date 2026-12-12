@@ -1,3 +1,4 @@
+import 'admin_identity.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -103,15 +104,11 @@ class DiagnosticsService {
     final jobs = <Future<DiagnosticResult>>[
       _check('supabase', 'Supabase · Admin access', () async {
         final client = Supabase.instance.client;
-        final user = client.auth.currentUser;
-        if (user == null) throw StateError('No session');
-        final profile = await client
-            .from('profiles')
-            .select('role')
-            .eq('id', user.id)
-            .maybeSingle()
-            .timeout(const Duration(seconds: 6));
-        if (profile?['role'] != 'admin') throw StateError('Not an admin');
+        final id = AdminIdentity.userId;
+        if (id == null) throw StateError('No session');
+        if (!await AdminIdentity.isAdmin(id).timeout(const Duration(seconds: 6))) {
+          throw StateError('Not an admin');
+        }
         await client
             .from('matches')
             .select('id')

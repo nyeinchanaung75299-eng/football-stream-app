@@ -1,7 +1,7 @@
+import '../services/admin_identity.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../analytics_service.dart';
 import '../backend_endpoint.dart';
@@ -50,8 +50,7 @@ class _LoginPageState extends State<LoginPage> {
     final route = Uri.tryParse(selectedBackend ?? '')?.host;
     unawaited(AnalyticsService.capture('admin login attempted'));
     try {
-      await Supabase.instance.client.auth
-          .signInWithPassword(email: email.text.trim(), password: password.text)
+      await AdminIdentity.signIn(email.text.trim(), password.text)
           // Allow the Auth relay to finish waiting on Supabase.
           .timeout(const Duration(seconds: 45));
       unawaited(

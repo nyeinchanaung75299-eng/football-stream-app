@@ -1,8 +1,8 @@
+import '../services/admin_identity.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../analytics_service.dart';
 import '../backend_endpoint.dart';
@@ -26,7 +26,7 @@ class _AuthGateState extends State<AuthGate> {
   String? _checkedUserId;
   String? _cacheBoundUser;
   Future<_AdminAccess>? _accessFuture;
-  StreamSubscription<AuthState>? _authChanges;
+  StreamSubscription<String?>? _authChanges;
   String? _observedUserId;
 
   @override
@@ -34,13 +34,9 @@ class _AuthGateState extends State<AuthGate> {
     super.initState();
     // Android also keeps pushed pages mounted above the AuthGate root.
     // Observe identity transitions on every platform, not only the browser.
-    final auth = Supabase.instance.client.auth;
-    _observedUserId = auth.currentSession?.user.id;
-    _authChanges = auth.onAuthStateChange.listen((state) {
+    _observedUserId = AdminIdentity.userId;
+    _authChanges = AdminIdentity.identityChanges.listen((userId) {
       if (!mounted) return;
-      final userId = state.event == AuthChangeEvent.signedOut
-          ? null
-          : auth.currentSession?.user.id;
       if (userId == _observedUserId) return;
 
       // AuthGate is the first Navigator route. Rebuilding its LoginPage
@@ -75,10 +71,9 @@ class _AuthGateState extends State<AuthGate> {
   }
 
   Future<_AdminAccess> _checkAccess(String userId) async {
-    final client = Supabase.instance.client;
     final route = Uri.tryParse(selectedBackend ?? '')?.host;
     for (var attempt = 1; attempt <= 2; attempt++) {
-      if (!mounted || client.auth.currentUser?.id != userId) {
+      if (!mounted || AdminIdentity.userId != userId) {
         return _AdminAccess.failed;
       }
       final watch = Stopwatch()..start();
@@ -86,13 +81,9 @@ class _AuthGateState extends State<AuthGate> {
       int? status;
       var retry = false;
       try {
-        final profile = await client
-            .from('profiles')
-            .select('role')
-            .eq('id', userId)
-            .maybeSingle()
+        final allowed = await AdminIdentity.isAdmin(userId)
             .timeout(const Duration(seconds: 8));
-        result = profile?['role'] == 'admin'
+        result = allowed
             ? _AdminAccess.allowed
             : _AdminAccess.denied;
         status = 200;
@@ -102,7 +93,7 @@ class _AuthGateState extends State<AuthGate> {
         retry = isTransientAdminAuthError(error);
       }
 
-      if (!mounted || client.auth.currentUser?.id != userId) {
+      if (!mounted || AdminIdentity.userId != userId) {
         return _AdminAccess.failed;
       }
       unawaited(
@@ -139,18 +130,17 @@ class _AuthGateState extends State<AuthGate> {
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<AuthState>(
-      stream: Supabase.instance.client.auth.onAuthStateChange,
+    return StreamBuilder<String?>(
+      stream: AdminIdentity.identityChanges,
       builder: (context, snapshot) {
-        final session = Supabase.instance.client.auth.currentSession;
-        if (session == null) {
+        final userId = AdminIdentity.userId;
+        if (userId == null) {
           _bindWebCache(null);
           _checkedUserId = null;
           _accessFuture = null;
           return const LoginPage();
         }
 
-        final userId = session.user.id;
         _bindWebCache(userId);
         _ensureCheck(userId);
 
@@ -197,7 +187,7 @@ class _AuthGateState extends State<AuthGate> {
                       const SizedBox(height: 8),
                       TextButton(
                         onPressed: () =>
-                            Supabase.instance.client.auth.signOut(),
+                            AdminIdentity.signOut(),
                         child: const Text('SIGN OUT'),
                       ),
                     ],

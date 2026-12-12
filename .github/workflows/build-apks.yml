@@ -298,6 +298,7 @@ jobs:
           BUILD_NUMBER=$((40000 + GITHUB_RUN_NUMBER))
           test "$BUILD_NUMBER" -gt 32748
           bash ../scripts/ci_retry_gradle_429.sh flutter build apk --release --split-per-abi \
+            --dart-define=NCA_FIREBASE_ADMIN_AUTH=true \
             --build-name "$NCA_ADMIN_VERSION" --build-number "$BUILD_NUMBER"
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk /tmp/NCA-admin-arm64-v8a-latest.apk
           echo "NCA_ADMIN_BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"

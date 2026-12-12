@@ -115,6 +115,7 @@ jobs:
         working-directory: admin_app
         run: |
           flutter build web --release \
+            --dart-define=NCA_FIREBASE_ADMIN_AUTH=true \
             --base-href "/football-stream-app/admin/" \
             --pwa-strategy=none --no-web-resources-cdn
 
@@ -228,6 +229,7 @@ jobs:
           exit 1
 
   deploy:
+    if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     environment:
@@ -241,7 +243,7 @@ jobs:
 
   report:
     name: Record current-main web deploy status
-    if: always()
+    if: always() && github.ref == 'refs/heads/main'
     needs: [build, deploy]
     runs-on: ubuntu-latest
     steps:

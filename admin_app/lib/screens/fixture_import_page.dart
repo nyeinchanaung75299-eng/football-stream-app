@@ -1,3 +1,4 @@
+import '../services/admin_identity.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -639,9 +640,9 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
     final retryIds = <int>{};
     final ids = <String>{};
     final client = Supabase.instance.client;
-    final userId = client.auth.currentUser?.id;
+    final userId = AdminIdentity.userId;
     for (final row in chosen) {
-      if (!mounted || client.auth.currentUser?.id != userId) return;
+      if (!mounted || AdminIdentity.userId != userId) return;
       final entryIds = (row['repository_entry_ids'] as List).cast<String>();
       final title = '${row['home_name']} vs ${row['away_name']}';
       final errorCount = errors.length;
@@ -660,7 +661,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
             entry: Map<String, dynamic>.from(raw),
           ),
         );
-        if (!mounted || client.auth.currentUser?.id != userId) return;
+        if (!mounted || AdminIdentity.userId != userId) return;
         if (kickoff == null) {
           retryIds.add(row['fixture_id'] as int);
           errors.add('$title: kickoff was not selected');
@@ -670,7 +671,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       var matchPublished = false;
       var matchRestored = false;
       for (final entryId in entryIds) {
-        if (!mounted || client.auth.currentUser?.id != userId) return;
+        if (!mounted || AdminIdentity.userId != userId) return;
         try {
           final combat = row['provider'] == 'combat';
           final entry = row['repository_entry'] as Map;
@@ -681,7 +682,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
             } else 'p_entry_id': entryId,
             'p_kickoff_at': kickoff.toUtc().toIso8601String(),
           }).timeout(const Duration(seconds: 20));
-          if (!mounted || client.auth.currentUser?.id != userId) return;
+          if (!mounted || AdminIdentity.userId != userId) return;
           final result = response is Map ? resultMap(response) : <String, dynamic>{};
           if (result['ok'] == true) {
             matchPublished = true;
@@ -708,7 +709,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       if (matchPublished) published++;
       if (matchRestored) restored++;
     }
-    if (!mounted || client.auth.currentUser?.id != userId) return;
+    if (!mounted || AdminIdentity.userId != userId) return;
     if (published > 0) widget.onPublished?.call();
     setState(() => selectedIds..clear()..addAll(retryIds));
     final details = <String>[

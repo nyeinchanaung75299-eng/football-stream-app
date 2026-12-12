@@ -1,5 +1,5 @@
+import '../services/admin_identity.dart';
 import 'package:flutter/material.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 class FormExitHandle extends ValueNotifier<bool> {
   FormExitHandle() : super(false);
@@ -53,7 +53,7 @@ class _UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
   bool bypass = false, asking = false;
   String? user() {
     try {
-      return Supabase.instance.client.auth.currentSession?.user.id;
+      return AdminIdentity.userId;
     } catch (_) {
       return null;
     }

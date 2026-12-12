@@ -1,8 +1,8 @@
+import 'admin_identity.dart';
 import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../network_endpoints.dart';
 import '../source_route_policy.dart';
@@ -29,7 +29,7 @@ class WebsiteDetectorService {
   const WebsiteDetectorService();
 
   Future<WebsiteScanResult> scan(String websiteUrl, {bool browser = false}) async {
-    final token = Supabase.instance.client.auth.currentSession?.accessToken;
+    final token = await AdminIdentity.accessToken();
     if (token == null || token.isEmpty) {
       throw StateError('Please sign in to Admin before scanning.');
     }

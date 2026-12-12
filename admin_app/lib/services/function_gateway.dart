@@ -1,3 +1,4 @@
+import 'admin_identity.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -54,7 +55,7 @@ class FunctionGateway {
 
   static Future<dynamic> invoke(String functionName, {Object? body}) async {
     final client = Supabase.instance.client;
-    final token = client.auth.currentSession?.accessToken;
+    final token = await AdminIdentity.accessToken();
     final elapsed = Stopwatch()..start();
     unawaited(AnalyticsService.capture('admin function invoked',
         properties: {'function': functionName}));
@@ -98,7 +99,7 @@ class FunctionGateway {
           }
         },
         refresh: () async =>
-            (await client.auth.refreshSession()).session?.accessToken,
+            AdminIdentity.accessToken(refresh: true),
         direct: () async =>
             (await client.functions.invoke(functionName, body: body)).data,
         onFallback: (reason) => unawaited(AnalyticsService.capture(

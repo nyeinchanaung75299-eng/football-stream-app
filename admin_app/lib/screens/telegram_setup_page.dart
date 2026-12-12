@@ -1,5 +1,5 @@
+import '../services/admin_identity.dart';
 import 'package:flutter/material.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../services/function_gateway.dart';
 
@@ -19,7 +19,7 @@ class _TelegramSetupPageState extends State<TelegramSetupPage> {
 
   Future<void> connect() async {
     if (connecting) return;
-    final token = Supabase.instance.client.auth.currentSession?.accessToken;
+    final token = await AdminIdentity.accessToken();
     if (token == null || token.isEmpty) {
       setState(() => result = 'Admin session expired. Please sign in again.');
       return;
