@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "218156804573",
+    "project_id": "nca-admin",
+    "storage_bucket": "nca-admin.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:218156804573:android:2922268c24012f64286e34",
+        "android_client_info": {
+          "package_name": "com.example.football_admin"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAfSYETAofHzU2nOgX7jEYw9Z-qIM8S9V0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

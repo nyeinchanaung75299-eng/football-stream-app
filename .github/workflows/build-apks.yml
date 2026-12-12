@@ -129,6 +129,46 @@ jobs:
           if [ -e test/widget_test.dart ]; then HAD_WIDGET_TEST=true; fi
           flutter create --platforms=android .
           python3 ../scripts/configure_gradle_distribution.py android/gradle/wrapper/gradle-wrapper.properties
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from shutil import copyfile
+
+          config = Path("firebase/google-services.json")
+          if config.is_file():
+              data = json.loads(config.read_text(encoding="utf-8"))
+              packages = {
+                  client.get("client_info", {}).get("android_client_info", {}).get("package_name")
+                  for client in data.get("client", [])
+              }
+              if data.get("project_info", {}).get("project_id") != "nca-admin" or "com.example.football_admin" not in packages:
+                  raise SystemExit("Firebase config does not match NCA Admin Android.")
+
+              settings = Path("android/settings.gradle.kts")
+              app = Path("android/app/build.gradle.kts")
+              settings_source = settings.read_text(encoding="utf-8")
+              app_source = app.read_text(encoding="utf-8")
+              marker = "plugins {"
+              android_plugin = 'id("com.android.application")'
+              if marker not in settings_source or android_plugin not in app_source:
+                  raise SystemExit("Expected Flutter Kotlin Gradle plugin blocks.")
+
+              settings.write_text(
+                  settings_source.replace(
+                      marker, marker + '\n    id("com.google.gms.google-services") version "4.6.0" apply false', 1
+                  ),
+                  encoding="utf-8",
+              )
+              app.write_text(
+                  app_source.replace(
+                      android_plugin, android_plugin + '\n    id("com.google.gms.google-services")', 1
+                  ) + '\n\ndependencies {\n'
+                  '    implementation(platform("com.google.firebase:firebase-bom:35.2.0"))\n'
+                  '    implementation("com.google.firebase:firebase-analytics")\n}\n',
+                  encoding="utf-8",
+              )
+              copyfile(config, "android/app/google-services.json")
+          PY
           # The generated counter test targets MyApp, which is not this app.
           # Keep any test that was already part of the checked-out project.
           if [ "$HAD_WIDGET_TEST" = false ]; then rm -f test/widget_test.dart; fi
