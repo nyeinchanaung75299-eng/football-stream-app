@@ -1,3 +1,4 @@
+import { usesFirebaseAdminIdentity, lookupFirebaseAdmin } from "../_shared/admin_firebase_identity.mjs";
 import {githubMapping,githubRepository,inspectGithubSource} from '../_shared/github_source_mapping.mjs';
 import {confirmedRepositoryRemovals,unobservedRepositoryEntries,repositoryFixtureScope} from '../_shared/repository_snapshot_removals.mjs';
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
@@ -39,6 +40,11 @@ async function access(req:Request,client:any){
  }
  const auth=req.headers.get("authorization")||"";
  if(!/^Bearer \S+$/.test(auth))return null;
+ if (usesFirebaseAdminIdentity(auth)) {
+  const id = await lookupFirebaseAdmin(auth, Deno.env.get("SUPABASE_URL"),
+    Deno.env.get("SUPABASE_ANON_KEY") || Deno.env.get("SUPABASE_PUBLISHABLE_KEY"));
+  return id ? "admin" : null;
+ }
  const {data,error}=await client.auth.getUser(auth.slice(7));
  if(error||!data?.user?.id)return null;
  const profile=await check(client.from("profiles").select("role").eq("id",data.user.id).maybeSingle());

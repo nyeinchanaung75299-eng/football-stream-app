@@ -1,3 +1,4 @@
+import { usesFirebaseAdminIdentity, lookupFirebaseAdmin } from "../../../supabase/functions/_shared/admin_firebase_identity.mjs";
 import { discoverPublicMedia } from '../../../supabase/functions/_shared/public_source_media.mjs';
 // Admin-only, bounded website source scanner. This is NOT a headless browser:
 // it can discover links in HTML and same-site JS but cannot observe JS runtime
@@ -180,6 +181,9 @@ export async function isVerifiedAdmin(request,env,fetchImpl) {
   const base=env.SUPABASE_URL?.trim();
   const key=env.SUPABASE_PUBLISHABLE_KEY?.trim();
   if(!base||!key) return false;
+  if (usesFirebaseAdminIdentity(header)) {
+    return (await lookupFirebaseAdmin(header, base, key, fetchImpl)) !== null;
+  }
   const tokenHeaders={Authorization:header,apikey:key,Accept:"application/json"};
   const userResponse=await fetchImpl(base.replace(/\/+$/,"")+"/auth/v1/user",{
     headers:tokenHeaders,signal:AbortSignal.timeout(6000),

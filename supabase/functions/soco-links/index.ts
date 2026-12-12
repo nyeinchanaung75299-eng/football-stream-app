@@ -1,3 +1,4 @@
+import { getCompatibleAdminUser } from "../_shared/admin_firebase_identity.mjs";
 import { websiteMatches, websiteStreams, experimentalMatches, experimentalStreams, isExperimentalFootballSource } from "../_shared/website_sources.mjs";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
@@ -86,7 +87,7 @@ Deno.serve(async (req) => {
       const {
         data: { user },
         error: userError,
-      } = await userClient.auth.getUser();
+      } = await getCompatibleAdminUser(userClient, authHeader);
 
       if (userError || !user) {
         return json({ error: "Invalid session." }, 401);

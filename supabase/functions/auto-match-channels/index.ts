@@ -1,3 +1,4 @@
+import { usesFirebaseAdminIdentity, lookupFirebaseAdmin } from "../_shared/admin_firebase_identity.mjs";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import {createClient} from "jsr:@supabase/supabase-js@2";
 import {findVerifiedGuideMatches,isAuthorizedKeylessLine} from "../_shared/nca_epg_auto_match.mjs";
@@ -20,7 +21,12 @@ async function authorize(req,admin){
  const pulse=req.headers.get("x-nca-auto-map-key");
  if(pulse){
   if(!/^[0-9a-f]{64}$/i.test(pulse))return false;
-  const {data,error}=await admin.from("nca_epg_auto_sync_auth").select("secret_sha256").eq("id",1).maybeSingle();
+  if (usesFirebaseAdminIdentity(auth)) {
+  const id = await lookupFirebaseAdmin(auth, Deno.env.get("SUPABASE_URL"),
+    Deno.env.get("SUPABASE_ANON_KEY") || Deno.env.get("SUPABASE_PUBLISHABLE_KEY"));
+  return id !== null;
+ }
+ const {data,error}=await admin.from("nca_epg_auto_sync_auth").select("secret_sha256").eq("id",1).maybeSingle();
   return !error && !!data?.secret_sha256 && equal(await hash(pulse),data.secret_sha256);
  }
  const auth=req.headers.get("authorization")||"";
