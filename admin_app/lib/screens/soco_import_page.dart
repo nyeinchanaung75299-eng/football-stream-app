@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../analytics_service.dart';
 import '../football_english.dart';
@@ -903,6 +904,26 @@ class _SocoImportPageState extends State<SocoImportPage> {
       'watch_url': anchor['watch_url']
     };
     await _showQualityPicker(match: match, anchor: anchor, lines: lines);
+  }
+
+  Future<void> _openCricHdWatchPage(Map<String, dynamic> anchor) async {
+    final uri = Uri.tryParse(anchor['watch_url']?.toString() ?? '');
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host != 'playeraio.top' ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasPort ||
+        !RegExp(r'^/alpha/[a-z0-9-]+/\d+/?$', caseSensitive: false)
+            .hasMatch(uri.path)) {
+      message('CricHD did not provide a supported Watch page.');
+      return;
+    }
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {
+      // The browser may be unavailable on this device.
+    }
+    if (mounted) message('Could not open the CricHD Watch page.');
   }
 
   Future<void> _openAnchor(
@@ -2074,6 +2095,14 @@ class _SocoImportPageState extends State<SocoImportPage> {
                           children: anchors.map((anchor) {
                             final name =
                                 (anchor['nick_name'] ?? 'Streamer').toString();
+                            if (source == 'crichd' &&
+                                anchor['browser_only'] == true) {
+                              return OutlinedButton.icon(
+                                onPressed: () => _openCricHdWatchPage(anchor),
+                                icon: const Icon(Icons.open_in_new, size: 17),
+                                label: Text(name),
+                              );
+                            }
                             final key = _anchorKey(match, anchor);
                             final status = _anchorStatuses[key] ?? 'unknown';
                             final lineCount = _anchorLineCounts[key] ?? 0;

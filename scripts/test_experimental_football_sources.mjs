@@ -264,3 +264,30 @@ test('Roxie fast path uses published HLS config without crawling extra players',
   assert.equal(result.diagnostics.playback_verified,false);
   assert.deepEqual(calls,[page]);
 });
+
+test('CricHD redirect retains only published, numbered browser Watch pages', async () => {
+  const old = 'https://crichd.pk/sports/soccer-streams';
+  const catalog = 'https://footystreams.pk/soccer-streams';
+  const match = 'https://footystreams.pk/events/al-nassr-vs-al-shabab';
+  const watch = 'https://playeraio.top/alpha/al-nassr-vs-al-shabab/';
+  const catalogHtml = '<a href="' + match +
+    '" data-start="2026-12-12T17:30:00.000Z">Al Nassr vs Al Shabab</a>';
+  const row = (number, url) =>
+    '<tr><td>Link ' + number + '</td><td><a href="' + url + '">Watch</a></td></tr>';
+  const getPage = pages({
+    [catalog]: catalogHtml,
+    [match]: '<table>' + row(1, watch + '4505') + row(2, watch + '4506') +
+      row(3, 'playeraio.top') + '</table>',
+  });
+  const result = await experimentalMatches('crichd', {fetcher: async url => {
+    if (url === old) return new Response(null, {
+      status: 301, headers: {location: 'https://footystreams.pk/'},
+    });
+    return getPage(url);
+  }});
+  assert.equal(result.results, 1);
+  assert.equal(result.matches[0].schedule_only, true);
+  assert.deepEqual(result.matches[0].anchors.map(
+    ({nick_name, watch_url, browser_only}) => [nick_name, watch_url, browser_only],
+  ), [['Link 1', watch + '4505', true], ['Link 2', watch + '4506', true]]);
+});

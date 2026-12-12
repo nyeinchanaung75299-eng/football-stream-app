@@ -622,7 +622,7 @@ export async function experimentalMatches(source, {fetcher = fetch, now = Date.n
       return source === 'crichd' || !(existing?.match_time||candidate.kickoff)||
         !(existing?.home_logo||candidate.badges.home)||!(existing?.away_logo||candidate.badges.away);
     }).slice(0, source === 'crichd' ? 24 : 8);
-  for (let offset = 0; !scheduleOnlyCatalog && offset < needDetail.length; offset += 3) {
+  for (let offset = 0; offset < needDetail.length; offset += 3) {
     if(Date.now()>=deadline)break;
     await Promise.all(needDetail.slice(offset, offset + 3).map(async item => {
       try {
@@ -631,7 +631,14 @@ export async function experimentalMatches(source, {fetcher = fetch, now = Date.n
         const exact = pageKickoff(detail.html) ??
           (source === 'crichd' ? crichdUtcKickoff(detail.html) : null);
         if (source === 'crichd') {
-          item.watchLinks = crichdPublishedWatchLinks(detail.html,item.page);
+          const links = crichdPublishedWatchLinks(detail.html, item.page);
+          item.watchLinks = scheduleOnlyCatalog
+            ? links.filter(({watch_url}) => {
+                const watch = new URL(watch_url);
+                return watch.hostname === 'playeraio.top' &&
+                  /^\/alpha\/[a-z0-9-]+\/\d+\/?$/i.test(watch.pathname);
+              }).map(link => ({...link, browser_only: true}))
+            : links;
         }
         const estimated = exact ? null :
           countdownKickoff(detail.html, detail.observedAt, detail.clockFresh);
@@ -686,7 +693,7 @@ export async function experimentalMatches(source, {fetcher = fetch, now = Date.n
   if (scheduleOnlyCatalog) {
     for (const match of matches) {
       match.schedule_only = true;
-      match.anchors = [];
+      match.anchors = match.anchors.filter(anchor => anchor.browser_only === true);
     }
   }
   const scheduleOnly = matches.filter(row => row.schedule_only).length;
