@@ -1,3 +1,4 @@
+import 'services/admin_identity.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
@@ -94,6 +95,7 @@ Future<void> _initializeBackendOnce() async {
   const directUrl = 'https://woggzixprvyjnfjzsglz.supabase.co';
   const anonKey = 'sb_publishable_ka-rZxHdJUMYng6WJDDQUg_ZcWZJl3O';
   try {
+    await AdminIdentity.initialize();
     // Remember only a previously verified Auth route. Each startup still
     // re-probes it; a stale VPN/network path cannot bypass the health check.
     const routeKey = 'nca_admin_auth_route_v1';
@@ -105,7 +107,7 @@ Future<void> _initializeBackendOnce() async {
     } catch (_) {
       // Private storage might be unavailable; connection still proceeds.
     }
-    final url = await resolveSupabaseUrl(
+    final url = AdminIdentity.firebaseEnabled ? directUrl : await resolveSupabaseUrl(
       directUrl: directUrl,
       publishableKey: anonKey,
       preferredBase: preferred,
@@ -113,6 +115,7 @@ Future<void> _initializeBackendOnce() async {
     await Supabase.initialize(
       url: url,
       anonKey: anonKey,
+      accessToken: AdminIdentity.firebaseEnabled ? () => AdminIdentity.accessToken() : null,
       authOptions: FlutterAuthClientOptions(
         localStorage: _StableAdminSessionStorage(),
       ),

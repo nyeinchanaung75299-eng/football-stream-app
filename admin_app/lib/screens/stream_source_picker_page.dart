@@ -1,7 +1,7 @@
+import '../services/admin_identity.dart';
 import 'package:flutter/material.dart';
 
 import '../analytics_service.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 import 'soco_import_page.dart';
 import 'live_links_page.dart';
 import '../services/admin_web_source_cache.dart';
@@ -30,7 +30,7 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
     super.initState();
     try {
       AdminWebSourceCache.bindUser(
-          Supabase.instance.client.auth.currentSession?.user.id);
+          AdminIdentity.userId);
     } catch (_) {}
   }
 

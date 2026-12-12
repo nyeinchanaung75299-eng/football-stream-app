@@ -1,3 +1,4 @@
+import '../services/admin_identity.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -169,7 +170,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
   bool get _isManualSource => source == 'playz';
   bool get _currentSession => sourceSessionMatches(
         pageUser: _sourceSessionUserId,
-        activeUser: Supabase.instance.client.auth.currentSession?.user.id,
+        activeUser: AdminIdentity.userId,
         pageGeneration: _sourceSessionGeneration,
         currentGeneration: AdminWebSourceCache.sessionGeneration,
         isWeb: kIsWeb,
@@ -279,7 +280,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
     super.initState();
     _streamLibrary = StreamLibraryService(Supabase.instance.client);
     _sourceSessionUserId =
-        Supabase.instance.client.auth.currentSession?.user.id;
+        AdminIdentity.userId;
     AdminWebSourceCache.bindUser(_sourceSessionUserId);
     _sourceSessionGeneration = AdminWebSourceCache.sessionGeneration;
     SourceResolutionCache.bind(_sourceSessionUserId);
