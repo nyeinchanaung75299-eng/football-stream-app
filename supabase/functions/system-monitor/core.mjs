@@ -1,3 +1,4 @@
+import { usesFirebaseAdminIdentity, lookupFirebaseAdmin } from "../_shared/admin_firebase_identity.mjs";
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
@@ -314,12 +315,17 @@ export function createMonitor(env, { fetcher = fetch } = {}) {
     const authorization = req.headers.get("Authorization") || "";
     if (!/^Bearer \S+$/i.test(authorization)) return output({error:"Admin session required."},401);
     try {
-      // Never authorize with user_metadata, an unverified decoded JWT, or an
-      // old role claim. Auth verifies the session and profiles is authoritative.
-      const user = (await request(base + "/auth/v1/user",{headers:{apikey:anonKey,Authorization:authorization}},4000)).data;
-      if (!user?.id || !/^[a-f0-9-]{36}$/i.test(user.id)) return output({error:"Invalid session."},401);
-      const profiles = (await db("profiles?select=role&id=eq." + user.id,{},authorization.slice(7),anonKey)).data;
-      if (profiles?.[0]?.role !== "admin") return output({error:"Admin access required."},403);
+      if (usesFirebaseAdminIdentity(authorization)) {
+        const id = await lookupFirebaseAdmin(authorization, base, anonKey, fetcher);
+        if (!id) return output({error:"Admin access required."},403);
+      } else {
+        // Never authorize with user_metadata, an unverified decoded JWT, or an
+        // old role claim. Auth verifies the session and profiles is authoritative.
+        const user = (await request(base + "/auth/v1/user",{headers:{apikey:anonKey,Authorization:authorization}},4000)).data;
+        if (!user?.id || !/^[a-f0-9-]{36}$/i.test(user.id)) return output({error:"Invalid session."},401);
+        const profiles = (await db("profiles?select=role&id=eq." + user.id,{},authorization.slice(7),anonKey)).data;
+        if (profiles?.[0]?.role !== "admin") return output({error:"Admin access required."},403);
+      }
     } catch (error) {
       return output({error:error?.status === 401 || error?.status === 403 ? "Invalid session." : "Admin access could not be verified."},error?.status === 401 || error?.status === 403 ? 401 : 503);
     }
