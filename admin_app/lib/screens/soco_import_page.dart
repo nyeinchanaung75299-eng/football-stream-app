@@ -9,7 +9,6 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../analytics_service.dart';
 import '../football_english.dart';
@@ -906,7 +905,10 @@ class _SocoImportPageState extends State<SocoImportPage> {
     await _showQualityPicker(match: match, anchor: anchor, lines: lines);
   }
 
-  Future<void> _openCricHdWatchPage(Map<String, dynamic> anchor) async {
+  Future<void> _openCricHdWatchPage(
+    Map<String, dynamic> match,
+    Map<String, dynamic> anchor,
+  ) async {
     final uri = Uri.tryParse(anchor['watch_url']?.toString() ?? '');
     if (uri == null ||
         uri.scheme != 'https' ||
@@ -918,12 +920,8 @@ class _SocoImportPageState extends State<SocoImportPage> {
       message('CricHD did not provide a supported Watch page.');
       return;
     }
-    try {
-      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
-    } catch (_) {
-      // The browser may be unavailable on this device.
-    }
-    if (mounted) message('Could not open the CricHD Watch page.');
+    await _openSourceDetector(match, anchor, 'crichd',
+        playerUrl: uri.toString());
   }
 
   Future<void> _openAnchor(
@@ -2098,8 +2096,8 @@ class _SocoImportPageState extends State<SocoImportPage> {
                             if (source == 'crichd' &&
                                 anchor['browser_only'] == true) {
                               return OutlinedButton.icon(
-                                onPressed: () => _openCricHdWatchPage(anchor),
-                                icon: const Icon(Icons.open_in_new, size: 17),
+                                onPressed: () => _openCricHdWatchPage(match, anchor),
+                                icon: const Icon(Icons.travel_explore, size: 17),
                                 label: Text(name),
                               );
                             }
