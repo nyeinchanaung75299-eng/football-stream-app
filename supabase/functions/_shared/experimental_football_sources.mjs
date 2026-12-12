@@ -66,7 +66,7 @@ function fixtureTitle(text) {
 // Never infer timezone from the server or the user's phone: dates must include
 // an explicit ISO-8601 offset or Z. Unknown/ambiguous kickoffs are discarded.
 export function explicitKickoff(fragment) {
-  const iso = String(fragment).match(/\b20\d{2}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})\b/i);
+  const iso = String(fragment).match(/\b20\d{2}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})\b/i);
   if (!iso) return null;
   const value = iso[0].replace(" ", "T").replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
   const date = new Date(value);
@@ -558,11 +558,21 @@ function publicFixtureJsonRows(html, site, source, clock) {
 // become a fabricated UTC kickoff.
 
 export async function experimentalMatches(source, {fetcher = fetch, now = Date.now} = {}) {
-  const site = experimentalFootballSites[source];
+  let site = experimentalFootballSites[source];
   if (!site) throw Error("Unsupported source");
-  const deadline=Date.now()+6500;
-  const catalog = await publicHtml(site.home, fetcher, {withClock: true, now,
-    allowedHost: site.host,timeoutMs:Math.max(50,deadline-Date.now())});
+  const deadline = Date.now() + 6500;
+  const loadCatalog = () => publicHtml(site.home, fetcher, {withClock: true, now,
+    allowedHost: site.host, timeoutMs: Math.max(50, deadline - Date.now())});
+  let catalog;
+  let scheduleOnlyCatalog = false;
+  try {
+    catalog = await loadCatalog();
+  } catch (error) {
+    if (source !== 'crichd' || error?.message !== 'Unsupported public source URL') throw error;
+    site = {label: site.label, host: 'footystreams.pk', home: 'https://footystreams.pk/soccer-streams'};
+    catalog = await loadCatalog();
+    scheduleOnlyCatalog = true;
+  }
   const {html} = catalog;
   const embedded = publicFixtureJsonRows(html,site,source,catalog);
   const candidates = new Map();
@@ -574,7 +584,7 @@ export async function experimentalMatches(source, {fetcher = fetch, now = Date.n
     const page = href && allowedPageUrl(href.replace(/&amp;/gi, "&"), site);
     if (!page || page === site.home || candidates.has(page)) continue;
     if (source === 'crichd' &&
-        !/^\/event\/[a-z0-9-]+-vs-[a-z0-9-]+\/?$/i.test(new URL(page).pathname)) continue;
+        !/^\/events?\/[a-z0-9-]+-vs-[a-z0-9-]+\/?$/i.test(new URL(page).pathname)) continue;
     const card = matchCardMarkup(html, hit);
     const cardSport = explicitFixtureSport(card || hit[0]);
     const footballLink = /\b(?:soccer|football)\b/i.test(page);
@@ -612,7 +622,7 @@ export async function experimentalMatches(source, {fetcher = fetch, now = Date.n
       return source === 'crichd' || !(existing?.match_time||candidate.kickoff)||
         !(existing?.home_logo||candidate.badges.home)||!(existing?.away_logo||candidate.badges.away);
     }).slice(0, source === 'crichd' ? 24 : 8);
-  for (let offset = 0; offset < needDetail.length; offset += 3) {
+  for (let offset = 0; !scheduleOnlyCatalog && offset < needDetail.length; offset += 3) {
     if(Date.now()>=deadline)break;
     await Promise.all(needDetail.slice(offset, offset + 3).map(async item => {
       try {
@@ -673,6 +683,12 @@ export async function experimentalMatches(source, {fetcher = fetch, now = Date.n
   }
   const matches = [...embedded.rows.values()].sort((a,b) =>
     (a.match_time ?? "9999").localeCompare(b.match_time ?? "9999"));
+  if (scheduleOnlyCatalog) {
+    for (const match of matches) {
+      match.schedule_only = true;
+      match.anchors = [];
+    }
+  }
   const scheduleOnly = matches.filter(row => row.schedule_only).length;
   const confirmed = matches.filter(row => row.verified_kickoff).length;
   const estimated = matches.filter(row => row.kickoff_estimated).length;
