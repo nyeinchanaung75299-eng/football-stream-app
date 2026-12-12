@@ -255,7 +255,8 @@ test('all four source providers skip Viewer probes without claiming healthy; def
     .replace("'../_shared/fawa_schedule_time.mjs'", JSON.stringify(new URL('../supabase/functions/_shared/fawa_schedule_time.mjs', import.meta.url).href))
     .replace("'../_shared/fawa_catalog.mjs'", JSON.stringify(new URL('../supabase/functions/_shared/fawa_catalog.mjs', import.meta.url).href))
     .replace("'../_shared/football_highlights.mjs'", JSON.stringify(new URL('../supabase/functions/_shared/football_highlights.mjs', import.meta.url).href))
-    .replace('"../_shared/source_team_logos.mjs"', JSON.stringify(new URL('../supabase/functions/_shared/source_team_logos.mjs', import.meta.url).href));
+    .replace(/(['"])(\.\.\/_shared\/[^'"]+\.mjs)\1/g, (_, quote, path) =>
+      JSON.stringify(new URL(path, sourceUrl).href));
   try {
     await import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(ts)).toString('base64'));
     let probeCalls = 0;
