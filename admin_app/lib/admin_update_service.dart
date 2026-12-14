@@ -153,10 +153,19 @@ class AdminUpdateService {
             action: accepted,
             sharePositionOrigin: const Rect.fromLTWH(0, 0, 1, 1),
             onProgress: (value) => progress.value = value);
-      } catch (_) {
+      } catch (error) {
         if (context.mounted) {
-          _notice(context,
-              'Admin APK could not be downloaded or verified. The update was not installed.');
+          final cause = error.toString().toLowerCase();
+          final message = switch (cause) {
+            _ when cause.contains('sha-256') || cause.contains('verified') =>
+              'Admin APK verification failed. Download it again.',
+            _ when cause.contains('incomplete') || cause.contains('empty') =>
+              'Admin APK download was incomplete. Download it again.',
+            _ when cause.contains('installer') =>
+              'Android could not open the installer. Check permission to install apps from this source.',
+            _ => 'Could not download the Admin APK. Check your connection and try again.',
+          };
+          _notice(context, message);
         }
       } finally {
         if (route.isActive) navigator.removeRoute(route);
