@@ -319,6 +319,7 @@ class _ChannelsPageState extends State<ChannelsPage>
               .get(Uri.parse('$base$path'), headers: publicApiHeaders(base))
               .timeout(timeout);
           if (response.statusCode != 200) {
+            rememberPublicApiFailure(base, response.statusCode);
             throw StateError('HTTP ${response.statusCode}');
           }
           final decoded = jsonDecode(response.body);
