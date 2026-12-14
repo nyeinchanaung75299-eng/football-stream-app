@@ -24,6 +24,7 @@ class ReleaseMetadataTests(unittest.TestCase):
                     self.assertEqual(data['size_bytes'], apk.stat().st_size)
                     self.assertEqual(data['abi'], 'arm64-v8a')
                     self.assertFalse(data['mandatory'])
+                    self.assertIn(version, data['notes'])
 
     def test_failed_apk_verification_prevents_manifest_generation(self):
         with patch('write_android_release_metadata.apk_identity', side_effect=ValueError('Invalid APK')):
