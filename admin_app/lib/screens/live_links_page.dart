@@ -812,6 +812,9 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                           ],
                           const SizedBox(height: 8),
                           ExpansionTile(
+                            initiallyExpanded: web || type == 'dash' ||
+                                ref.text.isNotEmpty || org.text.isNotEmpty ||
+                                kid.text.isNotEmpty || key.text.isNotEmpty,
                             tilePadding: EdgeInsets.zero,
                             title: const Text(
                               'Advanced options',
@@ -1120,35 +1123,38 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                             ),
                           ],
                         ),
-                        const SizedBox(height: 5),
-                        Text(
-                          'Link: ${url.trim().isNotEmpty ? 'FOUND' : 'MISSING'}'
-                          ' • HTTP: ${health == 'unknown' ? 'NOT CHECKED' : health == 'healthy' || health == 'slow' ? 'REACHABLE' : 'NOT REACHABLE'}'
-                          ' • Video: NOT VERIFIED',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            color: colors.onSurfaceVariant,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        Text(
-                          'HTTP check cannot confirm decoded video. Open player to test.',
-                          style: TextStyle(
-                              fontSize: 10, color: colors.onSurfaceVariant),
-                        ),
                       ],
                     ),
                   ),
                   PopupMenuButton<String>(
                     tooltip: 'Server actions',
                     onSelected: (value) {
-                      if (value == 'edit') {
+                      if (value == 'details') {
+                        showDialog<void>(
+                          context: context,
+                          builder: (context) => AlertDialog(
+                            title: const Text('Line status'),
+                            content: Text(
+                              (url.trim().isEmpty ? 'Link missing' : 'Link saved') + '\n' +
+                              'HTTP status: ' + (health == 'unknown' ? 'Not checked' : health) + '\n'
+                              'Open the player to test video on this device.',
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(context),
+                                child: const Text('Close'),
+                              ),
+                            ],
+                          ),
+                        );
+                      } else if (value == 'edit') {
                         editLink(row);
                       } else if (value == 'delete') {
                         deleteLink(row['id'].toString());
                       }
                     },
                     itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'details', child: Text('Status details')),
                       PopupMenuItem(
                         value: 'edit',
                         child: ListTile(
@@ -1493,8 +1499,12 @@ class _HealthChip extends StatelessWidget {
       _ => Colors.blueGrey,
     };
 
-    final label =
-        normalized == 'unknown' ? 'UNKNOWN' : normalized.toUpperCase();
+    final label = switch (normalized) {
+      'healthy' => 'HTTP reachable',
+      'slow' => 'HTTP slow',
+      'failed' => 'HTTP unavailable',
+      _ => 'HTTP not checked',
+    };
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
