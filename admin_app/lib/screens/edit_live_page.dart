@@ -8,6 +8,7 @@ import '../services/myanmar_time.dart';
 import '../widgets/unsaved_changes_guard.dart';
 import '../services/repository_logo.dart';
 import '../widgets/resilient_logo.dart';
+import 'admin_activity_page.dart';
 import 'live_links_page.dart';
 
 enum _MatchFilter { all, upcoming, live, finished }
@@ -182,6 +183,13 @@ class _EditLivePageState extends State<EditLivePage> {
         appBar: AppBar(
           title: const Text('Live Edit & Delete'),
           actions: [
+            IconButton(
+              tooltip: 'Admin activity',
+              icon: const Icon(Icons.history),
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(builder: (_) => const AdminActivityPage()),
+              ),
+            ),
             IconButton(
               tooltip: 'Refresh matches',
               onPressed: _reload,
