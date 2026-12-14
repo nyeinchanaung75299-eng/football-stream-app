@@ -1,3 +1,4 @@
+import 'bulk_match_lines_page.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -1452,13 +1453,27 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                             }
 
                             return Column(
-                              children: rows
-                                  .asMap()
-                                  .entries
-                                  .map((entry) => _serverCard(
-                                      entry.value, colors,
-                                      displayIndex: entry.key))
-                                  .toList(),
+                              children: [
+                                if (rows.length <= 250)
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: TextButton.icon(
+                                      icon: const Icon(Icons.tune),
+                                      label: const Text('Manage lines'),
+                                      onPressed: () async {
+                                        final id = matchId;
+                                        if (id == null) return;
+                                        final changed = await Navigator.of(context).push<bool>(
+                                          MaterialPageRoute(builder: (_) =>
+                                            BulkMatchLinesPage(matchId: id, rows: rows)),
+                                        );
+                                        if (changed == true && mounted && matchId == id) reloadLinks();
+                                      },
+                                    ),
+                                  ),
+                                for (final entry in rows.asMap().entries)
+                                  _serverCard(entry.value, colors, displayIndex: entry.key),
+                              ],
                             );
                           },
                         ),
