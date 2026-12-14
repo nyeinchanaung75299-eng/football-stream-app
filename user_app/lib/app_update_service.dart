@@ -359,27 +359,22 @@ class AppUpdateService {
         properties: {'sha256_verified': true},
       );
     } catch (error) {
-      final verificationFailure =
-          error.toString().toLowerCase().contains('sha-256') ||
-          error.toString().toLowerCase().contains('verified');
-      await AnalyticsService.capture(
-        'update download failed',
-        properties: {
-          'reason': verificationFailure
-              ? 'sha256_verification_failed'
-              : 'download_or_installer_failed',
-        },
-      );
+      final cause = error.toString().toLowerCase();
+      final (reason, message) = switch (cause) {
+        _ when cause.contains('sha-256') || cause.contains('verified') => (
+            'sha256_verification_failed', 'APK verification failed. Download it again.'),
+        _ when cause.contains('incomplete') || cause.contains('empty') => (
+            'incomplete_download', 'APK download was incomplete. Tap Retry to download it again.'),
+        _ when cause.contains('installer') => (
+            'installer_unavailable', 'Android could not open the installer. Check permission to install apps from this source.'),
+        _ => ('download_failed', 'Update download failed. Check your connection and try again.'),
+      };
+      await AnalyticsService.capture('update download failed', properties: {'reason': reason});
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              verificationFailure
-                  ? 'Update verification failed. The APK was not installed.'
-                  : 'Update download failed. Check your connection and try again.',
-            ),
-          ),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(message),
+          action: SnackBarAction(label: 'Retry', onPressed: () => check(context, force: true)),
+        ));
       }
     } finally {
       // Close only this progress dialog, even if the app navigated meanwhile.
