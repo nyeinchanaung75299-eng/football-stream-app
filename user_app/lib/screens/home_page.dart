@@ -396,6 +396,7 @@ class _HomePageState extends State<HomePage> {
         .timeout(const Duration(seconds: 5));
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
+      rememberPublicApiFailure(base, response.statusCode);
       throw Exception('Public API returned HTTP ${response.statusCode}');
     }
 
@@ -442,6 +443,7 @@ class _HomePageState extends State<HomePage> {
         .timeout(const Duration(seconds: 12));
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
+      rememberPublicApiFailure(base, response.statusCode);
       throw Exception('Public stream API returned HTTP ${response.statusCode}');
     }
 
