@@ -436,6 +436,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
               headers: publicApiHeaders(base))
           .timeout(const Duration(seconds: 9));
       if (response.statusCode < 200 || response.statusCode >= 300) {
+        rememberPublicApiFailure(base, response.statusCode);
         throw Exception('Source API HTTP ${response.statusCode}');
       }
       final decoded = jsonDecode(response.body);
@@ -648,6 +649,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
         )
         .timeout(const Duration(seconds: 12));
     if (response.statusCode < 200 || response.statusCode >= 300) {
+      rememberPublicApiFailure(base, response.statusCode);
       throw Exception('Stream API HTTP ' + response.statusCode.toString());
     }
     final decoded = jsonDecode(response.body);
