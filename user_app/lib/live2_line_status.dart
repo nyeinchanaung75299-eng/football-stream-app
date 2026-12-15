@@ -51,13 +51,13 @@ class Live2LineStatus {
     );
   }
 
-  String get primaryLabel {
+  String? get primaryLabel {
     if (link == 'MISSING') return 'Link unavailable';
     if (video == 'VERIFIED') return 'Video verified';
     if (video == 'FAILED') return 'Playback issue';
     if (http.endsWith('FAILED')) return 'HTTP unavailable';
-    if (http.endsWith('REACHABLE')) return 'HTTP reachable · Video not tested';
-    return 'Video not tested';
+    if (http.endsWith('REACHABLE')) return 'HTTP reachable';
+    return null;
   }
 
   String get summary => 'Link: $link  •  HTTP: $http  •  Video: $video';

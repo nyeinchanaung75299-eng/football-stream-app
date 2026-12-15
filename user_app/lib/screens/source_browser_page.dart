@@ -921,6 +921,8 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                           streamType: (x['streamType'] ?? 'auto').toString(),
                           index: visibleIndices[i],
                         );
+                        final statusLabel =
+                            Live2LineStatus.fromSource(x).primaryLabel;
                         return ListTile(
                           dense: true,
                           shape: RoundedRectangleBorder(
@@ -939,7 +941,8 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                               fontWeight: FontWeight.w700,
                             ),
                           ),
-                          subtitle: Text(Live2LineStatus.fromSource(x).primaryLabel),
+                          subtitle:
+                              statusLabel == null ? null : Text(statusLabel),
                           onTap: () => Navigator.pop(sheet, visibleIndices[i]),
                         );
                       },

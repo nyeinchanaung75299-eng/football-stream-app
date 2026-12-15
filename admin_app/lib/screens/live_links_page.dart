@@ -25,6 +25,7 @@ class LiveLinksPage extends StatefulWidget {
     this.initialReferer,
     this.initialOrigin,
     this.initialChannel,
+    this.showUploadForm = true,
   });
 
   final String? initialMatchId;
@@ -32,6 +33,7 @@ class LiveLinksPage extends StatefulWidget {
   final String? initialReferer;
   final String? initialOrigin;
   final ChannelStreamSelection? initialChannel;
+  final bool showUploadForm;
 
   @override
   State<LiveLinksPage> createState() => _LiveLinksPageState();
@@ -338,29 +340,6 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
   void message(String text) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(text)),
-    );
-  }
-
-  Widget _dashCompatibilityNotice(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(Icons.info_outline_rounded, size: 18, color: colors.primary),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            'DASH/MPD and saved ClearKey settings work with compatible players. '
-            'Keep an HLS backup for devices that cannot play this source. '
-            'Health checks report reachability only.',
-            style: TextStyle(
-              color: colors.onSurfaceVariant,
-              fontSize: 12,
-              height: 1.4,
-            ),
-          ),
-        ),
-      ],
     );
   }
 
@@ -803,14 +782,8 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                             },
                             decoration: const InputDecoration(
                               labelText: 'Stream URL',
-                              helperText:
-                                  'm3u8 / mpd / flv / mp4 is detected automatically.',
                             ),
                           ),
-                          if (!web && type == 'dash') ...[
-                            const SizedBox(height: 12),
-                            _dashCompatibilityNotice(context),
-                          ],
                           const SizedBox(height: 8),
                           ExpansionTile(
                             initiallyExpanded: web || type == 'dash' ||
@@ -1307,7 +1280,9 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
         busy: loading,
         child: Scaffold(
           appBar: AppBar(
-              title: Text(matchId == null ? 'Live Links' : 'Live Links Upload'),
+              title: Text(matchId == null || !widget.showUploadForm
+                  ? 'Live Links'
+                  : 'Live Links Upload'),
               leading: matchId == null
                   ? null
                   : BackButton(onPressed: () => selectMatch(null))),
@@ -1353,24 +1328,26 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                       Text(
                           '${englishKnownFootballName(selected.first['home_team'].toString())} vs ${englishKnownFootballName(selected.first['away_team'].toString())}',
                           style: Theme.of(context).textTheme.titleMedium),
-                      const SizedBox(height: 18),
-                      OutlinedButton.icon(
-                        onPressed: loading ? null : chooseChannel,
-                        icon: const Icon(Icons.tv),
-                        label: const Text('USE CHANNEL'),
-                      ),
-                      const SizedBox(height: 14),
-                      _input('Resolution', serverName),
-                      _input('Link', link, enabled: !useWebView),
-                      _input('Referer', referer),
-                      _input('Origin', origin),
-                      _input('keyID', keyId, enabled: !useWebView),
-                      _input('keyData', keyData, enabled: !useWebView),
-                      const SizedBox(height: 12),
-                      FilledButton.icon(
-                          onPressed: loading ? null : addLink,
-                          icon: const Icon(Icons.add_link),
-                          label: Text(loading ? 'SAVING...' : 'SAVE LINK')),
+                      if (widget.showUploadForm) ...[
+                        const SizedBox(height: 18),
+                        OutlinedButton.icon(
+                          onPressed: loading ? null : chooseChannel,
+                          icon: const Icon(Icons.tv),
+                          label: const Text('USE CHANNEL'),
+                        ),
+                        const SizedBox(height: 14),
+                        _input('Resolution', serverName),
+                        _input('Link', link, enabled: !useWebView),
+                        _input('Referer', referer),
+                        _input('Origin', origin),
+                        _input('keyID', keyId, enabled: !useWebView),
+                        _input('keyData', keyData, enabled: !useWebView),
+                        const SizedBox(height: 12),
+                        FilledButton.icon(
+                            onPressed: loading ? null : addLink,
+                            icon: const Icon(Icons.add_link),
+                            label: Text(loading ? 'SAVING...' : 'SAVE LINK')),
+                      ],
                       const SizedBox(height: 22),
                       _autoGuideCard(colors),
                       if (matchId != null) ...[

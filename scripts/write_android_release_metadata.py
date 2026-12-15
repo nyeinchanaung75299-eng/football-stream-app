@@ -18,6 +18,8 @@ RELEASE_NOTES = {
     ('Admin', '2.5.46'): 'New Admin icon, bulk live-line editing, activity history, notifications and APK checks.',
     ('Viewer', '9.8.27'): 'Viewer activity updates more often when you open or return to NCA.',
     ('Admin', '2.5.47'): 'See active Viewer installations and their latest recorded activity above notification tools.',
+    ('Viewer', '9.8.28'): 'Cleaner live-link list without Video not tested captions.',
+    ('Admin', '2.5.48'): 'Simpler live-link editing, shorter server forms and a matching Viewer Notifications card.',
 }
 
 

@@ -430,12 +430,13 @@ class _DashboardPageState extends State<DashboardPage> {
             onTap: () => open(context, const StreamDetectorPage(), 'stream-detector'),
           ),
           const SizedBox(height: 8),
-          ListTile(
-            leading: const Icon(Icons.campaign_outlined),
-            title: const Text('Viewer Notifications'),
-            trailing: const Icon(Icons.chevron_right),
+          _ActionCard(
+            icon: Icons.campaign_outlined,
+            title: 'Viewer Notifications',
+            iconColor: colors.primary,
             onTap: () => open(context, const ViewerNotificationsPage(), 'viewer-notifications'),
           ),
+          const SizedBox(height: 8),
           _ActionCard(
             icon: Icons.monitor_heart_outlined,
             title: 'System Health',

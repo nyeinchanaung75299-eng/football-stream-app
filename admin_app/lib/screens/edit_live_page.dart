@@ -173,7 +173,12 @@ class _EditLivePageState extends State<EditLivePage> {
 
   Future<void> _openLinks(String matchId) async {
     await Navigator.of(context).push<void>(
-      MaterialPageRoute(builder: (_) => LiveLinksPage(initialMatchId: matchId)),
+      MaterialPageRoute(
+        builder: (_) => LiveLinksPage(
+          initialMatchId: matchId,
+          showUploadForm: false,
+        ),
+      ),
     );
     _reload();
   }
