@@ -7,6 +7,10 @@ import 'football_english.dart';
 class SourceScheduleCache {
   const SourceScheduleCache._();
 
+  static final _savedAt = <String, DateTime>{};
+
+  static DateTime? savedAt(String source) => _savedAt[source];
+
   static String _cacheKey(String name) => 'viewer_source_cache_v1_$name';
 
   // Store public display/schedule data only. Provider stream credentials,
@@ -43,12 +47,14 @@ class SourceScheduleCache {
     String source,
     List<Map<String, dynamic>> rows,
   ) async {
+    final fetchedAt = DateTime.now().toUtc();
+    _savedAt[source] = fetchedAt;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(
         _cacheKey(source),
         jsonEncode({
-          'fetched_at': DateTime.now().toUtc().toIso8601String(),
+          'fetched_at': fetchedAt.toIso8601String(),
           'matches': _safeSourceCacheValue(rows),
         }),
       );
@@ -70,6 +76,7 @@ class SourceScheduleCache {
               const Duration(minutes: 20)) {
         return null;
       }
+      _savedAt.putIfAbsent(requested, () => fetched.toUtc());
       return (decoded['matches'] as List)
           .whereType<Map>()
           .map((row) => Map<String, dynamic>.from(row))

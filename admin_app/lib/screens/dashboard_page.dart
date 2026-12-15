@@ -1,3 +1,4 @@
+import 'viewer_notifications_page.dart';
 import '../services/admin_identity.dart';
 import 'highlight_matches_page.dart';
 import 'dart:async';
@@ -429,6 +430,12 @@ class _DashboardPageState extends State<DashboardPage> {
             onTap: () => open(context, const StreamDetectorPage(), 'stream-detector'),
           ),
           const SizedBox(height: 8),
+          ListTile(
+            leading: const Icon(Icons.campaign_outlined),
+            title: const Text('Viewer Notifications'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => open(context, const ViewerNotificationsPage(), 'viewer-notifications'),
+          ),
           _ActionCard(
             icon: Icons.monitor_heart_outlined,
             title: 'System Health',

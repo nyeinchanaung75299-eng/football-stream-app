@@ -1,3 +1,6 @@
+import 'dart:ui';
+import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import 'package:flutter/foundation.dart';
 import 'services/admin_identity.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -96,6 +99,19 @@ Future<void> _initializeBackendOnce() async {
   const anonKey = 'sb_publishable_ka-rZxHdJUMYng6WJDDQUg_ZcWZJl3O';
   try {
     await AdminIdentity.initialize();
+    if (AdminIdentity.firebaseEnabled && !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android) {
+      final previousFlutterError = FlutterError.onError;
+      final previousPlatformError = PlatformDispatcher.instance.onError;
+      FlutterError.onError = (details) {
+        previousFlutterError?.call(details);
+        unawaited(FirebaseCrashlytics.instance.recordFlutterFatalError(details));
+      };
+      PlatformDispatcher.instance.onError = (error, stack) {
+        unawaited(FirebaseCrashlytics.instance.recordError(error, stack, fatal: true));
+        return previousPlatformError?.call(error, stack) ?? true;
+      };
+    }
     // Remember only a previously verified Auth route. Each startup still
     // re-probes it; a stale VPN/network path cannot bypass the health check.
     const routeKey = 'nca_admin_auth_route_v1';

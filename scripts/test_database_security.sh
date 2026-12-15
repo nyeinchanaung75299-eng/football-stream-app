@@ -17,12 +17,29 @@ create role service_role nologin bypassrls;
 create schema auth;
 create schema extensions;
 create extension pgcrypto with schema extensions;
-create table auth.users(id uuid primary key);
+create table auth.users(
+  id uuid primary key,
+  deleted_at timestamptz,
+  banned_until timestamptz,
+  is_anonymous boolean not null default false
+);
+create table auth.sessions(
+  id uuid primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  not_after timestamptz
+);
+create function auth.jwt() returns jsonb language sql stable set search_path='' as $$
+  select coalesce(
+    nullif(current_setting('request.jwt.claims', true), '')::jsonb,
+    jsonb_strip_nulls(jsonb_build_object('sub',
+      nullif(current_setting('request.jwt.claim.sub', true), '')))
+  );
+$$;
 create function auth.uid() returns uuid language sql stable set search_path='' as $$
   select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid;
 $$;
 grant usage on schema public, auth to anon, authenticated, service_role;
-grant execute on function auth.uid() to anon, authenticated, service_role;
+grant execute on function auth.uid(), auth.jwt() to anon, authenticated, service_role;
 alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
 create publication supabase_realtime;
 SQL
@@ -52,3 +69,5 @@ run_sql < "$repo_root/scripts/test_stream_hub_pipeline.sql"
 run_sql < "$repo_root/scripts/test_stream_hub_commit_budget.sql"
 
 run_sql < "$repo_root/scripts/test_managed_highlights_and_combat.sql"
+
+run_sql < "$repo_root/scripts/test_viewer_notifications.sql"

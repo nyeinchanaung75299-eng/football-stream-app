@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show AuthException;
 
 import '../analytics_service.dart';
 import '../backend_endpoint.dart';
@@ -28,6 +29,7 @@ class _AuthGateState extends State<AuthGate> {
   Future<_AdminAccess>? _accessFuture;
   StreamSubscription<String?>? _authChanges;
   String? _observedUserId;
+  String? _verificationMessage;
 
   @override
   void initState() {
@@ -71,6 +73,7 @@ class _AuthGateState extends State<AuthGate> {
   }
 
   Future<_AdminAccess> _checkAccess(String userId) async {
+    _verificationMessage = null;
     final route = Uri.tryParse(selectedBackend ?? '')?.host;
     for (var attempt = 1; attempt <= 2; attempt++) {
       if (!mounted || AdminIdentity.userId != userId) {
@@ -80,9 +83,15 @@ class _AuthGateState extends State<AuthGate> {
       _AdminAccess result;
       int? status;
       var retry = false;
+      var stage = 'session';
       try {
-        final allowed = await AdminIdentity.isAdmin(userId)
-            .timeout(const Duration(seconds: 8));
+        final allowed = await (() async {
+          if (await AdminIdentity.accessToken() == null) {
+            throw const AuthException('Session unavailable', statusCode: '401');
+          }
+          stage = 'admin_role';
+          return AdminIdentity.isAdmin(userId);
+        })().timeout(const Duration(seconds: 8));
         result = allowed
             ? _AdminAccess.allowed
             : _AdminAccess.denied;
@@ -91,6 +100,13 @@ class _AuthGateState extends State<AuthGate> {
         result = _AdminAccess.failed;
         status = adminAuthHttpStatus(error);
         retry = isTransientAdminAuthError(error);
+        _verificationMessage = switch (status) {
+          401 => 'Session rejected (AUTH-401). Sign in again.',
+          403 => 'Admin permission check denied (ROLE-403).',
+          final code? => 'Admin verification service could not respond (HTTP ' + code.toString() + ').',
+          _ when stage == 'session' => 'Could not verify this sign-in session (AUTH-NET).',
+          _ => 'Could not reach Admin verification (ROLE-NET). Tap Retry.',
+        };
       }
 
       if (!mounted || AdminIdentity.userId != userId) {
@@ -100,7 +116,7 @@ class _AuthGateState extends State<AuthGate> {
         AnalyticsService.capture(
           'admin access checked',
           properties: {
-            'stage': 'admin_role',
+            'stage': stage,
             'result': result.name,
             'attempt': attempt,
             'duration_ms': watch.elapsedMilliseconds,
@@ -170,9 +186,9 @@ class _AuthGateState extends State<AuthGate> {
                     children: [
                       const Icon(Icons.admin_panel_settings_outlined, size: 48),
                       const SizedBox(height: 14),
-                      Text(
+                      SelectableText(
                         lookupFailed
-                            ? 'Could not verify Admin access. Tap Retry to check again.'
+                            ? (_verificationMessage ?? 'Could not verify Admin access. Tap Retry to check again.')
                             : 'This account does not have Admin access.',
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.titleMedium,

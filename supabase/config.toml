@@ -34,3 +34,6 @@ verify_jwt = false
 # Public, read-only Highlights catalog/details; no Admin auth or write actions.
 [functions.public-highlights]
 verify_jwt = false
+
+[functions.viewer-notify]
+verify_jwt = false

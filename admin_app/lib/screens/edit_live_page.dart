@@ -8,12 +8,16 @@ import '../services/myanmar_time.dart';
 import '../widgets/unsaved_changes_guard.dart';
 import '../services/repository_logo.dart';
 import '../widgets/resilient_logo.dart';
+import 'admin_activity_page.dart';
 import 'live_links_page.dart';
 
-/// Compact admin management for every non-deleted live fixture.
-///
-/// This intentionally has no Upcoming / Live / All segment: this is the one
-/// recovery screen where an administrator can always reach every saved match.
+enum _MatchFilter { all, upcoming, live, finished }
+
+_MatchFilter _matchFilter(Map<String, dynamic> match) {
+  if (adminMatchIsFinished(match)) return _MatchFilter.finished;
+  return match['is_live'] == true ? _MatchFilter.live : _MatchFilter.upcoming;
+}
+
 class EditLivePage extends StatefulWidget {
   const EditLivePage({super.key});
 
@@ -24,7 +28,7 @@ class EditLivePage extends StatefulWidget {
 class _EditLivePageState extends State<EditLivePage> {
   late Future<List<Map<String, dynamic>>> _matchesFuture;
   String _query = '';
-  bool _finishedOnly = false;
+  _MatchFilter _filter = _MatchFilter.all;
 
   @override
   void initState() {
@@ -35,7 +39,7 @@ class _EditLivePageState extends State<EditLivePage> {
   Future<List<Map<String, dynamic>>> _load() async {
     final data = await loadAdminMatches(Supabase.instance.client,
         columns:
-            'id,league,home_team,away_team,home_logo_url,away_logo_url,kickoff_at,sort_order,is_live,is_finished,status_short,is_active,is_featured,publish_state,deleted_at');
+            'id,league,home_team,away_team,home_logo_url,away_logo_url,kickoff_at,sort_order,is_live,is_finished,status_short,is_active,is_featured,publish_state,deleted_at,stream_links(count)');
 
     final rows = List<Map<String, dynamic>>.from(data)
         .where((row) => row['deleted_at'] == null)
@@ -73,10 +77,11 @@ class _EditLivePageState extends State<EditLivePage> {
       final copyToHighlights = await showDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
-          title: const Text('Copy to Highlights?'),
-          content: Text(_finishedOnly
-              ? 'Move to HL keeps the match details, logos and score. Both choices remove the match and its links from Live.'
-              : 'Both choices delete this match and its links from Live. Choose Yes to keep the match details, logos and score in Highlights.'),
+          title: const Text('Remove match from Live?'),
+          content: const Text(
+            'Move to Highlights keeps the match details, logos and score. '
+            'Both actions remove its live links.',
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
@@ -84,11 +89,11 @@ class _EditLivePageState extends State<EditLivePage> {
             ),
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, false),
-              child: Text(_finishedOnly ? 'DELETE MATCH' : 'NO'),
+              child: const Text('Delete match'),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(dialogContext, true),
-              child: Text(_finishedOnly ? 'MOVE TO HL' : 'YES'),
+              child: const Text('Move to Highlights'),
             ),
           ],
         ),
@@ -150,6 +155,7 @@ class _EditLivePageState extends State<EditLivePage> {
         properties: {'match_id': id},
       );
       _message('Live links deleted.');
+      _reload();
     } catch (error) {
       _message('Could not delete live links: $error');
     }
@@ -165,10 +171,11 @@ class _EditLivePageState extends State<EditLivePage> {
     }
   }
 
-  void _openLinks(String matchId) {
-    Navigator.of(context).push<void>(
+  Future<void> _openLinks(String matchId) async {
+    await Navigator.of(context).push<void>(
       MaterialPageRoute(builder: (_) => LiveLinksPage(initialMatchId: matchId)),
     );
+    _reload();
   }
 
   @override
@@ -176,6 +183,13 @@ class _EditLivePageState extends State<EditLivePage> {
         appBar: AppBar(
           title: const Text('Live Edit & Delete'),
           actions: [
+            IconButton(
+              tooltip: 'Admin activity',
+              icon: const Icon(Icons.history),
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(builder: (_) => const AdminActivityPage()),
+              ),
+            ),
             IconButton(
               tooltip: 'Refresh matches',
               onPressed: _reload,
@@ -212,7 +226,7 @@ class _EditLivePageState extends State<EditLivePage> {
               return const Center(child: CircularProgressIndicator());
             }
             final rows = snapshot.data!.where((match) {
-              if (_finishedOnly && match['is_finished'] != true) return false;
+              if (_filter != _MatchFilter.all && _matchFilter(match) != _filter) return false;
               final text =
                   "${match['home_team']} ${match['away_team']} ${match['league']}"
                       .toLowerCase();
@@ -231,14 +245,17 @@ class _EditLivePageState extends State<EditLivePage> {
                 ),
               ),
               Wrap(spacing: 8, children: [
-                ChoiceChip(
-                    label: const Text('All matches'),
-                    selected: !_finishedOnly,
-                    onSelected: (_) => setState(() => _finishedOnly = false)),
-                ChoiceChip(
-                    label: const Text('Finished'),
-                    selected: _finishedOnly,
-                    onSelected: (_) => setState(() => _finishedOnly = true)),
+                for (final filter in _MatchFilter.values)
+                  ChoiceChip(
+                    label: Text(switch (filter) {
+                      _MatchFilter.all => 'All',
+                      _MatchFilter.upcoming => 'Upcoming',
+                      _MatchFilter.live => 'Live',
+                      _MatchFilter.finished => 'Finished',
+                    }),
+                    selected: _filter == filter,
+                    onSelected: (_) => setState(() => _filter = filter),
+                  ),
               ]),
               Expanded(
                   child: rows.isEmpty
@@ -285,7 +302,11 @@ class _LiveEditCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final kickoff = myanmarTime(_kickoffOf(match));
-    final isLive = match['is_live'] == true && !adminMatchIsFinished(match);
+    final status = _matchFilter(match);
+    final counts = match['stream_links'];
+    final linkCount = counts is List && counts.isNotEmpty && counts.first is Map
+        ? (counts.first as Map)['count']
+        : null;
     final home = '${match['home_team'] ?? 'Home'}';
     final away = '${match['away_team'] ?? 'Away'}';
 
@@ -312,26 +333,11 @@ class _LiveEditCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 2),
-            // Keep the scheduled status and edit actions centered above kickoff.
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                _StatusPill(label: isLive ? 'LIVE' : 'SCHEDULED'),
-                IconButton(
-                  tooltip: 'Edit match',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: onEditMatch,
-                  icon: const Icon(Icons.edit_rounded),
-                ),
-                IconButton(
-                  tooltip: 'Delete match',
-                  visualDensity: VisualDensity.compact,
-                  color: colors.error,
-                  onPressed: onDeleteMatch,
-                  icon: const Icon(Icons.delete_outline_rounded),
-                ),
-              ],
-            ),
+            _StatusPill(label: switch (status) {
+              _MatchFilter.finished => 'FINISHED',
+              _MatchFilter.live => 'LIVE',
+              _ => 'SCHEDULED',
+            }),
             const SizedBox(height: 2),
             Row(
               crossAxisAlignment: CrossAxisAlignment.center,
@@ -384,30 +390,33 @@ class _LiveEditCard extends StatelessWidget {
               ],
             ),
             const Divider(height: 17),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
+            Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text(
-                  'L-LINKS',
-                  style: TextStyle(
-                    color: colors.primary,
-                    fontWeight: FontWeight.w900,
-                    fontSize: 12,
-                    letterSpacing: .4,
-                  ),
+                TextButton.icon(
+                  onPressed: onEditMatch,
+                  icon: const Icon(Icons.edit_outlined),
+                  label: const Text('Edit match'),
                 ),
-                IconButton(
-                  tooltip: 'Edit live links',
-                  visualDensity: VisualDensity.compact,
+                TextButton.icon(
                   onPressed: onEditLinks,
-                  icon: const Icon(Icons.edit_rounded, size: 20),
+                  icon: const Icon(Icons.link),
+                  label: Text(linkCount == null ? 'Links' : 'Links (' + linkCount.toString() + ')'),
                 ),
-                IconButton(
-                  tooltip: 'Delete all live links',
-                  visualDensity: VisualDensity.compact,
-                  color: colors.error,
-                  onPressed: onDeleteLinks,
-                  icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                PopupMenuButton<bool>(
+                  tooltip: 'Remove match or links',
+                  onSelected: (match) {
+                    if (match) {
+                      onDeleteMatch();
+                    } else {
+                      onDeleteLinks();
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: true, child: Text('Remove match')),
+                    PopupMenuItem(value: false, child: Text('Delete all links')),
+                  ],
                 ),
               ],
             ),

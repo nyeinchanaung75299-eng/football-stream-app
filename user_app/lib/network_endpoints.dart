@@ -32,8 +32,23 @@ String? _lastVerifiedPublicBase;
 DateTime? _lastVerifiedAt;
 const _publicRouteTtl = Duration(minutes: 5);
 
+const _publicRouteCooldown = Duration(minutes: 2);
+final _unavailableUntil = <String, DateTime>{};
+
+void rememberPublicApiFailure(String base, int status) {
+  if (!_knownPublicApiBases().contains(base) ||
+      (status != 403 && status != 429 && status < 500)) return;
+  _unavailableUntil[base] = DateTime.now().add(_publicRouteCooldown);
+  if (_lastVerifiedPublicBase == base) {
+    _lastVerifiedPublicBase = null;
+    _lastVerifiedAt = null;
+  }
+}
+
+
 void rememberVerifiedPublicApiBase(String base) {
   if (_knownPublicApiBases().contains(base)) {
+    _unavailableUntil.remove(base);
     _lastVerifiedPublicBase = base;
     _lastVerifiedAt = DateTime.now();
   }
@@ -62,15 +77,19 @@ List<String> publicApiBases({String? primary, bool preferVercel = false}) {
     primary: primary,
     preferVercel: preferVercel,
   );
+  final now = DateTime.now();
+  _unavailableUntil.removeWhere((_, expires) => !expires.isAfter(now));
+  final available = known.where((base) => !_unavailableUntil.containsKey(base)).toList();
+  final candidates = available.isEmpty ? known : available;
   final last = _lastVerifiedPublicBase;
   final at = _lastVerifiedAt;
   if (last == null ||
       at == null ||
-      !known.contains(last) ||
+      !candidates.contains(last) ||
       DateTime.now().difference(at) > _publicRouteTtl) {
-    return known;
+    return candidates;
   }
-  return [last, ...known.where((base) => base != last)];
+  return [last, ...candidates.where((base) => base != last)];
 }
 
 /// Metadata hedges may try both Cloudflare aliases, but a slow successful

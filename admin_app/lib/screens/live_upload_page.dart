@@ -1,3 +1,4 @@
+import 'viewer_notifications_page.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -30,6 +31,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
   final _formExit = FormExitHandle();
   final _matchId = const Uuid().v4();
   bool isLive = false;
+  bool notifyViewers = false;
   bool loading = false;
 
   @override
@@ -90,6 +92,39 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
     }
   }
 
+  Future<void> _preview() => showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Viewer preview'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(league.text.trim().isEmpty ? 'Football' : league.text.trim()),
+        const SizedBox(height: 12),
+        Row(children: [
+          Expanded(child: _previewTeam(homeTeam.text, homeLogo.text, 'Home')),
+          const Padding(padding: EdgeInsets.all(8), child: Text('vs')),
+          Expanded(child: _previewTeam(awayTeam.text, awayLogo.text, 'Away')),
+        ]),
+        const SizedBox(height: 12),
+        Text(DateFormat('dd MMM • h:mm a', 'en_US').format(kickoff) + ' MMT'),
+        Text(isLive ? 'LIVE' : 'Scheduled'),
+        const Text('0 lines · Add playback links after publishing.'),
+      ]),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+      ],
+    ),
+  );
+
+  Widget _previewTeam(String name, String logo, String fallback) {
+    final uri = Uri.tryParse(logo.trim());
+    return Column(children: [
+      if (uri != null && uri.scheme == 'https' && uri.host.isNotEmpty && uri.userInfo.isEmpty)
+        Image.network(uri.toString(), height: 40, width: 40,
+          errorBuilder: (_, __, ___) => const Icon(Icons.sports_soccer)),
+      Text(name.trim().isEmpty ? fallback : name.trim(), textAlign: TextAlign.center),
+    ]);
+  }
+
   Future<void> save() async {
     if (loading) return;
     if (league.text.trim().isEmpty ||
@@ -141,7 +176,15 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Live match uploaded.')),
       );
-      _formExit.savedPop(context);
+      if (isLive && notifyViewers) {
+        await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) =>
+          ViewerNotificationsPage(
+            initialTitle: 'Live now',
+            initialBody: homeTeam.text.trim() + ' vs ' + awayTeam.text.trim(),
+          ),
+        ));
+      }
+      if (mounted) _formExit.savedPop(context);
     } on TimeoutException {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -168,7 +211,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
         handle: _formExit,
         controllers: [league, homeTeam, awayTeam, homeLogo, awayLogo, order],
         busy: loading,
-        dirty: () => isLive || kickoff != initialKickoff,
+        dirty: () => isLive || notifyViewers || kickoff != initialKickoff,
         child: Scaffold(
           appBar: AppBar(title: const Text('Upload Live Match')),
           body: ListView(
@@ -299,6 +342,17 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                     ),
                   ],
                 ),
+              ),
+              if (isLive)
+                SwitchListTile(
+                  title: const Text('Notify viewers after publish'),
+                  value: notifyViewers,
+                  onChanged: loading ? null : (value) => setState(() => notifyViewers = value),
+                ),
+              OutlinedButton.icon(
+                onPressed: loading ? null : _preview,
+                icon: const Icon(Icons.visibility_outlined),
+                label: const Text('Preview as Viewer'),
               ),
               const SizedBox(height: 18),
               FilledButton.icon(

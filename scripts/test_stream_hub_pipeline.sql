@@ -23,7 +23,7 @@ insert into private.gateway_secrets(name,secret_hash) values('cloudflare_playbac
  on conflict(name) do update set secret_hash=excluded.secret_hash;
 insert into public.channel_source_catalog(id,source_id,provider,kind,name,category,source_file,streams,revision,event_meta)
  values('repo:match:'||repeat('f',28),'repository',8,'event','Present metadata only','Football','Hub projection','[]','test',
- jsonb_build_object('home_team','Present Home','away_team','Present Away','kickoff_at',now()-interval '8 hours'));
+ jsonb_build_object('home_team','Present Home','away_team','Present Away','kickoff_at',now()-interval '5 hours'));
 insert into public.channel_source_catalog(id,source_id,provider,kind,name,category,source_file,streams,revision,event_meta)
 select id,'repository',8,'event',id,'Football','Hub projection','[]','test',meta
 from (values
@@ -37,9 +37,9 @@ do $$declare data jsonb;begin
  data:=public.get_repository_metadata_for_gateway(null,'hub-parity-fixture');
  if not exists(select from jsonb_array_elements(data->'matches') m where m->>'source_id'='repo:match:'||repeat('f',28) and m->>'stream_count'='0' and m->'anchors'='[]'::jsonb) then raise exception 'Live 2 differed from present Admin catalogue or advertised empty match playable';end if;
  if data::text like '%key_data%' or data::text like '%stream_url%' then raise exception 'Metadata leaked line configuration';end if;
- if exists(select from jsonb_array_elements(data->'matches') m where m->>'source_id' in ('repo:match:'||repeat('a',28),'repo:match:'||repeat('b',28)))
-   or (select count(*) from jsonb_array_elements(data->'matches') m where m->>'source_id' in ('repo:match:'||repeat('c',28),'repo:match:'||repeat('d',28)))<>2 then
-   raise exception 'The list must drop stale UTC and wall-clock rows and preserve recent or undated rows';
+ if exists(select from jsonb_array_elements(data->'matches') m where m->>'source_id' in
+    ('repo:match:'||repeat('a',28),'repo:match:'||repeat('b',28),'repo:match:'||repeat('c',28),'repo:match:'||repeat('d',28))) then
+   raise exception 'Live 2 included a stale or unconfirmed kickoff';
  end if;
  data:=public.get_repository_metadata_for_gateway('repo:match:'||repeat('a',28),'hub-parity-fixture');
  if data->>'match_valid'<>'true' then raise exception 'A stale browse row lost its existing playback reference';end if;
@@ -64,19 +64,28 @@ do $$ begin
   raise exception 'First observation must start the clock without a confirmed UTC end';
  end if;
 end $$;
+-- Two confirmed fixtures on the same future Myanmar calendar day.
+insert into public.channel_source_catalog(id,source_id,provider,kind,name,category,source_file,streams,revision,event_meta)
+ select id,'repository',8,'event',id,'Football','Hub projection','[]','test',
+  jsonb_build_object('home_team','Page Home','away_team','Page Away',
+    'kickoff_at',(((now() at time zone 'Asia/Yangon')::date+2)+hours) at time zone 'Asia/Yangon')
+ from (values ('paging-first',interval '12 hours'), ('paging-second',interval '14 hours')) v(id,hours);
 set local role anon;
-do $$declare data jsonb;begin
- data:=public.get_repository_catalog_page_for_gateway('2026-11-20',0,1,'hub-parity-fixture');
+do $$declare data jsonb; guide_day date := (now() at time zone 'Asia/Yangon')::date+2;begin
+ data:=public.get_repository_catalog_page_for_gateway(guide_day,0,1,'hub-parity-fixture');
  if jsonb_array_length(data->'matches')<>1 or data->>'next_offset'<>'1' or
-    data->'matches'->0->>'source_id'<>'just-finished' then raise exception 'Live 2 Yangon page order/cursor: %', data; end if;
+    data->'matches'->0->>'source_id'<>'paging-first' then raise exception 'Live 2 Yangon page order/cursor: %', data; end if;
+ data:=public.get_repository_catalog_page_for_gateway(guide_day,1,1,'hub-parity-fixture');
+ if jsonb_array_length(data->'matches')<>1 or data->>'next_offset' is not null or
+    data->'matches'->0->>'source_id'<>'paging-second' then raise exception 'Live 2 Yangon final page/cursor: %', data; end if;
  if data::text like '%key_data%' or data::text like '%stream_url%' then raise exception 'Page leaked metadata';end if;
  data:=public.get_repository_metadata_for_gateway(null,'hub-parity-fixture');
  if exists(select from jsonb_array_elements(data->'matches') m
    where m->>'source_id' in ('unknown-result','old-finished','protected-finished')) then
    raise exception 'Stale fixtures remained in the legacy Viewer list';
  end if;
- if not exists(select from jsonb_array_elements(data->'matches') m
-   where m->>'source_id'='finished-civil-only') then raise exception 'Newly confirmed finish disappeared';end if;
+ if exists(select from jsonb_array_elements(data->'matches') m
+   where m->>'source_id'='finished-civil-only') then raise exception 'Unconfirmed kickoff appeared in Live 2';end if;
  if has_table_privilege('public.repository_current_catalog','select') then
    raise exception 'Viewer can query the raw browse view';
  end if;
