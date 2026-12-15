@@ -592,6 +592,10 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
         if (schedule.isNotEmpty)
           Text(kickoff == null ? '$schedule · Source time' : schedule),
         if (item['lines'] != null) Text("${item['lines']} readable lines"),
+        if ((item['unavailable_lines'] as num? ?? 0) > 0)
+          Text(item['unavailable_lines'].toString() + ' lines unavailable or need configuration'),
+        if (item['source_file'] is String)
+          Text(item['source_file'].toString()),
         Row(children: [
           for (final value in [item['home_logo'], item['away_logo']])
             if (value is String && value.startsWith('https://'))

@@ -1,3 +1,4 @@
+import '../live2_line_status.dart';
 import '../myanmar_time.dart';
 import '../source_route_policy.dart';
 import 'dart:async';
@@ -938,6 +939,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                               fontWeight: FontWeight.w700,
                             ),
                           ),
+                          subtitle: Text(Live2LineStatus.fromSource(x).primaryLabel),
                           onTap: () => Navigator.pop(sheet, visibleIndices[i]),
                         );
                       },
@@ -1075,6 +1077,19 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                           liveRegion: true,
                           child: const Text('Offline • showing last available results',
                               style: TextStyle(fontSize: 11)),
+                        ),
+                      ),
+                    ),
+                  if (SourceScheduleCache.savedAt(source) case final updated?)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
+                        child: Text(
+                          'Last updated ' +
+                              MaterialLocalizations.of(context).formatShortDate(updated.toLocal()) +
+                              ' · ' + MaterialLocalizations.of(context).formatTimeOfDay(
+                                TimeOfDay.fromDateTime(updated.toLocal())),
+                          style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ),
                     ),

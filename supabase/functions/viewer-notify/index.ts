@@ -1,5 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { createClient } from "jsr:@supabase/supabase-js@2";
+import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { importPKCS8, SignJWT } from "npm:jose@6.1.3";
 
 const project = "nca-admin";
@@ -70,7 +70,7 @@ async function readBody(req: Request): Promise<Record<string, unknown>> {
   return body;
 }
 
-async function refreshDelivery(admin: ReturnType<typeof createClient>, account: Account) {
+async function refreshDelivery(admin: SupabaseClient, account: Account) {
   const table = Deno.env.get("NCA_FCM_BIGQUERY_TABLE") ?? "";
   if (!/^nca-admin\.[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+$/.test(table)) {
     return json({ error: "Firebase delivery export is not configured. Open counts remain available." }, 503);

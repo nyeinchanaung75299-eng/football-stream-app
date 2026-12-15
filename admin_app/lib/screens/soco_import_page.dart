@@ -504,9 +504,13 @@ class _SocoImportPageState extends State<SocoImportPage> {
               body: requestBody,
             );
             validateSourceMatchRows(data, provider);
-          } catch (_) {
-            data = await _loadSourceMirror(provider);
-            validateSourceMatchRows(data, provider);
+          } catch (primaryError, primaryStack) {
+            try {
+              data = await _loadSourceMirror(provider);
+              validateSourceMatchRows(data, provider);
+            } catch (_) {
+              Error.throwWithStackTrace(primaryError, primaryStack);
+            }
           }
         }
 

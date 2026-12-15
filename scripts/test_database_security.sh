@@ -69,3 +69,5 @@ run_sql < "$repo_root/scripts/test_stream_hub_pipeline.sql"
 run_sql < "$repo_root/scripts/test_stream_hub_commit_budget.sql"
 
 run_sql < "$repo_root/scripts/test_managed_highlights_and_combat.sql"
+
+run_sql < "$repo_root/scripts/test_viewer_notifications.sql"

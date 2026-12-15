@@ -52,7 +52,8 @@ begin
   on conflict (id) do update set
     token = case when p_update_token then excluded.token else v.token end,
     last_seen = now()
-  where p_update_token or v.last_seen < now() - interval '1 hour';
+  where p_update_token or v.last_seen < now() - interval '1 hour'
+    or v.last_seen < date_trunc('day', now(), 'Asia/Yangon');
 end $$;
 revoke all on function public.note_viewer_installation(uuid,text,boolean) from public;
 grant execute on function public.note_viewer_installation(uuid,text,boolean) to anon, authenticated;

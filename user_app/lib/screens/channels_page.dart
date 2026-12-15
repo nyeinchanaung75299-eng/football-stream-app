@@ -47,6 +47,7 @@ class _ChannelsPageState extends State<ChannelsPage>
   final search = TextEditingController();
   late Future<List<Map<String, dynamic>>> catalog;
   List<Map<String, dynamic>>? _lastChannels;
+  DateTime? _catalogUpdatedAt;
   late final ScrollController _channelScroll;
   bool opening = false;
   String selectedGroup = 'All';
@@ -407,7 +408,10 @@ class _ChannelsPageState extends State<ChannelsPage>
           .toList();
       if (!mounted || _lastChannels != null) return;
       ViewerTabCache.seedStaleChannelsIfMissing(rows);
-      setState(() => _lastChannels = rows);
+      setState(() {
+        _catalogUpdatedAt = saved;
+        _lastChannels = rows;
+      });
     } catch (_) {
       // Missing/corrupt or expired snapshots are treated as cache misses.
     }
@@ -440,12 +444,14 @@ class _ChannelsPageState extends State<ChannelsPage>
             force ? '/channels?fresh=1' : '/channels',
             expectedChannelList: 'channels',
           );
-      return (data['channels'] as List)
+      final fetched = (data['channels'] as List)
           .whereType<Map>()
           .map((row) => Map<String, dynamic>.from(row))
           .toList();
+      _catalogUpdatedAt = DateTime.now();
+      unawaited(_saveChannelCatalog(fetched)); // Even [] replaces an older snapshot.
+      return fetched;
     }, force: force);
-    unawaited(_saveChannelCatalog(rows)); // Even [] invalidates old results.
     if (mounted && !identical(_lastChannels, rows)) {
       setState(() => _lastChannels = rows); // Includes successful empty [].
     }
@@ -777,6 +783,19 @@ class _ChannelsPageState extends State<ChannelsPage>
             controller: _channelScroll,
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
+              if (_catalogUpdatedAt case final updated?)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                    child: Text(
+                      'Last updated ' +
+                          MaterialLocalizations.of(context).formatShortDate(updated.toLocal()) +
+                          ' · ' + MaterialLocalizations.of(context).formatTimeOfDay(
+                            TimeOfDay.fromDateTime(updated.toLocal())),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                ),
               if (snapshot.hasError && _lastChannels != null)
                 const SliverToBoxAdapter(
                   child: Padding(

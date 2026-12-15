@@ -192,9 +192,9 @@ jobs:
           s=re.sub(r'android:label="[^"]+"','android:label="NCA Admin"',s,count=1)
           s=s.replace('@mipmap/ic_launcher','@drawable/nca_icon')
           p.write_text(s)
-          icon=Path('android/app/src/main/res/drawable/nca_icon.webp')
+          icon=Path('android/app/src/main/res/drawable/nca_icon.png')
           icon.parent.mkdir(parents=True, exist_ok=True)
-          shutil.copy2('../user_app/assets/nca_icon.webp', icon)
+          shutil.copy2('assets/nca_icon.png', icon)
           PY2
 
       - name: Configure stable Admin signing
@@ -388,9 +388,9 @@ jobs:
                   '',
               ])
           )
-          icon=Path('android/app/src/main/res/drawable/nca_icon.webp')
+          icon=Path('android/app/src/main/res/drawable/nca_icon.png')
           icon.parent.mkdir(parents=True, exist_ok=True)
-          shutil.copy2('assets/nca_icon.webp', icon)
+          shutil.copy2('assets/nca_icon.png', icon)
 
           gk=Path('android/app/build.gradle.kts')
           if gk.exists():

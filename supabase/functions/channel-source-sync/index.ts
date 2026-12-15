@@ -258,7 +258,9 @@ export async function channelSourceRequest(req:Request,client:any){
        home:row.event_meta.home_team,away:row.event_meta.away_team,
        home_logo:row.event_meta.home_logo_url,away_logo:row.event_meta.away_logo_url,
        kickoff_at:row.event_meta.kickoff_at,source_date:row.event_meta.source_civil_date,source_time:row.event_meta.source_time,
-       lines:row.streams.length,
+       lines:row.streams.filter(line=>line.configuration_status!=='requires_drm').length,
+       unavailable_lines:row.streams.filter(line=>line.configuration_status==='requires_drm').length+(row.unsupported_count??0),
+       source_file:row.source_file,
       }))});
     }
     if(!entries.length)return json({ok:false,code:'empty_source'});
