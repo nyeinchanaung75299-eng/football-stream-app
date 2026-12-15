@@ -1,3 +1,4 @@
+import 'viewer_notifications.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
@@ -15,6 +16,7 @@ Future<void> main() async {
 
   // Render the app before optional network/storage setup finishes.
   unawaited(_loadTheme());
+  unawaited(ViewerNotifications.instance.initialize(backendReady).catchError((Object _) {}));
   unawaited(AnalyticsService.initialize());
 }
 

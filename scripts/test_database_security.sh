@@ -20,7 +20,8 @@ create extension pgcrypto with schema extensions;
 create table auth.users(
   id uuid primary key,
   deleted_at timestamptz,
-  banned_until timestamptz
+  banned_until timestamptz,
+  is_anonymous boolean not null default false
 );
 create table auth.sessions(
   id uuid primary key,

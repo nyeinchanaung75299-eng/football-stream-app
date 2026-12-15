@@ -1,3 +1,4 @@
+import 'viewer_notification_settings.dart';
 import '../source_route_policy.dart';
 import '../source_match_discovery.dart';
 import 'dart:async';
@@ -1511,6 +1512,17 @@ class _HomePageState extends State<HomePage> {
                 onTap: () {
                   Navigator.of(sheetContext).pop();
                   AppUpdateService.check(context, force: true);
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.notifications_outlined),
+                title: const Text('Notifications'),
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => const ViewerNotificationSettings(),
+                  ));
                 },
               ),
               ListTile(

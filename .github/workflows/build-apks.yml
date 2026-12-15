@@ -155,13 +155,13 @@ jobs:
 
               settings.write_text(
                   settings_source.replace(
-                      marker, marker + '\n    id("com.google.gms.google-services") version "4.6.0" apply false', 1
+                      marker, marker + '\n    id("com.google.gms.google-services") version "4.6.0" apply false\n    id("com.google.firebase.crashlytics") version "3.0.6" apply false', 1
                   ),
                   encoding="utf-8",
               )
               app.write_text(
                   app_source.replace(
-                      android_plugin, android_plugin + '\n    id("com.google.gms.google-services")', 1
+                      android_plugin, android_plugin + '\n    id("com.google.gms.google-services")\n    id("com.google.firebase.crashlytics")', 1
                   ) + '\n\ndependencies {\n'
                   '    implementation(platform("com.google.firebase:firebase-bom:35.2.0"))\n'
                   '    implementation("com.google.firebase:firebase-analytics")\n}\n',
@@ -321,6 +321,11 @@ jobs:
           flutter create --platforms=android .
           python3 ../scripts/configure_gradle_distribution.py android/gradle/wrapper/gradle-wrapper.properties
           if [ "$HAD_WIDGET_TEST" = false ]; then rm -f test/widget_test.dart; fi
+
+      - name: Configure Viewer Firebase
+        if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-admin-only]'))) }}
+        working-directory: user_app
+        run: python3 ../scripts/configure_viewer_firebase.py
 
       - name: Patch Viewer for Android 12 Media3
         if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-admin-only]'))) }}
