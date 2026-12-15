@@ -105,13 +105,15 @@ test('highlight requests remain behind existing Admin authentication and role ch
   let handler,role='viewer';
   const before=globalThis.Deno;
   globalThis.Deno={env:{get:()=> 'test-value'},serve:fn=>handler=fn};
-  code='const createClient=()=>({auth:{getUser:async()=>({data:{user:{id:"test"}}})},from:()=>({select:()=>({eq:()=>({single:async()=>({data:{role:globalThis.__highlightTestRole}})})})})});\n'+code;
+  code='const createClient=()=>({rpc:(name)=>{if(name!=="check_source_match_admin_session")throw Error("Unexpected Admin verification request");return {abortSignal:async()=>({data:globalThis.__highlightTestRole,status:200})};}});\n'+code;
   try {
     await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(code)).toString('base64'));
     assert.equal((await handler(new Request('https://api.example.org/function',{method:'POST',body:'{"source":"highlights"}'}))).status,401);
     globalThis.__highlightTestRole=role;
     const request=()=>new Request('https://api.example.org/function',{method:'POST',headers:{authorization:'Bearer fixture'},body:'{"source":"highlights","provider":"dasfootball"}'});
     assert.equal((await handler(request())).status,403);
+    globalThis.__highlightTestRole='invalid_session';
+    assert.equal((await handler(request())).status,401);
     globalThis.__highlightTestRole='admin';
     const response=await handler(request());assert.equal(response.status,200);assert.equal((await response.json()).source,'highlights');
   } finally {globalThis.Deno=before;delete globalThis.__highlightTestRole;}
