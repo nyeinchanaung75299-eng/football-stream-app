@@ -49,14 +49,16 @@ void main() {
   });
   tearDownAll(() async => Supabase.instance.dispose());
 
-  testWidgets('cancel, No and Yes have distinct match deletion actions',
+  testWidgets('cancel, Delete match and Move to Highlights use distinct actions',
       (tester) async {
     await tester.pumpWidget(const MaterialApp(home: EditLivePage()));
     await tester.pumpAndSettle();
-    for (final choice in ['CANCEL', 'NO', 'YES']) {
-      await tester.tap(find.byTooltip('Delete match'));
+    for (final choice in ['CANCEL', 'Delete match', 'Move to Highlights']) {
+      await tester.tap(find.byTooltip('Remove match or links'));
       await tester.pumpAndSettle();
-      expect(find.text('Copy to Highlights?'), findsOneWidget);
+      await tester.tap(find.text('Remove match'));
+      await tester.pumpAndSettle();
+      expect(find.text('Remove match from Live?'), findsOneWidget);
       await tester.tap(find.text(choice));
       await tester.pumpAndSettle();
       if (choice == 'CANCEL') expect(deletionCalls, isEmpty);
