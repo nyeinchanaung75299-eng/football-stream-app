@@ -13,6 +13,23 @@ begin
 end $$;
 reset role;
 
+update nca_private.viewer_installations
+set last_seen = now() - interval '20 minutes'
+where id = '7ee47c38-bc76-40a0-a29d-18100c2bc182';
+set local role anon;
+select public.note_viewer_installation('7ee47c38-bc76-40a0-a29d-18100c2bc182');
+reset role;
+do $$
+begin
+  if not exists (
+    select from nca_private.viewer_installations
+    where id = '7ee47c38-bc76-40a0-a29d-18100c2bc182'
+      and last_seen = now() and token = repeat('a', 64)
+  ) then
+    raise exception 'A returning Viewer did not refresh activity or lost its token';
+  end if;
+end $$;
+
 insert into public.viewer_notification_campaigns
     (id, actor_id, title, body, destination, test_installation_id, targeted)
 values ('cc23cff7-fdbc-457d-bfea-ca4ca17d4cf3',

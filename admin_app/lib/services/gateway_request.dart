@@ -51,7 +51,16 @@ class GatewayRequest {
         'stream-health',
       }.contains(functionName) ||
       (functionName == 'channel-source-sync' && body is Map &&
-          const {'catalog', 'details', 'github_sources', 'github_preview', 'github_mapping', 'github_backup'}.contains(body['action'])) ||
+          const {
+            'catalog',
+            'details',
+            'combat_catalog',
+            'combat_details',
+            'github_sources',
+            'github_preview',
+            'github_mapping',
+            'github_backup',
+          }.contains(body['action'])) ||
       (functionName == 'system-monitor' &&
           body is Map &&
           body['action'] == 'summary');
@@ -75,6 +84,15 @@ class GatewayRequest {
       // Older live versions already confirm successful changes with ok.
       return data['enabled'] == null ||
           data['enabled'] == (body as Map)['enabled'];
+    }
+    if (functionName == 'channel-source-sync' && body is Map) {
+      final action = body['action'];
+      if (action == 'combat_catalog' || action == 'combat_details') {
+        if (data is! Map || data['ok'] != true) return false;
+        return action == 'combat_catalog'
+            ? data['entries'] is List
+            : data['entry'] is Map;
+      }
     }
     final expected = _requestedSource(functionName, body);
     if (expected == null) return true;
