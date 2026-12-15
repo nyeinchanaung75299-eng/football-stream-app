@@ -7,6 +7,27 @@ import 'package:football_admin/network_endpoints.dart';
 import 'package:football_admin/services/function_gateway.dart';
 
 void main() {
+  test('combat reads use the direct API after unavailable gateway responses',
+      () async {
+    for (final action in ['combat_catalog', 'combat_details']) {
+      var calls = 0;
+      final expected = action == 'combat_catalog'
+          ? {'ok': true, 'entries': []}
+          : {'ok': true, 'entry': {'id': 'combat:fixture'}};
+      final result = await GatewayRequest(
+        bases: [cloudflarePublicBase, vercelBackupBase],
+        send: (_, __, ___) async => ++calls == 1
+            ? http.Response('Unavailable', 503)
+            : http.Response('{"ok":true}', 200),
+        refresh: () async => throw StateError('No session refresh expected'),
+        direct: () async => expected,
+      ).run('channel-source-sync', 'valid-session', body: {'action': action});
+      expect(calls, 2);
+      expect(result.base, isNull);
+      expect(result.data, expected);
+    }
+  });
+
   test('explicit source link extraction is distinct from catalogs and mutations', () {
     for (final name in ['soco-links', 'source-match-list']) {
       expect(isSourceLinkResolution(name, {'action':'streams'}), isTrue);

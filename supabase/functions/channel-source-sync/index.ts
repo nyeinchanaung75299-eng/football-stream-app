@@ -17,18 +17,21 @@ const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{...cor
 const stateColumns="id,enabled,revision,last_checked_at,last_success_at,status,entry_count,unavailable_repositories,unavailable_source_files,catalog_schema_version";
 const check=async(query:any)=>{const {data,error}=await query;if(error){const failure:any=new Error("Channel source operation failed");failure.code=error.code;throw failure;}return data;};
 async function readStreamHub(client:any){
- const state=await check(client.from('channel_source_state').select(stateColumns).eq('id','darkbyte').single());
- if(state.catalog_schema_version!==3)throw Error('Stream Hub snapshot update required');
- const entries:any[]=[];
- for(let page=0;page<15;page++){
-  const rows=await check(client.from('channel_source_catalog')
-   .select('id,provider,kind,name,category,image_url,source_file,streams,event_meta')
-   .eq('source_id','darkbyte').eq('kind','event').eq('is_present',true).order('id').range(page*1000,page*1000+999));
-  entries.push(...rows);if(rows.length<1000)break;
+ // A scheduled refresh can commit between pages. Retry once with a fresh snapshot.
+ for(let attempt=0;attempt<2;attempt++){
+  const state=await check(client.from('channel_source_state').select(stateColumns).eq('id','darkbyte').single());
+  if(state.catalog_schema_version!==3)throw Error('Stream Hub snapshot update required');
+  const entries:any[]=[];
+  for(let page=0;page<15;page++){
+   const rows=await check(client.from('channel_source_catalog')
+    .select('id,provider,kind,name,category,image_url,source_file,streams,event_meta')
+    .eq('source_id','darkbyte').eq('kind','event').eq('is_present',true).order('id').range(page*1000,page*1000+999));
+   entries.push(...rows);if(rows.length<1000)break;
+  }
+  const after=await check(client.from('channel_source_state').select('last_checked_at').eq('id','darkbyte').single());
+  if(state.last_checked_at===after.last_checked_at)return {entries,state};
  }
- const after=await check(client.from('channel_source_state').select('last_checked_at').eq('id','darkbyte').single());
- if(state.last_checked_at!==after.last_checked_at)throw Error('Stream Hub changed during read; retry');
- return {entries,state};
+ throw Error('Stream Hub changed during read; retry');
 }
 function same(a:string,b:string){if(a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0;}
 async function access(req:Request,client:any){
