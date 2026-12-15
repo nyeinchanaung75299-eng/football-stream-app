@@ -157,6 +157,10 @@ class AdminUpdateService {
         if (context.mounted) {
           final cause = error.toString().toLowerCase();
           final message = switch (cause) {
+            _ when cause.contains('abi_mismatch') => 'This Admin APK does not support your phone’s CPU architecture.',
+            _ when cause.contains('signature_mismatch') => 'The update is signed differently from the installed NCA Admin app. Download the official Admin update.',
+            _ when cause.contains('package_mismatch') => 'This update is for a different app. Download the NCA Admin update.',
+            _ when cause.contains('unsupported_android') => 'This update requires a newer Android version.',
             _ when cause.contains('sha-256') || cause.contains('verified') =>
               'Admin APK verification failed. Download it again.',
             _ when cause.contains('incomplete') || cause.contains('empty') =>

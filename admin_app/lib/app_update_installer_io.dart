@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'apk_action.dart';
 import 'dart:ui' show Rect;
 import 'dart:async';
@@ -136,6 +137,11 @@ Future<void> downloadAndInstallApk(
       if (result.status == ShareResultStatus.unavailable)
         throw StateError('APK sharing unavailable.');
       return;
+    }
+    final compatibility = await const MethodChannel('nca/apk_inspector')
+        .invokeMethod<String>('validate', {'path': file.path});
+    if (compatibility != 'ready') {
+      throw StateError('APK compatibility: ' + (compatibility ?? 'invalid_apk'));
     }
     final openResult = await OpenFilex.open(
       file.path,

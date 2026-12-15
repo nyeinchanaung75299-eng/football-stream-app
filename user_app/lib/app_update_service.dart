@@ -361,6 +361,14 @@ class AppUpdateService {
     } catch (error) {
       final cause = error.toString().toLowerCase();
       final (reason, message) = switch (cause) {
+        _ when cause.contains('abi_mismatch') => (
+            'abi_mismatch', 'This APK does not support your phone’s CPU architecture.'),
+        _ when cause.contains('signature_mismatch') => (
+            'signature_mismatch', 'This APK is signed differently from the installed NCA app. Download the official NCA update.'),
+        _ when cause.contains('package_mismatch') => (
+            'package_mismatch', 'This update is for a different app. Download the NCA Viewer update.'),
+        _ when cause.contains('unsupported_android') => (
+            'unsupported_android', 'This update requires a newer Android version.'),
         _ when cause.contains('sha-256') || cause.contains('verified') => (
             'sha256_verification_failed', 'APK verification failed. Download it again.'),
         _ when cause.contains('incomplete') || cause.contains('empty') => (
