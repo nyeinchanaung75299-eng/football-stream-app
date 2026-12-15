@@ -14,6 +14,8 @@ RELEASE_NOTES = {
     ('Viewer', '9.8.25'): 'Video uses the reachable playback route sooner. The Live menu adds Combat Sports and Contact Telegram.',
     ('Admin', '2.5.43'): 'Admin sign-in uses Firebase on Android and Web.',
     ('Admin', '2.5.45'): 'CricHD Watch links open in Stream Detector.',
+    ('Viewer', '9.8.26'): 'New NCA icon, Viewer announcements, clearer line status and APK installation checks.',
+    ('Admin', '2.5.46'): 'New Admin icon, bulk live-line editing, activity history, notifications and APK checks.',
 }
 
 
