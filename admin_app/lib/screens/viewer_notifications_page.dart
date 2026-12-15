@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
 import '../services/admin_identity.dart';
+import '../services/myanmar_time.dart';
 
 class ViewerNotificationsPage extends StatefulWidget {
   const ViewerNotificationsPage({
@@ -133,6 +135,57 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
     });
   }
 
+  Widget _activityCard() {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: FutureBuilder<dynamic>(
+          future: _report,
+          builder: (context, snapshot) {
+            final data = snapshot.data;
+            final active = data is Map ? data['active'] : null;
+            final lastSeenText = active is Map ? active['last_seen_at'] : null;
+            final lastSeen = lastSeenText is String
+                ? DateTime.tryParse(lastSeenText)
+                : null;
+            final lastActive = lastSeen == null
+                ? 'No activity recorded'
+                : DateFormat('d MMM yyyy, h:mm a', 'en_US')
+                      .format(myanmarTime(lastSeen)) +
+                  ' MMT';
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Active viewers',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                if (snapshot.connectionState != ConnectionState.done)
+                  const LinearProgressIndicator()
+                else if (active is Map) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 16,
+                    runSpacing: 4,
+                    children: [
+                      Text("Today: ${active['day'] ?? '–'}"),
+                      Text("7 days: ${active['week'] ?? '–'}"),
+                      Text("30 days: ${active['month'] ?? '–'}"),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text('Last active: $lastActive'),
+                  const Text('Counts are per Viewer installation.'),
+                ] else
+                  const Text('Activity unavailable. Tap Refresh.'),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
@@ -148,6 +201,8 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
     body: ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        _activityCard(),
+        const SizedBox(height: 16),
         TextField(
           controller: _title,
           enabled: !_busy,
@@ -213,20 +268,11 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
               return const Text('Report unavailable. Tap Refresh.');
             final data = snapshot.data;
             if (data is! Map) return const Text('Report unavailable.');
-            final active = data['active'] as Map? ?? const {};
             final campaigns = (data['campaigns'] as List? ?? const [])
                 .whereType<Map>();
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Active viewers · Today ' +
-                      active['day'].toString() +
-                      ' · 7 days ' +
-                      active['week'].toString() +
-                      ' · 30 days ' +
-                      active['month'].toString(),
-                ),
                 for (final row in campaigns)
                   ListTile(
                     contentPadding: EdgeInsets.zero,

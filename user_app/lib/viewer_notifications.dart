@@ -80,12 +80,20 @@ class ViewerNotifications {
 
   Future<void> recordActivity() async {
     if (_recordingActivity || installationId == null) return;
-    final day = DateTime.now()
-        .toUtc()
-        .add(const Duration(hours: 6, minutes: 30))
-        .toIso8601String()
-        .substring(0, 10);
-    if (_preferences.getString('nca_activity_day') == day) return;
+    final now = DateTime.now().toUtc();
+    final lastRecordedMs = _preferences.getInt('nca_activity_recency_ms');
+    if (lastRecordedMs != null) {
+      final lastRecorded = DateTime.fromMillisecondsSinceEpoch(
+        lastRecordedMs,
+        isUtc: true,
+      );
+      final elapsed = now.difference(lastRecorded);
+      if (!elapsed.isNegative && elapsed < const Duration(minutes: 15)) {
+        const myanmarOffset = Duration(hours: 6, minutes: 30);
+        final currentMyanmarDay = now.add(myanmarOffset).day;
+        if (lastRecorded.add(myanmarOffset).day == currentMyanmarDay) return;
+      }
+    }
     _recordingActivity = true;
     try {
       await _backend;
@@ -95,7 +103,10 @@ class ViewerNotifications {
             params: {'p_installation_id': installationId},
           )
           .timeout(const Duration(seconds: 8));
-      await _preferences.setString('nca_activity_day', day);
+      await _preferences.setInt(
+        'nca_activity_recency_ms',
+        now.millisecondsSinceEpoch,
+      );
     } catch (_) {
       // An analytics failure must never delay the Viewer.
     } finally {
