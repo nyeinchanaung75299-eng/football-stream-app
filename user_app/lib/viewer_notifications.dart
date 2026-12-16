@@ -31,9 +31,6 @@ class ViewerNotifications {
   bool _recordingActivity = false;
   Future<void>? _registration;
 
-  String? get testDeviceCode =>
-      _registeredToken == null ? null : _installationId;
-
   Future<void> initialize(Future<void> backendReady) async {
     _backend = backendReady;
     _preferences = await SharedPreferences.getInstance();
