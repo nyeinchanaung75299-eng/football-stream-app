@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import io.flutter.plugin.common.BinaryMessenger
@@ -83,7 +84,8 @@ internal class ViewerSystemNotifications(
                 .setPriority(Notification.PRIORITY_HIGH)
                 .setDefaults(Notification.DEFAULT_ALL)
         notification
-            .setSmallIcon(R.drawable.ic_nca_notification)
+            .setSmallIcon(R.drawable.nca_icon)
+            .setLargeIcon(Icon.createWithResource(activity, R.drawable.nca_icon))
             .setContentTitle(call.argument<String>("title") ?: "NCA")
             .setContentText(body)
             .setContentIntent(pending)

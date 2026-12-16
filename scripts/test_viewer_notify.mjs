@@ -95,6 +95,7 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
     assert.equal(sent.token, 'device-token');
     assert.deepEqual(sent.notification, { title: 'NCA', body: 'Test', image: imageUrl });
     assert.equal(sent.android.notification.channel_id, 'nca_viewer_announcements');
+    assert.equal(sent.android.notification.icon, 'nca_icon');
     assert.equal(sent.data.destination, 'home');
 
     assert.equal((await handler(request())).status, 200);

@@ -199,7 +199,7 @@ Deno.serve(async (req) => {
           priority: "high",
           notification: {
             channel_id: "nca_viewer_announcements",
-            icon: "ic_nca_notification",
+            icon: "nca_icon",
           },
         },
         data: { campaign_id: id, destination },
