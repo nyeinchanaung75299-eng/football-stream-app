@@ -12,7 +12,7 @@ from verify_android_update_signing import RELEASE_BASE, RELEASES, apk_identity
 
 RELEASE_NOTES = {
     ('Viewer', '9.8.29'): 'System notifications with images and smaller text in the line picker.',
-    ('Admin', '2.5.49'): 'Firebase Admin verification, viewer activity by version, and notification images.'
+    ('Admin', '2.5.49'): 'Firebase Admin verification, viewer activity by version, and notification images.',
     ('Viewer', '9.8.25'): 'Video uses the reachable playback route sooner. The Live menu adds Combat Sports and Contact Telegram.',
     ('Admin', '2.5.43'): 'Admin sign-in uses Firebase on Android and Web.',
     ('Admin', '2.5.45'): 'CricHD Watch links open in Stream Detector.',
