@@ -11,7 +11,7 @@ import re
 from verify_android_update_signing import RELEASE_BASE, RELEASES, apk_identity
 
 RELEASE_NOTES = {
-    ('Viewer', '9.8.30'): 'Restored the NCA notification logo and removed the test device code from Viewer settings.',
+    ('Viewer', '9.8.30'): 'Restored the NCA notification logo and line-picker text. Removed the test device code from Viewer settings.',
     ('Admin', '2.5.50'): 'Removed the test device code and test preview from Viewer Notifications.',
     ('Viewer', '9.8.29'): 'System notifications with images and smaller text in the line picker.',
     ('Admin', '2.5.49'): 'Firebase Admin verification, viewer activity by version, and notification images.',

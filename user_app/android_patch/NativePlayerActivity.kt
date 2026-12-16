@@ -1138,16 +1138,18 @@ class NativePlayerActivity : Activity() {
             serverLabel(i) + "\n" + listOf(safeLineResolution(i), safeLineFormat(i))
                 .filter { it.isNotEmpty() }.joinToString(" · ")
         }.toTypedArray()
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
         val adapter = object : ArrayAdapter<String>(
-            this, android.R.layout.simple_list_item_single_choice, labels
+            dialog.context, android.R.layout.simple_list_item_single_choice, labels
         ) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val row = super.getView(position, convertView, parent) as TextView
                 row.textSize = 14f
+                row.setTextColor(Color.rgb(27, 27, 27))
                 return row
             }
         }
-        AlertDialog.Builder(this)
+        dialog
             .setTitle("Choose line")
             .setSingleChoiceItems(adapter, indices.indexOf(displayServerIndex())) { dialog, position ->
                 selectServer(indices[position])
