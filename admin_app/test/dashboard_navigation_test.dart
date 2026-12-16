@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:football_admin/screens/dashboard_page.dart';
+import 'package:football_admin/screens/connected_channels_page.dart';
 import 'package:football_admin/widgets/tab_swipe_region.dart';
 import 'package:football_admin/screens/highlights_page.dart';
 import 'package:football_admin/services/diagnostics_service.dart';
@@ -75,13 +76,26 @@ void main() {
       expect(find.text('Repository Matches'), findsOneWidget);
       expect(find.text('Stream Hub'), findsOneWidget);
       expect(find.text('Stream Detector'), findsOneWidget);
-      expect(find.text('LiveTV Sports'), findsNothing);
+      expect(find.text('GitHub Sources'), findsOneWidget);
+      expect(find.text('Live TV Sports'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Active Viewers'),
+        140,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Active Viewers'), findsOneWidget);
       expect(find.text('Connect Telegram Bots'), findsNothing);
       expect(find.text('EPG mismatch reports'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('Stream Hub'),
+        -140,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(find.text('Stream Hub'));
       await tester.tap(find.text('Stream Hub'));
       await tester.pumpAndSettle();
-      expect(find.text('Source catalogues'), findsOneWidget);
-      expect(find.text('LiveTV Sports'), findsOneWidget);
+      expect(find.byType(ConnectedChannelsPage), findsOneWidget);
+      expect(find.text('Source catalogues'), findsNothing);
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(find.text('Channel Health'), findsNothing);

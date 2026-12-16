@@ -349,6 +349,12 @@ jobs:
           reminder='        <receiver android:name=".KickoffReminderReceiver" android:exported="false" />'
           if 'KickoffReminderReceiver' not in s:
               s=s.replace('    </application>', reminder+chr(10)+'    </application>')
+          notification_meta = (
+              '    <meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="nca_viewer_announcements" />'+chr(10)+
+              '    <meta-data android:name="com.google.firebase.messaging.default_notification_icon" android:resource="@drawable/ic_nca_notification" />'+chr(10)
+          )
+          if 'com.google.firebase.messaging.default_notification_channel_id' not in s:
+              s=s.replace('    </application>', notification_meta+'    </application>')
           if 'android.permission.POST_NOTIFICATIONS' not in s:
               s=s.replace(marker, marker+chr(10)+'    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>')
           posthog_meta='        <meta-data android:name="com.posthog.posthog.AUTO_INIT" android:value="false" />\n'
@@ -413,6 +419,8 @@ jobs:
           dest.mkdir(parents=True, exist_ok=True)
           shutil.copy2('android_patch/MainActivity.kt', dest/'MainActivity.kt')
           shutil.copy2('android_patch/NativePlayerActivity.kt', dest/'NativePlayerActivity.kt')
+          shutil.copy2('android_patch/ViewerSystemNotifications.kt', dest/'ViewerSystemNotifications.kt')
+          shutil.copy2('android_patch/ic_nca_notification.xml', icon.parent/'ic_nca_notification.xml')
           java_dest=Path('android/app/src/main/java/com/example/football_viewer')
           java_dest.mkdir(parents=True, exist_ok=True)
           shutil.copy2('android_patch/PlaybackSourceSessions.java', java_dest/'PlaybackSourceSessions.java')

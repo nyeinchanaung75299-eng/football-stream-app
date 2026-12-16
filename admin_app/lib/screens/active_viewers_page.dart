@@ -1,0 +1,155 @@
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../services/myanmar_time.dart';
+
+class ActiveViewersPage extends StatefulWidget {
+  const ActiveViewersPage({super.key});
+
+  @override
+  State<ActiveViewersPage> createState() => _ActiveViewersPageState();
+}
+
+class _ActiveViewersPageState extends State<ActiveViewersPage> {
+  late Future<Map<String, dynamic>> _report = _load();
+
+  Future<Map<String, dynamic>> _load() async {
+    final result = await Supabase.instance.client
+        .rpc('viewer_activity_report')
+        .timeout(const Duration(seconds: 12));
+    return Map<String, dynamic>.from(result as Map);
+  }
+
+  void _refresh() => setState(() => _report = _load());
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final format = NumberFormat.decimalPattern('en_US');
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Active Viewers'),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh activity',
+            onPressed: _refresh,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+        ],
+      ),
+      body: FutureBuilder<Map<String, dynamic>>(
+        future: _report,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final report = snapshot.data;
+          if (report == null || snapshot.hasError) {
+            return Center(
+              child: FilledButton.icon(
+                onPressed: _refresh,
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Activity unavailable · Retry'),
+              ),
+            );
+          }
+          final total = (report['month'] as num?) ?? 0;
+          final lastSeen =
+              DateTime.tryParse(report['last_seen_at']?.toString() ?? '');
+          final versions = (report['versions'] as List).whereType<Map>();
+          return Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(colors: [
+                        colors.primaryContainer,
+                        colors.surfaceContainerHigh,
+                      ]),
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(color: colors.outlineVariant),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.groups_rounded,
+                            color: colors.onPrimaryContainer),
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 22,
+                          runSpacing: 12,
+                          children: [
+                            for (final (label, key) in [
+                              ('Today', 'day'),
+                              ('7 days', 'week'),
+                              ('30 days', 'month'),
+                            ])
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(format.format(report[key] as num),
+                                      style: theme.textTheme.headlineSmall
+                                          ?.copyWith(
+                                              fontWeight: FontWeight.w800)),
+                                  Text(label),
+                                ],
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Text(lastSeen == null
+                            ? 'No activity recorded'
+                            : 'Last active · ${DateFormat('d MMM, h:mm a', 'en_US').format(myanmarTime(lastSeen))} MMT'),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  Text('Viewer versions', style: theme.textTheme.titleLarge),
+                  Text('Active installations in the last 30 days',
+                      style: theme.textTheme.bodySmall),
+                  const SizedBox(height: 8),
+                  if (versions.isEmpty)
+                    const Text('No active installations yet.'),
+                  for (final row in versions)
+                    Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                    child: Text(
+                                  row['version'] as String? ?? 'Unknown',
+                                  style: theme.textTheme.titleMedium,
+                                )),
+                                Text(
+                                    '${format.format(row['count'] as num)} · ${((row['count'] as num) * 100 / total).toStringAsFixed(1)}%'),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            LinearProgressIndicator(
+                              value: (row['count'] as num) / total,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}

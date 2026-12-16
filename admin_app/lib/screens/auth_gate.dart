@@ -86,7 +86,8 @@ class _AuthGateState extends State<AuthGate> {
       var stage = 'session';
       try {
         final allowed = await (() async {
-          if (await AdminIdentity.accessToken() == null) {
+          if (!AdminIdentity.firebaseEnabled &&
+              await AdminIdentity.accessToken() == null) {
             throw const AuthException('Session unavailable', statusCode: '401');
           }
           stage = 'admin_role';
@@ -105,6 +106,8 @@ class _AuthGateState extends State<AuthGate> {
           403 => 'Admin permission check denied (ROLE-403).',
           final code? => 'Admin verification service could not respond (HTTP ' + code.toString() + ').',
           _ when stage == 'session' => 'Could not verify this sign-in session (AUTH-NET).',
+          _ when AdminIdentity.firebaseEnabled =>
+            'Could not verify Admin access with Firebase. Tap Retry.',
           _ => 'Could not reach Admin verification (ROLE-NET). Tap Retry.',
         };
       }

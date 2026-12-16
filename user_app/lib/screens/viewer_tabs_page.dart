@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:firebase_messaging/firebase_messaging.dart';
 import '../viewer_notifications.dart';
 import 'package:flutter/material.dart';
 import '../viewer_navigation.dart';
@@ -22,7 +21,6 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
   int _index = 0;
   final Set<int> _visited = {0};
   final _notifications = ViewerNotifications.instance;
-  StreamSubscription<RemoteMessage>? _foreground;
 
   @override
   void initState() {
@@ -30,14 +28,7 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
     WidgetsBinding.instance.addObserver(this);
     _notifications.destination.addListener(_openNotification);
     WidgetsBinding.instance.addPostFrameCallback((_) => _openNotification());
-    _foreground = _notifications.foreground.listen((message) {
-      if (!mounted || message.notification == null) return;
-      final notice = message.notification!;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(notice.title ?? notice.body ?? 'NCA'),
-        action: SnackBarAction(label: 'Open', onPressed: () => _notifications.open(message)),
-      ));
-    });
+
   }
 
   void _openNotification() {
@@ -49,14 +40,13 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(_notifications.recordActivity());
+    if (state == AppLifecycleState.resumed) unawaited(_notifications.onResume());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _notifications.destination.removeListener(_openNotification);
-    _foreground?.cancel();
     super.dispose();
   }
 

@@ -75,7 +75,7 @@ void main() {
     await http.runWithClient(() async {
       await tester.pumpWidget(const MaterialApp(home:ConnectedChannelsPage(sportsOnly:true)));
       await tester.pumpAndSettle();
-      expect(find.text('LiveTV Sports'),findsOneWidget);
+      expect(find.text('Live TV Sports'), findsOneWidget);
       expect(find.text('All providers'),findsNothing);
       expect(find.textContaining('EPG linked'),findsOneWidget);
       expect(find.textContaining('No verified EPG'),findsOneWidget);

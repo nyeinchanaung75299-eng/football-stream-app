@@ -59,7 +59,7 @@ async function readBody(req: Request): Promise<Record<string, unknown>> {
     const { value, done } = await reader.read();
     if (done) break;
     bytes += value.byteLength;
-    if (bytes > 4096) {
+    if (bytes > 8192) {
       await reader.cancel();
       throw new Error("Input too large");
     }
@@ -146,6 +146,21 @@ Deno.serve(async (req) => {
       (testInstallation != null && (typeof testInstallation !== "string" || !uuid.test(testInstallation)))) {
     return json({ error: "Check the title, message, destination and test device code." }, 400);
   }
+  const image = typeof input.imageUrl === "string" ? input.imageUrl.trim() : "";
+  if (input.imageUrl != null && typeof input.imageUrl !== "string") {
+    return json({ error: "Enter a direct HTTPS image URL." }, 400);
+  }
+  if (image) {
+    try {
+      const url = new URL(image);
+      if (image.length > 1024 || /\s/.test(image) || url.protocol !== "https:" ||
+          !url.hostname || url.username || url.password) {
+        throw new Error("Invalid notification image");
+      }
+    } catch {
+      return json({ error: "Enter a direct HTTPS image URL." }, 400);
+    }
+  }
   const { data: previous, error: lookupError } = await admin.from("viewer_notification_campaigns")
     .select("state").eq("id", id).eq("actor_id", actor).maybeSingle();
   if (lookupError) return json({ error: "Could not verify the previous request." }, 502);
@@ -179,7 +194,14 @@ Deno.serve(async (req) => {
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: JSON.stringify({ message: {
         ...recipient,
-        notification: { title, body },
+        notification: { title, body, ...(image ? { image } : {}) },
+        android: {
+          priority: "high",
+          notification: {
+            channel_id: "nca_viewer_announcements",
+            icon: "ic_nca_notification",
+          },
+        },
         data: { campaign_id: id, destination },
         fcm_options: { analytics_label: "nca_" + id },
       } }),

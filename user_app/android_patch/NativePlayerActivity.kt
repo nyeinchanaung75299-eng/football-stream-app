@@ -22,6 +22,7 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.ArrayAdapter
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -1137,9 +1138,18 @@ class NativePlayerActivity : Activity() {
             serverLabel(i) + "\n" + listOf(safeLineResolution(i), safeLineFormat(i))
                 .filter { it.isNotEmpty() }.joinToString(" · ")
         }.toTypedArray()
+        val adapter = object : ArrayAdapter<String>(
+            this, android.R.layout.simple_list_item_single_choice, labels
+        ) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val row = super.getView(position, convertView, parent) as TextView
+                row.textSize = 14f
+                return row
+            }
+        }
         AlertDialog.Builder(this)
             .setTitle("Choose line")
-            .setSingleChoiceItems(labels, indices.indexOf(displayServerIndex())) { dialog, position ->
+            .setSingleChoiceItems(adapter, indices.indexOf(displayServerIndex())) { dialog, position ->
                 selectServer(indices[position])
                 dialog.dismiss()
                 setControlsVisible(true)

@@ -17,6 +17,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var viewerNotifications: ViewerSystemNotifications? = null
     private val channelName = "football_stream/native_player"
 
     companion object {
@@ -36,8 +37,16 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        viewerNotifications?.onNewIntent(intent)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        viewerNotifications = ViewerSystemNotifications(
+            this, flutterEngine.dartExecutor.binaryMessenger
+        )
 
         val channel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,

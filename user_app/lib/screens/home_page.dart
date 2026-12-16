@@ -1,4 +1,4 @@
-import 'viewer_notification_settings.dart';
+import '../viewer_notifications.dart';
 import '../source_route_policy.dart';
 import '../source_match_discovery.dart';
 import 'dart:async';
@@ -1514,17 +1514,20 @@ class _HomePageState extends State<HomePage> {
                   AppUpdateService.check(context, force: true);
                 },
               ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.notifications_outlined),
-                title: const Text('Notifications'),
-                onTap: () {
-                  Navigator.of(sheetContext).pop();
-                  Navigator.of(context).push(MaterialPageRoute<void>(
-                    builder: (_) => const ViewerNotificationSettings(),
-                  ));
-                },
-              ),
+              if (ViewerNotifications.instance.testDeviceCode case final code?)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.copy_rounded),
+                  title: const Text('Copy test device code'),
+                  onTap: () async {
+                    await Clipboard.setData(ClipboardData(text: code));
+                    if (sheetContext.mounted) {
+                      ScaffoldMessenger.of(sheetContext).showSnackBar(
+                        const SnackBar(content: Text('Test device code copied.')),
+                      );
+                    }
+                  },
+                ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.send_outlined),

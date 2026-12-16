@@ -1,4 +1,5 @@
 import 'viewer_notifications_page.dart';
+import 'active_viewers_page.dart';
 import '../services/admin_identity.dart';
 import 'highlight_matches_page.dart';
 import 'dart:async';
@@ -355,35 +356,6 @@ class _DashboardPageState extends State<DashboardPage> {
     ));
   }
 
-  void _openHub(BuildContext context) {
-    Navigator.of(context).push<void>(MaterialPageRoute(
-      settings: const RouteSettings(name: '/admin/source-catalogues'),
-      builder: (hubContext) => Scaffold(
-        appBar: AppBar(title: const Text('Source catalogues')),
-        body: ListView(padding: const EdgeInsets.all(12), children: [
-          _ActionCard(
-            icon: Icons.sync_rounded,
-            title: 'Stream Hub',
-            iconColor: Theme.of(hubContext).colorScheme.primary,
-            onTap: () => open(hubContext, const ConnectedChannelsPage(), 'connected-channels'),
-          ),
-          _ActionCard(
-            icon: Icons.settings_outlined,
-            title: 'GitHub Sources',
-            iconColor: Theme.of(hubContext).colorScheme.primary,
-            onTap: () => open(hubContext, const GithubSourcesPage(), 'github-sources'),
-          ),
-          _ActionCard(
-            icon: Icons.sports_soccer_rounded,
-            title: 'LiveTV Sports',
-            iconColor: Theme.of(hubContext).colorScheme.primary,
-            onTap: () => open(hubContext, const ConnectedChannelsPage(sportsOnly: true), 'livetv-sports'),
-          ),
-        ]),
-      ),
-    ));
-  }
-
   Widget _tools(BuildContext context, ColorScheme colors) => ListView(
         key: const PageStorageKey('admin-tools'),
         padding: const EdgeInsets.fromLTRB(12, 14, 12, 22),
@@ -420,7 +392,24 @@ class _DashboardPageState extends State<DashboardPage> {
             icon: Icons.sync_rounded,
             title: 'Stream Hub',
             iconColor: const Color(0xFF54E6C1),
-            onTap: () => _openHub(context),
+            onTap: () => open(
+              context, const ConnectedChannelsPage(), 'connected-channels'),
+          ),
+          const SizedBox(height: 8),
+          _ActionCard(
+            icon: Icons.source_outlined,
+            title: 'GitHub Sources',
+            iconColor: colors.primary,
+            onTap: () =>
+                open(context, const GithubSourcesPage(), 'github-sources'),
+          ),
+          const SizedBox(height: 8),
+          _ActionCard(
+            icon: Icons.live_tv_rounded,
+            title: 'Live TV Sports',
+            iconColor: colors.primary,
+            onTap: () => open(context,
+                const ConnectedChannelsPage(sportsOnly: true), 'livetv-sports'),
           ),
           const SizedBox(height: 8),
           _ActionCard(
@@ -428,6 +417,14 @@ class _DashboardPageState extends State<DashboardPage> {
             title: 'Stream Detector',
             iconColor: const Color(0xFF6099FF),
             onTap: () => open(context, const StreamDetectorPage(), 'stream-detector'),
+          ),
+          const SizedBox(height: 8),
+          _ActionCard(
+            icon: Icons.groups_rounded,
+            title: 'Active Viewers',
+            iconColor: colors.primary,
+            onTap: () =>
+                open(context, const ActiveViewersPage(), 'active-viewers'),
           ),
           const SizedBox(height: 8),
           _ActionCard(

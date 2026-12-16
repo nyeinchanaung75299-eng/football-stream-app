@@ -77,12 +77,18 @@ class AdminIdentity {
       : Supabase.instance.client.auth.signOut();
 
   static Future<bool> isAdmin(String id) async {
-    final client = Supabase.instance.client;
     if (firebaseEnabled) {
-      final profileId = await client.rpc('nca_admin_profile_id');
-      return profileId is String && profileId.isNotEmpty;
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null || user.uid != id) return false;
+      final token = await user.getIdTokenResult();
+      bool hasAdminClaim(IdTokenResult result) =>
+          result.claims?['nca_admin'] == true &&
+          result.claims?['role'] == 'authenticated';
+      final allowed = hasAdminClaim(token) ||
+          hasAdminClaim(await user.getIdTokenResult(true));
+      return allowed && FirebaseAuth.instance.currentUser?.uid == id;
     }
-    final profile = await client.from('profiles')
+    final profile = await Supabase.instance.client.from('profiles')
         .select('role')
         .eq('id', id)
         .maybeSingle();
