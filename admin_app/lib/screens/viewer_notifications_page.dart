@@ -22,10 +22,9 @@ class ViewerNotificationsPage extends StatefulWidget {
 class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
   late final _title = TextEditingController(text: widget.initialTitle);
   late final _body = TextEditingController(text: widget.initialBody);
-  final _test = TextEditingController();
   final _image = TextEditingController();
   late Future<dynamic> _report = _load();
-  final _requests = <(String, String, String, String?, String), String>{};
+  final _requests = <(String, String, String, String), String>{};
   String _destination = 'home';
   bool _busy = false;
   String? _status;
@@ -38,7 +37,6 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
   void dispose() {
     _title.dispose();
     _body.dispose();
-    _test.dispose();
     _image.dispose();
     super.dispose();
   }
@@ -87,11 +85,10 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
     }
   }
 
-  Future<void> _confirm(bool test) async {
+  Future<void> _confirm() async {
     final title = _title.text.trim();
     final body = _body.text.trim();
     final destination = _destination;
-    final device = test ? _test.text.trim() : null;
     final imageUrl = _image.text.trim();
     if (imageUrl.isNotEmpty) {
       final uri = Uri.tryParse(imageUrl);
@@ -104,12 +101,8 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
         return;
       }
     }
-    if (title.isEmpty || body.isEmpty || device == '') {
-      setState(
-        () => _status = test
-            ? 'Enter a title, message and Viewer test device code.'
-            : 'Enter a title and message.',
-      );
+    if (title.isEmpty || body.isEmpty) {
+      setState(() => _status = 'Enter a title and message.');
       return;
     }
 
@@ -137,13 +130,13 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: Text(test ? 'Send test' : 'Send to viewers'),
+            child: const Text('Send to viewers'),
           ),
         ],
       ),
     );
     if (accepted != true || !mounted) return;
-    final key = (title, body, destination, device, imageUrl);
+    final key = (title, body, destination, imageUrl);
     await _run(() async {
       final response = await _invoke({
         'id': _requests.putIfAbsent(key, () => const Uuid().v4()),
@@ -151,7 +144,6 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
         'body': body,
         'destination': destination,
         if (imageUrl.isNotEmpty) 'imageUrl': imageUrl,
-        if (device != null) 'testInstallation': device,
       });
       if (response['state'] != 'accepted')
         return 'The request is recorded. Check the report.';
@@ -208,25 +200,10 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
                   ? null
                   : (value) => setState(() => _destination = value ?? 'home'),
             ),
-            TextField(
-              controller: _test,
-              enabled: !_busy,
-              decoration: const InputDecoration(
-                labelText: 'Viewer test device code',
-              ),
-            ),
-            Wrap(
-              spacing: 12,
-              children: [
-                OutlinedButton(
-                  onPressed: _busy ? null : () => _confirm(true),
-                  child: const Text('Preview test'),
-                ),
-                FilledButton(
-                  onPressed: _busy ? null : () => _confirm(false),
-                  child: const Text('Preview announcement'),
-                ),
-              ],
+            const SizedBox(height: 12),
+            FilledButton(
+              onPressed: _busy ? null : _confirm,
+              child: const Text('Preview announcement'),
             ),
             if (_status case final message?) Text(message),
             const Divider(),
