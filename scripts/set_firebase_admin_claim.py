@@ -24,6 +24,7 @@ def main():
             headers={
                 "Authorization": f"Bearer {token}",
                 "Content-Type": "application/json",
+                "X-Goog-User-Project": PROJECT_ID,
             },
         )
         with urllib.request.urlopen(req, timeout=15) as response:
@@ -47,7 +48,18 @@ def main():
             if saved.get("nca_admin") is not True:
                 raise SystemExit("Firebase did not confirm the Admin claim.")
     except urllib.error.HTTPError as error:
-        raise SystemExit(f"Firebase rejected the request (HTTP {error.code}).") from None
+        try:
+            details = json.load(error).get("error", {})
+        except (ValueError, OSError):
+            details = {}
+        reasons = [item["reason"] for item in details.get("details", [])
+                   if isinstance(item, dict) and "reason" in item]
+        message = details.get("message", "No error detail provided.")
+        reason = ", ".join(reasons)
+        raise SystemExit(
+            f"Firebase rejected the request (HTTP {error.code}): {message}"
+            + (f" [{reason}]" if reason else "")
+        ) from None
     print("Firebase Admin claim is set.")
 
 
