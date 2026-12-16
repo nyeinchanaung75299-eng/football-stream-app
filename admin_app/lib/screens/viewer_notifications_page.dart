@@ -207,51 +207,61 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
             ),
             if (_status case final message?) Text(message),
             const Divider(),
-            TextButton.icon(
-              onPressed: _busy
-                  ? null
-                  : () => _run(() async {
-                        await _invoke({'action': 'refresh_delivery'});
-                        return 'Delivery report updated.';
-                      }),
-              icon: const Icon(Icons.sync),
-              label: const Text('Refresh delivered counts'),
-            ),
-            FutureBuilder<dynamic>(
-              future: _report,
-              builder: (context, snapshot) {
-                if (snapshot.connectionState != ConnectionState.done)
-                  return const LinearProgressIndicator();
-                if (snapshot.hasError)
-                  return const Text('Report unavailable. Tap Refresh.');
-                final data = snapshot.data;
-                if (data is! Map) return const Text('Report unavailable.');
-                final campaigns =
-                    (data['campaigns'] as List? ?? const []).whereType<Map>();
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (final row in campaigns)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          (row['test'] == true ? 'Test · ' : '') +
-                              row['title'].toString(),
-                        ),
-                        subtitle: Text(
-                          'Targeted ' +
-                              row['targeted'].toString() +
-                              ' · Delivered ' +
-                              (row['delivered'] ?? 'Pending').toString() +
-                              ' · Opened ' +
-                              row['opened'].toString() +
-                              ' · ' +
-                              row['state'].toString(),
-                        ),
-                      ),
-                  ],
-                );
-              },
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              leading: const Icon(Icons.history_rounded),
+              title: const Text('Notification history'),
+              children: [
+                TextButton.icon(
+                  onPressed: _busy
+                      ? null
+                      : () => _run(() async {
+                            await _invoke({'action': 'refresh_delivery'});
+                            return 'Delivery report updated.';
+                          }),
+                  icon: const Icon(Icons.sync),
+                  label: const Text('Refresh delivered counts'),
+                ),
+                FutureBuilder<dynamic>(
+                  future: _report,
+                  builder: (context, snapshot) {
+                    if (snapshot.connectionState != ConnectionState.done)
+                      return const LinearProgressIndicator();
+                    if (snapshot.hasError)
+                      return const Text('Report unavailable. Tap Refresh.');
+                    final data = snapshot.data;
+                    if (data is! Map) return const Text('Report unavailable.');
+                    final campaigns = (data['campaigns'] as List? ?? const [])
+                        .whereType<Map>();
+                    if (campaigns.isEmpty) {
+                      return const Text('No notifications sent yet.');
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (final row in campaigns)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              (row['test'] == true ? 'Test · ' : '') +
+                                  row['title'].toString(),
+                            ),
+                            subtitle: Text(
+                              'Targeted ' +
+                                  row['targeted'].toString() +
+                                  ' · Delivered ' +
+                                  (row['delivered'] ?? 'Pending').toString() +
+                                  ' · Opened ' +
+                                  row['opened'].toString() +
+                                  ' · ' +
+                                  row['state'].toString(),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+              ],
             ),
           ],
         ),

@@ -12,7 +12,7 @@ from verify_android_update_signing import RELEASE_BASE, RELEASES, apk_identity
 
 RELEASE_NOTES = {
     ('Viewer', '9.8.30'): 'Restored the NCA notification logo and line-picker text. Removed the test device code from Viewer settings.',
-    ('Admin', '2.5.50'): 'Removed the test device code and test preview from Viewer Notifications.',
+    ('Admin', '2.5.50'): 'Removed the test controls and moved sent reports into a collapsible Notification history section.',
     ('Viewer', '9.8.29'): 'System notifications with images and smaller text in the line picker.',
     ('Admin', '2.5.49'): 'Firebase Admin verification, viewer activity by version, and notification images.',
     ('Viewer', '9.8.25'): 'Video uses the reachable playback route sooner. The Live menu adds Combat Sports and Contact Telegram.',
