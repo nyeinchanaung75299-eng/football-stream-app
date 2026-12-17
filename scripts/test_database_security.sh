@@ -28,11 +28,23 @@ create table auth.sessions(
   user_id uuid not null references auth.users(id) on delete cascade,
   not_after timestamptz
 );
+-- Existing fixtures identify accounts by subject. Give each one a separate
+-- disposable session, while still accepting explicit JWT claims in tests.
+create function auth.create_fixture_session() returns trigger language plpgsql as $$
+begin
+  insert into auth.sessions(id, user_id)
+    values (md5('nca-test-session:' || new.id::text)::uuid, new.id);
+  return new;
+end;
+$$;
+create trigger test_session_after_user_insert after insert on auth.users
+  for each row execute function auth.create_fixture_session();
 create function auth.jwt() returns jsonb language sql stable set search_path='' as $$
   select coalesce(
     nullif(current_setting('request.jwt.claims', true), '')::jsonb,
-    jsonb_strip_nulls(jsonb_build_object('sub',
-      nullif(current_setting('request.jwt.claim.sub', true), '')))
+    jsonb_strip_nulls(jsonb_build_object(
+      'sub', nullif(current_setting('request.jwt.claim.sub', true), ''),
+      'session_id', md5('nca-test-session:' || nullif(current_setting('request.jwt.claim.sub', true), ''))::uuid))
   );
 $$;
 create function auth.uid() returns uuid language sql stable set search_path='' as $$

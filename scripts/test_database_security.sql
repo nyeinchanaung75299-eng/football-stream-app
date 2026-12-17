@@ -548,5 +548,21 @@ do $$ begin
  exception when insufficient_privilege then null;end;
 end $$;
 reset role;
+update auth.users set banned_until = now() + interval '1 hour'
+  where id = '20000000-0000-0000-0000-000000000001';
+set local role authenticated;
+select set_config('request.jwt.claim.sub','20000000-0000-0000-0000-000000000001',true);
+do $$ begin
+  if public.is_admin() then raise exception 'Banned session still has admin access'; end if;
+end $$;
+reset role;
+update auth.users set banned_until = null
+  where id = '20000000-0000-0000-0000-000000000001';
+delete from auth.sessions where user_id = '20000000-0000-0000-0000-000000000001';
+set local role authenticated;
+do $$ begin
+  if public.is_admin() then raise exception 'Revoked session still has admin access'; end if;
+end $$;
+reset role;
 select 'Database security and compatibility checks passed' as result;
 rollback;

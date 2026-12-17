@@ -121,9 +121,6 @@ Deno.serve(async (req) => {
   if (authError || typeof actor !== "string" || !uuid.test(actor)) {
     return json({ error: "Admin access required" }, 403);
   }
-  const account = accountFromEnvironment();
-  if (!account) return json({ error: "Firebase push sender is not configured." }, 503);
-
   let input;
   try {
     input = await readBody(req);
@@ -131,6 +128,17 @@ Deno.serve(async (req) => {
     return json({ error: "Invalid notification request" }, 400);
   }
   const admin = createClient(base, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+  if (input.action === "preview_audience") {
+    const { data, error } = await admin.rpc("viewer_push_audience")
+      .abortSignal(AbortSignal.timeout(8000));
+    const count = Number(data?.count);
+    if (error || !Number.isSafeInteger(count) || count < 0) {
+      return json({ error: "Could not read notification audience." }, 502);
+    }
+    return json({ count });
+  }
+  const account = accountFromEnvironment();
+  if (!account) return json({ error: "Firebase push sender is not configured." }, 503);
   if (input.action === "refresh_delivery") {
     try {
       return await refreshDelivery(admin, account);

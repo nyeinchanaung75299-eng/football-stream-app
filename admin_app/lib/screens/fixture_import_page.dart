@@ -745,6 +745,45 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
   Map<String, dynamic> resultMap(Map response) =>
       Map<String, dynamic>.from(response);
 
+  Future<bool> _confirmPublish(List<Map<String, dynamic>> chosen) async {
+    final date = DateFormat('d MMM yyyy, h:mm a', 'en_US');
+    return await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text('Publish ${chosen.length} ${chosen.length == 1 ? 'match' : 'matches'}?'),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final fixture in chosen)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text([
+                  '${fixture['home_name']} vs ${fixture['away_name']}',
+                  if (_myanmarKickoff(fixture['kickoff_at']) case final kickoff?)
+                    '${date.format(kickoff)} MMT${fixture['kickoff_estimated'] == true ? ' · Estimated' : ''}'
+                  else
+                    'Kickoff needs confirmation',
+                ].join('\n')),
+              ),
+            const Text('Publishing may restore previously deleted matches.'),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Keep editing'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Publish matches'),
+          ),
+        ],
+      ),
+    ) == true;
+  }
+
   Future<void> importSelected() async {
     if (importing || loading) return;
     final chosen = fixtures
@@ -758,9 +797,11 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       return;
     }
 
+    final userId = AdminIdentity.userId;
     setState(() => importing = true);
 
     try {
+      if (!await _confirmPublish(chosen) || !mounted || AdminIdentity.userId != userId) return;
       if (fixtureSource == 'repository' || fixtureSource == 'combat') {
         await _publishRepositorySelection(chosen);
         return;

@@ -84,7 +84,7 @@ test('native lines use no TV icon, separate 1080p/HLS/DASH/FLV tags and a slim p
   for(const type of ['HLS','DASH','FLV','MP4']) assert.ok(native.includes('"'+type+'"'));
   assert.match(native, /textSize = 10f/);
 
-  assert.match(native, /setSingleChoiceItems\(labels/);
+  assert.match(native, /setSingleChoiceItems\(adapter,/);
   assert.match(native, /Change line/);
   assert.match(native, /setLayerHeight\(layer, dp\(3\)\)/);
   assert.doesNotMatch(native, /📺/);

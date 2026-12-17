@@ -25,7 +25,7 @@ def android(app,kind,p,mode):
     # Source-export happens before Android platform generation. Patch files
     # are copied only now, so their package headers must be transformed HERE.
     # Otherwise the APK can compile but Android cannot find MainActivity.
-    source=f.read_text().replace('com.example.football_viewer',package)
+    source=f.read_text().replace('com.example.football_viewer',package).replace('R.drawable.nca_icon','R.drawable.customer_icon')
     (dest/f.name).write_text(source)
  else:
   (dest/'MainActivity.kt').write_text(f'package {package}\nimport io.flutter.embedding.android.FlutterActivity\nclass MainActivity: FlutterActivity()\n')

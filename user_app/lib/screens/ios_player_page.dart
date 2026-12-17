@@ -900,6 +900,12 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                                   icon: const Icon(Icons.dns_rounded),
                                   label: const Text('CHOOSE ANOTHER LINE'),
                                 ),
+                                TextButton(
+                                  onPressed: () => unawaited(
+                                    _openLine(_selectedIndex, userSelected: true),
+                                  ),
+                                  child: const Text('Retry current line'),
+                                ),
                               ],
                             ),
                           ),

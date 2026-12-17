@@ -25,5 +25,6 @@
     "web_alt": "web-alt.customer-b.example"
   },
   "primary_color": "#C04080",
-  "logo_png": "customer_profiles/assets/demo-b.png"
+  "logo_png": "customer_profiles/assets/demo-b.png",
+  "telegram_handle": "DemoBTVSupport"
 }

@@ -11,6 +11,7 @@ import '../services/manual_source_url.dart';
 import '../source_line_validation.dart';
 import '../services/match_paging.dart';
 import '../widgets/unsaved_changes_guard.dart';
+import '../widgets/playback_key_field.dart';
 import '../services/function_gateway.dart';
 import '../services/channel_source_service.dart';
 import '../services/match_line_label.dart';
@@ -561,13 +562,14 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
     }
   }
 
-  Future<void> deleteLink(String id) async {
+  Future<void> deleteLink(String id, String name, String type, String match) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Delete server?'),
-        content: const Text(
-          'Only this link/server will be deleted. The match will stay.',
+        content: Text(
+          '$name · $type\n$match\n\n'
+          'This link will be permanently deleted. The match will stay.',
         ),
         actions: [
           TextButton(
@@ -576,13 +578,17 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
             child: const Text('Delete'),
           ),
         ],
       ),
     );
 
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
 
     try {
       await Supabase.instance.client
@@ -816,20 +822,14 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                               ),
                               const SizedBox(height: 12),
                               if (!web && type == 'dash') ...[
-                                TextField(
+                                PlaybackKeyField(
                                   controller: kid,
-                                  decoration: const InputDecoration(
-                                    labelText: 'ClearKey keyID',
-                                    hintText: 'Optional',
-                                  ),
+                                  label: 'ClearKey keyID',
                                 ),
                                 const SizedBox(height: 12),
-                                TextField(
+                                PlaybackKeyField(
                                   controller: key,
-                                  decoration: const InputDecoration(
-                                    labelText: 'ClearKey keyData',
-                                    hintText: 'Optional',
-                                  ),
+                                  label: 'ClearKey keyData',
                                 ),
                               ],
                               const SizedBox(height: 4),
@@ -999,7 +999,8 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
 
   Widget _serverCard(
     Map<String, dynamic> row,
-    ColorScheme colors, {
+    ColorScheme colors,
+    String match, {
     int displayIndex = 0,
   }) {
     final rawName = conciseMatchLineLabel(
@@ -1124,7 +1125,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                       } else if (value == 'edit') {
                         editLink(row);
                       } else if (value == 'delete') {
-                        deleteLink(row['id'].toString());
+                        deleteLink(row['id'].toString(), name, type, match);
                       }
                     },
                     itemBuilder: (_) => const [
@@ -1322,11 +1323,13 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                         );
                       });
                 }
+                final match = '${englishKnownFootballName(selected.first['home_team'].toString())} vs '
+                    '${englishKnownFootballName(selected.first['away_team'].toString())}';
                 return ListView(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
                     children: [
                       Text(
-                          '${englishKnownFootballName(selected.first['home_team'].toString())} vs ${englishKnownFootballName(selected.first['away_team'].toString())}',
+                          match,
                           style: Theme.of(context).textTheme.titleMedium),
                       if (widget.showUploadForm) ...[
                         const SizedBox(height: 18),
@@ -1340,8 +1343,17 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                         _input('Link', link, enabled: !useWebView),
                         _input('Referer', referer),
                         _input('Origin', origin),
-                        _input('keyID', keyId, enabled: !useWebView),
-                        _input('keyData', keyData, enabled: !useWebView),
+                        PlaybackKeyField(
+                          label: 'keyID',
+                          controller: keyId,
+                          enabled: !useWebView && !loading,
+                        ),
+                        const SizedBox(height: 14),
+                        PlaybackKeyField(
+                          label: 'keyData',
+                          controller: keyData,
+                          enabled: !useWebView && !loading,
+                        ),
                         const SizedBox(height: 12),
                         FilledButton.icon(
                             onPressed: loading ? null : addLink,
@@ -1449,7 +1461,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                     ),
                                   ),
                                 for (final entry in rows.asMap().entries)
-                                  _serverCard(entry.value, colors, displayIndex: entry.key),
+                                  _serverCard(entry.value, colors, match, displayIndex: entry.key),
                               ],
                             );
                           },

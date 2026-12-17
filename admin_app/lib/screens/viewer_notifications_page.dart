@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
 import '../services/admin_identity.dart';
+import '../widgets/unsaved_changes_guard.dart';
 
 class ViewerNotificationsPage extends StatefulWidget {
   const ViewerNotificationsPage({
@@ -27,6 +28,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
   final _requests = <(String, String, String, String), String>{};
   String _destination = 'home';
   bool _busy = false;
+  bool _previewing = false;
   String? _status;
 
   Future<dynamic> _load() => Supabase.instance.client
@@ -86,6 +88,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
   }
 
   Future<void> _confirm() async {
+    if (_busy || _previewing) return;
     final title = _title.text.trim();
     final body = _body.text.trim();
     final destination = _destination;
@@ -106,6 +109,27 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
       return;
     }
 
+    setState(() => _previewing = true);
+    final int? count;
+    try {
+      final preview = await _invoke({'action': 'preview_audience'});
+      count = preview['count'] is int ? preview['count'] as int : null;
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _previewing = false;
+          _status = 'Could not verify how many devices will receive this. Try again.';
+        });
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _previewing = false);
+    if (count == null || count < 1) {
+      setState(() => _status = 'No viewer devices are opted in yet.');
+      return;
+    }
+
     final accepted = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -115,6 +139,10 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Text('Send to about $count ${count == 1 ? 'device' : 'devices'}.'),
+              Text(destination == 'live2' ? 'Opens Live 2.' : 'Opens Home.'),
+              const Text('A sent announcement cannot be recalled.'),
+              const SizedBox(height: 12),
               Text(body),
               if (imageUrl.isNotEmpty) ...[
                 const SizedBox(height: 12),
@@ -153,7 +181,13 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) {
+    final blocked = _busy || _previewing;
+    return UnsavedChangesGuard(
+      controllers: [_title, _body, _image],
+      dirty: () => _destination != 'home',
+      busy: blocked,
+      child: Scaffold(
         appBar: AppBar(
           title: const Text('Viewer Notifications'),
           actions: [
@@ -169,20 +203,20 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
           children: [
             TextField(
               controller: _title,
-              enabled: !_busy,
+              enabled: !blocked,
               maxLength: 80,
               decoration: const InputDecoration(labelText: 'Title'),
             ),
             TextField(
               controller: _body,
-              enabled: !_busy,
+              enabled: !blocked,
               maxLength: 240,
               maxLines: 3,
               decoration: const InputDecoration(labelText: 'Message'),
             ),
             TextField(
               controller: _image,
-              enabled: !_busy,
+              enabled: !blocked,
               maxLength: 1024,
               keyboardType: TextInputType.url,
               decoration: const InputDecoration(
@@ -196,16 +230,16 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
                 DropdownMenuItem(value: 'home', child: Text('Home')),
                 DropdownMenuItem(value: 'live2', child: Text('Live 2')),
               ],
-              onChanged: _busy
+              onChanged: blocked
                   ? null
                   : (value) => setState(() => _destination = value ?? 'home'),
             ),
             const SizedBox(height: 12),
             FilledButton(
-              onPressed: _busy ? null : _confirm,
-              child: const Text('Preview announcement'),
+              onPressed: blocked ? null : _confirm,
+              child: Text(_previewing ? 'Checking audience…' : 'Preview announcement'),
             ),
-            if (_status case final message?) Text(message),
+            if (_status case final message?) Semantics(liveRegion: true, child: Text(message)),
             const Divider(),
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
@@ -213,7 +247,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
               title: const Text('Notification history'),
               children: [
                 TextButton.icon(
-                  onPressed: _busy
+                  onPressed: blocked
                       ? null
                       : () => _run(() async {
                             await _invoke({'action': 'refresh_delivery'});
@@ -265,5 +299,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
             ),
           ],
         ),
-      );
+      ),
+    );
+  }
 }

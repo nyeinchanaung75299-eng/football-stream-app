@@ -22,7 +22,6 @@ on:
       - "scripts/diagnose_public_football_sources.mjs"
       - "supabase/functions/_shared/experimental_football_sources.mjs"
       - "supabase/functions/_shared/public_source_media.mjs"
-      - "supabase/functions/_shared/public_football_feeds.mjs"
       - "admin_app/lib/screens/soco_import_page.dart"
       - ".github/workflows/verify-performance-pr.yml"
 

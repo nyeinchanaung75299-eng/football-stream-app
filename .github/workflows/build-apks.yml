@@ -32,8 +32,8 @@ permissions:
   actions: write
 
 concurrency:
-  group: nca-android-release
-  cancel-in-progress: true
+  group: ${{ ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.publish_update || inputs.publish_admin_only)) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[publish-update]') || contains(github.event.head_commit.message, '[publish-admin-only]')))) && 'nca-android-release' || format('nca-android-build-{0}', github.ref) }}
+  cancel-in-progress: false
 
 jobs:
   verify-ios:

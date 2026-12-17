@@ -1,4 +1,5 @@
 import '../widgets/unsaved_changes_guard.dart';
+import '../widgets/playback_key_field.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -808,18 +809,15 @@ class _ChannelEditorState extends State<_ChannelEditor> {
                               decoration: const InputDecoration(
                                   labelText: 'Origin (optional)'),
                             ),
-                            TextField(
+                            PlaybackKeyField(
                               controller: lines[i].keyId,
-                              decoration: const InputDecoration(
-                                labelText: 'Key One / ClearKey ID (optional)',
-                              ),
+                              label: 'Key One / ClearKey ID (optional)',
+                              enabled: !saving,
                             ),
-                            TextField(
+                            PlaybackKeyField(
                               controller: lines[i].keyData,
-                              decoration: const InputDecoration(
-                                labelText:
-                                    'Key Two / ClearKey value (optional)',
-                              ),
+                              label: 'Key Two / ClearKey value (optional)',
+                              enabled: !saving,
                             ),
                           ],
                         ),

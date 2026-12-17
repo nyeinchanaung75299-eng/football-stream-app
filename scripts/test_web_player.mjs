@@ -1211,8 +1211,11 @@ test('startup and rebuffer telemetry measure elapsed playback time with host-onl
   const hls = { ...source('hls'), id: 'line-123', url: 'https://proxy.example.invalid/p/SECRET?token=SECRET' };
   const h = createHarness({ plans: { [hls.url]: { noPlaying: true } } });
   await h.open([hls]);
+  const status = h.elements.get('football-player-status');
+  assert.equal(status.textContent, 'Opening stream…');
   await h.tick(400);
   h.video.emit('playing');
+  assert.equal(status.textContent, '');
   const started = h.events.find(event => event.name === 'playback started');
   assert.equal(started.properties.startup_ms, 400);
   assert.equal(started.properties.line_id, 'line-123');
@@ -1223,10 +1226,12 @@ test('startup and rebuffer telemetry measure elapsed playback time with host-onl
   h.video.currentTime = 1;
   h.video.emit('timeupdate');
   h.video.emit('waiting');
+  assert.equal(status.textContent, 'Buffering…');
   h.video.emit('waiting');
   await h.tick(1700);
   h.video.currentTime = 2;
   h.video.emit('timeupdate');
+  assert.equal(status.textContent, '');
   completed = h.events.filter(event => event.name === 'playback buffering ended');
   assert.equal(completed.length, 2, 'Duplicate waiting must describe one buffering episode');
   assert.equal(completed[1].properties.phase, 'rebuffer');

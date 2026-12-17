@@ -8,6 +8,17 @@ build/
 *.iml
 android/.gradle/
 **/android/.gradle/
+node_modules/
+coverage/
+__pycache__/
+.DS_Store
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.service-account.json
+key.properties
 
 # Buyer private settings are kept outside source snapshots.
 customer_profiles/private/

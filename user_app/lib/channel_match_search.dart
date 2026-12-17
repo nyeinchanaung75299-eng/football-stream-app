@@ -1,6 +1,7 @@
 String _words(Object? value) => (value ?? '').toString().toLowerCase()
     .replaceAllMapped(RegExp(r'([a-z])([0-9])'), (m) => '${m[1]} ${m[2]}')
-    .replaceAll(RegExp(r'[^a-z0-9]+'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+    .replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true), ' ')
+    .replaceAll(RegExp(r'\s+'), ' ').trim();
 
 String programmeSearchText(Map programme) =>
     '${programme['title'] ?? ''} ${programme['subtitle'] ?? ''} ${programme['description'] ?? ''}';
@@ -61,10 +62,14 @@ bool programmeCoversMatch(Map programme, Map match, {DateTime? now}) {
 }
 
 bool channelMatchesProgrammeQuery(Map channel, List<Map<String, dynamic>> programmes, String query) {
-  final expanded = query.toLowerCase().replaceAll(RegExp(r'\bspurs\b|စပါး'), 'tottenham');
-  final terms = _words(expanded).split(' ').where((s) => s.isNotEmpty).toList();
-  if (terms.isEmpty) return true;
+  final original = _words(query);
+  if (original.isEmpty) return true;
+  final terms = original.split(' ');
+  final expanded = terms.map((term) {
+    return term == 'spurs' || term == 'စပါး' ? 'tottenham' : term;
+  }).toList();
   final metadata = _words('${channel['name'] ?? ''} ${channel['category'] ?? ''}');
-  bool matches(String text) => terms.every(text.contains);
+  bool matches(String text) =>
+      terms.every(text.contains) || expanded.every(text.contains);
   return matches(metadata) || programmes.any((p) => matches('$metadata ${_words(programmeSearchText(p))}'));
 }

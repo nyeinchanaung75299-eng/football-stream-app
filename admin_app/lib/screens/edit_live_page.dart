@@ -71,14 +71,16 @@ class _EditLivePageState extends State<EditLivePage> {
 
   final _deletingMatches = <String>{};
 
-  Future<void> _deleteMatch(String id) async {
+  Future<void> _deleteMatch(Map<String, dynamic> match) async {
+    final id = match['id'].toString();
     if (!_deletingMatches.add(id)) return;
     try {
       final copyToHighlights = await showDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
           title: const Text('Remove match from Live?'),
-          content: const Text(
+          content: Text(
+            '${_matchSummary(match)}\n\n'
             'Move to Highlights keeps the match details, logos and score. '
             'Both actions remove its live links.',
           ),
@@ -89,6 +91,9 @@ class _EditLivePageState extends State<EditLivePage> {
             ),
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, false),
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(dialogContext).colorScheme.error,
+              ),
               child: const Text('Delete match'),
             ),
             FilledButton(
@@ -123,13 +128,16 @@ class _EditLivePageState extends State<EditLivePage> {
     }
   }
 
-  Future<void> _deleteLinks(String id) async {
+  Future<void> _deleteLinks(Map<String, dynamic> match) async {
+    final id = match['id'].toString();
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Delete live links?'),
-        content: const Text(
-          'All live links for this match will be permanently deleted. The match itself stays.',
+        content: Text(
+          '${_matchSummary(match)}\n\n'
+          'All live links for this match will be permanently deleted. '
+          'The match itself stays.',
         ),
         actions: [
           TextButton(
@@ -138,12 +146,16 @@ class _EditLivePageState extends State<EditLivePage> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogContext).colorScheme.error,
+              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+            ),
             child: const Text('DELETE LINKS'),
           ),
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
 
     try {
       await Supabase.instance.client
@@ -276,9 +288,9 @@ class _EditLivePageState extends State<EditLivePage> {
                             return _LiveEditCard(
                               match: match,
                               onEditMatch: () => _editMatch(match),
-                              onDeleteMatch: () => _deleteMatch(id),
+                              onDeleteMatch: () => _deleteMatch(match),
                               onEditLinks: () => _openLinks(id),
-                              onDeleteLinks: () => _deleteLinks(id),
+                              onDeleteLinks: () => _deleteLinks(match),
                             );
                           },
                         )),
@@ -786,3 +798,19 @@ class _EditMatchPageState extends State<_EditMatchPage> {
 DateTime _kickoffOf(Map<String, dynamic> match) =>
     DateTime.tryParse(match['kickoff_at']?.toString() ?? '')?.toLocal() ??
     DateTime.now();
+
+String _matchSummary(Map<String, dynamic> match) {
+  final kickoff = DateTime.tryParse('${match['kickoff_at'] ?? ''}');
+  final league = '${match['league'] ?? ''}'.trim();
+  final countRows = match['stream_links'];
+  final count = countRows is List && countRows.isNotEmpty && countRows.first is Map
+      ? (countRows.first as Map)['count']
+      : null;
+  return [
+    '${match['home_team'] ?? 'Home'} vs ${match['away_team'] ?? 'Away'}',
+    if (league.isNotEmpty) league,
+    if (kickoff != null)
+      '${DateFormat('dd MMM yyyy, h:mm a', 'en_US').format(myanmarTime(kickoff))} MMT',
+    if (count != null) '$count live links',
+  ].join('\n');
+}

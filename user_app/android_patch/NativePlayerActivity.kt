@@ -1112,7 +1112,8 @@ class NativePlayerActivity : Activity() {
                 return
             }
         }
-        showStatus("No working server\nTap Server to choose again")
+        showStatus("No working line\nTap here to choose a line or retry")
+        statusText.setOnClickListener { showServerMenu() }
         autoFallbackTried.clear()
         renderServerRail()
     }

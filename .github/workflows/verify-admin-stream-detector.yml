@@ -7,6 +7,7 @@ on:
       - 'admin_app/**'
       - 'user_app/**'
       - 'supabase/functions/viewer-network-api/**'
+      - 'supabase/functions/viewer-notify/**'
       - 'supabase/functions/_shared/viewer_network_api.mjs'
       - 'scripts/test_viewer_network_api.mjs'
       - 'cloudflare/public-api/src/website_stream_scanner.mjs'
@@ -38,6 +39,10 @@ on:
       - 'scripts/test_configure_android_permissions.py'
       - 'scripts/test_detector_resource_observer.mjs'
       - 'scripts/test_channel_media_probe.mjs'
+      - 'scripts/test_highlight_details_error.mjs'
+      - 'scripts/test_repository_fixture_scope.mjs'
+      - 'scripts/test_repository_mpd_sync.mjs'
+      - 'scripts/test_viewer_notify.mjs'
       - '.github/workflows/verify-admin-stream-detector.yml'
   workflow_dispatch:
 
@@ -77,6 +82,7 @@ jobs:
           node --test scripts/test_epg_host_match.mjs
           node --test scripts/test_football_highlights.mjs
           node --test scripts/test_public_highlights.mjs
+          node --test scripts/test_highlight_details_error.mjs scripts/test_repository_fixture_scope.mjs scripts/test_repository_mpd_sync.mjs scripts/test_viewer_notify.mjs
           node --test supabase/functions/_shared/nca_private_admin_bot.test.mjs
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -91,9 +97,11 @@ jobs:
       - name: Generate Android project
         working-directory: admin_app
         run: |
+          had_widget_test=false
+          if test -e test/widget_test.dart; then had_widget_test=true; fi
           flutter create --platforms=android .
           python3 ../scripts/configure_gradle_distribution.py android/gradle/wrapper/gradle-wrapper.properties
-          rm -f test/widget_test.dart
+          if [ "$had_widget_test" = false ]; then rm -f test/widget_test.dart; fi
       - name: Install dependencies
         working-directory: admin_app
         run: flutter pub get
@@ -156,9 +164,11 @@ jobs:
       - name: Generate Viewer Android project
         working-directory: user_app
         run: |
+          had_widget_test=false
+          if test -e test/widget_test.dart; then had_widget_test=true; fi
           flutter create --platforms=android .
           python3 ../scripts/configure_gradle_distribution.py android/gradle/wrapper/gradle-wrapper.properties
-          rm -f test/widget_test.dart
+          if [ "$had_widget_test" = false ]; then rm -f test/widget_test.dart; fi
       - name: Verify compact Web and native player UI contracts
         run: |
           python3 scripts/generate_embedded_player.py --check
