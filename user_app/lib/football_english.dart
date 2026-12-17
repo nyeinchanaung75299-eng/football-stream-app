@@ -493,6 +493,11 @@ const _footballAliases = <String, String>{
 final _nonLatin = RegExp(
   r'[^\x20-\x7e\u00a0-\u024f\u0300-\u036f\u1e00-\u1eff\u2000-\u206f]',
 );
+// Team and league names may use Myanmar script. Keep streamer redaction
+// on the stricter matcher above.
+final _unsupportedMatchScript = RegExp(
+  r'[^\x20-\x7e\u00a0-\u024f\u0300-\u036f\u1000-\u109f\u1e00-\u1eff\u2000-\u206f\uaa60-\uaa7f\ua9e0-\ua9ff]',
+);
 final _aliasPattern = RegExp(
   (_footballAliases.keys.toList()..sort((a, b) => b.length.compareTo(a.length)))
       .map(RegExp.escape)
@@ -550,7 +555,8 @@ String _englishCandidate(
       final translated = translateFootball
           ? englishFootballName(candidate, kind: kind)
           : candidate.replaceAll(RegExp(r'\s+'), ' ').trim();
-      if (translated.isNotEmpty && !_nonLatin.hasMatch(translated)) {
+      if (translated.isNotEmpty && !(translateFootball ? _unsupportedMatchScript : _nonLatin)
+              .hasMatch(translated)) {
         return translated;
       }
       originalName ??= translated.isNotEmpty ? translated : null;
