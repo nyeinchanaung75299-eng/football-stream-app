@@ -166,6 +166,18 @@ class _DashboardPageState extends State<DashboardPage> {
                 IconButton(
                   tooltip: 'Logout',
                   onPressed: () async {
+                    final identity = AdminIdentity.userId;
+                    final confirmed = await showDialog<bool>(
+                      context: context,
+                      builder: (dialog) => AlertDialog(
+                        title: const Text('Sign out of NCA Admin?'),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+                          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Sign out')),
+                        ],
+                      ),
+                    );
+                    if (!mounted || confirmed != true || AdminIdentity.userId != identity) return;
                     await AnalyticsService.capture('admin logout');
                     {
                       AdminWebSourceCache.clear();

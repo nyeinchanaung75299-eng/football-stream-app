@@ -24,6 +24,9 @@ class _LoginPageState extends State<LoginPage> {
   bool loading = false;
   bool hidePassword = true;
   String? signInError;
+  String? emailError;
+  String? passwordError;
+  bool _slowSignIn = false;
 
   @override
   void dispose() {
@@ -35,22 +38,28 @@ class _LoginPageState extends State<LoginPage> {
 
   Future<void> login() async {
     if (loading || widget.connecting) return;
-    if (email.text.trim().isEmpty || password.text.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Enter your admin email and password.')),
-      );
-      return;
-    }
+    final address = email.text.trim();
+    final secret = password.text;
+    setState(() {
+      emailError = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(address)
+          ? null : 'Enter a valid admin email.';
+      passwordError = secret.isEmpty ? 'Enter your password.' : null;
+    });
+    if (emailError != null || passwordError != null) return;
 
     setState(() {
       loading = true;
+      _slowSignIn = false;
       signInError = null;
     });
     final watch = Stopwatch()..start();
+    final slow = Timer(const Duration(seconds: 8), () {
+      if (mounted) setState(() => _slowSignIn = true);
+    });
     final route = Uri.tryParse(selectedBackend ?? '')?.host;
     unawaited(AnalyticsService.capture('admin login attempted'));
     try {
-      await AdminIdentity.signIn(email.text.trim(), password.text)
+      await AdminIdentity.signIn(address, secret)
           // Allow the Auth relay to finish waiting on Supabase.
           .timeout(const Duration(seconds: 45));
       unawaited(
@@ -80,6 +89,7 @@ class _LoginPageState extends State<LoginPage> {
       );
       if (mounted) setState(() => signInError = issue.message);
     } finally {
+      slow.cancel();
       if (mounted) setState(() => loading = false);
     }
   }
@@ -108,7 +118,7 @@ class _LoginPageState extends State<LoginPage> {
                     ),
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(24, 30, 24, 24),
-                      child: Column(
+                      child: AutofillGroup(child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Container(
@@ -161,23 +171,38 @@ class _LoginPageState extends State<LoginPage> {
                             enabled: !widget.connecting && !loading,
                             keyboardType: TextInputType.emailAddress,
                             textInputAction: TextInputAction.next,
-                            decoration: const InputDecoration(
+                            autofillHints: const [AutofillHints.username, AutofillHints.email],
+                            autocorrect: false,
+                            onChanged: (_) {
+                              if (emailError != null) setState(() => emailError = null);
+                            },
+                            decoration: InputDecoration(
                               labelText: 'Admin email',
-                              prefixIcon: Icon(Icons.alternate_email_rounded),
+                              errorText: emailError,
+                              prefixIcon: const Icon(Icons.alternate_email_rounded),
                             ),
                           ),
                           const SizedBox(height: 14),
                           TextField(
                             controller: password,
                             enabled: !widget.connecting && !loading,
+                            autofillHints: const [AutofillHints.password],
+                            textInputAction: TextInputAction.done,
                             obscureText: hidePassword,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            onChanged: (_) {
+                              if (passwordError != null) setState(() => passwordError = null);
+                            },
                             onSubmitted: (_) => loading ? null : login(),
                             decoration: InputDecoration(
                               labelText: 'Password',
+                              errorText: passwordError,
                               prefixIcon: const Icon(
                                 Icons.lock_outline_rounded,
                               ),
                               suffixIcon: IconButton(
+                                tooltip: hidePassword ? 'Show password' : 'Hide password',
                                 onPressed: () => setState(
                                   () => hidePassword = !hidePassword,
                                 ),
@@ -199,6 +224,10 @@ class _LoginPageState extends State<LoginPage> {
                               ),
                             ),
                           ],
+                          if (loading && _slowSignIn) Padding(
+                            padding: const EdgeInsets.only(top: 12),
+                            child: Semantics(liveRegion: true, child: const Text('Still connecting…')),
+                          ),
                           const SizedBox(height: 20),
                           SizedBox(
                             width: double.infinity,
@@ -246,7 +275,7 @@ class _LoginPageState extends State<LoginPage> {
                             ],
                           ),
                         ],
-                      ),
+                      )),
                     ),
                   ),
                 ),

@@ -1,5 +1,6 @@
 import 'dart:async';
 import '../viewer_notifications.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../viewer_navigation.dart';
 import '../widgets/tab_swipe_region.dart';
@@ -64,7 +65,12 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
       onTabSelected: _select),
   };
   @override
-  Widget build(BuildContext context) => TabSwipeRegion(
+  Widget build(BuildContext context) => PopScope(
+    canPop: kIsWeb || defaultTargetPlatform != TargetPlatform.android || _index == 0,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop && _index != 0) _select(0);
+    },
+    child: TabSwipeRegion(
     index: _index, count: viewerSourceTabs.length, onSelected: _select,
     child: Stack(fit: StackFit.expand, children: [
       for (final index in (_visited.toList()..sort()))
@@ -73,5 +79,6 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
             child: FocusScope(canRequestFocus: _index == index,
               descendantsAreFocusable: _index == index, child: _page(index)))),
     ]),
+    ),
   );
 }

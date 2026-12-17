@@ -1,9 +1,11 @@
 # Football Stream Suite
 
-Starter project for:
-- `admin_app/` — Flutter admin dashboard inspired by the supplied reference UI
-- `user_app/` — Flutter viewer app for active football matches
-- `supabase/schema.sql` — Supabase tables + Row Level Security policies
+NCA is a Flutter Admin and Viewer suite for live matches, channels, highlights and announcements.
+
+- `admin_app/` manages matches, channel sources and Viewer announcements. Production Admin login uses Firebase Auth with an approved Supabase Admin profile binding.
+- `user_app/` loads public schedules and opens playable streams on Android, iOS and Web.
+- `supabase/` contains the database schema, migration history, RLS policies and Edge Functions.
+- `cloudflare/public-api/` serves public metadata and playback. `vercel/network-backup/` provides the no-VPN fallback on restricted networks.
 
 ## What is included
 
@@ -51,35 +53,25 @@ where email = 'YOUR_ADMIN_EMAIL'
 on conflict (id) do update set role = excluded.role;
 ```
 
-## 2. Run Admin App
+## 2. Run the apps locally
 
-Supabase URL and publishable key are already configured in `admin_app/lib/main.dart`.
+Use Flutter 3.50.3, the version pinned for CI. For local Web development:
 
 ```bash
 cd admin_app
 flutter pub get
-flutter run
+flutter run -d chrome
 ```
-
-## 3. Run User App
-
-Supabase URL and publishable key are already configured in `user_app/lib/main.dart`.
 
 ```bash
 cd user_app
 flutter pub get
-flutter run
+flutter run -d chrome
 ```
 
-For a custom backend:
+Use the [Admin platform setup](admin_app/PLATFORM_SETUP.md) and [Viewer platform setup](user_app/PLATFORM_SETUP.md) for native development. CI generates the native platform directories and adds the production player and notification integration. See [GitHub APK builds](GITHUB_BUILD.md) for the build and release workflow. Use [Customer profiles](docs/CUSTOMER_PROFILES_AND_BACKUPS.md) when preparing a separate backend and release repository.
 
-```bash
-cd user_app
-flutter pub get
-flutter run \
-  --dart-define=SUPABASE_URL=https://YOUR_PROJECT.supabase.co \
-  --dart-define=SUPABASE_ANON_KEY=YOUR_ANON_KEY
-```
+Run `make test` with Node, Python, Flutter and Docker available. Use `make test-node`, `make test-python`, `make test-flutter` or `make test-db` to run an individual suite. See the [engineering documentation index](docs/README.md) for active guides.
 
 ## Notes
 
@@ -87,7 +79,7 @@ flutter run \
 - RLS allows only users with `profiles.role = 'admin'` to create/update/delete content.
 - Anonymous users can read published match metadata and safe stream counts.
   Raw playback URLs and keys remain behind the protected gateway.
-- This starter targets the common Android use case. Test your exact HLS/DASH streams on the target devices.
+- Test HLS and DASH on target devices before publishing a line.
 - DRM-protected streams require the proper licensed DRM integration and cannot be handled by merely pasting a URL.
 
 ## V2: Own ClearKey / headers / WebView

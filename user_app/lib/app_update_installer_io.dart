@@ -23,6 +23,7 @@ Future<void> downloadAndInstallApk(
   Future<Directory> Function()? temporaryDirectory,
   Future<void> Function(String, ApkAction)? deliverVerifiedFile,
   void Function(double value)? onProgress,
+  ApkDownloadCancellation? cancellation,
 }) async {
   final expected = expectedSha256.trim().toLowerCase();
   if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(expected)) {
@@ -34,8 +35,9 @@ Future<void> downloadAndInstallApk(
   }
 
   const maxBytes = 45 * 1024 * 1024;
-  final client = clientFactory?.call() ?? http.Client();
   final dir = await (temporaryDirectory?.call() ?? getTemporaryDirectory());
+  if (cancellation?.isCancelled == true) throw const ApkDownloadCancelled();
+  final client = clientFactory?.call() ?? http.Client();
   final file = File('${dir.path}/NCA-update.apk');
   var received = 0;
   int? total;
@@ -43,7 +45,7 @@ Future<void> downloadAndInstallApk(
     if (await file.exists()) await file.delete();
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
-        final request = http.Request('GET', uri);
+        final request = http.AbortableRequest('GET', uri, abortTrigger: cancellation?.signal);
         request.headers['Accept'] = 'application/vnd.android.package-archive';
         request.headers['Cache-Control'] = 'no-cache';
         if (received > 0) request.headers['Range'] = 'bytes=$received-';
@@ -108,6 +110,7 @@ Future<void> downloadAndInstallApk(
         }
         break;
       } catch (_) {
+        if (cancellation?.isCancelled == true) throw const ApkDownloadCancelled();
         // Transient network/idle failure: keep received bytes and retry with
         // a matching Content-Range. A hash mismatch never starts an install.
         if (attempt == 2) rethrow;
@@ -116,6 +119,7 @@ Future<void> downloadAndInstallApk(
 
     if (received == 0) throw StateError('APK download was empty.');
     final digest = await sha256.bind(file.openRead()).first;
+    if (cancellation?.isCancelled == true) throw const ApkDownloadCancelled();
     if (digest.toString().toLowerCase() != expected) {
       throw StateError('Downloaded APK failed SHA-256 verification.');
     }
@@ -168,6 +172,7 @@ Future<void> downloadAndInstallApk(
     }
   } finally {
     client.close();
+    if (cancellation?.isCancelled == true && await file.exists()) await file.delete();
     // A failed or incomplete file must never be offered to another update.
     // Each new update starts from a fresh temporary file.
   }

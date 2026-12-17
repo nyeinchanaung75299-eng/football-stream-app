@@ -554,6 +554,9 @@
   <script>
   (() => {
     const overlay=document.getElementById('football-player-overlay');
+    const inBurmese=/^my(?:-|$)/i.test(window.navigator?.language||'');
+    const playerText=(english,burmese)=>inBurmese?burmese:english;
+    const chooseLineTitle=playerText('Choose line','လိုင်းရွေးမယ်');
     const video=document.getElementById('football-player-video');
     const titleEl=document.getElementById('football-player-title');
     const serverButton=document.getElementById('football-player-server');
@@ -646,7 +649,9 @@
       if(!isCurrentPlayback(token)||document.hidden||activeBuffering?.token===token)return;
       activeBuffering={token,startedAt:playbackClock(),
         phase:playbackStartedToken===token?'rebuffer':'startup'};
-      statusEl.textContent=activeBuffering.phase==='startup'?'Opening stream…':'Buffering…';
+      statusEl.textContent=activeBuffering.phase==='startup'
+        ?playerText('Opening stream…','ဗီဒီယို ဖွင့်နေပါတယ်…')
+        :playerText('Buffering…','ဗီဒီယို ခဏစောင့်ပါ…');
       capturePlayerEvent('playback buffering',{
         ...playbackProperties(index),phase:activeBuffering.phase
       });
@@ -1128,8 +1133,8 @@
 
       // A timeout can also be a proxy/origin or manifest problem. Do not
       // diagnose the failure as 'HLS required' from the source format alone.
-      showMessage((message||'No working line')+
-        ' • No other working line is available.',true);
+      showMessage(playerText((message||'No working line')+
+        ' • No other working line is available.','ဗီဒီယို ဖွင့်မရပါ။ လိုင်းပြောင်းပါ သို့မဟုတ် ပြန်စမ်းပါ။'),true);
     }
 
     function closePlayerMenu(){
@@ -1193,7 +1198,7 @@
 
     function openLineMenu(){
       revealControls();
-      menuTitle.textContent='Choose line';
+      menuTitle.textContent=chooseLineTitle;
       menuItems.innerHTML='';
       visibleLineEntries().forEach(({source,index})=>{
         const type=sourceType(source).toUpperCase();
@@ -1727,11 +1732,15 @@
       }
     }
 
-    document.getElementById('football-player-retry-line').addEventListener('click',event=>{
+    const retryLineButton=document.getElementById('football-player-retry-line');
+    retryLineButton.textContent=playerText('Retry','ပြန်စမ်းမယ်');
+    retryLineButton.addEventListener('click',event=>{
       event.stopPropagation();
       loadSource(currentSourceIndex,true);
     });
-    document.getElementById('football-player-choose-line').addEventListener('click',event=>{
+    const chooseLineButton=document.getElementById('football-player-choose-line');
+    chooseLineButton.textContent=chooseLineTitle;
+    chooseLineButton.addEventListener('click',event=>{
       event.stopPropagation();
       openLineMenu();
     });
@@ -2048,7 +2057,7 @@
       if(extra.some(source=>!source||!source.url))return;
       sources.push(...extra);
       updateServerButton(currentSourceIndex);
-      if(!menuPanel.classList.contains('hidden')&&menuTitle.textContent==='Choose line')openLineMenu();
+      if(!menuPanel.classList.contains('hidden')&&menuTitle.textContent===chooseLineTitle)openLineMenu();
     };
 
     function preconnectMediaRoute(value){

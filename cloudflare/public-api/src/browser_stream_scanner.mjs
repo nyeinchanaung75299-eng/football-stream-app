@@ -2,12 +2,11 @@
 // No Puppeteer dependency. Never reads network request headers, cookies,
 // Authorization values, response bodies, DRM keys or browser credentials.
 // It observes only URLs of public media requests while loading authorized pages.
-import { classifyStream, rejectTarget, isVerifiedAdmin } from "./website_stream_scanner.mjs";
+import { classifyStream, rejectTarget, isVerifiedAdmin, readScanBody } from "./website_stream_scanner.mjs";
 
 const MAX_SCAN_MS = 9500;
 const FIRST_MEDIA_GRACE_MS = 3000;
 const MAX_RESULTS = 30;
-const MAX_RESPONSE_BYTES = 4096;
 
 function response(payload,status=200) {
   return new Response(JSON.stringify(payload),{status,headers:{
@@ -285,6 +284,9 @@ export async function captureBrowserMedia(env,pageUrl,{
 
 export async function handleBrowserStreamScan(request,env,{fetchImpl=fetch,allowRequest=null,capture=captureBrowserMedia}={}){
   if(request.method!=="POST")return response({error:"POST required."},405);
+  if (allowRequest && !await allowRequest(request, env, "admin-scan-verification", 30)) {
+    return response({error:"Too many browser scans. Please try later."},429);
+  }
   let authorized=false;
   try { authorized=await isVerifiedAdmin(request,env,fetchImpl); }
   catch{return response({error:"Admin session verification unavailable."},503);}
@@ -303,10 +305,11 @@ export async function handleBrowserStreamScan(request,env,{fetchImpl=fetch,allow
   }
   let raw;
   try{
-    const body=await request.text();
-    if(body.length>MAX_RESPONSE_BYTES)return response({error:"Request too large."},413);
-    raw=JSON.parse(body);
-  }catch{return response({error:"Invalid JSON body."},400);}
+    raw = await readScanBody(request);
+  } catch (error) {
+    if (error instanceof RangeError) return response({error:"Request too large."},413);
+    return response({error:"Invalid JSON body."},400);
+  }
   if(raw?.authorized!==true)return response({error:"Page inspection permission required."},400);
   const target=rejectTarget(raw?.url);
   if(!target)return response({error:"A public HTTP(S) page URL is required."},400);

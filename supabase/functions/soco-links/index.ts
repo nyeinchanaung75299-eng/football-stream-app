@@ -8,6 +8,8 @@ import { sourceLogo } from "../_shared/source_team_logos.mjs";
 import { loadYyzbFootballCatalogue } from '../_shared/yyzb_schedule.mjs';
 import {parseFawaCatalog} from '../_shared/fawa_catalog.mjs';
 import { probeStreamFirstChunk } from "../_shared/stream_probe.mjs";
+import { publicSourceUrl } from "../_shared/darkbyte_catalog.mjs";
+import { readLimitedText } from "../_shared/limited_body.mjs";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -39,9 +41,15 @@ Deno.serve(async (req) => {
 
   try {
     const requestUrl = new URL(req.url);
-    const body: Record<string, any> = req.method === "GET"
-      ? Object.fromEntries(requestUrl.searchParams.entries())
-      : await req.json().catch(() => ({}));
+    let body: Record<string, any>;
+    try {
+      body = req.method === "GET"
+        ? Object.fromEntries(requestUrl.searchParams.entries())
+        : JSON.parse(await readLimitedText(req, { limit: 32768 }) || "{}");
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw new SyntaxError();
+    } catch (error) {
+      return json({ error: "Invalid source request." }, error instanceof RangeError ? 413 : 400);
+    }
     let trustedRefresh=false;
     if(body.refresh_link_id){
       const backend=createClient(Deno.env.get('SUPABASE_URL')!,Deno.env.get('SUPABASE_ANON_KEY')!);
@@ -985,12 +993,21 @@ function skipProbeRequested(body: any) {
 }
 
 async function probeLines(lines: any[], skipProbe = false, strictManifest = false) {
+  const candidates = lines.slice(0, 30);
   if (skipProbe) {
-    return lines.map((line) => ({
+    return candidates.map((line) => ({
       ...line, health_status: "unknown", health_http: null, checked_at: null,
     }));
   }
-  return await Promise.all(lines.map((line) => probeLine(line, strictManifest)));
+  const results = new Array(candidates.length);
+  let next = 0;
+  await Promise.all(Array.from({length: Math.min(5, candidates.length)}, async () => {
+    while (next < candidates.length) {
+      const index = next++;
+      results[index] = await probeLine(candidates[index], strictManifest);
+    }
+  }));
+  return results;
 }
 
 async function probeLine(line: any, strictManifest = false) {
@@ -1010,7 +1027,7 @@ async function probeLine(line: any, strictManifest = false) {
 
   const type = String(line.stream_type ?? "").toLowerCase();
   const result = await probeStreamFirstChunk(value, {
-    headers, timeoutMs: 5500,
+    headers, timeoutMs: 5500, validateUrl: publicSourceUrl,
     validateFirstChunk: type === "hls"
       ? (chunk: Uint8Array, status: number) =>
         new TextDecoder().decode(chunk).includes("#EXTM3U") || (!strictManifest && status === 206)
@@ -1190,7 +1207,7 @@ async function fetchText(url: string, timeoutMs = 10000) {
       throw new Error(`Source returned HTTP ${response.status}.`);
     }
 
-    return await response.text();
+    return await readLimitedText(response, { limit: 6 * 1024 * 1024, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }

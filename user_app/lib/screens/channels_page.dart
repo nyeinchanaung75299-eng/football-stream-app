@@ -49,7 +49,7 @@ class _ChannelsPageState extends State<ChannelsPage>
   List<Map<String, dynamic>>? _lastChannels;
   DateTime? _catalogUpdatedAt;
   late final ScrollController _channelScroll;
-  bool opening = false;
+  String? _openingChannel;
   String selectedGroup = 'All';
   Map<String, int> groupPositions = const {};
   Map<String, String> nextFootball = const {};
@@ -490,12 +490,12 @@ class _ChannelsPageState extends State<ChannelsPage>
     Map<String, dynamic> channel, {
     bool viaVercel = false,
   }) async {
-    if (opening) return;
+    if (_openingChannel != null) return;
     final watchTappedAtMs = DateTime.now().millisecondsSinceEpoch;
     FocusManager.instance.primaryFocus?.unfocus();
     final id = channel['id']?.toString() ?? '';
     if (!RegExp(r'^[0-9a-fA-F-]{36}$').hasMatch(id)) return;
-    setState(() => opening = true);
+    setState(() => _openingChannel = id);
     try {
       // A stream-link request often needs an upstream service after the
       // metadata API replies. Give each route a bounded extra window.
@@ -575,7 +575,7 @@ class _ChannelsPageState extends State<ChannelsPage>
         );
       }
     } finally {
-      if (mounted) setState(() => opening = false);
+      if (mounted) setState(() => _openingChannel = null);
     }
   }
 
@@ -1031,10 +1031,13 @@ class _ChannelsPageState extends State<ChannelsPage>
                       final channel = group.value[index];
                       final image = channel['image_url']?.toString() ?? '';
                       final title = channel['name']?.toString() ?? 'Channel';
+                      final opening = _openingChannel != null &&
+                          _openingChannel == channel['id']?.toString();
+                      final colors = Theme.of(context).colorScheme;
                       return SizedBox(
                         width: 160,
                         child: InkWell(
-                          onTap: () => watch(channel),
+                          onTap: _openingChannel == null ? () => watch(channel) : null,
                           child: Column(
                             children: [
                               Expanded(
@@ -1053,6 +1056,13 @@ class _ChannelsPageState extends State<ChannelsPage>
                                               )
                                             : const Icon(Icons.tv, size: 38),
                                       ),
+                                      if (opening)
+                                        ColoredBox(
+                                          color: colors.surface.withValues(alpha: .92),
+                                          child: const Center(child: CircularProgressIndicator(
+                                            semanticsLabel: 'Opening channel',
+                                          )),
+                                        ),
                                       Positioned(
                                         top: 0,
                                         right: 0,
@@ -1107,11 +1117,11 @@ class _ChannelsPageState extends State<ChannelsPage>
                                   epgLinkedIds.contains(
                                     channel['id']?.toString(),
                                   ))
-                                const Text(
+                                Text(
                                   '● EPG',
                                   style: TextStyle(
-                                    color: Color(0xFF54E6C1),
-                                    fontSize: 9,
+                                    color: colors.primary,
+                                    fontSize: 11,
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
@@ -1127,8 +1137,8 @@ class _ChannelsPageState extends State<ChannelsPage>
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: Color(0xFF54E6C1),
+                                    style: TextStyle(
+                                      color: colors.primary,
                                       fontSize: 10,
                                       fontWeight: FontWeight.w700,
                                     ),

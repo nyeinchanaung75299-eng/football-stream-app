@@ -170,6 +170,7 @@ class PremiumMatchCard extends StatelessWidget {
               _PremiumAction(
                 enabled: canWatch,
                 label: actionLabel,
+                matchName: eventTitle ?? '$homeName vs $awayName',
                 onTap: onWatch,
               ),
             ],
@@ -201,9 +202,7 @@ class _StatusPill extends StatelessWidget {
         ? (timeLabel?.trim() ?? '')
         : DateFormat('h:mm a', 'en_US').format(kickoff!) +
             (timeZoneLabel.isEmpty ? '' : ' $timeZoneLabel');
-    final text = isLive
-        ? (timeZoneLabel.isNotEmpty && kickoff != null ? 'LIVE • $when' : 'LIVE')
-        : when.isEmpty ? 'SCHEDULED' : when;
+    final text = isLive ? 'LIVE' : when.isEmpty ? 'SCHEDULED' : when;
 
     return Container(
       constraints: const BoxConstraints(maxWidth: 165),
@@ -308,18 +307,27 @@ class _PremiumAction extends StatelessWidget {
   const _PremiumAction({
     required this.enabled,
     required this.label,
+    required this.matchName,
     required this.onTap,
   });
 
   final bool enabled;
   final String label;
+  final String matchName;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
 
-    return Opacity(
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: '$label. $matchName',
+      hint: enabled ? null : 'Playback is unavailable.',
+      onTap: enabled ? onTap : null,
+      excludeSemantics: true,
+      child: Opacity(
       opacity: enabled ? 1 : .52,
       child: Material(
         color: Colors.transparent,
@@ -327,7 +335,7 @@ class _PremiumAction extends StatelessWidget {
           onTap: enabled ? onTap : null,
           borderRadius: BorderRadius.circular(13),
           child: Ink(
-            height: 44,
+            height: 48,
             decoration: BoxDecoration(
               gradient: enabled
                   ? LinearGradient(
@@ -389,6 +397,7 @@ class _PremiumAction extends StatelessWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }

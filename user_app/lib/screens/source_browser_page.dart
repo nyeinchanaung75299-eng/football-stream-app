@@ -1165,7 +1165,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                             metaLabel: source == 'repository' && scheduleLabel != null
                                 ? 'Source time · Timezone unverified'
                                 : null,
-                            timeZoneLabel: '',
+                            timeZoneLabel: time == null ? '' : 'MMT',
                             isLive: live,
                             canWatch: ready || hasLineNotes,
                             actionLabel: source == 'soco'

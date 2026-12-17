@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../viewer_language.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:media_kit_video/media_kit_video.dart';
@@ -852,8 +853,8 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                                   const SizedBox(width: 10),
                                   Text(
                                     _progress?.started == true
-                                        ? 'Buffering…'
-                                        : 'Starting stream…',
+                                        ? viewerText(context, 'Buffering…', 'ဗီဒီယို ခဏစောင့်ပါ…')
+                                        : viewerText(context, 'Starting stream…', 'ဗီဒီယို ဖွင့်နေပါတယ်…'),
                                     style: const TextStyle(
                                       color: Colors.white,
                                       fontWeight: FontWeight.w700,
@@ -886,7 +887,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                                 ),
                                 const SizedBox(height: 12),
                                 Text(
-                                  _errorText!,
+                                  viewerText(context, _errorText!, 'ဗီဒီယို ဖွင့်မရပါ။ လိုင်းပြောင်းကြည့်ပါ။'),
                                   textAlign: TextAlign.center,
                                   style: const TextStyle(
                                     color: Colors.white,
@@ -898,13 +899,13 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                                 FilledButton.icon(
                                   onPressed: _pickLine,
                                   icon: const Icon(Icons.dns_rounded),
-                                  label: const Text('CHOOSE ANOTHER LINE'),
+                                  label: Text(viewerText(context, 'CHOOSE ANOTHER LINE', 'အခြားလိုင်း ရွေးမယ်')),
                                 ),
                                 TextButton(
                                   onPressed: () => unawaited(
                                     _openLine(_selectedIndex, userSelected: true),
                                   ),
-                                  child: const Text('Retry current line'),
+                                  child: Text(viewerText(context, 'Retry current line', 'ဒီလိုင်းကို ပြန်စမ်းမယ်')),
                                 ),
                               ],
                             ),

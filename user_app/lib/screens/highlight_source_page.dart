@@ -281,6 +281,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
                       homeLogo: (row['home_logo_url'] ?? row['thumbnail_url'])?.toString(),
                       awayLogo: row['away_logo_url']?.toString(),
                       kickoff: date,
+                      timeZoneLabel: 'MMT',
                       isLive: false,
                       canWatch: hasLines && !_opening,
                       actionLabel: hasLines ? 'WATCH HIGHLIGHTS' : 'HIGHLIGHTS NOT READY',

@@ -28,6 +28,8 @@ import '../widgets/premium_match_card.dart';
 import '../widgets/compact_stream_line_title.dart';
 import '../app_update_service.dart';
 import '../live_feed_controller.dart';
+import '../myanmar_time.dart';
+import '../viewer_language.dart';
 import '../player_loading.dart';
 import '../football_english.dart';
 
@@ -84,8 +86,8 @@ class _HomePageState extends State<HomePage> {
       DateTime.now().difference(_lastLiveSuccess!) >=
           const Duration(seconds: 60);
   bool _openingPlayer = false;
-  late Future<String> _versionLabel;
-  late Future<String> _updateVersionLabel;
+  late final Future<String> _versionLabel = _loadVersionLabel();
+  late final Future<String> _updateVersionLabel = AppUpdateService.versionSummary();
   final Map<String, _StreamCacheEntry> _streamLinkCache = {};
   final Map<String, Future<List<Map<String, dynamic>>>> _streamLinkInflight =
       {};
@@ -221,8 +223,6 @@ class _HomePageState extends State<HomePage> {
     // finishes; the real authoritative response then replaces it, even [].
     unawaited(_restoreSavedLive());
     unawaited(_feed.refresh());
-    _versionLabel = _loadVersionLabel();
-    _updateVersionLabel = AppUpdateService.versionSummary();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) AppUpdateService.check(context);
     });
@@ -1467,16 +1467,7 @@ class _HomePageState extends State<HomePage> {
                   ));
                 },
               ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.palette_outlined),
-                title: const Text(
-                  'Appearance',
-                  style: TextStyle(fontWeight: FontWeight.w800),
-                ),
-                subtitle: const Text('System, light or dark mode'),
-                trailing: const ThemeModeButton(),
-              ),
+              const ThemeModeButton(asListTile: true),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.monitor_heart_outlined),
@@ -1564,7 +1555,9 @@ class _HomePageState extends State<HomePage> {
         toolbarHeight: 52,
         titleSpacing: 14,
         title: Text(
-          widget.combatOnly ? 'Combat Sports' : 'Live',
+          widget.combatOnly
+              ? viewerText(context, 'Combat Sports', 'ကိုယ်ခံပညာ အားကစား')
+              : viewerText(context, 'Live', 'တိုက်ရိုက်'),
           style: const TextStyle(
             fontSize: 20,
             fontWeight: FontWeight.w900,
@@ -1602,12 +1595,14 @@ class _HomePageState extends State<HomePage> {
           if (_feed.error != null && !_feed.hasData) {
             return _StateMessage(
               icon: Icons.vpn_key_off_outlined,
-              title: 'Live feed unavailable',
-              subtitle:
+              title: viewerText(context, 'Live feed unavailable', 'ပွဲစာရင်း ဖွင့်မရပါ'),
+              subtitle: viewerText(context,
                   'Network temporarily unavailable. Tap refresh to retry backup routes.',
+                  'အင်တာနက်ချိတ်ဆက်မှုကို စစ်ပြီး ပြန်စမ်းပါ။'),
               onPressed: refresh,
             );
           }
+          final stale = _feed.hasData && (_feed.error != null || _lastLiveSuccess == null);
 
           final now = DateTime.now();
           final recentKickoff = now.subtract(const Duration(hours: 6));
@@ -1636,12 +1631,27 @@ class _HomePageState extends State<HomePage> {
             return _StateMessage(
               icon: Icons.sports_soccer_outlined,
               title: widget.combatOnly ? 'No combat events now' : 'No matches now',
-              subtitle: 'New matches will appear here automatically.',
+              subtitle: stale
+                  ? 'The saved feed is empty. Refresh to check the current schedule.'
+                  : 'New matches will appear here automatically.',
               onPressed: refresh,
             );
           }
 
-          return RefreshIndicator(
+          return Column(children: [
+            if (_feed.loading) const LinearProgressIndicator(),
+            if (stale)
+              Semantics(
+                liveRegion: true,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+                  child: Row(children: [
+                    const Expanded(child: Text('Showing saved matches. Live status may have changed.')),
+                    TextButton(onPressed: () => refresh(), child: Text(viewerText(context, 'Retry', 'ပြန်စမ်းမယ်'))),
+                  ]),
+                ),
+              ),
+            Expanded(child: RefreshIndicator(
             onRefresh: refresh,
             child: ListView.separated(
               physics: const AlwaysScrollableScrollPhysics(),
@@ -1680,7 +1690,8 @@ class _HomePageState extends State<HomePage> {
                   ),
                   homeLogo: m['home_logo_url']?.toString(),
                   awayLogo: m['away_logo_url']?.toString(),
-                  kickoff: kickoff,
+                  kickoff: kickoff == null ? null : myanmarTime(kickoff),
+                  timeZoneLabel: 'MMT',
                   isLive: _matchLive(m),
                   canWatch: canWatch,
                   actionLabel: canWatch
@@ -1730,7 +1741,8 @@ class _HomePageState extends State<HomePage> {
                 );
               },
             ),
-          );
+            )),
+          ]);
         },
       ),
       bottomNavigationBar: widget.combatOnly ? null : PremiumBottomNav(
@@ -1824,7 +1836,7 @@ class _StateMessage extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
 
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(28),
         child: Container(
           constraints: const BoxConstraints(maxWidth: 420),
@@ -1867,7 +1879,7 @@ class _StateMessage extends StatelessWidget {
               FilledButton.icon(
                 onPressed: () => onPressed(),
                 icon: const Icon(Icons.refresh_rounded),
-                label: const Text('REFRESH'),
+                label: Text(viewerText(context, 'REFRESH', 'ပြန်စမ်းမယ်')),
               ),
             ],
           ),

@@ -134,7 +134,12 @@ export default {
     }
 
     const teamLogo=url.pathname.match(/^\/team-logos\/(\d{1,12})$/);
-    if(teamLogo&&(request.method==='GET'||request.method==='HEAD'))return handleTeamLogo(request,teamLogo[1]);
+    if (teamLogo && (request.method === 'GET' || request.method === 'HEAD')) {
+      if (!(await allowRequest(request, env, 'team-logo', 180))) {
+        return json({ error: 'Too many logo requests.' }, 429, { 'Cache-Control': 'no-store' });
+      }
+      return handleTeamLogo(request, teamLogo[1]);
+    }
     const channelLogo = url.pathname.match(/^\/channel-logos\/([0-9a-fA-F-]{36})$/);
     if (channelLogo && ['GET', 'HEAD'].includes(request.method)) {
       return handleChannelLogo(request, channelLogo[1], env);
@@ -391,12 +396,25 @@ async function handleSupabaseRelay(request, env) {
     base.replace(/\/+$/, "") + incoming.pathname + incoming.search,
   );
 
+  const checkedAuth = request.method === "POST" && (
+    /^\/auth\/v1\/(?:signup|otp|verify|recover|resend)$/.test(incoming.pathname) ||
+    (incoming.pathname === "/auth/v1/token" && incoming.searchParams.get("grant_type") !== "refresh_token")
+  );
+  const clientAddress = request.headers.get("CF-Connecting-IP")?.trim();
+  if (checkedAuth && !(await allowRequest(request, env, "relay-auth", clientAddress ? 48 : 160))) {
+    return new Response(JSON.stringify({ error: "Too many authentication requests." }), {
+      status: 429,
+      headers: { ...supabaseCorsHeaders(request), "Content-Type": "application/json",
+        "Cache-Control": "no-store", "Retry-After": "60" },
+    });
+  }
+
   const headers = new Headers(request.headers);
-  headers.delete("host");
-  headers.delete("cf-connecting-ip");
-  headers.delete("cf-ipcountry");
-  headers.delete("cf-ray");
-  headers.delete("x-forwarded-proto");
+  for (const name of ["host", "cf-connecting-ip", "cf-ipcountry", "cf-ray",
+    "forwarded", "x-forwarded-for", "x-real-ip", "true-client-ip", "x-client-ip"]) {
+    headers.delete(name);
+  }
+  if (clientAddress) headers.set("X-Forwarded-For", clientAddress);
   headers.set("X-Forwarded-Host", incoming.host);
   headers.set("X-Forwarded-Proto", "https");
 
@@ -406,9 +424,7 @@ async function handleSupabaseRelay(request, env) {
       request.headers.get("Upgrade")?.toLowerCase() === "websocket";
 
     if (isWebSocket) {
-      upstreamResponse = await fetch(
-        new Request(upstream.toString(), request),
-      );
+      upstreamResponse = await fetch(new Request(upstream.toString(), { headers }));
     } else {
       const init = {
         method: request.method,
@@ -420,10 +436,9 @@ async function handleSupabaseRelay(request, env) {
       }
       upstreamResponse = await fetch(new Request(upstream.toString(), init));
     }
-  } catch (error) {
+  } catch (_) {
     return json({
       error: "Supabase relay upstream is unreachable.",
-      detail: error instanceof Error ? error.message : String(error),
     }, 502, { "Cache-Control": "no-store" });
   }
 
@@ -494,6 +509,11 @@ async function handleAdminFunction(request, functionName, env) {
   if (!authorization.startsWith("Bearer ")) {
     return json({ error: "Authentication required." }, 401, {
       "Cache-Control": "no-store",
+    });
+  }
+  if (!(await allowRequest(request, env, "admin-function", 60))) {
+    return json({ error: "Too many Admin requests. Try again shortly." }, 429, {
+      "Cache-Control": "no-store", "Retry-After": "60",
     });
   }
 
@@ -2188,7 +2208,6 @@ async function allowRequest(request, env, scope, limit) {
   // limiting cannot consume the account's daily KV operation allowance.
   const address =
     request.headers.get("CF-Connecting-IP") ||
-    request.headers.get("X-Forwarded-For") ||
     "unknown";
   const digest = await crypto.subtle.digest(
     "SHA-256",

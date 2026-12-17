@@ -201,8 +201,38 @@ export async function isVerifiedAdmin(request,env,fetchImpl) {
   return Array.isArray(rows)&&rows.length===1&&rows[0]?.role==="admin";
 }
 
+export async function readScanBody(request) {
+  const limit = 4096;
+  const reader = request.body?.getReader();
+  if (!reader) throw new SyntaxError("Missing request body");
+  let size = 0;
+  let text = '';
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const deadline = AbortSignal.timeout(4000);
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  deadline.addEventListener('abort', cancel, { once: true });
+  try {
+    if (Number(request.headers.get('Content-Length')) > limit) throw new RangeError();
+    for (;;) {
+      const { value, done } = await reader.read();
+      deadline.throwIfAborted();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) throw new RangeError();
+      text += decoder.decode(value, { stream: true });
+    }
+    return JSON.parse(text + decoder.decode());
+  } finally {
+    deadline.removeEventListener('abort', cancel);
+    cancel();
+  }
+}
+
 export async function handleWebsiteStreamScan(request,env,{fetchImpl=fetch,allowRequest=null}={}) {
   if(request.method!=="POST")return json({error:"POST required."},405);
+  if (allowRequest && !await allowRequest(request, env, "admin-scan-verification", 30)) {
+    return json({error:"Scan limit reached. Try again later."},429);
+  }
   let admin=false;
   try {admin=await isVerifiedAdmin(request,env,fetchImpl);}
   catch {return json({error:"Could not verify Admin session."},503);}
@@ -212,10 +242,11 @@ export async function handleWebsiteStreamScan(request,env,{fetchImpl=fetch,allow
   }
   let input;
   try {
-    const body=await request.text();
-    if(body.length>4096)return json({error:"Request too large."},413);
-    input=JSON.parse(body);
-  }catch{return json({error:"Invalid JSON request."},400);}
+    input = await readScanBody(request);
+  } catch (error) {
+    if (error instanceof RangeError) return json({error:"Request too large."},413);
+    return json({error:"Invalid JSON request."},400);
+  }
   if(input?.authorized!==true)return json({error:"Confirm that you may inspect this website."},400);
   const target=rejectTarget(input?.url);
   if(!target)return json({error:"Enter a valid public HTTP(S) website URL."},400);

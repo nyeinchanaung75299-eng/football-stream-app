@@ -646,6 +646,7 @@ class NativePlayerActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(dp(14), dp(10), dp(14), dp(10))
             setBackgroundColor(Color.argb(165, 0, 0, 0))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             visibility = View.GONE
         }
 
@@ -785,7 +786,9 @@ class NativePlayerActivity : Activity() {
         closeSettingsMenu()
         qualityOptions.clear()
         qualityButton.text = "Auto"
-        showStatus("Opening ${serverLabel(index)}…")
+        statusText.setOnClickListener(null)
+        statusText.isClickable = false
+        showStatus(playerText("Opening ${serverLabel(index)}…", "${serverLabel(index)} ဖွင့်နေပါတယ်…"))
 
         playerView.player = null
         player?.release()
@@ -893,7 +896,7 @@ class NativePlayerActivity : Activity() {
                             if (progressWatchdog.started) hideStatus()
                         }
                         Player.STATE_BUFFERING -> {
-                            showStatus("Buffering…")
+                            showStatus(playerText("Buffering…", "ဗီဒီယို ခဏစောင့်ပါ…"))
                             beginBuffering()
                         }
                         Player.STATE_ENDED -> {
@@ -1112,7 +1115,8 @@ class NativePlayerActivity : Activity() {
                 return
             }
         }
-        showStatus("No working line\nTap here to choose a line or retry")
+        showStatus(playerText("No working line\nTap here to choose a line or retry",
+            "ဗီဒီယို ဖွင့်မရပါ\nလိုင်းရွေးရန် သို့မဟုတ် ပြန်စမ်းရန် ဒီမှာနှိပ်ပါ"))
         statusText.setOnClickListener { showServerMenu() }
         autoFallbackTried.clear()
         renderServerRail()
@@ -1151,18 +1155,18 @@ class NativePlayerActivity : Activity() {
             }
         }
         dialog
-            .setTitle("Choose line")
+            .setTitle(playerText("Choose line", "လိုင်းရွေးမယ်"))
             .setSingleChoiceItems(adapter, indices.indexOf(displayServerIndex())) { dialog, position ->
                 selectServer(indices[position])
                 dialog.dismiss()
                 setControlsVisible(true)
             }
-            .setNeutralButton("Retry") { _, _ ->
+            .setNeutralButton(playerText("Retry", "ပြန်စမ်းမယ်")) { _, _ ->
                 autoFallbackTried.clear()
                 playServer(selectedServerIndex)
                 setControlsVisible(true)
             }
-            .setNegativeButton("Close") { _, _ -> setControlsVisible(true) }
+            .setNegativeButton(playerText("Close", "ပိတ်မယ်")) { _, _ -> setControlsVisible(true) }
             .setOnDismissListener { setControlsVisible(true) }
             .show()
     }
@@ -1633,6 +1637,9 @@ class NativePlayerActivity : Activity() {
             }
         }
     }
+
+    private fun playerText(english: String, burmese: String): String =
+        if (resources.configuration.locales[0].language == "my") burmese else english
 
     private fun showStatus(text: String) {
         runOnUiThread {

@@ -202,6 +202,7 @@ class AppUpdateService {
       final apkUrl = vpnFreeUpdateUrl(data['apk_url']?.toString().trim() ?? '');
       final apkSha256 = data['sha256']?.toString().trim().toLowerCase() ?? '';
       final notes = data['notes']?.toString().trim() ?? '';
+      final sizeBytes = int.tryParse(data['size_bytes']?.toString() ?? '') ?? 0;
       final mandatory = data['mandatory'] == true;
       final validHash = RegExp(r'^[0-9a-f]{64}$').hasMatch(apkSha256);
 
@@ -245,13 +246,14 @@ class AppUpdateService {
           title: Text(
             'NCA $version${latestBuild > currentBuild ? ' available' : ''}',
           ),
-          content: Text(
+          content: Text([
+            if (sizeBytes > 0) 'Download size · ${(sizeBytes / 1048576).toStringAsFixed(1)} MB',
             latestBuild <= currentBuild
                 ? 'This is the current published release. Save or share its verified APK.'
                 : notes.isEmpty
                 ? 'A newer version of NCA is ready. Update now?'
                 : notes,
-          ),
+          ].join('\n\n')),
           actions: [
             if (!mandatory)
               TextButton(
@@ -315,6 +317,7 @@ class AppUpdateService {
     if (_downloading || !context.mounted) return;
     _downloading = true;
     final progress = ValueNotifier<double>(0);
+    final cancellation = ApkDownloadCancellation();
     final navigator = Navigator.of(context, rootNavigator: true);
     final route = DialogRoute<void>(
       context: context,
@@ -339,6 +342,12 @@ class AppUpdateService {
                 ),
               ],
             ),
+            actions: [
+              TextButton(
+                onPressed: value >= 1 ? null : cancellation.cancel,
+                child: const Text('Cancel download'),
+              ),
+            ],
           ),
         ),
       ),
@@ -351,6 +360,7 @@ class AppUpdateService {
         apkUrl,
         expectedSha256: apkSha256,
         action: action,
+        cancellation: cancellation,
         sharePositionOrigin: const Rect.fromLTWH(0, 0, 1, 1),
         onProgress: (value) => progress.value = value,
       );
@@ -358,6 +368,8 @@ class AppUpdateService {
         'update download completed',
         properties: {'sha256_verified': true},
       );
+    } on ApkDownloadCancelled {
+      await AnalyticsService.capture('update download cancelled');
     } catch (error) {
       final cause = error.toString().toLowerCase();
       final (reason, message) = switch (cause) {
