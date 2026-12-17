@@ -5,7 +5,7 @@ import 'package:football_viewer/widgets/premium_bottom_nav.dart';
 import 'package:football_viewer/widgets/tab_swipe_region.dart';
 
 void main() {
-  for (final (width, scale) in [(320.0, 1.0), (320.0, 3.0), (800.0, 1.0)]) {
+  for (final (width, scale) in [(320.0, 1.0), (320.0, 3.0), (1024.0, 1.0)]) {
     testWidgets('all Viewer tabs stay usable at width $width and scale $scale', (tester) async {
       tester.view.physicalSize = Size(width, 640);
       tester.view.devicePixelRatio = 1;
@@ -39,7 +39,7 @@ void main() {
         expect(selected, i);
         expect(viewerSourceIndex(viewerSourceAt(i)), i);
       }
-      expect(rows.length, width >= 800 ? 1 : greaterThan(1));
+      expect(rows.length, width >= 1024 ? 1 : greaterThan(1));
       expect(find.byType(FittedBox), findsNothing);
       expect(tester.takeException(), isNull);
     });

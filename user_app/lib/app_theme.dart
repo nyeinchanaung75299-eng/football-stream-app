@@ -4,7 +4,7 @@ class AppTheme {
   static const _green = Color(0xFF22D67B);
 
   static Color liveStatusText(Brightness brightness) =>
-      brightness == Brightness.dark ? Colors.redAccent : const Color(0xFFAA2525);
+      brightness == Brightness.dark ? Colors.redAccent : const Color(0xFF941B1B);
 
   static ThemeData light() {
     final scheme = ColorScheme.fromSeed(
@@ -12,7 +12,7 @@ class AppTheme {
       brightness: Brightness.light,
       surface: const Color(0xFFF9FBFA),
     ).copyWith(
-      primary: const Color(0xFF096739),
+      primary: const Color(0xFF075A31),
       secondary: const Color(0xFF27C77D),
     );
 
