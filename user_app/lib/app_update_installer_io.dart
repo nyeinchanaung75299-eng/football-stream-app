@@ -41,11 +41,17 @@ Future<void> downloadAndInstallApk(
   final file = File('${dir.path}/NCA-update.apk');
   var received = 0;
   int? total;
+  var verified = false;
   try {
     if (await file.exists()) await file.delete();
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
-        final request = http.AbortableRequest('GET', uri, abortTrigger: cancellation?.signal);
+        if (cancellation?.isCancelled == true) {
+          throw const ApkDownloadCancelled();
+        }
+        final request = http.AbortableRequest(
+          'GET', uri, abortTrigger: cancellation?.signal,
+        );
         request.headers['Accept'] = 'application/vnd.android.package-archive';
         request.headers['Cache-Control'] = 'no-cache';
         if (received > 0) request.headers['Range'] = 'bytes=$received-';
@@ -98,7 +104,8 @@ Future<void> downloadAndInstallApk(
               throw StateError('APK download exceeds safe size.');
             }
             if (total != null && total > 0) {
-              onProgress?.call((received / total).clamp(0.0, 1.0).toDouble());
+              // Leave Cancel enabled until checksum verification finishes.
+              onProgress?.call((received / total).clamp(0.0, 0.99).toDouble());
             }
           }
           await sink.flush();
@@ -123,6 +130,7 @@ Future<void> downloadAndInstallApk(
     if (digest.toString().toLowerCase() != expected) {
       throw StateError('Downloaded APK failed SHA-256 verification.');
     }
+    verified = true;
     onProgress?.call(1);
     if (deliverVerifiedFile != null) {
       await deliverVerifiedFile(file.path, action);
@@ -172,8 +180,8 @@ Future<void> downloadAndInstallApk(
     }
   } finally {
     client.close();
-    if (cancellation?.isCancelled == true && await file.exists()) await file.delete();
-    // A failed or incomplete file must never be offered to another update.
-    // Each new update starts from a fresh temporary file.
+    // A verified APK may still be in use by the Android installer or share
+    // sheet. Incomplete, rejected and cancelled files should not stay on disk.
+    if (!verified && await file.exists()) await file.delete();
   }
 }

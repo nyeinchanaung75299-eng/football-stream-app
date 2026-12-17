@@ -35,6 +35,7 @@ void main() {
       final dir = await Directory.systemTemp.createTemp('verified-apk-test');
       final bytes = [80, 75, 3, 4, 1, 2, 3];
       var delivered = 0;
+      final progress = <double>[];
       try {
         await downloadAndInstallApk(
           'https://release.example/app.apk',
@@ -42,7 +43,10 @@ void main() {
           action: action,
           temporaryDirectory: () async => dir,
           clientFactory: () =>
-              MockClient((_) async => http.Response.bytes(bytes, 200)),
+              MockClient((_) async => http.Response.bytes(bytes, 200, headers: {
+                'content-length': bytes.length.toString(),
+              })),
+          onProgress: progress.add,
           deliverVerifiedFile: (path, actual) async {
             delivered++;
             expect(actual, action);
@@ -50,6 +54,7 @@ void main() {
           },
         );
         expect(delivered, 1);
+        expect(progress, [0.99, 1.0]);
       } finally {
         await dir.delete(recursive: true);
       }
@@ -73,6 +78,7 @@ void main() {
           throwsStateError,
         );
         expect(delivered, 0);
+        expect(await dir.list().isEmpty, isTrue);
       } finally {
         await dir.delete(recursive: true);
       }
