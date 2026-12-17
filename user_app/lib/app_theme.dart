@@ -3,13 +3,16 @@ import 'package:flutter/material.dart';
 class AppTheme {
   static const _green = Color(0xFF22D67B);
 
+  static Color liveStatusText(Brightness brightness) =>
+      brightness == Brightness.dark ? Colors.redAccent : const Color(0xFFAA2525);
+
   static ThemeData light() {
     final scheme = ColorScheme.fromSeed(
       seedColor: _green,
       brightness: Brightness.light,
       surface: const Color(0xFFF9FBFA),
     ).copyWith(
-      primary: const Color(0xFF0F9D58),
+      primary: const Color(0xFF096739),
       secondary: const Color(0xFF27C77D),
     );
 

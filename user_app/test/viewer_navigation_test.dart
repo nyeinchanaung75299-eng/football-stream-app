@@ -5,26 +5,45 @@ import 'package:football_viewer/widgets/premium_bottom_nav.dart';
 import 'package:football_viewer/widgets/tab_swipe_region.dart';
 
 void main() {
-  testWidgets('eight buttons fit one row at 320px and keep original routes', (tester) async {
-    tester.view.physicalSize = const Size(320, 640);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    int selected = 0;
-    await tester.pumpWidget(MaterialApp(home: Scaffold(bottomNavigationBar:
-      PremiumBottomNav(selectedIndex: 0, onSelected: (i) => selected = i))));
-    const labels = ['Live','Live 2','Soco','YYZB','ColaTV','Fawa','Channels','HL'];
-    final centers = labels.map((label) => tester.getCenter(find.text(label))).toList();
-    expect(centers.map((p) => p.dy.round()).toSet().length, 1);
-    expect(centers.every((p) => p.dx >= 0 && p.dx <= 320), true);
-    for (var i = 0; i < labels.length; i++) {
-      await tester.tap(find.text(labels[i]));
-      expect(selected, i);
-      expect(viewerSourceIndex(viewerSourceAt(i)), i);
-    }
-    expect(find.text('Sources'), findsNothing);
-    expect(tester.takeException(), isNull);
-  });
+  for (final (width, scale) in [(320.0, 1.0), (320.0, 3.0), (800.0, 1.0)]) {
+    testWidgets('all Viewer tabs stay usable at width $width and scale $scale', (tester) async {
+      tester.view.physicalSize = Size(width, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      var selected = -1;
+      await tester.pumpWidget(MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
+        home: Scaffold(
+          bottomNavigationBar: PremiumBottomNav(
+            selectedIndex: 0,
+            onSelected: (i) => selected = i,
+          ),
+        ),
+      ));
+      const labels = ['Live', 'Live 2', 'Soco', 'YYZB', 'ColaTV', 'Fawa', 'Channels', 'HL'];
+      final rows = <int>{};
+      for (var i = 0; i < labels.length; i++) {
+        final button = find.byKey(ValueKey('premium-nav-$i'));
+        final rect = tester.getRect(button);
+        expect(rect.width, greaterThanOrEqualTo(48));
+        expect(rect.height, greaterThanOrEqualTo(48));
+        expect(rect.left, greaterThanOrEqualTo(0));
+        expect(rect.right, lessThanOrEqualTo(width));
+        rows.add(rect.top.round());
+        expect(find.text(labels[i]), findsOneWidget);
+        await tester.tap(button);
+        expect(selected, i);
+        expect(viewerSourceIndex(viewerSourceAt(i)), i);
+      }
+      expect(rows.length, width >= 800 ? 1 : greaterThan(1));
+      expect(find.byType(FittedBox), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
   testWidgets('horizontal swipe selects adjacent tabs and ignores vertical drags', (tester) async {
     int index = 0;
     await tester.pumpWidget(MaterialApp(home: StatefulBuilder(builder: (context, setState) =>

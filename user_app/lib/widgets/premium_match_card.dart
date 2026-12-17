@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../app_theme.dart';
 import 'resilient_logo.dart';
 import 'package:intl/intl.dart';
 
@@ -197,7 +198,9 @@ class _StatusPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final color = isLive ? Colors.redAccent : colors.primary;
+    final color = isLive
+        ? AppTheme.liveStatusText(Theme.of(context).brightness)
+        : colors.primary;
     final when = kickoff == null
         ? (timeLabel?.trim() ?? '')
         : DateFormat('h:mm a', 'en_US').format(kickoff!) +
