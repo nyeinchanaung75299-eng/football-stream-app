@@ -124,7 +124,9 @@ class PremiumMatchCard extends StatelessWidget {
                         if (kickoff != null) ...[
                           const SizedBox(height: 3),
                           Text(
-                            DateFormat('dd MMM').format(kickoff!),
+                            '${DateFormat('EEE', 'en_US').format(kickoff!)}\n'
+                            '${DateFormat('dd MMM', 'en_US').format(kickoff!)}',
+                            textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 10.5,
                               fontWeight: FontWeight.w600,
