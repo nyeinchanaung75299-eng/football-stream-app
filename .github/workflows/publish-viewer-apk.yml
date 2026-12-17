@@ -25,7 +25,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
@@ -45,14 +45,14 @@ jobs:
           echo "VIEWER_BUILD_COMMIT=$build_commit" >> "$GITHUB_ENV"
 
       - name: Download the signed Viewer build
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: NCA-V9.8-Release-APKs
           path: ${{ runner.temp }}/viewer-release
           run-id: ${{ inputs.build_run_id }}
           github-token: ${{ github.token }}
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '21'

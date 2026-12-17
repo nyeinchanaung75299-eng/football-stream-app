@@ -16,6 +16,26 @@ const env = {
 const matchId = '00000000-0000-4000-8000-000000000001';
 const originalFetch = globalThis.fetch;
 const realTimeout = globalThis.setTimeout;
+test('Admin gateway forwards in-budget input with an upstream deadline', async () => {
+  globalThis.fetch = async (url, options) => {
+    assert.equal(new URL(url).pathname, '/functions/v1/football-fixtures');
+    assert.ok(options.signal instanceof AbortSignal);
+    assert.deepEqual(JSON.parse(options.body), { mode: 'today' });
+    return Response.json({ fixtures: [] });
+  };
+  try {
+    const result = await worker.fetch(new Request('https://api.example/admin/functions/football-fixtures', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fixture-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'today' }),
+    }), env);
+    assert.equal(result.status, 200);
+    assert.deepEqual(await result.json(), { fixtures: [] });
+    assert.equal(result.headers.get('Cache-Control'), 'no-store');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 test('retired Totalsportek playback never contacts a provider or exposes lines', async () => {
   const previous = globalThis.fetch;
   const choices=[{label:'Alternative player',url:'https://player.example.org/event/12345'}];

@@ -17,6 +17,8 @@ const METADATA_TIMEOUT_MS = 8000;
 const MEDIA_HEADER_TIMEOUT_MS = 10000;
 const MANIFEST_BODY_TIMEOUT_MS = 10000;
 const MAX_METADATA_BYTES = 2 * 1024 * 1024;
+const MAX_ADMIN_REQUEST_BYTES = 512 * 1024;
+const ADMIN_UPSTREAM_TIMEOUT_MS = 55000;
 const VIEWER_LOOKUPS = new WeakMap();
 // This guide only supplies public programme metadata. It is deliberately kept
 // separate from stream discovery and playback: no stream URL, token or DRM
@@ -145,12 +147,6 @@ export default {
       return json({
         ok: true,
         service: "football-public-api",
-        supabase_configured:
-          Boolean(env.SUPABASE_URL?.trim()) &&
-          Boolean(env.SUPABASE_PUBLISHABLE_KEY?.trim()),
-        protected_playback:
-          Boolean(env.PLAYBACK_BACKEND_SECRET?.trim()),
-        admin_function_proxy: true,
         now: new Date().toISOString(),
       });
     }
@@ -504,6 +500,22 @@ async function handleAdminFunction(request, functionName, env) {
   const upstream = new URL(
     base.replace(/\/+$/, "") + "/functions/v1/" + functionName,
   );
+  const noStore = { "Cache-Control": "no-store" };
+  if (Number(request.headers.get("Content-Length")) > MAX_ADMIN_REQUEST_BYTES) {
+    return json({ error: "Request body is too large." }, 413, noStore);
+  }
+  let body;
+  try {
+    body = await readBoundedText(request, MAX_ADMIN_REQUEST_BYTES, AbortSignal.timeout(10000));
+  } catch (error) {
+    if (error instanceof RangeError) {
+      return json({ error: "Request body is too large." }, 413, noStore);
+    }
+    if (error?.name === "TimeoutError") {
+      return json({ error: "Request body timed out." }, 408, noStore);
+    }
+    return json({ error: "Could not read request body." }, 400, noStore);
+  }
 
   let upstreamResponse;
   try {
@@ -515,7 +527,8 @@ async function handleAdminFunction(request, functionName, env) {
         "Content-Type": request.headers.get("Content-Type") || "application/json",
         Accept: "application/json",
       },
-      body: await request.text(),
+      body,
+      signal: AbortSignal.timeout(ADMIN_UPSTREAM_TIMEOUT_MS),
     });
   } catch (_) {
     return json({ error: "Backend function is temporarily unreachable." }, 502, {
@@ -1359,23 +1372,28 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 4000) {
 }
 
 // Only bounded metadata/manifest bodies are buffered. Media is streamed.
-async function readBoundedText(response, maxBytes) {
+async function readBoundedText(response, maxBytes, signal) {
   const reader = response.body?.getReader();
   if (!reader) return "";
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal?.addEventListener("abort", cancel, { once: true });
   const decoder = new TextDecoder();
   let text = "";
   let total = 0;
   try {
     for (;;) {
+      signal?.throwIfAborted();
       const { done, value } = await reader.read();
+      signal?.throwIfAborted();
       if (done) break;
       total += value.byteLength;
-      if (total > maxBytes) throw new Error("Metadata response too large.");
+      if (total > maxBytes) throw new RangeError("Metadata response too large.");
       text += decoder.decode(value, { stream: true });
     }
     return text + decoder.decode();
   } finally {
-    await reader.cancel().catch(() => {});
+    signal?.removeEventListener("abort", cancel);
+    cancel();
   }
 }
 

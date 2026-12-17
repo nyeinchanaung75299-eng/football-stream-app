@@ -1,0 +1,11 @@
+{
+  "name": "nca-public-api",
+  "private": true,
+  "scripts": {
+    "deploy": "wrangler deploy --keep-vars",
+    "verify": "wrangler deploy --dry-run --outdir /tmp/nca-worker-bundle"
+  },
+  "devDependencies": {
+    "wrangler": "4.175.0"
+  }
+}

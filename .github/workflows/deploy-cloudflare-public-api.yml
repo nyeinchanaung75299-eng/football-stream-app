@@ -56,12 +56,12 @@ jobs:
           fi
 
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Node 24
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: "24"
+          node-version: "24.22.3"
 
       - name: Verify source clocks and safe imported-line renewal
         run: node --test scripts/test_imported_source_refresh.mjs scripts/test_fawa_catalog.mjs
@@ -99,4 +99,6 @@ jobs:
       - name: Deploy Worker
         if: steps.cloudflare.outputs.ready == 'true'
         working-directory: cloudflare/public-api
-        run: npx --yes wrangler@4 deploy --keep-vars
+        run: |
+          npm ci
+          npm run deploy
