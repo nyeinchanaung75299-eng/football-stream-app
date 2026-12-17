@@ -19,9 +19,16 @@ permissions:
 
 jobs:
   ios-simulator:
-    runs-on: macos-latest
+    # Use the alternate standard ARM64 image after hosted-runner allocation failures.
+    runs-on: macos-15
     timeout-minutes: 40
     steps:
+      - name: Verify ARM64 host and select Xcode 26.3
+        run: |
+          test "$(uname -m)" = arm64
+          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
