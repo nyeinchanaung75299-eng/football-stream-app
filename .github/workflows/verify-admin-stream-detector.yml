@@ -196,8 +196,11 @@ jobs:
           gk.write_text(s)
           dest = Path('android/app/src/main/kotlin/com/example/football_viewer')
           dest.mkdir(parents=True, exist_ok=True)
-          for name in ('MainActivity.kt', 'NativePlayerActivity.kt'):
-              shutil.copy2(Path('android_patch') / name, dest / name)
+          for source in Path('android_patch').glob('*.kt'):
+              shutil.copy2(source, dest / source.name)
+          icon = Path('android/app/src/main/res/drawable/nca_icon.png')
+          icon.parent.mkdir(parents=True, exist_ok=True)
+          shutil.copy2('assets/nca_icon.png', icon)
           java = Path('android/app/src/main/java/com/example/football_viewer')
           java.mkdir(parents=True, exist_ok=True)
           shutil.copy2(Path('android_patch/PlaybackSourceSessions.java'), java / 'PlaybackSourceSessions.java')
