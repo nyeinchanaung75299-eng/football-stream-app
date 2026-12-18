@@ -286,11 +286,14 @@ class AdminPagination extends StatelessWidget {
             onPressed: page > 0 ? () => onPage(page - 1) : null,
             icon: const Icon(Icons.chevron_left),
           ),
-          TextButton(
-            onPressed: _lastPage > 0 ? () => _jump(context) : null,
-            child: Text(
-              '$start–$end of $total · Page ${page + 1}/${_lastPage + 1}',
-              style: const TextStyle(fontSize: 12),
+          Flexible(
+            child: TextButton(
+              onPressed: _lastPage > 0 ? () => _jump(context) : null,
+              child: Text(
+                '$start–$end of $total · Page ${page + 1}/${_lastPage + 1}',
+                style: const TextStyle(fontSize: 12),
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
           ),
           IconButton(

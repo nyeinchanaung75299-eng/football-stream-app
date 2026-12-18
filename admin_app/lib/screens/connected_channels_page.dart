@@ -231,7 +231,7 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
         );
 
   Widget _buildCatalog(Map<String, String> sourceNames) => Scaffold(
-    appBar: AppBar(title: Text(widget.sportsOnly ? 'Live TV Sports' : 'Connected channels'), actions: [
+    appBar: AppBar(title: Text(widget.sportsOnly ? 'Live TV Sports' : 'Connected channels', overflow: TextOverflow.ellipsis), actions: [
       TextButton.icon(onPressed: working ? null : () => mutate('sync', const {}),
         icon: working ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.sync, size: 18),
         label: const Text('Sync now')),
