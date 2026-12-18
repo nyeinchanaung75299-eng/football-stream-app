@@ -16,6 +16,10 @@ class ProfileTests(unittest.TestCase):
     self.assertNotIn('nca-admin',identity);self.assertNotIn('218156804573',identity)
     self.assertIn('CUSTOMER_FIREBASE_WEB_API_KEY',identity)
     self.assertFalse((Path(tmp)/name/'.github').exists())
+    for app in ('admin_app','user_app'):
+     pubspec=(Path(tmp)/name/app/'pubspec.yaml').read_text()
+     if 'assets/customer_icon.png' in pubspec:
+      self.assertTrue((Path(tmp)/name/app/'assets/customer_icon.png').is_file(),f'{app} pubspec asset missing from export')
     with self.assertRaises(ValueError):prepare(ROOT/f'customer_profiles/demo-{name}.json',Path(tmp)/name)
    self.assertNotEqual((Path(tmp)/'a/user_app/lib/main.dart').read_text(),(Path(tmp)/'b/user_app/lib/main.dart').read_text())
    for name,color in (('a','2878D0'),('b','C04080')):

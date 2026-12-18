@@ -151,6 +151,7 @@ def prepare(profile,output,root=ROOT):
   rendered[name]=data
  logo=(ROOT/p['logo_png']).read_bytes()
  rendered['user_app/assets/customer_icon.png']=logo
+ rendered['admin_app/assets/customer_icon.png']=logo
  rendered[p['logo_png']]=logo
  for name in list(rendered):
   if name.endswith('nca_icon.png'):rendered[name]=logo
