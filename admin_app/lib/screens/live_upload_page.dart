@@ -252,6 +252,16 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
         dirty: () => isLive || notifyViewers || kickoff != initialKickoff,
         child: Scaffold(
           appBar: AppBar(title: const Text('Upload Live Match')),
+          bottomNavigationBar: SafeArea(
+            minimum: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+            child: FilledButton.icon(
+              onPressed: loading ? null : save,
+              icon: loading
+                  ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.cloud_upload_rounded),
+              label: Text(loading ? 'UPLOADING...' : 'UPLOAD LIVE MATCH'),
+            ),
+          ),
           body: Form(key: _form, child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
             children: [
@@ -271,10 +281,8 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                       ),
                     ),
                     const SizedBox(height: 14),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextFormField(
+                    LayoutBuilder(builder: (context, constraints) {
+                      final home = TextFormField(
                             controller: homeTeam,
                             enabled: !loading,
                             validator: _requiredName,
@@ -282,11 +290,8 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                               labelText: 'Home team',
                               prefixIcon: Icon(Icons.home_filled),
                             ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: TextFormField(
+                      );
+                      final away = TextFormField(
                             controller: awayTeam,
                             enabled: !loading,
                             validator: (value) => _requiredName(value) ??
@@ -296,10 +301,11 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                               labelText: 'Away team',
                               prefixIcon: Icon(Icons.flight_takeoff_rounded),
                             ),
-                          ),
-                        ),
-                      ],
-                    ),
+                      );
+                      return constraints.maxWidth < 380
+                          ? Column(children: [home, const SizedBox(height: 14), away])
+                          : Row(children: [Expanded(child: home), const SizedBox(width: 10), Expanded(child: away)]);
+                    }),
                   ],
                 ),
               ),
@@ -409,18 +415,6 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                 onPressed: loading ? null : _preview,
                 icon: const Icon(Icons.visibility_outlined),
                 label: const Text('Preview as Viewer'),
-              ),
-              const SizedBox(height: 18),
-              FilledButton.icon(
-                onPressed: loading ? null : save,
-                icon: loading
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.cloud_upload_rounded),
-                label: Text(loading ? 'UPLOADING...' : 'UPLOAD LIVE MATCH'),
               ),
             ],
           )),
