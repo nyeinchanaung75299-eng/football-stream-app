@@ -539,6 +539,7 @@ class _ChannelEditorState extends State<_ChannelEditor> {
         active,
         for (final l in lines)
           [
+            l.id,
             l.label.text,
             l.url.text,
             l.referer.text,
@@ -550,6 +551,36 @@ class _ChannelEditorState extends State<_ChannelEditor> {
   final lines = <_Line>[];
   final removed = <_Line>[];
   bool loading = false, loadFailed = false, saving = false;
+  bool _manageLines = false;
+
+  void addLine() {
+    final labels = lines.map((line) => line.label.text.trim()).toSet();
+    var number = 1;
+    while (labels.contains('Server $number')) {
+      number++;
+    }
+    setState(() => lines.add(_Line({'label': 'Server $number'})));
+  }
+
+  Future<void> removeLine(_Line line) async {
+    if (saving || lines.length <= 1) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text('Remove ${line.label.text.trim().isEmpty ? 'this line' : line.label.text.trim()}?'),
+        content: const Text('The line will be removed when you save the channel.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Remove line')),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    setState(() {
+      lines.remove(line);
+      removed.add(line);
+    });
+  }
   @override
   void initState() {
     super.initState();
@@ -577,6 +608,7 @@ class _ChannelEditorState extends State<_ChannelEditor> {
         );
         if (lines.isEmpty) lines.add(_Line());
         loading = false;
+        loadFailed = false;
         originalState = formState;
       });
     } catch (error) {
@@ -585,7 +617,7 @@ class _ChannelEditorState extends State<_ChannelEditor> {
         loading = false;
         loadFailed = true;
       });
-      notice('Could not load channel lines: $error');
+      notice('Could not load channel lines. Tap Retry to try again.');
     }
   }
 
@@ -735,55 +767,71 @@ class _ChannelEditorState extends State<_ChannelEditor> {
         appBar: AppBar(
           title: Text(widget.channel == null ? 'Add Channel' : 'Edit Channel'),
         ),
+        bottomNavigationBar: loading || loadFailed ? null : SafeArea(
+          minimum: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+          child: FilledButton(
+            onPressed: saving ? null : save,
+            child: Text(saving ? 'SAVING…' : 'SAVE CHANNEL'),
+          ),
+        ),
         body: loading
             ? const Center(child: CircularProgressIndicator())
+            : loadFailed
+            ? Center(child: FilledButton.icon(
+                onPressed: () {
+                  setState(() => loading = true);
+                  unawaited(loadLines());
+                },
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry loading channel lines'),
+              ))
             : ListView(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
                 children: [
                   TextField(
                     controller: name,
+                    enabled: !saving,
                     decoration:
                         const InputDecoration(labelText: 'Channel name'),
                   ),
-                  DropdownButtonFormField<String>(
-                    key: ValueKey('category-preset-${category.text}'),
-                    value: channelGroupPresets.contains(category.text.trim())
-                        ? category.text.trim()
-                        : null,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Channel group',
-                    ),
-                    hint: const Text('Choose a network group'),
-                    items: [
-                      for (final group in channelGroupPresets)
-                        DropdownMenuItem(value: group, child: Text(group)),
-                    ],
-                    onChanged: (group) {
-                      if (group != null) setState(() => category.text = group);
-                    },
-                  ),
+                  const SizedBox(height: 12),
                   TextField(
                     controller: category,
-                    decoration: const InputDecoration(
-                      labelText: 'Category (custom if needed)',
+                    enabled: !saving,
+                    decoration: InputDecoration(
+                      labelText: 'Channel group',
+                      suffixIcon: PopupMenuButton<String>(
+                        enabled: !saving,
+                        tooltip: 'Choose a channel group',
+                        icon: const Icon(Icons.arrow_drop_down),
+                        onSelected: (group) => category.text = group,
+                        itemBuilder: (_) => [
+                          for (final group in channelGroupPresets)
+                            PopupMenuItem(value: group, child: Text(group)),
+                        ],
+                      ),
                     ),
                   ),
+                  const SizedBox(height: 12),
                   TextField(
                     controller: image,
+                    enabled: !saving,
+                    keyboardType: TextInputType.url,
                     decoration: const InputDecoration(
                       labelText: 'Image URL (HTTPS)',
                     ),
                   ),
+                  const SizedBox(height: 12),
                   TextField(
                     controller: order,
+                    enabled: !saving,
                     keyboardType: TextInputType.number,
                     decoration: const InputDecoration(labelText: 'Order'),
                   ),
                   SwitchListTile(
                     title: const Text('Visible to viewers'),
                     value: active,
-                    onChanged: (value) => setState(() => active = value),
+                    onChanged: saving ? null : (value) => setState(() => active = value),
                   ),
                   for (var i = 0; i < lines.length; i++)
                     Card(
@@ -794,18 +842,24 @@ class _ChannelEditorState extends State<_ChannelEditor> {
                           children: [
                             TextField(
                               controller: lines[i].url,
+                              enabled: !saving,
+                              keyboardType: TextInputType.url,
                               decoration: const InputDecoration(
                                 labelText: 'Stream URL (M3U8 / MPD / MP4)',
                               ),
                             ),
+                            const SizedBox(height: 12),
                             TextField(
                               controller: lines[i].referer,
+                              enabled: !saving,
                               decoration: const InputDecoration(
                                 labelText: 'Referer (optional)',
                               ),
                             ),
+                            const SizedBox(height: 12),
                             TextField(
                               controller: lines[i].origin,
+                              enabled: !saving,
                               decoration: const InputDecoration(
                                   labelText: 'Origin (optional)'),
                             ),
@@ -823,10 +877,31 @@ class _ChannelEditorState extends State<_ChannelEditor> {
                         ),
                       ),
                     ),
-                  const SizedBox(height: 16),
-                  FilledButton(
-                    onPressed: saving || loadFailed ? null : save,
-                    child: Text(saving ? 'SAVING…' : 'SAVE CHANNEL'),
+                  ExpansionTile(
+                    key: const ValueKey('channel-line-management'),
+                    initiallyExpanded: _manageLines,
+                    onExpansionChanged: (expanded) => _manageLines = expanded,
+                    title: const Text('Manage lines'),
+                    children: [
+                      for (final line in lines)
+                        ListTile(
+                          title: TextField(
+                            controller: line.label,
+                            enabled: !saving,
+                            decoration: const InputDecoration(labelText: 'Line label'),
+                          ),
+                          trailing: IconButton(
+                            tooltip: 'Remove line',
+                            onPressed: saving || lines.length == 1 ? null : () => removeLine(line),
+                            icon: const Icon(Icons.delete_outline),
+                          ),
+                        ),
+                      TextButton.icon(
+                        onPressed: saving || lines.length >= 100 ? null : addLine,
+                        icon: const Icon(Icons.add),
+                        label: const Text('Add line'),
+                      ),
+                    ],
                   ),
                 ],
               ),

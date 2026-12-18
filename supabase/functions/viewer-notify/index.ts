@@ -18,6 +18,8 @@ interface Account {
   private_key: string;
 }
 
+const googleTokens = new Map<string, { token: string; reuseUntil: number }>();
+
 function accountFromEnvironment(): Account | null {
   try {
     const raw = Deno.env.get("NCA_FCM_SERVICE_ACCOUNT_JSON");
@@ -32,6 +34,9 @@ function accountFromEnvironment(): Account | null {
 }
 
 async function accessToken(account: Account, scope: string): Promise<string> {
+  const cacheKey = `${account.client_email}:${scope}`;
+  const cached = googleTokens.get(cacheKey);
+  if (cached && Date.now() < cached.reuseUntil) return cached.token;
   const url = "https://oauth2.googleapis.com/token";
   const key = await importPKCS8(account.private_key, "RS256");
   const assertion = await new SignJWT({ scope }).setProtectedHeader({ alg: "RS256" })
@@ -47,6 +52,12 @@ async function accessToken(account: Account, scope: string): Promise<string> {
   if (!response.ok) throw new Error("Google authentication failed");
   const result = await response.json();
   if (typeof result.access_token !== "string") throw new Error("Google authentication failed");
+  if (typeof result.expires_in === "number" && result.expires_in > 60) {
+    googleTokens.set(cacheKey, {
+      token: result.access_token,
+      reuseUntil: Date.now() + (Math.min(result.expires_in, 3600) - 60) * 1000,
+    });
+  }
   return result.access_token;
 }
 

@@ -44,6 +44,33 @@ void main() {
             autoRefreshToken: false,
             detectSessionInUri: false));
   });
+  testWidgets('advanced line controls add, label and remove a draft line', (tester) async {
+    tester.view.physicalSize = const Size(800, 1460);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const MaterialApp(home: ChannelsPage()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('TV'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manage lines'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add line'));
+    await tester.pumpAndSettle();
+    Finder lineLabel(String value) => find.byWidgetPredicate(
+      (widget) => widget is TextField && widget.decoration?.labelText == 'Line label' &&
+          widget.controller?.text == value,
+    );
+    expect(lineLabel('Server 1'), findsOneWidget);
+    expect(lineLabel('Server 2'), findsOneWidget);
+    final newLine = find.ancestor(of: lineLabel('Server 2'), matching: find.byType(ListTile));
+    await tester.ensureVisible(newLine);
+    await tester.tap(find.descendant(of: newLine, matching: find.byTooltip('Remove line')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove line'));
+    await tester.pumpAndSettle();
+    expect(lineLabel('Server 2'), findsNothing);
+  });
   tearDownAll(() async => Supabase.instance.dispose());
   setUp(channelUpdates.clear);
   testWidgets(
