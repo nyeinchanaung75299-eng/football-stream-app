@@ -30,9 +30,29 @@ void main() {
       );
       expect(find.text('Stream Detector'), findsNothing);
       expect(find.text('Pick Big Matches'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Edit & Delete Live'),
+        160,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Edit & Delete Live'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Highlights edit & delete'),
+        160,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Highlights edit & delete'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Channel Management'),
+        160,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Channel Management'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Pick Big Matches'),
+        -160,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Stream Source Picker'), findsNothing);
       expect(find.text('My Channels'), findsWidgets);
       expect(find.text('TV Schedule'), findsWidgets);
@@ -46,11 +66,20 @@ void main() {
       await tester.tap(find.text('Controls'));
       await tester.pumpAndSettle();
       expect(find.text('Pick Big Matches'), findsOneWidget);
-      expect(find.text('Upload live match'), findsOneWidget);
-      expect(find.text('Add live stream lines'), findsOneWidget);
-      expect(find.text('Edit & Delete Live'), findsOneWidget);
-      expect(find.text('Upload Channels'), findsOneWidget);
-      expect(find.text('Edit & Delete Channels'), findsOneWidget);
+      for (final label in [
+        'Upload live match',
+        'Add live stream lines',
+        'Edit & Delete Live',
+        'Upload Channels',
+        'Edit & Delete Channels',
+      ]) {
+        await tester.scrollUntilVisible(
+          find.text(label),
+          160,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(find.text(label), findsOneWidget);
+      }
       await tester.scrollUntilVisible(
         find.text('Channel Health'),
         160,
@@ -73,11 +102,20 @@ void main() {
 
       await tester.tap(find.text('Tools').last);
       await tester.pumpAndSettle();
-      expect(find.text('Source repository matches'), findsOneWidget);
-      expect(find.text('Connected channels'), findsOneWidget);
-      expect(find.text('Stream Detector'), findsOneWidget);
-      expect(find.text('GitHub Sources'), findsOneWidget);
-      expect(find.text('Live TV Sports'), findsOneWidget);
+      for (final label in [
+        'Source repository matches',
+        'Connected channels',
+        'Stream Detector',
+        'GitHub Sources',
+        'Live TV Sports',
+      ]) {
+        await tester.scrollUntilVisible(
+          find.text(label),
+          140,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(find.text(label), findsOneWidget);
+      }
       await tester.scrollUntilVisible(
         find.text('Active Viewers'),
         140,
@@ -92,6 +130,7 @@ void main() {
         scrollable: find.byType(Scrollable).first,
       );
       await tester.ensureVisible(find.text('Connected channels'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Connected channels'));
       await tester.pumpAndSettle();
       expect(find.byType(ConnectedChannelsPage), findsOneWidget);

@@ -52,6 +52,10 @@ class _DashboardPageState extends State<DashboardPage> {
   /// One lightweight counts fetch when Controls opens and after returning
   /// from a tool. No polling; failures only hide the summary numbers.
   Future<({int live, int noLines, int hiddenChannels})> _loadCounts() async {
+    // Yield first so any synchronous setup failure (e.g. Supabase not yet
+    // initialized) is delivered through the future to the FutureBuilder
+    // instead of surfacing as an unhandled error on refresh.
+    try {
     final db = Supabase.instance.client;
     final since =
         DateTime.now().toUtc().subtract(const Duration(hours: 12));
@@ -87,10 +91,19 @@ class _DashboardPageState extends State<DashboardPage> {
       hiddenChannels:
           channels.where((row) => row['is_active'] != true).length,
     );
+    } catch (_) {
+      // Sentinel: counts unavailable. Never let this future complete with
+      // an error; refresh can happen while the summary is offstage.
+      return (live: -1, noLines: 0, hiddenChannels: 0);
+    }
   }
 
   void _refreshCounts() {
-    if (mounted) setState(() => _counts = _loadCounts());
+    if (!mounted) return;
+    final future = _loadCounts();
+    setState(() {
+      _counts = future;
+    });
   }
   static const _mutatingSections = <String>{
     'manual-match',
@@ -352,7 +365,7 @@ class _DashboardPageState extends State<DashboardPage> {
         future: _counts,
         builder: (context, snapshot) {
           final data = snapshot.data;
-          final text = snapshot.hasError
+          final text = snapshot.hasError || (data != null && data.live < 0)
               ? 'Counts unavailable. Tap refresh to retry.'
               : data == null
                   ? 'Loading live counts…'
