@@ -31,6 +31,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
   String? _league;
   bool _todayOnly = false;
   bool _loading = false, _hasMore = true, _opening = false;
+  bool _retryMore = false;
   int _offset = 0, _epoch = 0;
   String? _error;
   @override
@@ -80,8 +81,12 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
         _hasMore = rows.length == PublicHighlightsService.pageSize;
       });
     } catch (_) {
-      if (mounted && epoch == _epoch)
-        setState(() => _error = 'Could not load highlights. Retry.');
+      if (mounted && epoch == _epoch) {
+        setState(() {
+          _retryMore = more;
+          _error = more ? 'Retry loading more highlights' : 'Retry loading highlights';
+        });
+      }
     } finally {
       if (mounted && epoch == _epoch) {
         setState(() => _loading = false);
@@ -228,9 +233,14 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
             onLeagueChanged: (value) => setState(() => _league = value),
           ),
           if (_loading || _opening) const LinearProgressIndicator(),
+          if (_hasMore && (_query.trim().isNotEmpty || _league != null || _todayOnly))
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Text('Filters apply to loaded highlights. Load more to search more results.'),
+            ),
           if (_error != null)
             TextButton(
-              onPressed: () => _load(),
+              onPressed: () => _load(more: _retryMore),
               child: Text(_error!),
             ),
           Expanded(
@@ -240,13 +250,12 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
                 controller: _scroll,
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.all(12),
-                itemCount: visible.isEmpty
-                    ? 1
-                    : visible.length + (_hasMore ? 1 : 0),
+                itemCount: (visible.isEmpty ? 1 : visible.length) +
+                    (_hasMore && _error == null ? 1 : 0),
                 itemBuilder: (context, index) {
                   if (_items.isEmpty && _error != null)
                     return const SizedBox.shrink();
-                  if (visible.isEmpty)
+                  if (visible.isEmpty && index == 0)
                     return Padding(
                       padding: const EdgeInsets.all(24),
                       child: Text(

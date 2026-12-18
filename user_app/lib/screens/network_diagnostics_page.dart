@@ -63,7 +63,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
 
   void _add(_DiagResult result) {
     if (!mounted) return;
-    setState(() => _results.add(result));
+    _results.add(result);
   }
 
   Future<void> _checkSupabase() async {
@@ -520,10 +520,18 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final okCount = _results.where((x) => x.status == _DiagStatus.ok).length;
-    final failCount = _results
-        .where((x) => x.status == _DiagStatus.fail)
-        .length;
+    final hasFailures = _results.any((result) => result.status == _DiagStatus.fail);
+    final hasWarnings = _results.any((result) => result.status == _DiagStatus.warning);
+    final allPassed = !_running && _results.isNotEmpty && !hasFailures && !hasWarnings;
+    final summary = _running
+        ? 'Testing app connections…'
+        : _results.isEmpty
+            ? 'No connection results'
+            : hasFailures
+                ? 'Some connection checks failed'
+                : hasWarnings
+                    ? 'Connection checks completed with warnings'
+                    : 'All connection checks passed';
 
     return Scaffold(
       appBar: AppBar(
@@ -551,7 +559,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Icon(
-                    failCount == 0 && okCount > 0
+                    allPassed
                         ? Icons.verified_rounded
                         : Icons.network_check_rounded,
                     size: 34,
@@ -561,15 +569,14 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          _running
-                              ? 'Testing app connections…'
-                              : (failCount == 0
-                                    ? 'Tested connections look usable'
-                                    : 'Some endpoints need attention'),
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w900,
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            summary,
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w900,
+                            ),
                           ),
                         ),
                         const SizedBox(height: 5),
@@ -578,6 +585,10 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
                               ? 'Turn VPN off before a VPN-free test. Browser CORS can affect results.'
                               : 'Turn VPN off before a VPN-free test. Tests use the current phone connection.',
                         ),
+                        if (!_running && (hasFailures || hasWarnings))
+                          const Text(
+                            'Review the results below. If playback fails, try another connection and run the checks again.',
+                          ),
                       ],
                     ),
                   ),
@@ -590,7 +601,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
             const LinearProgressIndicator(),
           ],
           const SizedBox(height: 10),
-          ..._results.map((result) => _ResultTile(result: result)),
+          if (!_running) ..._results.map((result) => _ResultTile(result: result)),
           const SizedBox(height: 14),
           if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) ...[
             Card(

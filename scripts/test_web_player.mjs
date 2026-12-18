@@ -18,6 +18,15 @@ async function flush() {
   for (let i = 0; i < 20; i++) await Promise.resolve();
 }
 
+function tapVideo({overlay, video}) {
+  const pointer = {
+    target: video, pointerType: 'touch', isPrimary: true,
+    button: 0, pointerId: 1, clientX: 25, clientY: 25,
+  };
+  overlay.emit('pointerdown', pointer);
+  overlay.emit('pointerup', pointer);
+}
+
 function createHarness({ ios = true, streaming = true, webCrypto = true, nativeHls = true, plans = {}, attachGate, engineLoads, pageBase } = {}) {
   let clock = 0, nextTimer = 1;
   const timers = new Map(), elements = new Map();
@@ -458,18 +467,26 @@ test('server rail is inside the video, tap toggles everything, and idle hides at
   for (const el of [rail, topbar, footer])
     assert.equal(el.classList.contains('controls-hidden'), true);
 
-  h.overlay.emit('pointerup', { target:h.video, pointerType:'touch' });
+  const swipe = {
+    target: h.video, pointerType: 'touch', isPrimary: true,
+    button: 0, pointerId: 1, clientX: 25, clientY: 25,
+  };
+  h.overlay.emit('pointerdown', swipe);
+  h.overlay.emit('pointermove', {...swipe, clientX: 110});
+  h.overlay.emit('pointerup', swipe);
+  assert.equal(rail.classList.contains('controls-hidden'), true);
+  tapVideo(h);
   for (const el of [rail, topbar, footer])
     assert.equal(el.classList.contains('controls-hidden'), false);
-  h.overlay.emit('pointerup', { target:h.video, pointerType:'touch' });
+  tapVideo(h);
   for (const el of [rail, topbar, footer])
     assert.equal(el.classList.contains('controls-hidden'), true,
       'Second tap hides all overlays immediately');
-  h.overlay.emit('pointerup', { target:h.video, pointerType:'touch' });
+  tapVideo(h);
   await h.tick(7000);
   assert.equal(rail.classList.contains('controls-hidden'), true);
 
-  h.overlay.emit('pointermove', {pointerType:'mouse'});
+  h.overlay.emit('pointermove', {pointerType:'mouse', buttons:0});
   assert.equal(rail.classList.contains('controls-hidden'), false);
   await h.close();
 });
@@ -489,7 +506,7 @@ test('line chooser and settings stay visible while open, then restart seven-seco
   await h.tick(1);
   assert.equal(rail.classList.contains('controls-hidden'), true);
 
-  h.overlay.emit('pointerup', {target:h.video});
+  tapVideo(h);
   h.elements.get('nca-player-settings').click();
   await h.tick(8000);
   assert.equal(h.elements.get('football-player-menu').classList.contains('hidden'),false);

@@ -45,14 +45,21 @@ class IOSCompactPlayerControls extends StatelessWidget {
         shrinkWrap: true,
         children: [
           const ListTile(title: Text('Resolution'), enabled: false),
-          ListTile(title: const Text('Auto (adaptive)'), onTap: () {
+          ListTile(
+            title: const Text('Auto (adaptive)'),
+            selected: player.state.track.video.id == 'auto',
+            onTap: () {
             Navigator.pop(sheet);
             unawaited(player.setVideoTrack(mk.VideoTrack.auto()));
-          }),
+            },
+          ),
+          if (videos.isEmpty)
+            const ListTile(title: Text('No manual resolutions available'), enabled: false),
           for (final track in videos)
             ListTile(
               title: Text(track.h != null && track.h! > 0
                   ? '${track.h}p' : (track.title ?? 'Video track')),
+              selected: player.state.track.video.id == track.id,
               onTap: () {
                 Navigator.pop(sheet);
                 unawaited(player.setVideoTrack(track));
@@ -70,13 +77,20 @@ class IOSCompactPlayerControls extends StatelessWidget {
       context: context, showDragHandle: true,
       builder: (sheet) => SafeArea(child: ListView(shrinkWrap: true, children: [
         const ListTile(title: Text('Audio track'), enabled: false),
-        ListTile(title: const Text('Auto'), onTap: () {
-          Navigator.pop(sheet);
-          unawaited(player.setAudioTrack(mk.AudioTrack.auto()));
-        }),
+        ListTile(
+          title: const Text('Auto'),
+          selected: player.state.track.audio.id == 'auto',
+          onTap: () {
+            Navigator.pop(sheet);
+            unawaited(player.setAudioTrack(mk.AudioTrack.auto()));
+          },
+        ),
+        if (audios.isEmpty)
+          const ListTile(title: Text('No alternate audio tracks available'), enabled: false),
         for (final track in audios)
           ListTile(
             title: Text(track.title ?? track.language ?? 'Audio track'),
+            selected: player.state.track.audio.id == track.id,
             onTap: () {
               Navigator.pop(sheet);
               unawaited(player.setAudioTrack(track));
@@ -93,13 +107,20 @@ class IOSCompactPlayerControls extends StatelessWidget {
       context: context, showDragHandle: true,
       builder: (sheet) => SafeArea(child: ListView(shrinkWrap: true, children: [
         const ListTile(title: Text('Subtitles'), enabled: false),
-        ListTile(title: const Text('Off'), onTap: () {
-          Navigator.pop(sheet);
-          unawaited(player.setSubtitleTrack(mk.SubtitleTrack.no()));
-        }),
+        ListTile(
+          title: const Text('Off'),
+          selected: player.state.track.subtitle.id == 'no',
+          onTap: () {
+            Navigator.pop(sheet);
+            unawaited(player.setSubtitleTrack(mk.SubtitleTrack.no()));
+          },
+        ),
+        if (subtitles.isEmpty)
+          const ListTile(title: Text('No subtitles available'), enabled: false),
         for (final track in subtitles)
           ListTile(
             title: Text(track.title ?? track.language ?? 'Subtitle'),
+            selected: player.state.track.subtitle.id == track.id,
             onTap: () {
               Navigator.pop(sheet);
               unawaited(player.setSubtitleTrack(track));
@@ -172,7 +193,7 @@ class IOSCompactPlayerControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ColoredBox(
-    color: const Color(0x35000000),
+    color: const Color(0xB3000000),
     child: SizedBox(
       height: 40,
       child: Row(

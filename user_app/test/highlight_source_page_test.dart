@@ -21,6 +21,23 @@ class FakeHighlights extends PublicHighlightsService {
   ];
 }
 
+class PaginatedHighlights extends PublicHighlightsService {
+  final offsets = <int>[];
+
+  @override
+  Future<List<Map<String, dynamic>>> list(int offset) async {
+    offsets.add(offset);
+    if (offset == 0) {
+      return List.generate(PublicHighlightsService.pageSize, (index) => {
+        'id': '$index',
+        'home_team': 'Juventus $index',
+      });
+    }
+    if (offsets.length == 2) throw StateError('Connection lost');
+    return [{'id': 'later', 'home_team': 'Barcelona'}];
+  }
+}
+
 void main() {
   test('uses the Vercel public RPC without a user session', () async {
     final service = PublicHighlightsService(
@@ -63,4 +80,24 @@ void main() {
     expect(find.byType(PremiumMatchCard), findsOneWidget);
   });
 
+  testWidgets('filtered highlights retry the failed next page', (tester) async {
+    final service = PaginatedHighlights();
+    await tester.pumpWidget(
+      MaterialApp(home: HighlightsSourcePage(service: service)),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Barcelona');
+    await tester.pumpAndSettle();
+    final retry = find.text('Retry loading more highlights');
+    if (retry.evaluate().isEmpty) {
+      await tester.tap(find.text('Load more highlights'));
+      await tester.pumpAndSettle();
+    }
+    expect(retry, findsOneWidget);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(service.offsets, [0, 25, 25]);
+    expect(find.text('Barcelona'), findsWidgets);
+    expect(find.byType(PremiumMatchCard), findsOneWidget);
+  });
 }

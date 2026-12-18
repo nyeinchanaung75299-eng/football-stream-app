@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.text.TextUtils
 import android.util.Base64
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -468,7 +469,7 @@ class NativePlayerActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), 0, dp(4), 0)
-            setBackgroundColor(Color.argb(90, 0, 0, 0))
+            setBackgroundColor(Color.argb(180, 0, 0, 0))
             visibility = View.GONE
         }
         fun transportButton(label: String, description: String): TextView =
@@ -602,7 +603,7 @@ class NativePlayerActivity : Activity() {
             }
             topBar.background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(192, 0, 0, 0), Color.argb(24, 0, 0, 0))
+                intArrayOf(Color.argb(218, 0, 0, 0), Color.argb(105, 0, 0, 0))
             )
             topBar.visibility = if (controlsVisible) View.VISIBLE else View.GONE
             videoHost.layoutParams = (videoHost.layoutParams as FrameLayout.LayoutParams).apply {
@@ -627,15 +628,20 @@ class NativePlayerActivity : Activity() {
 
         // Single tap: show ALL controls, second tap: hide ALL immediately.
         // Without another touch, every overlay fades out after exactly 7s.
-        playerView.setOnTouchListener { _, event ->
-            if (event.action == MotionEvent.ACTION_UP) {
-                if (::settingsPanel.isInitialized && settingsPanel.visibility == View.VISIBLE) {
-                    closeSettingsMenu()
-                    setControlsVisible(true)
-                } else {
-                    setControlsVisible(!controlsVisible)
-                }
+        playerView.setOnClickListener {
+            if (::settingsPanel.isInitialized && settingsPanel.visibility == View.VISIBLE) {
+                closeSettingsMenu()
+                setControlsVisible(true)
+            } else {
+                setControlsVisible(!controlsVisible)
             }
+        }
+        val playerTapDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(event: MotionEvent): Boolean = true
+            override fun onSingleTapUp(event: MotionEvent): Boolean = playerView.performClick()
+        })
+        playerView.setOnTouchListener { _, event ->
+            playerTapDetector.onTouchEvent(event)
             true
         }
         playerView.post { setControlsVisible(true) }
