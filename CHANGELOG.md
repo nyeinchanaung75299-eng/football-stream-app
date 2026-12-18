@@ -1,0 +1,36 @@
+# Changelog
+
+Versioning policy (Quality-6):
+
+- Each app's version source of truth is its `pubspec.yaml` `version:`
+  (Admin `admin_app/pubspec.yaml`, Viewer `user_app/pubspec.yaml`).
+  Workflow and artifact names are deliberately version-free
+  (`Build Android APKs`, `NCA-Admin-Release-APKs`,
+  `NCA-Viewer-Release-APKs`, `NCA-Web`) so they cannot go stale.
+- CI derives `--build-name` from pubspec. `--build-number` remains
+  `40000 + GITHUB_RUN_NUMBER`, shared by both apps, because Android
+  update monotonicity depends on it never decreasing; do not switch to
+  the pubspec `+N` build number without a migration that keeps every
+  published versionCode below the next one.
+- Tag each published update `viewer-v<version>` / `admin-v<version>`
+  and add an entry below in the same PR that bumps pubspec.
+
+## Viewer 9.8.32 / Admin 2.5.52
+
+- Combined audit fix release: backend security hardening (ClearKey license
+  sessions, installation registration, relay-aware rate limits), Viewer
+  Myanmar localization/loading/playback recovery, Admin publishing safety
+  and usability, CI quality gates. See PR #300.
+
+## Unreleased
+
+- Quality gates: `analysis_options.yaml` in both apps, coverage floors,
+  test-wiring and ratchet guards, security scanning workflow
+  (CodeQL/gitleaks/actionlint/shellcheck), PR triggers for deploy
+  workflows (publish steps remain main-only), explicit artifact
+  retention everywhere, version-free workflow/artifact names.
+
+## Viewer 9.8.31 / Admin 2.5.51
+
+- Baseline recorded when this changelog was introduced; see git history
+  and the feed release manifests for earlier releases.
