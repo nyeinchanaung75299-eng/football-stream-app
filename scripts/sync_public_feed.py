@@ -2,6 +2,8 @@
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -26,10 +28,26 @@ headers = {
 }
 
 
-def get_json(url):
+def get_json(stage, url):
+    started = time.monotonic()
     request = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(request, timeout=20) as response:
-        return json.loads(response.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        reason = f"HTTP {error.code}"
+    except urllib.error.URLError as error:
+        reason = "timed out" if isinstance(error.reason, TimeoutError) else "connection failed"
+    except TimeoutError:
+        reason = "timed out"
+    except (UnicodeError, json.JSONDecodeError):
+        reason = "invalid JSON response"
+    else:
+        elapsed = time.monotonic() - started
+        print(f"Public feed: {stage} completed in {elapsed:.2f}s", file=sys.stderr)
+        return payload
+    elapsed = time.monotonic() - started
+    raise SystemExit(f"Public feed: {stage} {reason} after {elapsed:.2f}s")
 
 
 match_params = {
@@ -56,10 +74,11 @@ counts_url = (
     )
 )
 
-data = get_json(match_url)
-counts = get_json(counts_url)
+data = get_json("featured matches", match_url)
+counts = get_json("stream counts", counts_url)
 
 backup_lines = get_json(
+    "public-feed-lines",
     SUPABASE_URL.rstrip("/")
     + "/functions/v1/public-feed-lines"
 )
@@ -110,7 +129,9 @@ for row in data:
     clean["stream_links"] = direct_lines
     safe_data.append(clean)
 
-combat_schedule = get_json(SUPABASE_URL.rstrip("/") + "/rest/v1/rpc/get_viewer_combat_schedule")
+combat_schedule = get_json(
+    "combat schedule", SUPABASE_URL.rstrip("/") + "/rest/v1/rpc/get_viewer_combat_schedule"
+)
 if not isinstance(combat_schedule, list):
     raise SystemExit("Combat schedule unavailable")
 safe_data.extend(combat_schedule)
