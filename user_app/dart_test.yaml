@@ -1,0 +1,4 @@
+# Limit parallel test processes to avoid Flutter tester resource
+# exhaustion on CI runners (see admin_app/dart_test.yaml).
+concurrency: 2
+timeout: 3m
