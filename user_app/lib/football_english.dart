@@ -519,7 +519,12 @@ String englishFootballName(Object? value, {String kind = 'team'}) {
   // unknown fragments/original script retained) instead of discarding the
   // translation; Myanmar-script names display as-is.
   if (!_unsupportedMatchScript.hasMatch(translated)) return translated;
-  final aliasApplied = _aliasPattern.hasMatch(original);
+  // Generic suffix words alone do not identify an unknown manual name;
+  // keep such names untouched instead of half-translating them.
+  const genericAliases = {'足球', '女足', '后备队', '中亚女'};
+  final aliasApplied = _aliasPattern
+      .allMatches(original)
+      .any((m) => !genericAliases.contains(m[0]));
   return aliasApplied ? translated : original;
 }
 

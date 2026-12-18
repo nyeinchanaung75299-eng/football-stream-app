@@ -10,7 +10,6 @@ import 'network_endpoints.dart';
 import 'error_logging.dart';
 import 'app_theme.dart';
 import 'screens/viewer_tabs_page.dart';
-import 'network_endpoints.dart';
 import 'theme_controller.dart';
 import 'viewer_language.dart';
 

@@ -56,7 +56,7 @@ class PremiumBottomNav extends StatelessWidget {
       child: Center(
         heightFactor: 1,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 900),
+          constraints: const BoxConstraints(maxWidth: 1100),
           child: SafeArea(
         top: false,
         child: LayoutBuilder(

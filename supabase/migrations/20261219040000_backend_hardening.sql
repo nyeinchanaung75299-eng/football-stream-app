@@ -129,7 +129,7 @@ begin
       when p_update_token and new_token is distinct from v.token then now()
       else v.token_updated_at end,
     last_seen = now()
-  where p_update_token or v.last_seen < now() - interval '1 hour'
+  where p_update_token or v.last_seen < now() - interval '15 minutes'
     or v.last_seen < date_trunc('day', now(), 'Asia/Yangon');
 end $$;
 revoke all on function public.note_viewer_installation(uuid, text, boolean, text)

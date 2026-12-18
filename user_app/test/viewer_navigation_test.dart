@@ -24,7 +24,7 @@ void main() {
           ),
         ),
       ));
-      const labels = ['Live', 'Live 2', 'Soco', 'YYZB', 'ColaTV', 'Fawa', 'Channels', 'HL'];
+      const labels = ['Live', 'Live 2', 'Soco', 'YYZB', 'ColaTV', 'Fawa', 'Channels', 'Highlights'];
       final rows = <int>{};
       for (var i = 0; i < labels.length; i++) {
         final button = find.byKey(ValueKey('premium-nav-$i'));

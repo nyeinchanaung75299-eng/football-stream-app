@@ -138,7 +138,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Add to match'));
     await tester.pumpAndSettle();
-    expect(find.text('Choose a match for FOX SPORTS'), findsOneWidget);
+    expect(find.textContaining('Choose a match for FOX SPORTS'), findsOneWidget);
     await tester.tap(find.text('Home'));
     await tester.pumpAndSettle();
     expect(value(tester, 'Line label *'), 'FOX SPORTS');
@@ -155,8 +155,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Use WebView'), findsNothing);
     expect(find.widgetWithText(TextField, 'WebView'), findsNothing);
-    await tester.ensureVisible(find.text('USE CHANNEL'));
-    await tester.tap(find.text('USE CHANNEL'));
+    await tester.ensureVisible(find.text('Use channel'));
+    await tester.tap(find.text('Use channel'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'bein1');
     await tester.pumpAndSettle();
@@ -182,7 +182,7 @@ void main() {
             initialMatchId: 'match-1',
             initialStreamUrl: 'https://old.example/live.m3u8')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('USE CHANNEL'));
+    await tester.tap(find.text('Use channel'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('BEIN SPORTS 1'));
     await tester.pumpAndSettle();

@@ -147,6 +147,8 @@ void main() {
       final urls = tester
           .widgetList<Image>(find.byType(Image))
           .map((image) => image.image)
+          .map((provider) =>
+              provider is ResizeImage ? provider.imageProvider : provider)
           .whereType<NetworkImage>()
           .map((image) => image.url);
       expect(urls, contains(independentImageUrl('/team-logos/154426')));

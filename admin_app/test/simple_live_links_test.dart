@@ -53,7 +53,7 @@ void main() {
       (tester) async {
     await tester.pumpWidget(const MaterialApp(home: EditLivePage()));
     await tester.pumpAndSettle();
-    for (final choice in ['CANCEL', 'Delete match', 'Move to Highlights']) {
+    for (final choice in ['Cancel', 'Delete match', 'Move to Highlights']) {
       await tester.tap(find.byTooltip('Remove match or links'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Remove match'));
@@ -61,7 +61,7 @@ void main() {
       expect(find.text('Remove match from Live?'), findsOneWidget);
       await tester.tap(find.text(choice));
       await tester.pumpAndSettle();
-      if (choice == 'CANCEL') expect(deletionCalls, isEmpty);
+      if (choice == 'Cancel') expect(deletionCalls, isEmpty);
     }
     expect(deletionCalls, [
       'permanently_delete_match',

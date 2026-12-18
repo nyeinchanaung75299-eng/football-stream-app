@@ -12,7 +12,7 @@ const viewerPublicApiKey = 'sb_publishable_ka-rZxHdJUMYng6WJDDQUg_ZcWZJl3O';
 /// Quality-35: every production endpoint literal belongs in this file.
 /// Other files must reference these constants (ratchet-enforced by
 /// scripts/check_quality_ratchets.py).
-const cloudflarePublicBaseAlt = cloudflarePublicBaseAlt;
+const cloudflarePublicBaseAlt = 'https://football-api.nyeinchanaung.ccwu.cc';
 const supabaseDirectBase = 'https://woggzixprvyjnfjzsglz.supabase.co';
 const githubPagesBase =
     'https://nyeinchanaung75299-eng.github.io/football-stream-app';

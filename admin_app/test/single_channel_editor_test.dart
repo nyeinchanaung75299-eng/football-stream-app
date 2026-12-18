@@ -58,7 +58,7 @@ void main() {
     await tester.tap(find.text('Add line'));
     await tester.pumpAndSettle();
     Finder lineLabel(String value) => find.byWidgetPredicate(
-      (widget) => widget is TextField && widget.decoration?.labelText == 'Line label' &&
+      (widget) => widget is TextField && widget.decoration?.labelText == 'Line label *' &&
           widget.controller?.text == value,
     );
     expect(lineLabel('Server 1'), findsOneWidget);
@@ -84,7 +84,7 @@ void main() {
     expect(find.text('Line label *'), findsNothing);
     expect(find.text('ADD LINE'), findsNothing);
     expect(find.text('Line 1'), findsNothing);
-    expect(find.widgetWithText(TextField, 'Stream URL (M3U8 / MPD / MP4)'),
+    expect(find.widgetWithText(TextField, 'Stream URL (M3U8 / MPD / MP4) *'),
         findsOneWidget);
   });
   for (final changeLogo in [false, true]) {
@@ -101,7 +101,7 @@ void main() {
             'https://example.org/verified-logo.png');
       }
       final form = find.ancestor(
-          of: find.widgetWithText(TextField, 'Channel name'),
+          of: find.widgetWithText(TextField, 'Channel name *'),
           matching: find.byType(ListView));
       await tester.scrollUntilVisible(find.text('Save channel'), 400,
           scrollable: find

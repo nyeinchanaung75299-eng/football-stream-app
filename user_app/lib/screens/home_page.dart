@@ -83,6 +83,8 @@ class _HomePageState extends State<HomePage> {
   RealtimeChannel? _channel;
   Timer? _debounce;
   Timer? _feedRefresh;
+  Timer? _updateCheckTimer;
+  Timer? _rationaleTimer;
   DateTime? _lastBackgroundPoll;
   DateTime? _lastLiveSuccess;
   bool get _liveNeedsRefresh =>
@@ -229,11 +231,11 @@ class _HomePageState extends State<HomePage> {
     unawaited(_feed.refresh());
     // S5: cached feed renders first; defer the update check past startup.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(Future<void>.delayed(const Duration(seconds: 3), () {
+      _updateCheckTimer = Timer(const Duration(seconds: 3), () {
         if (mounted) AppUpdateService.check(context);
-      }));
+      });
       // Viewer-34: pre-permission rationale at a calm moment, never cold.
-      unawaited(Future<void>.delayed(const Duration(seconds: 6), () async {
+      _rationaleTimer = Timer(const Duration(seconds: 6), () async {
         if (!mounted ||
             !ViewerNotifications.instance.rationalePending.value) return;
         final allow = await showModalBottomSheet<bool>(
@@ -281,7 +283,7 @@ class _HomePageState extends State<HomePage> {
         } else {
           await ViewerNotifications.instance.dismissRationale();
         }
-      }));
+      });
     });
     final backendReady = widget.backendReady;
     if (backendReady == null) {
@@ -1713,6 +1715,8 @@ class _HomePageState extends State<HomePage> {
     _matchSearch.dispose();
     _debounce?.cancel();
     _feedRefresh?.cancel();
+    _updateCheckTimer?.cancel();
+    _rationaleTimer?.cancel();
     final c = _channel;
     final supabase = _supabaseClientOrNull();
     if (c != null && supabase != null) supabase.removeChannel(c);
@@ -2008,7 +2012,7 @@ class _HomePageState extends State<HomePage> {
                           child: matchCard,
                         ),
                       )
-                    : highlightedCard;
+                    : matchCard;
                 final card = canRemind
                     ? Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                         highlightedCard,
@@ -2020,7 +2024,7 @@ class _HomePageState extends State<HomePage> {
                           label: const Text('Remind me'),
                         ),
                       ])
-                    : matchCard;
+                    : highlightedCard;
                 final group = _matchGroup(m, now);
                 final startsGroup = index == 0 || _matchGroup(visible[index - 1], now) != group;
                 if (!startsGroup) return card;

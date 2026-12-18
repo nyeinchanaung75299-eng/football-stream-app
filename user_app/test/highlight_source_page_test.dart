@@ -88,11 +88,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'Barcelona');
     await tester.pumpAndSettle();
-    final retry = find.text('Retry loading more highlights');
-    if (retry.evaluate().isEmpty) {
+    if (find.text('Load more highlights').evaluate().isNotEmpty) {
       await tester.tap(find.text('Load more highlights'));
       await tester.pumpAndSettle();
     }
+    final retry = find.text('Retry');
     expect(retry, findsOneWidget);
     await tester.tap(retry);
     await tester.pumpAndSettle();
