@@ -76,6 +76,8 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   late final LiveFeedController<List<Map<String, dynamic>>> _feed;
+  final _matchSearch = TextEditingController();
+  String _matchQuery = '';
   RealtimeChannel? _channel;
   Timer? _debounce;
   Timer? _feedRefresh;
@@ -1523,6 +1525,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _feed.dispose();
+    _matchSearch.dispose();
     _debounce?.cancel();
     _feedRefresh?.cancel();
     final c = _channel;
@@ -1545,6 +1548,13 @@ class _HomePageState extends State<HomePage> {
 
   String _combatGroup(Map<String, dynamic> row, DateTime now) {
     if (_matchLive(row)) return 'Live Now';
+    return _matchKickoff(row)?.isAfter(now) == true ? 'Upcoming' : 'Scheduled';
+  }
+
+  String _matchGroup(Map<String, dynamic> row, DateTime now) {
+    if (widget.combatOnly) return _combatGroup(row, now);
+    if (_matchLive(row)) return 'Live Now';
+    if (viewerMatchIsFinished(row)) return 'Finished';
     return _matchKickoff(row)?.isAfter(now) == true ? 'Upcoming' : 'Scheduled';
   }
 
@@ -1638,7 +1648,50 @@ class _HomePageState extends State<HomePage> {
             );
           }
 
+          final query = _matchQuery.trim().toLowerCase();
+          final terms = query.isEmpty ? const <String>[] : query.split(RegExp(r'\s+'));
+          final groups = <String, List<Map<String, dynamic>>>{
+            'Live Now': [],
+            'Upcoming': [],
+            'Scheduled': [],
+            'Finished': [],
+          };
+          for (final match in matches) {
+            if (terms.isNotEmpty) {
+              final searchText = [
+                match['league'], match['home_team'], match['away_team'],
+                englishKnownFootballName((match['league'] ?? '').toString(), kind: 'league'),
+                englishKnownFootballName((match['home_team'] ?? '').toString()),
+                englishKnownFootballName((match['away_team'] ?? '').toString()),
+              ].whereType<String>().join(' ').toLowerCase();
+              if (!terms.every(searchText.contains)) continue;
+            }
+            groups[_matchGroup(match, now)]!.add(match);
+          }
+          final visible = groups.values.expand((group) => group).toList();
+
           return Column(children: [
+            if (!widget.combatOnly)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+                child: TextField(
+                  controller: _matchSearch,
+                  onChanged: (value) => setState(() => _matchQuery = value),
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    hintText: viewerText(context, 'Search teams or leagues', 'အသင်း သို့မဟုတ် လိဂ် ရှာရန်'),
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    suffixIcon: _matchQuery.isEmpty ? null : IconButton(
+                      tooltip: viewerText(context, 'Clear match search', 'ရှာဖွေမှု ရှင်းရန်'),
+                      onPressed: () {
+                        _matchSearch.clear();
+                        setState(() => _matchQuery = '');
+                      },
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ),
+                ),
+              ),
             if (_feed.loading) const LinearProgressIndicator(),
             if (stale)
               Semantics(
@@ -1656,10 +1709,16 @@ class _HomePageState extends State<HomePage> {
             child: ListView.separated(
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.fromLTRB(10, 6, 10, 16),
-              itemCount: matches.length,
+              itemCount: visible.isEmpty ? 1 : visible.length,
               separatorBuilder: (_, __) => const SizedBox(height: 8),
               itemBuilder: (context, index) {
-                final m = matches[index];
+                if (visible.isEmpty) {
+                  return Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Text(viewerText(context, 'No matches for this search', 'ရှာဖွေမှုနှင့် ကိုက်ညီသောပွဲ မတွေ့ပါ')),
+                  );
+                }
+                final m = visible[index];
                 final links = playableLinks(m['stream_links']);
                 final nativeLinkCount = links.where((x) {
                   if (x['use_webview'] == true) return false;
@@ -1724,17 +1783,18 @@ class _HomePageState extends State<HomePage> {
                         ),
                       ])
                     : matchCard;
-                final group = _combatGroup(m, now);
-                final startsGroup = widget.combatOnly &&
-                    (index == 0 || _combatGroup(matches[index - 1], now) != group);
+                final group = _matchGroup(m, now);
+                final startsGroup = index == 0 || _matchGroup(visible[index - 1], now) != group;
                 if (!startsGroup) return card;
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Padding(
                       padding: const EdgeInsets.fromLTRB(5, 10, 5, 8),
-                      child: Text(group,
-                          style: Theme.of(context).textTheme.titleMedium),
+                      child: Semantics(
+                        header: true,
+                        child: Text(group, style: Theme.of(context).textTheme.titleMedium),
+                      ),
                     ),
                     card,
                   ],

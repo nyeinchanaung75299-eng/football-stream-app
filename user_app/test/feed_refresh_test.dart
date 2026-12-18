@@ -33,6 +33,37 @@ void main() {
     );
   });
 
+  testWidgets('Live prioritizes current matches and filters by team or league', (tester) async {
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(const MaterialApp(home: HomePage()));
+        await tester.pumpAndSettle();
+        expect(find.text('Live Now'), findsOneWidget);
+        expect(tester.getTopLeft(find.text('Team Gamma')).dy,
+            lessThan(tester.getTopLeft(find.text('Team Alpha')).dy));
+        await tester.enterText(find.byType(TextField), 'League Beta');
+        await tester.pumpAndSettle();
+        expect(find.text('Team Alpha'), findsOneWidget);
+        expect(find.text('Team Gamma'), findsNothing);
+        await tester.tap(find.byTooltip('Clear match search'));
+        await tester.pumpAndSettle();
+        expect(find.text('Team Gamma'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+      },
+      () => MockClient((request) async => http.Response(jsonEncode({
+        'matches': [
+          {...match, 'league': 'League Beta'},
+          {
+            ...match,
+            'id': 'e936cb0e-fcfa-4896-afda-440903ef96de',
+            'home_team': 'Team Gamma',
+            'is_live': true,
+          },
+        ],
+      }), 200)),
+    );
+  });
+
   for (final sourceTab in [false, true]) {
     final label = sourceTab ? 'source tab' : 'Live';
     testWidgets('$label uses Vercel first and reuses the verified route', (
