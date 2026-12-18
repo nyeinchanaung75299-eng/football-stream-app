@@ -92,9 +92,9 @@ void main() {
       .text;
   Future<void> save(WidgetTester tester) async {
     tester.testTextInput.hide();
-    await tester.ensureVisible(find.text('SAVE LINK'));
+    await tester.ensureVisible(find.text('Save line'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('SAVE LINK'));
+    await tester.tap(find.text('Save line'));
     await tester.pumpAndSettle();
     expect(writes, hasLength(1));
     expect(writes.single['match_id'], 'match-1');
@@ -141,7 +141,7 @@ void main() {
     expect(find.text('Choose a match for FOX SPORTS'), findsOneWidget);
     await tester.tap(find.text('Home'));
     await tester.pumpAndSettle();
-    expect(value(tester, 'Resolution'), 'FOX SPORTS');
+    expect(value(tester, 'Line label *'), 'FOX SPORTS');
     await save(tester);
     expect(writes.single['label'], 'FOX SPORTS');
   });
@@ -163,9 +163,9 @@ void main() {
     expect(find.text('FOX SPORTS'), findsNothing);
     await tester.tap(find.text('BEIN SPORTS 1'));
     await tester.pumpAndSettle();
-    expect(value(tester, 'Resolution'), 'BEIN SPORTS 1');
-    expect(value(tester, 'keyID'), '00112233445566778899aabbccddeeff');
-    expect(value(tester, 'keyData'), 'ffeeddccbbaa99887766554433221100');
+    expect(value(tester, 'Line label *'), 'BEIN SPORTS 1');
+    expect(value(tester, 'ClearKey ID (optional)'), '00112233445566778899aabbccddeeff');
+    expect(value(tester, 'ClearKey value (optional)'), 'ffeeddccbbaa99887766554433221100');
     expect(find.widgetWithText(TextField, 'WebView'), findsNothing);
     expect(find.text('Use WebView'), findsNothing);
     await save(tester);
@@ -192,7 +192,7 @@ void main() {
         findsOneWidget);
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
-    expect(value(tester, 'Link'), 'https://old.example/live.m3u8');
+    expect(value(tester, 'Stream URL *'), 'https://old.example/live.m3u8');
     expect(writes, isEmpty);
   });
 }

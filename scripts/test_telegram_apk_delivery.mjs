@@ -41,7 +41,7 @@ test("Viewer APK sends actual multipart .apk bytes after strict SHA and size val
   const result = await sendTelegramReleaseApk({
     kind: "viewer", chatId: 123, token: "fake-token", fetcher: f.fetcher,
   });
-  assert.deepEqual(result, { version: "9.8.0", build: 30739 });
+  assert.deepEqual(result, { version: "9.8.0", build: 30739, reused: false });
   const telegram = f.calls.find(c => c.url.endsWith("/sendDocument"));
   assert.ok(telegram);
   assert.ok(telegram.options.body instanceof FormData);
@@ -78,6 +78,7 @@ test("Rejects wrong hashes, sizes, APK URLs and oversized releases before Telegr
     const f = fixture("viewer", overrides);
     await assert.rejects(() => sendTelegramReleaseApk({
       kind: "viewer", chatId: 123, token: "fake-token", fetcher: f.fetcher,
+      now: () => Date.now() + 10 * 60 * 1000,
     }), ReleaseDeliveryError);
     assert.equal(f.calls.some(c => c.url.endsWith("/sendDocument")), false);
   }
@@ -92,4 +93,35 @@ test("Unexpected release kind and invalid chat never fetch or send anything", as
     kind: "viewer", chatId: "forged", token: "fake-token", fetcher: f.fetcher,
   }), ReleaseDeliveryError);
   assert.equal(f.calls.length, 0);
+});
+
+test("repeat /apk reuses Telegram file_id and cools down per chat (Backend-15)", async () => {
+  const f = fixture();
+  const fetcher = async (input, options = {}) => {
+    const url = String(input);
+    if (url.endsWith("/sendDocument")) {
+      f.calls.push({ url, options });
+      return Response.json({ ok: true, result: { document: { file_id: "cached-file-id" } } });
+    }
+    return f.fetcher(input, options);
+  };
+  let clock = Date.now() + 60 * 60 * 1000;
+  const first = await sendTelegramReleaseApk({
+    kind: "viewer", chatId: 999, token: "fake-token", fetcher, now: () => clock,
+  });
+  assert.equal(first.reused, false);
+  await assert.rejects(
+    () => sendTelegramReleaseApk({
+      kind: "viewer", chatId: 999, token: "fake-token", fetcher, now: () => clock + 1000,
+    }),
+    (error) => error instanceof ReleaseDeliveryError && error.code === "cooldown");
+  clock += 3 * 60 * 1000;
+  const second = await sendTelegramReleaseApk({
+    kind: "viewer", chatId: 999, token: "fake-token", fetcher, now: () => clock,
+  });
+  assert.equal(second.reused, true);
+  const resend = f.calls.at(-1);
+  assert.equal(JSON.parse(resend.options.body).document, "cached-file-id");
+  // No second APK download happened.
+  assert.equal(f.calls.filter(c => c.url.endsWith(".apk")).length, 1);
 });

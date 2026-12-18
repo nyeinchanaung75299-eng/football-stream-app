@@ -11,6 +11,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../app_update_service.dart';
 import '../backend_endpoint.dart';
 import '../network_endpoints.dart';
+import '../viewer_language.dart';
 
 class NetworkDiagnosticsPage extends StatefulWidget {
   const NetworkDiagnosticsPage({super.key});
@@ -21,11 +22,12 @@ class NetworkDiagnosticsPage extends StatefulWidget {
 
 class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
   static const _socoUrl = 'https://m.sutbongtv.com/match.html';
+  // Cloudflare first; Vercel (free plan) is probed only as fallback.
   static const _publicApiUrls = <String>[
-    vercelBackupBase,
     'https://football-api.nyeinchanaung.us.ci',
     'https://football-api.nyeinchanaung.ccwu.cc',
     'https://football-public-api.nyeinchanaung75299-eng.workers.dev',
+    vercelBackupBase,
   ];
   static const _mirrorUrl =
       'https://raw.githubusercontent.com/'
@@ -524,18 +526,22 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     final hasWarnings = _results.any((result) => result.status == _DiagStatus.warning);
     final allPassed = !_running && _results.isNotEmpty && !hasFailures && !hasWarnings;
     final summary = _running
-        ? 'Testing app connections…'
+        ? viewerText(context, 'Testing app connections…', 'ချိတ်ဆက်မှုများ စစ်နေပါတယ်…')
         : _results.isEmpty
-            ? 'No connection results'
+            ? viewerText(context, 'No connection results', 'ရလဒ် မရှိပါ')
             : hasFailures
-                ? 'Some connection checks failed'
+                ? viewerText(context, 'Some connection checks failed',
+                    'စစ်ဆေးမှု တချို့ မအောင်မြင်ပါ')
                 : hasWarnings
-                    ? 'Connection checks completed with warnings'
-                    : 'All connection checks passed';
+                    ? viewerText(context,
+                        'Connection checks completed with warnings',
+                        'သတိပေးချက်များဖြင့် စစ်ဆေးပြီးပါပြီ')
+                    : viewerText(context, 'All connection checks passed',
+                        'စစ်ဆေးမှုအားလုံး အောင်မြင်ပါသည်');
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('VPN-Free Diagnostics'),
+        title: Text(viewerText(context, 'Connection check', 'ချိတ်ဆက်မှု စစ်ဆေးခြင်း')),
         actions: [
           IconButton(
             tooltip: 'Copy report',
@@ -580,15 +586,26 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
                           ),
                         ),
                         const SizedBox(height: 5),
-                        Text(
-                          kIsWeb
-                              ? 'Turn VPN off before a VPN-free test. Browser CORS can affect results.'
-                              : 'Turn VPN off before a VPN-free test. Tests use the current phone connection.',
-                        ),
+                        Text(viewerText(context,
+                            'This checks whether NCA can reach its services on your current connection.',
+                            'လက်ရှိ အင်တာနက်ဖြင့် NCA ဝန်ဆောင်မှုများ ရမရ စစ်သည်။')),
                         if (!_running && (hasFailures || hasWarnings))
-                          const Text(
-                            'Review the results below. If playback fails, try another connection and run the checks again.',
-                          ),
+                          Text(viewerText(context,
+                              'Next step: try another connection (or VPN on/off), then run the checks again. Technical details are under each result.',
+                              'နောက်တစ်ဆင့်: အခြား ချိတ်ဆက်မှု စမ်းပြီး ပြန်စစ်ပါ။')),
+                        ExpansionTile(
+                          tilePadding: EdgeInsets.zero,
+                          title: Text(viewerText(
+                              context, 'Details', 'အသေးစိတ်')),
+                          children: [
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: Text(kIsWeb
+                                  ? 'Turn VPN off before a VPN-free test. Browser CORS can affect results.'
+                                  : 'Turn VPN off before a VPN-free test. Tests use the current phone connection.'),
+                            ),
+                          ],
+                        ),
                       ],
                     ),
                   ),
@@ -601,7 +618,10 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
             const LinearProgressIndicator(),
           ],
           const SizedBox(height: 10),
-          if (!_running) ..._results.map((result) => _ResultTile(result: result)),
+          // Stable order regardless of completion order (Viewer-35).
+          if (!_running)
+            ...([..._results]..sort((a, b) => a.title.compareTo(b.title)))
+                .map((result) => _ResultTile(result: result)),
           const SizedBox(height: 14),
           if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) ...[
             Card(
@@ -620,15 +640,20 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
             ),
             const SizedBox(height: 14),
           ],
-          const Text(
-            'HLS-first policy',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
-          ),
-          const SizedBox(height: 6),
-          const Text(
-            'Healthy HLS (.m3u8) lines are preferred first. If a line fails, '
-            'the player can try the next configured line. A network or host '
-            'block still requires a directly reachable authorized source.',
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: Text(viewerText(context, 'How lines are chosen', 'လိုင်း ရွေးချယ်ပုံ'),
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+            children: const [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Healthy HLS (.m3u8) lines are preferred first. If a line fails, '
+                  'the player can try the next configured line. A network or host '
+                  'block still requires a directly reachable authorized source.',
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -665,15 +690,25 @@ class _ResultTile extends StatelessWidget {
       _DiagStatus.fail => (Icons.cancel_rounded, colors.error),
     };
 
+    final statusWord = switch (result.status) {
+      _DiagStatus.ok => viewerText(context, 'OK', 'ကောင်းသည်'),
+      _DiagStatus.warning => viewerText(context, 'Warning', 'သတိပေးချက်'),
+      _DiagStatus.fail => viewerText(context, 'Failed', 'မအောင်မြင်'),
+    };
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
-      child: ListTile(
-        leading: Icon(icon, color: color),
-        title: Text(
-          result.title,
-          style: const TextStyle(fontWeight: FontWeight.w800),
+      child: Semantics(
+        label: '${result.title}: $statusWord. ${result.detail}',
+        child: ListTile(
+          leading: Icon(icon, color: color),
+          title: Text(
+            result.title,
+            style: const TextStyle(fontWeight: FontWeight.w800),
+          ),
+          subtitle: Text(result.detail),
+          trailing: Text(statusWord,
+              style: TextStyle(color: color, fontWeight: FontWeight.w800)),
         ),
-        subtitle: Text(result.detail),
       ),
     );
   }

@@ -15,6 +15,7 @@ const output = (data, status = 200) => new Response(JSON.stringify(data), { stat
 const number = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
 const timestamp = () => new Date().toISOString();
 function upstreamHost(row) {
+  if (row.source_host) return redact(row.source_host, 120);
   try { return new URL(row.use_webview ? row.webview_url : row.stream_url).hostname; }
   catch { return 'unknown'; }
 }
@@ -113,17 +114,33 @@ async function cryptKey(secret) {
 }
 const base64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)));
 const unbase64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
-export async function encryptSecret(value, serverKey, provider) {
+// v1: legacy key derived from the service-role key. v2: dedicated
+// MONITOR_ENCRYPTION_KEY, separate from any database credential
+// (Backend-19). New writes use v2 when configured; v1 rows are
+// re-encrypted to v2 on read. Rotating the dedicated key = set
+// MONITOR_ENCRYPTION_KEY to the new value and reconnect providers, or
+// keep the old value in MONITOR_ENCRYPTION_KEY_OLD during migration.
+export async function encryptSecret(value, serverKey, provider, version = "v1") {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv,
     additionalData: encoder.encode(provider) }, await cryptKey(serverKey), encoder.encode(value));
-  return "v1." + base64(iv) + "." + base64(encrypted);
+  return version + "." + base64(iv) + "." + base64(encrypted);
 }
-export async function decryptSecret(value, serverKey, provider) {
+export async function decryptSecret(value, keys, provider) {
   const [version, iv, body] = value.split(".");
-  if (version !== "v1") throw new Error("Credential version");
-  return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM",
-    iv: unbase64(iv), additionalData: encoder.encode(provider) }, await cryptKey(serverKey), unbase64(body)));
+  const candidates = typeof keys === "string"
+    ? [keys]
+    : version === "v2"
+      ? [keys.dedicated, keys.dedicatedOld].filter(Boolean)
+      : [keys.legacy];
+  for (const candidate of candidates) {
+    try {
+      return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM",
+        iv: unbase64(iv), additionalData: encoder.encode(provider) },
+        await cryptKey(candidate), unbase64(body)));
+    } catch (_) { /* try next key version */ }
+  }
+  throw new Error("Credential version");
 }
 export function validateConfig(provider, config = {}) {
   if (!providers.includes(provider)) throw new Error("Unsupported provider");
@@ -148,6 +165,9 @@ class FetchError extends Error {
 export function createMonitor(env, { fetcher = fetch } = {}) {
   const base = (env.SUPABASE_URL || "").replace(/\/+$/, "");
   const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY || "";
+  const monitorKey = env.MONITOR_ENCRYPTION_KEY || "";
+  const secretKeys = { legacy: serviceKey, dedicated: monitorKey,
+    dedicatedOld: env.MONITOR_ENCRYPTION_KEY_OLD || "" };
   const anonKey = env.SUPABASE_ANON_KEY || env.SUPABASE_PUBLISHABLE_KEY || "";
   async function request(url, options = {}, timeout = 6000) {
     const response = await fetcher(url, { ...options, signal: AbortSignal.timeout(timeout), redirect: "error" });
@@ -204,7 +224,7 @@ export function createMonitor(env, { fetcher = fetch } = {}) {
             'No measured playback durations yet. Play a stream with the latest app or website to collect timing.'},
         breakdown: breakdown.results.map(r => ({ event:r[0], app:redact(r[1],80), platform:redact(r[2],40), count:number(r[3]), affectedUsers:number(r[4]) })),
         issues: issues.results.map(r => ({ issue:redact(r[0],100), title:redact(r[1] + ": " + r[2],300), count:number(r[3]),
-          affectedUsers:number(r[4]), lastSeen:r[5], stack:redact(JSON.stringify(r[6] ?? []),6000), screen:redact(r[7],80),
+          affectedUsers:number(r[4]), lastSeen:r[5], stack:redact(JSON.stringify(r[6] ?? []),1500), screen:redact(r[7],80),
           url: /^[a-f0-9-]{36}$/i.test(r[0]) ? host + "/project/" + config.projectId + "/error_tracking/" + r[0] : null })),
         url:host + "/project/" + config.projectId + "/error_tracking",
         replay:"Session recording is currently off. Use the issue page for available event and stack context." });
@@ -237,11 +257,23 @@ export function createMonitor(env, { fetcher = fetch } = {}) {
       deployments,url:"https://vercel.com/nca16/" + encodeURIComponent(config.project) + "/logs",
       logs:"Runtime logs are available in the linked Vercel dashboard; account and plan access apply." });
   }
+  const driveTokens = new Map();
   async function driveToken(secret) {
     const credentials = JSON.parse(secret);
     if (!credentials.client_id || !credentials.client_secret || !credentials.refresh_token) throw new Error("Drive credentials");
-    return (await request("https://oauth2.googleapis.com/token", {method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
-      body:new URLSearchParams({client_id:credentials.client_id,client_secret:credentials.client_secret,refresh_token:credentials.refresh_token,grant_type:"refresh_token"})})).data.access_token;
+    const cacheId = credentials.client_id + ":" +
+      Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+        encoder.encode(credentials.refresh_token))),
+        (byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 16);
+    const cached = driveTokens.get(cacheId);
+    if (cached && Date.now() < cached.reuseUntil) return cached.token;
+    const data = (await request("https://oauth2.googleapis.com/token", {method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
+      body:new URLSearchParams({client_id:credentials.client_id,client_secret:credentials.client_secret,refresh_token:credentials.refresh_token,grant_type:"refresh_token"})})).data;
+    if (data.access_token && Number(data.expires_in) > 60) {
+      driveTokens.set(cacheId, { token: data.access_token,
+        reuseUntil: Date.now() + (Math.min(Number(data.expires_in), 3600) - 60) * 1000 });
+    }
+    return data.access_token;
   }
   async function drive(config, key) {
     const token = await driveToken(key);
@@ -265,7 +297,14 @@ export function createMonitor(env, { fetcher = fetch } = {}) {
       if (prior && Date.now() - Date.parse(prior.collected_at) < 60000) return {...prior.summary,cached:true};
       try {
         const config = validateConfig(id,row.config);
-        const key = await decryptSecret(row.encrypted_secret,serviceKey,id);
+        const key = await decryptSecret(row.encrypted_secret,secretKeys,id);
+        if (monitorKey && !row.encrypted_secret.startsWith("v2.")) {
+          // Migrate legacy service-key-encrypted secret to the dedicated key.
+          const migrated = await encryptSecret(key,monitorKey,id,"v2");
+          await db("system_monitor_connections?provider=eq." + id,
+            {method:"PATCH",headers:{Prefer:"return=minimal"},
+             body:JSON.stringify({encrypted_secret:migrated})}).catch(() => {});
+        }
         const summary = await readers[id](config,key);
         await db("system_monitor_cache?on_conflict=provider",{method:"POST",headers:{Prefer:"resolution=merge-duplicates,return=minimal"},
           body:JSON.stringify({provider:id,summary,collected_at:summary.collectedAt})});
@@ -296,13 +335,22 @@ export function createMonitor(env, { fetcher = fetch } = {}) {
   }
   async function database() {
     const began = Date.now();
-    const [matches,streams] = await Promise.all([
-      db("matches?select=id&deleted_at=is.null&limit=1",{headers:{Prefer:"count=exact"}}),
-      db("stream_links?select=label,stream_type,stream_url,use_webview,webview_url,health_status,health_latency_ms,last_checked_at,health_failure_streak,health_total_failures,matches(home_team,away_team,source)&is_active=eq.true&order=last_checked_at.asc.nullsfirst&limit=500",{headers:{Prefer:"count=exact"}}),
-    ]);
+    const matches = await db("matches?select=id&deleted_at=is.null&limit=1",{headers:{Prefer:"count=exact"}});
     const count = response => number(response.headers.get("Content-Range")?.split("/")[1] ?? response.data?.length);
-    return { database:card("supabase","ok","Authenticated database query succeeded.",{metrics:{matches:count(matches),activeLines:count(streams),latencyMs:Date.now()-began}}),
-      streams:lineSummary(streams.data || [],count(streams)) };
+    // Preferred: SQL computes only the upstream hostname; raw stream URLs
+    // never leave the database (Backend-32). Fallback keeps the monitor
+    // working before the migration is applied.
+    try {
+      const summary = (await db("rpc/monitor_stream_line_summary",
+        {method:"POST",body:"{}"})).data;
+      if (!summary || !Array.isArray(summary.lines)) throw new Error("Summary unavailable");
+      return { database:card("supabase","ok","Authenticated database query succeeded.",{metrics:{matches:count(matches),activeLines:number(summary.total),latencyMs:Date.now()-began}}),
+        streams:lineSummary(summary.lines,number(summary.total)) };
+    } catch (_) {
+      const streams = await db("stream_links?select=label,stream_type,stream_url,use_webview,webview_url,health_status,health_latency_ms,last_checked_at,health_failure_streak,health_total_failures,matches(home_team,away_team,source)&is_active=eq.true&order=last_checked_at.asc.nullsfirst&limit=500",{headers:{Prefer:"count=exact"}});
+      return { database:card("supabase","ok","Authenticated database query succeeded.",{metrics:{matches:count(matches),activeLines:count(streams),latencyMs:Date.now()-began}}),
+        streams:lineSummary(streams.data || [],count(streams)) };
+    }
   }
   async function snapshot() {
     const [connections, dbResult, github] = await Promise.all([
@@ -342,10 +390,20 @@ export function createMonitor(env, { fetcher = fetch } = {}) {
         let summary;
         try { summary = await readers[body.provider](config,secret); }
         catch(error) { return output({error:failed(body.provider,error).detail},422); }
-        const encrypted = await encryptSecret(secret,serviceKey,body.provider);
+        const encrypted = monitorKey
+          ? await encryptSecret(secret,monitorKey,body.provider,"v2")
+          : await encryptSecret(secret,serviceKey,body.provider);
         await db("rpc/save_monitor_connection",{method:"POST",
           body:JSON.stringify({p_provider:body.provider,p_config:config,p_encrypted_secret:encrypted,p_summary:summary})});
         return output({ok:true,service:summary});
+      }
+      if (body.action === "disconnect") {
+        if (!providers.includes(body.provider)) return output({error:"Unsupported provider."},400);
+        await db("system_monitor_connections?provider=eq." + body.provider,
+          {method:"DELETE",headers:{Prefer:"return=minimal"}});
+        await db("system_monitor_cache?provider=eq." + body.provider,
+          {method:"DELETE",headers:{Prefer:"return=minimal"}});
+        return output({ok:true,disconnected:body.provider});
       }
       if (body.action && body.action !== "summary") return output({error:"Unsupported action."},400);
       return output(await snapshot());

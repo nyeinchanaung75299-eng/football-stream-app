@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:js_interop';
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
+
+import 'viewer_language.dart';
 
 @JS('window.location.assign')
 external void _navigateTopLevel(JSString url);
@@ -69,6 +71,32 @@ class NativePlayer {
           (type == 'hls' ||
               type == 'm3u8' ||
               url.toLowerCase().contains('.m3u8'))) {
+        // Viewer-31: warn before leaving the app; never navigate silently.
+        if (context != null && context.mounted) {
+          final open = await showDialog<bool>(
+            context: context,
+            builder: (dialogContext) => AlertDialog(
+              title: Text(viewerText(dialogContext,
+                  'This line opens outside NCA', 'ဒီလိုင်းက NCA အပြင်မှာ ဖွင့်မည်')),
+              content: Text(viewerText(dialogContext,
+                  'This line cannot play inside NCA on the web, so it opens in your browser player. Use the browser Back button to return, or choose another line.',
+                  'ဒီလိုင်းကို web တွင် NCA အတွင်း မဖွင့်နိုင်သဖြင့် browser player တွင် ဖွင့်မည်။ ပြန်လာရန် browser Back နှိပ်ပါ သို့မဟုတ် အခြားလိုင်း ရွေးပါ။')),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: Text(viewerText(dialogContext,
+                      'Choose another line', 'အခြားလိုင်း ရွေးမယ်')),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialogContext, true),
+                  child: Text(
+                      viewerText(dialogContext, 'Open line', 'လိုင်း ဖွင့်မယ်')),
+                ),
+              ],
+            ),
+          );
+          if (open != true) return;
+        }
         final sourcePage = (selected['referer'] ?? '').toString().trim();
 
         // Directly opening the raw Fawa HLS endpoint loses the Referer/Origin

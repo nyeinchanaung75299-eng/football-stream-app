@@ -327,7 +327,7 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                             : 'Last successful: ${DateFormat('dd MMM HH:mm').format(_lastSuccessfulAt!.toLocal())}'),
                         trailing: TextButton(
                           onPressed: _refresh,
-                          child: const Text('RETRY'),
+                          child: const Text('Retry'),
                         ),
                       ),
                     ),
@@ -362,7 +362,7 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                             ' • ${visibleGuideListings.length} EPG LISTINGS',
                     style: TextStyle(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      fontSize: 11,
+                      fontSize: 12,
                       fontWeight: FontWeight.w900,
                       letterSpacing: .7,
                     ),
@@ -437,7 +437,7 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                                   color: Theme.of(context)
                                       .colorScheme
                                       .onSurfaceVariant,
-                                  fontSize: 11,
+                                  fontSize: 12,
                                   fontWeight: FontWeight.w900,
                                   letterSpacing: .7)));
                     row--;
@@ -447,7 +447,7 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                           child: _EpgScheduleCard(
                               listing: visibleGuideListings[row]));
                     return const Text('Showing the first 60 guide programmes.',
-                        style: TextStyle(fontSize: 11));
+                        style: TextStyle(fontSize: 12));
                   },
                 ),
               );
@@ -639,7 +639,7 @@ class _EpgScheduleCard extends StatelessWidget {
           textAlign: TextAlign.center,
           style: const TextStyle(
             color: FootballGuideColors.mint,
-            fontSize: 10,
+            fontSize: 12,
           ),
         ),
       ),

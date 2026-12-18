@@ -13,6 +13,47 @@ const cors = {
   "Cache-Control": "no-store",
 };
 const functionNames = "football-fixtures|stream-health|soco-links|source-match-list|channel-source-sync|system-monitor|telegram-connect";
+// Browser origins allowed to use credentialed backend/admin routes through
+// this relay. Native apps send no Origin and are unaffected; public GET
+// catalogue routes keep wildcard CORS (public data, no credentials).
+const credentialedOrigins = new Set([
+  "https://nyeinchanaung75299-eng.github.io",
+]);
+function corsFor(kind, request) {
+  if (kind === "public") return cors;
+  const origin = request.headers.get("Origin");
+  if (!origin) return cors;
+  if (!credentialedOrigins.has(origin)) {
+    const { "Access-Control-Allow-Origin": _drop, ...rest } = cors;
+    return { ...rest, Vary: "Origin" };
+  }
+  return { ...cors, "Access-Control-Allow-Origin": origin, Vary: "Origin" };
+}
+function clientIp(request) {
+  // x-real-ip is set by the Vercel platform; x-forwarded-for's first entry
+  // is the client as seen by Vercel. Never trust later entries.
+  return (request.headers.get("x-real-ip") ||
+    (request.headers.get("x-forwarded-for") || "").split(",")[0] || "")
+    .trim().slice(0, 64);
+}
+// Per-isolate soft limits: bound credential stuffing and probe abuse at the
+// relay itself, since backend traffic goes direct to Supabase from here.
+const relayLimits = new Map();
+function allowRelay(key, limit) {
+  const now = Date.now();
+  const bucket = Math.floor(now / 60000);
+  const id = key + ":" + bucket;
+  if (relayLimits.size > 4096) {
+    for (const [candidate, value] of relayLimits) {
+      if (value.expiresAt <= now) relayLimits.delete(candidate);
+    }
+  }
+  const current = relayLimits.get(id);
+  if ((current?.count || 0) >= limit) return false;
+  relayLimits.set(id, { count: (current?.count || 0) + 1, expiresAt: now + 120000 });
+  return true;
+}
+let serviceHealthCache = null;
 
 function failure(message, status) {
   return Response.json({ error: message }, { status, headers: cors });
@@ -70,11 +111,21 @@ async function proxy(request) {
   if (path === "/service-health") {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     if (request.method !== "GET") return failure("Method not allowed.", 405);
-    return serviceHealth();
+    if (!allowRelay("service-health:" + clientIp(request), 10)) {
+      return failure("Too many requests.", 429);
+    }
+    if (serviceHealthCache && Date.now() - serviceHealthCache.at < 60000) {
+      return Response.json(serviceHealthCache.body, { headers: cors });
+    }
+    const fresh = await serviceHealth();
+    const body = await fresh.clone().json().catch(() => null);
+    if (body) serviceHealthCache = { at: Date.now(), body };
+    return fresh;
   }
   const kind = routeKind(path);
   if (!kind) return failure("Not found.", 404);
-  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+  const corsHeaders = corsFor(kind, request);
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders });
   const sourcePost = /^\/sources\/(soco|yyzb|fawa|cola|arena|repository)\/streams$/.test(path);
   const methods = kind === "backend" ? ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] :
     (kind === "admin" || sourcePost ? ["POST"] : ["GET", "HEAD"]);
@@ -82,6 +133,19 @@ async function proxy(request) {
   if (kind === "admin" && !/^Bearer \S+$/i.test(request.headers.get("Authorization") || "")) {
     return failure("Admin session is required.", 401);
   }
+  const ip = clientIp(request);
+  const checkedAuth = request.method === "POST" &&
+    (/^\/auth\/v1\/(signup|otp|verify|recover|resend)$/.test(path) ||
+      (path === "/auth/v1/token" &&
+        incoming.searchParams.get("grant_type") !== "refresh_token"));
+  if (checkedAuth && !allowRelay("relay-auth:" + ip, 48)) {
+    return failure("Too many authentication requests.", 429);
+  }
+  // Bound request bodies at the relay (storage uploads get a larger cap).
+  const declaredLength = Number(request.headers.get("Content-Length") || 0);
+  const bodyCap = path.startsWith("/storage/v1/") ? 25 * 1024 * 1024
+    : kind === "backend" || kind === "admin" ? 2 * 1024 * 1024 : 64 * 1024;
+  if (declaredLength > bodyCap) return failure("Request body is too large.", 413);
 
   const backend = kind === "backend" || path === "/backend-health";
   // Probe the *real* Auth endpoint, not a generic Worker /health success.
@@ -98,6 +162,25 @@ async function proxy(request) {
     "X-Supabase-Api-Version", "Accept-Profile", "Content-Profile", "X-Upsert", "If-Match", "If-None-Match"]) {
     if (["Authorization", "apikey"].includes(name) && !backend && kind !== "admin") continue;
     if (request.headers.has(name)) headers.set(name, request.headers.get(name));
+  }
+  if (backend) {
+    // Supabase Auth/REST throttles key on the forwarded client IP; without
+    // this every no-VPN user shares Vercel's egress identity upstream too.
+    if (ip) headers.set("X-Forwarded-For", ip);
+  } else {
+    // Identify relayed traffic to the Worker so its rate limiter can use a
+    // shared-egress bucket (or, with RELAY_SIGNING_SECRET set on both
+    // sides, verify the original client IP and limit per user).
+    headers.set("X-NCA-Relay", "vercel");
+    const relaySecret = process.env.RELAY_SIGNING_SECRET;
+    if (relaySecret && ip) {
+      const { createHmac } = await import("node:crypto");
+      const ts = String(Math.floor(Date.now() / 1000));
+      headers.set("X-NCA-Relay-Client-IP", ip);
+      headers.set("X-NCA-Relay-Ts", ts);
+      headers.set("X-NCA-Relay-Signature",
+        createHmac("sha256", relaySecret).update(ip + "." + ts).digest("hex"));
+    }
   }
   // JWTs and publishable keys pass through unchanged. The original backend
   // enforces authentication, Admin roles, and RLS; no privileged key is added.
@@ -117,7 +200,7 @@ async function proxy(request) {
       init.duplex = "half";
     }
     const response = await fetch(upstream, init);
-    const outputHeaders = new Headers(cors);
+    const outputHeaders = new Headers(corsHeaders);
     // Cache only safe public GET metadata. Never cache signed playback
     // manifests/segments, Admin functions, auth, user data or stream URLs.
     const fresh = incoming.searchParams.get('fresh') === '1' ||

@@ -1,4 +1,5 @@
 import '../services/admin_identity.dart';
+import '../widgets/admin_feedback.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -377,7 +378,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
 
   void message(String text) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(SnackBar(content: Text(text)));
   }
 
   Future<List<Map<String, dynamic>>> _loadTargetMatches() async {
@@ -576,13 +577,13 @@ class _SocoImportPageState extends State<SocoImportPage> {
       );
       if (!current()) return;
       if (!silent) {
-        final detail = e.toString().replaceFirst('Exception: ', '');
         setState(() {
           if (sourceMatches.isEmpty) {
             sourceMatches = const [];
           }
           errorText =
-              'Could not refresh ${_sourceLabel(provider)} sources. $detail';
+              'Could not refresh ${_sourceLabel(provider)} sources. '
+              'Check your connection and try again.';
         });
       }
     } finally {
@@ -1102,14 +1103,14 @@ class _SocoImportPageState extends State<SocoImportPage> {
             .trim();
         final safeNote =
             note.length > 180 ? '${note.substring(0, 180)}…' : note;
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(SnackBar(
           content: Text(safeNote.isNotEmpty
               ? safeNote
               : 'No native video line was resolved.'),
           action: (_isExperimentalSource &&
                   (anchor['page_url'] ?? match['page_url']) != null)
               ? SnackBarAction(
-                  label: 'DETECT',
+                  label: 'Detect',
                   onPressed: () => _openSourceDetector(match, anchor, provider))
               : null,
         ));
@@ -1145,17 +1146,21 @@ class _SocoImportPageState extends State<SocoImportPage> {
         ),
       );
       if (!current()) return;
-      final detail = e.toString().replaceFirst('Exception: ', '');
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(
-            'Could not load ${_sourceLabel(provider)} stream links. $detail'),
-        action: (_isExperimentalSource &&
-                (anchor['page_url'] ?? match['page_url']) != null)
-            ? SnackBarAction(
-                label: 'DETECT',
-                onPressed: () => _openSourceDetector(match, anchor, provider))
-            : null,
-      ));
+      if ((_isExperimentalSource &&
+          (anchor['page_url'] ?? match['page_url']) != null)) {
+        showAdminMessage(
+          context,
+          'Could not load ${_sourceLabel(provider)} stream links.',
+          actionLabel: 'Detect',
+          onAction: () => _openSourceDetector(match, anchor, provider),
+        );
+      } else {
+        showAdminError(
+            context,
+            'Could not load ${_sourceLabel(provider)} stream links. '
+            'Refresh and try again.',
+            e);
+      }
     } finally {
       if (current() && _extractingAnchorKey == extractingKey) {
         setState(() => _extractingAnchorKey = null);
@@ -1357,11 +1362,12 @@ class _SocoImportPageState extends State<SocoImportPage> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('CANCEL'),
+            child: const Text('Cancel'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('DELETE'),
+            style: destructiveFilledStyle(dialogContext),
+            child: const Text('Delete'),
           ),
         ],
       ),
@@ -1485,7 +1491,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
             final entries = snapshot.data ?? const <StreamLibraryEntry>[];
             if (entries.isEmpty) {
               return Text(
-                'No saved HLS yet. Enter an authorized M3U8 URL above and tap SAVE HLS.',
+                'No saved HLS yet. Enter an authorized M3U8 URL above and tap Save HLS.',
                 style: TextStyle(color: colors.onSurfaceVariant),
               );
             }
@@ -1520,7 +1526,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
                             const Text(
                               'HLS',
                               style: TextStyle(
-                                fontSize: 11,
+                                fontSize: 12,
                                 fontWeight: FontWeight.w900,
                               ),
                             ),
@@ -1550,7 +1556,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
                                 Icons.edit_outlined,
                                 size: 18,
                               ),
-                              label: const Text('USE'),
+                              label: const Text('Use'),
                             ),
                             FilledButton.icon(
                               onPressed: deleting || _addingLine
@@ -1560,7 +1566,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
                                 Icons.add_link_rounded,
                                 size: 18,
                               ),
-                              label: const Text('ADD TO MATCH'),
+                              label: const Text('Add to match'),
                             ),
                             IconButton(
                               tooltip: 'Delete saved HLS',
@@ -1730,7 +1736,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.bookmark_add_outlined),
-                  label: const Text('SAVE HLS'),
+                  label: const Text('Save HLS'),
                 ),
                 FilledButton.icon(
                   onPressed: _addingLine ? null : _addManualLine,
@@ -1741,7 +1747,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.add_link_rounded),
-                  label: const Text('ADD TO NCA MATCH'),
+                  label: const Text('Add to NCA match'),
                 ),
               ],
             ),
@@ -2035,7 +2041,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
                                 'HOT',
                                 style: TextStyle(
                                   color: Colors.redAccent,
-                                  fontSize: 10,
+                                  fontSize: 12,
                                   fontWeight: FontWeight.w900,
                                 ),
                               ),
@@ -2074,7 +2080,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
                           padding: EdgeInsets.only(top: 4),
                           child: Text(
                               'Source page only • schedule not verified',
-                              style: TextStyle(fontSize: 11)),
+                              style: TextStyle(fontSize: 12)),
                         ),
                       const SizedBox(height: 12),
                       if (_extractingAnchorKey != null)

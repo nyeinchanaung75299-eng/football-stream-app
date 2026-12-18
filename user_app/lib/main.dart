@@ -6,9 +6,13 @@ import 'package:posthog_flutter/posthog_flutter.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'analytics_service.dart';
 import 'backend_endpoint.dart';
+import 'network_endpoints.dart';
+import 'error_logging.dart';
 import 'app_theme.dart';
 import 'screens/viewer_tabs_page.dart';
+import 'network_endpoints.dart';
 import 'theme_controller.dart';
+import 'viewer_language.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -17,6 +21,8 @@ Future<void> main() async {
 
   // Render the app before optional network/storage setup finishes.
   unawaited(_loadTheme());
+  unawaited(restorePersistedPublicApiBase());
+  unawaited(ViewerLanguageController.instance.load());
   WidgetsBinding.instance.addPostFrameCallback((_) {
     unawaited(ViewerNotifications.instance.initialize(backendReady).catchError((Object _) {}));
     unawaited(AnalyticsService.initialize());
@@ -24,7 +30,7 @@ Future<void> main() async {
 }
 
 Future<void> _initializeBackend() async {
-  const directUrl = 'https://woggzixprvyjnfjzsglz.supabase.co';
+  const directUrl = supabaseDirectBase;
   const anonKey = 'sb_publishable_ka-rZxHdJUMYng6WJDDQUg_ZcWZJl3O';
 
   try {
@@ -42,7 +48,9 @@ Future<void> _initializeBackend() async {
 Future<void> _loadTheme() async {
   try {
     await AppThemeController.instance.load();
-  } catch (_) {}
+  } catch (error, stackTrace) {
+    logCaughtError('viewer theme load', error, stackTrace);
+  }
 }
 
 class FootballViewerApp extends StatelessWidget {
@@ -53,12 +61,14 @@ class FootballViewerApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: AppThemeController.instance,
+      animation: Listenable.merge(
+          [AppThemeController.instance, ViewerLanguageController.instance]),
       builder: (context, _) {
         return MaterialApp(
           debugShowCheckedModeBanner: false,
           title: 'NCA',
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          locale: ViewerLanguageController.instance.locale,
           supportedLocales: const [Locale('en'), Locale('my', 'MM')],
           theme: AppTheme.light(),
           darkTheme: AppTheme.dark(),

@@ -197,7 +197,7 @@ test("Viewer /apk sends verified ARM64 file to the private chat, not just an APK
 
 test("Viewer /apk inline callback acknowledges button and sends verified document", async () => {
   const f = fixture("viewer");
-  const response = await f.handler(mkRequest("viewer", "/apk", 4242, true, true));
+  const response = await f.handler(mkRequest("viewer", "/apk", 4243, true, true));
   assert.equal(response.status, 200);
   assert.deepEqual(f.sent.map(x => x.method), ["answerCallbackQuery", "sendDocument"]);
 });

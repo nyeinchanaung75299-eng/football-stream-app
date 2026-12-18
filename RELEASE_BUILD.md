@@ -1,15 +1,27 @@
 # Release APK build
 
-The GitHub Actions workflow now builds release APKs with:
+Production releases are built and published by GitHub Actions, not by a
+local `flutter build`:
 
-flutter build apk --release --split-per-abi
+- **Build Android APKs** (`.github/workflows/build-apks.yml`) builds signed
+  ARM64 Admin and Viewer release APKs. Pull requests run it as a
+  build/verify check only; publishing requires a manual run on `main`
+  with `publish_update=true` (or `publish_admin_only=true`), or a `main`
+  push whose commit message contains `[publish-update]` /
+  `[publish-admin-only]`.
+- Before anything is published, the workflow verifies package identity,
+  the signing certificate fingerprint, monotonic versionCode and the
+  previous release manifest (`scripts/verify_android_update_signing.py`;
+  see [Android update signing](docs/android-update-signing.md)).
+  Debug-signed or fallback builds are never published as updates.
+- Published APKs and SHA-256 manifests go to the `feed` branch, which is
+  the in-app updater source. Workflow artifacts
+  (`NCA-Admin-Release-APKs`, `NCA-Viewer-Release-APKs`) expire after
+  14 days and are not the distribution channel.
+- Versions come from each app's `pubspec.yaml`; see
+  [CHANGELOG.md](CHANGELOG.md) for the versioning policy and
+  [GITHUB_BUILD.md](GITHUB_BUILD.md) for operator steps.
 
-This creates separate APKs for Android CPU architectures, usually:
-- arm64-v8a — most modern Android phones
-- armeabi-v7a — older 32-bit Android phones
-- x86_64 — mainly emulators / some devices
-
-For most current physical Android phones, install the `arm64-v8a` APK.
-
-This setup is intended for testing / direct installation. For Play Store publication,
-configure your own production signing keystore first.
+Local `flutter build apk --release --split-per-abi` is only for personal
+testing with your own signing key; never distribute such a build as an
+update, because its signature will not match the published app.

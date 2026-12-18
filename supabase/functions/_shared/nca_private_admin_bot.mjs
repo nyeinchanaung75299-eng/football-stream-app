@@ -1,4 +1,5 @@
 import { sendProjectBackup } from './telegram_project_backup.mjs';
+import { readLimitedJson } from './limited_body.mjs';
 import { probeStreamFirstChunk } from "./stream_probe.mjs";
 import { withTelegramUpdateDedup } from './telegram_update_dedup.mjs';
 import { sendTelegramReleaseApk, ReleaseDeliveryError } from './telegram_apk_delivery.mjs';
@@ -793,7 +794,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     if (!await sameSecret(req.headers.get("X-Telegram-Bot-Api-Secret-Token"), secret)) {
       return reply({ error: "Invalid webhook" }, 401);
     }
-    const update = await req.json().catch(() => null);
+    const update = await readLimitedJson(req, { limit: 262144, fallback: null });
     if (!update || typeof update !== "object") return reply({ error: "Bad update" }, 400);
     const callback = update.callback_query;
     const message = callback?.message || update.message;

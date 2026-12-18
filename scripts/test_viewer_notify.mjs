@@ -33,8 +33,10 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
           select: () => query,
           eq: (key, value) => { filters.push([key, value]); return query; },
           maybeSingle: async () => {
-            assert.deepEqual(filters, [['id', requestId], ['actor_id', actor]]);
-            return { data: existing ? { state: 'accepted' } : null, error: null };
+            assert.deepEqual(filters, [['id', requestId]]);
+            return { data: existing
+              ? { state: 'accepted', actor_id: actor, created_at: new Date().toISOString() }
+              : null, error: null };
           },
         };
         return {

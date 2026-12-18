@@ -201,13 +201,13 @@ class _AuthGateState extends State<AuthGate> {
                         FilledButton.icon(
                           onPressed: () => _retry(userId),
                           icon: const Icon(Icons.refresh_rounded),
-                          label: const Text('RETRY'),
+                          label: const Text('Retry'),
                         ),
                       const SizedBox(height: 8),
                       TextButton(
                         onPressed: () =>
                             AdminIdentity.signOut(),
-                        child: const Text('SIGN OUT'),
+                        child: const Text('Sign out'),
                       ),
                     ],
                   ),

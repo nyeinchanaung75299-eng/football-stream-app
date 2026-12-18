@@ -2,6 +2,7 @@ import { getCompatibleAdminUser } from "../_shared/admin_firebase_identity.mjs";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { englishFootballName } from "../_shared/football_names.mjs";
+import { readLimitedJson } from "../_shared/limited_body.mjs";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -72,7 +73,7 @@ Deno.serve(async (req) => {
       return json({ error: "Admin access required." }, 403);
     }
 
-    const body = await req.json().catch(() => ({}));
+    const body = await readLimitedJson(req, { limit: 262144, fallback: {} });
     const mode = body.mode === "live" ? "live" : "date";
     const date =
       typeof body.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
@@ -222,7 +223,7 @@ async function loadSourceFallbackFixtures(args: {
         },
       );
 
-      const payload = await response.json().catch(() => ({}));
+      const payload = await readLimitedJson(response, { limit: 4 * 1024 * 1024, fallback: {} });
       if (!response.ok) {
         throw new Error(
           String(payload?.error ?? `source returned HTTP ${response.status}`),
@@ -483,7 +484,7 @@ async function loadApiFootballFixtures(
     throw new Error(`request failed (HTTP ${response.status})`);
   }
 
-  const payload = await response.json();
+  const payload = await readLimitedJson(response, { limit: 4 * 1024 * 1024, fallback: {} });
 
   if (payload?.errors && Object.keys(payload.errors).length > 0) {
     const providerError = JSON.stringify(payload.errors);
@@ -559,7 +560,7 @@ async function loadFootballDataFixtures(
     },
   });
 
-  const payload = await response.json().catch(() => ({}));
+  const payload = await readLimitedJson(response, { limit: 4 * 1024 * 1024, fallback: {} });
 
   if (!response.ok) {
     const detail =

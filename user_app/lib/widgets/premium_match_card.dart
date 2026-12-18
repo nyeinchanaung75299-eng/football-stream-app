@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import '../app_theme.dart';
+import '../myanmar_time.dart';
+import '../viewer_language.dart';
 import 'resilient_logo.dart';
 import 'package:intl/intl.dart';
 
@@ -124,11 +126,14 @@ class PremiumMatchCard extends StatelessWidget {
                         if (kickoff != null) ...[
                           const SizedBox(height: 3),
                           Text(
-                            '${DateFormat('EEE', 'en_US').format(kickoff!)}\n'
+                            // Viewer-12: Today/Tomorrow in Myanmar time
+                            // (kickoff is already Myanmar wall time).
+                            '${_dayLabel(context, kickoff!)}\n'
                             '${DateFormat('dd MMM', 'en_US').format(kickoff!)}',
                             textAlign: TextAlign.center,
                             style: TextStyle(
-                              fontSize: 10.5,
+                              fontSize: 11.5,
+                              height: 1.35,
                               fontWeight: FontWeight.w600,
                               color: colors.onSurfaceVariant,
                             ),
@@ -174,6 +179,8 @@ class PremiumMatchCard extends StatelessWidget {
                 enabled: canWatch,
                 label: actionLabel,
                 matchName: eventTitle ?? '$homeName vs $awayName',
+                kickoff: kickoff,
+                timeZoneLabel: timeZoneLabel,
                 onTap: onWatch,
               ),
             ],
@@ -299,7 +306,7 @@ class _Team extends StatelessWidget {
           textAlign: TextAlign.center,
           style: const TextStyle(
             fontSize: 13,
-            height: 1.15,
+            height: 1.35,
             fontWeight: FontWeight.w800,
           ),
         ),
@@ -308,18 +315,32 @@ class _Team extends StatelessWidget {
   }
 }
 
+String _dayLabel(BuildContext context, DateTime kickoff) {
+  final today = myanmarTime(DateTime.now());
+  final day = DateTime(kickoff.year, kickoff.month, kickoff.day);
+  final todayDay = DateTime(today.year, today.month, today.day);
+  final diff = day.difference(todayDay).inDays;
+  if (diff == 0) return viewerText(context, 'Today', 'ဒီနေ့');
+  if (diff == 1) return viewerText(context, 'Tomorrow', 'မနက်ဖြန်');
+  return DateFormat('EEE', 'en_US').format(kickoff);
+}
+
 class _PremiumAction extends StatelessWidget {
   const _PremiumAction({
     required this.enabled,
     required this.label,
     required this.matchName,
     required this.onTap,
+    this.kickoff,
+    this.timeZoneLabel = '',
   });
 
   final bool enabled;
   final String label;
   final String matchName;
   final VoidCallback onTap;
+  final DateTime? kickoff;
+  final String timeZoneLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -329,7 +350,15 @@ class _PremiumAction extends StatelessWidget {
       button: true,
       enabled: enabled,
       label: '$label. $matchName',
-      hint: enabled ? null : 'Playback is unavailable.',
+      // Viewer-11: explain why disabled and when to retry.
+      hint: enabled
+          ? null
+          : kickoff == null
+              ? 'Stream not ready yet. Check again closer to kickoff.'
+              : 'Stream not ready yet. Kickoff '
+                  '${DateFormat('h:mm a', 'en_US').format(kickoff!)}'
+                  '${timeZoneLabel.isEmpty ? '' : ' $timeZoneLabel'}. '
+                  'Check again closer to kickoff.',
       onTap: enabled ? onTap : null,
       excludeSemantics: true,
       child: Opacity(

@@ -73,7 +73,7 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
           .eq('source_line_id', sourceLine)
           .select('source_line_id');
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(SnackBar(
         content: Text(deleted.isEmpty
             ? 'No permission or line already allowed. Refresh and check.'
             : 'Allowed again. The next source sync can restore this line.'),
@@ -81,7 +81,7 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
       _refresh();
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
           content: Text('Could not allow this line. Check admin access.'),
         ));
       }

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../services/tv_schedule_service.dart';
+import '../widgets/admin_feedback.dart';
+import '../widgets/unsaved_changes_guard.dart';
 
 /// An operator's observation is evidence to review, not a reason to
 /// automatically change a regional EPG binding or auto-attach a stream.
@@ -91,7 +93,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
   Future<void> _saveReport() async {
     final programme = _observed.text.trim();
     if (_saving || _channelId == null || programme.isEmpty) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      if (mounted) (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
         content: Text('Select a channel and enter the programme you see.'),
       ));
       return;
@@ -118,11 +120,11 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
         _observedAt = DateTime.now();
         _reports = _loadReports();
       });
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
         content: Text('EPG mismatch saved for guide review. Mapping unchanged.'),
       ));
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      if (mounted) (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
         content: Text('Could not save the EPG report. Check admin access.'),
       ));
     } finally {
@@ -190,7 +192,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
         ),
       );
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      if (mounted) (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
         content: Text('EPG guide recheck failed. Report remains saved.'),
       ));
     } finally {
@@ -212,7 +214,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
           }).eq('id', id);
       if (mounted) setState(() => _reports = _loadReports());
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      if (mounted) (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
         content: Text('Could not update EPG report status.'),
       ));
     } finally {
@@ -221,9 +223,13 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => UnsavedChangesGuard(
+    controllers: [_observed, _notes],
+    dirty: () => _channelId != widget.initialChannelId,
+    busy: _saving,
+    child: Scaffold(
     appBar: AppBar(
-      title: const Text('EPG mismatch reports'),
+      title: const Text('TV guide (EPG) mismatch reports'),
       actions: [
         IconButton(
           tooltip: 'Refresh EPG reports',
@@ -232,7 +238,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
         ),
       ],
     ),
-    body: ListView(
+    body: AdminMaxWidth(child: ListView(
       padding: const EdgeInsets.all(14),
       children: [
         const Text(
@@ -244,10 +250,11 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
         FutureBuilder<List<Map<String, dynamic>>>(
           future: _channels,
           builder: (context, snapshot) {
-            if (snapshot.hasError) {
-              return TextButton(
-                onPressed: _refresh,
-                child: const Text('Could not load channels. Retry'),
+            if (snapshot.hasError && !snapshot.hasData) {
+              return AdminErrorPanel(
+                message: 'Could not load channels. Check your connection and retry.',
+                onRetry: _refresh,
+                retryLabel: 'Retry loading channels',
               );
             }
             if (!snapshot.hasData) {
@@ -260,7 +267,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
               initialValue: selected,
               isExpanded: true,
               decoration: const InputDecoration(
-                labelText: 'NCA channel',
+                labelText: 'NCA channel *',
                 border: OutlineInputBorder(),
               ),
               items: [
@@ -274,28 +281,30 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
                     ),
                   ),
               ],
-              onChanged: (value) => setState(() => _channelId = value),
+              onChanged: _saving ? null : (value) => setState(() => _channelId = value),
             );
           },
         ),
         const SizedBox(height: 10),
         TextField(
           controller: _observed,
+          enabled: !_saving,
           maxLength: 240,
           decoration: const InputDecoration(
-            labelText: 'Actually showing (match / programme)',
+            labelText: 'Actually showing (match / programme) *',
             hintText: 'Fiorentina vs Juventus',
             border: OutlineInputBorder(),
           ),
         ),
         OutlinedButton.icon(
-          onPressed: _pickObservedTime,
+          onPressed: _saving ? null : _pickObservedTime,
           icon: const Icon(Icons.schedule_rounded),
           label: Text('Observed (device time): ${_localTime(_observedAt)}'),
         ),
         const SizedBox(height: 8),
         TextField(
           controller: _notes,
+          enabled: !_saving,
           maxLength: 500,
           maxLines: 2,
           decoration: const InputDecoration(
@@ -307,7 +316,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
         FilledButton.icon(
           onPressed: _saving ? null : _saveReport,
           icon: const Icon(Icons.report_problem_outlined),
-          label: const Text('Save EPG mismatch'),
+          label: const Text('Save TV guide mismatch'),
         ),
         const SizedBox(height: 20),
         Text('Saved reports',
@@ -316,10 +325,11 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
         FutureBuilder<List<Map<String, dynamic>>>(
           future: _reports,
           builder: (context, snapshot) {
-            if (snapshot.hasError) {
-              return TextButton(
-                onPressed: _refresh,
-                child: const Text('Could not load reports. Retry'),
+            if (snapshot.hasError && !snapshot.hasData) {
+              return AdminErrorPanel(
+                message: 'Could not load reports. Check your connection and retry.',
+                onRetry: _refresh,
+                retryLabel: 'Retry loading reports',
               );
             }
             if (!snapshot.hasData) return const LinearProgressIndicator();
@@ -380,6 +390,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
           },
         ),
       ],
+    )),
     ),
   );
 }

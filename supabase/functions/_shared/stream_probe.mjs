@@ -1,5 +1,6 @@
 // Reachability probe only: response headers and the first non-empty body
 // chunk. This does not verify media segments, keys, decoding, or smooth play.
+import { publicSourceUrl } from './darkbyte_catalog.mjs';
 /**
  * @param {string | URL} url
  * @param {{headers?: HeadersInit, timeoutMs?: number, slowMs?: number,
@@ -9,7 +10,10 @@
  * latencyMs: number, httpStatus: number, detail: string}>}
  */
 export async function probeStreamFirstChunk(url, {
-  headers = {}, timeoutMs = 8000, slowMs = 3000, validateFirstChunk = null, validateUrl = null,
+  headers = {}, timeoutMs = 8000, slowMs = 3000, validateFirstChunk = null,
+  // Default: only public http(s) targets, manual redirects re-validated per
+  // hop. Callers may pass a stricter validator, not a weaker one.
+  validateUrl = publicSourceUrl,
 } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);

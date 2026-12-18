@@ -8,6 +8,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import 'analytics_service.dart';
 import 'app_update_installer.dart';
+import 'viewer_language.dart';
 
 const _vpnFreeViewerOrigin = 'https://nca.nyeinchanaung.us.ci';
 
@@ -241,38 +242,59 @@ class AppUpdateService {
       await showDialog<void>(
         context: context,
         barrierDismissible: !mandatory,
-        builder: (dialogContext) => AlertDialog(
+        builder: (dialogContext) => PopScope(
+          // Viewer-10: mandatory updates cannot be backed out of, and
+          // the dialog explains why; optional ones dismiss normally.
+          canPop: !mandatory,
+          child: AlertDialog(
           icon: const Icon(Icons.system_update_alt_rounded),
           title: Text(
             'NCA $version${latestBuild > currentBuild ? ' available' : ''}',
           ),
           content: Text([
-            if (sizeBytes > 0) 'Download size · ${(sizeBytes / 1048576).toStringAsFixed(1)} MB',
+            if (sizeBytes > 0)
+              viewerText(dialogContext,
+                  'Download size · ${(sizeBytes / 1048576).toStringAsFixed(1)} MB',
+                  'ဒေါင်းလုဒ် အရွယ်အစား · ${(sizeBytes / 1048576).toStringAsFixed(1)} MB'),
+            if (mandatory)
+              viewerText(dialogContext,
+                  'This update is required to keep using NCA.',
+                  'NCA ဆက်သုံးရန် ဒီ update လိုအပ်သည်။'),
             latestBuild <= currentBuild
-                ? 'This is the current published release. Save or share its verified APK.'
+                ? viewerText(dialogContext,
+                    'This is the current published release.',
+                    'ဒါက လက်ရှိ ထုတ်ပြီးသော version ဖြစ်သည်။')
                 : notes.isEmpty
-                ? 'A newer version of NCA is ready. Update now?'
+                ? viewerText(dialogContext,
+                    'A newer version of NCA is ready. Update now?',
+                    'NCA version အသစ် ရပါပြီ။ အခု update လုပ်မလား။')
                 : notes,
           ].join('\n\n')),
           actions: [
             if (!mandatory)
               TextButton(
                 onPressed: () => Navigator.pop(dialogContext),
-                child: const Text('Later'),
+                child: Text(viewerText(dialogContext, 'Later', 'နောက်မှ')),
               ),
-            TextButton(
-              onPressed: () {
+            // Save/Share are secondary: one overflow menu, plain labels.
+            PopupMenuButton<ApkAction>(
+              tooltip: viewerText(dialogContext, 'More options', 'နောက်ထပ်'),
+              onSelected: (action) {
                 Navigator.pop(dialogContext);
-                _download(context, apkUrl, apkSha256, action: ApkAction.save);
+                _download(context, apkUrl, apkSha256, action: action);
               },
-              child: const Text('Save APK'),
-            ),
-            TextButton(
-              onPressed: () {
-                Navigator.pop(dialogContext);
-                _download(context, apkUrl, apkSha256, action: ApkAction.share);
-              },
-              child: const Text('Share APK'),
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: ApkAction.save,
+                  child: Text(viewerText(dialogContext,
+                      'Download for later', 'နောက်မှ သုံးရန် ဒေါင်းလုဒ်')),
+                ),
+                PopupMenuItem(
+                  value: ApkAction.share,
+                  child: Text(viewerText(
+                      dialogContext, 'Share update file', 'update ဖိုင် မျှဝေမယ်')),
+                ),
+              ],
             ),
             if (latestBuild > currentBuild)
               FilledButton.icon(
@@ -288,9 +310,10 @@ class AppUpdateService {
                   _download(context, apkUrl, apkSha256);
                 },
                 icon: const Icon(Icons.download_rounded),
-                label: const Text('Update now'),
+                label: Text(viewerText(dialogContext, 'Update now', 'အခု update လုပ်မယ်')),
               ),
           ],
+          ),
         ),
       );
     } catch (_) {

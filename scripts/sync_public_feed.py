@@ -27,6 +27,11 @@ headers = {
     "Accept": "application/json",
     "User-Agent": "football-stream-public-feed/5.0",
 }
+# Optional shared secret for public-feed-lines (Backend-7). Set the same
+# value as the FEED_SYNC_SECRET function secret and workflow secret.
+_feed_secret = os.environ.get("FEED_SYNC_SECRET", "").strip()
+if _feed_secret:
+    headers["x-feed-sync-secret"] = _feed_secret
 
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 PAGE_SIZE = 500

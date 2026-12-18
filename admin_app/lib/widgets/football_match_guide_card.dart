@@ -116,7 +116,7 @@ class FootballMatchGuideCard extends StatelessWidget {
                   style: TextStyle(
                     color: FootballGuideColors.muted,
                     fontWeight: FontWeight.w900,
-                    fontSize: 11,
+                    fontSize: 12,
                     letterSpacing: 1.1,
                   )),
               const SizedBox(height: 10),

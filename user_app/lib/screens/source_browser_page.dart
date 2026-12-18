@@ -27,6 +27,7 @@ import '../repository_logo.dart';
 import '../widgets/premium_bottom_nav.dart';
 import '../widgets/premium_match_card.dart';
 import '../widgets/source_match_filters.dart';
+import '../viewer_language.dart';
 
 class SourceBrowserPage extends StatefulWidget {
   const SourceBrowserPage({super.key, required this.source, this.active = true, this.onTabSelected});
@@ -143,7 +144,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
         if (ViewerTabCache.sourceFresh(source)) return;
         if (!live &&
             _lastSourcePoll != null &&
-            now.difference(_lastSourcePoll!) < const Duration(minutes: 2)) {
+            now.difference(_lastSourcePoll!) < const Duration(minutes: 5)) {
           return;
         }
         _lastSourcePoll = now;
@@ -738,6 +739,9 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                 'origin': (x['origin'] ?? '').toString(),
                 'keyId': (x['key_id'] ?? '').toString(),
                 'keyData': (x['key_data'] ?? '').toString(),
+                'hasClearKey': x['has_clearkey'] == true,
+                'clearkeyLicenseUrl':
+                    (x['clearkey_license_url'] ?? '').toString(),
                 'resolution': (x['resolution'] ?? '').toString(),
                 'healthStatus': (x['health_status'] ?? 'unknown').toString(),
                 'healthHttpStatus': x['health_http_status'],
@@ -1040,9 +1044,16 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                 .where((row) => source != 'soco' || !_stale(row))
                 .toList();
             if (allMatches.isEmpty) {
+              final hasFilters = _query.trim().isNotEmpty || _league != null;
               return _StateView(
                 title: 'No $title matches',
-                text: 'No matches are available from this source right now.',
+                text: hasFilters
+                    ? viewerText(context,
+                        'This source returned no matches. Your search/filter is still saved and will apply when matches return.',
+                        'ဒီ source မှ ပွဲမရပါ။ ရှာဖွေမှု သိမ်းထားပြီး ပွဲပြန်ရလျှင် အသုံးပြုမည်။')
+                    : viewerText(context,
+                        'No matches are available from this source right now.',
+                        'လောလောဆယ် ဒီ source မှ ပွဲမရှိပါ။'),
                 onRefresh: _refresh,
               );
             }
@@ -1119,12 +1130,30 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Text('No matches for these filters'),
-                            const SizedBox(height: 6),
-                            TextButton(
-                              onPressed: _clearFilters,
-                              child: const Text('Clear filters'),
+                            Semantics(
+                              liveRegion: true,
+                              child: Text(
+                                source == 'yyzb' &&
+                                        availableMatches.isEmpty &&
+                                        allMatches.isNotEmpty
+                                    ? viewerText(context,
+                                        'Matches are listed, but no streamer rooms are ready yet.',
+                                        'ပွဲစာရင်း ရှိသော်လည်း streamer room မရသေးပါ။')
+                                    : viewerText(context,
+                                        'No matches for these filters',
+                                        'ဒီ filter နှင့် ကိုက်ညီသောပွဲ မတွေ့ပါ'),
+                                textAlign: TextAlign.center,
+                              ),
                             ),
+                            const SizedBox(height: 6),
+                            if (!(source == 'yyzb' &&
+                                availableMatches.isEmpty &&
+                                allMatches.isNotEmpty))
+                              TextButton(
+                                onPressed: _clearFilters,
+                                child: Text(viewerText(
+                                    context, 'Clear filters', 'filter ရှင်းမယ်')),
+                              ),
                           ],
                         ),
                       ),
@@ -1257,7 +1286,7 @@ class _StateView extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
 
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(28),
         child: Container(
           constraints: const BoxConstraints(maxWidth: 420),
@@ -1286,12 +1315,15 @@ class _StateView extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 16),
-              Text(
+              Semantics(
+                liveRegion: true,
+                child: Text(
                 title,
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.w900,
+                ),
                 ),
               ),
               const SizedBox(height: 7),

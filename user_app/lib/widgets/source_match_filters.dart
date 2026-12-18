@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../viewer_language.dart';
+
 class SourceMatchFilters extends StatelessWidget {
   const SourceMatchFilters({
     super.key,
@@ -44,26 +46,23 @@ class SourceMatchFilters extends StatelessWidget {
 
   Widget _filterChoices(BuildContext context) {
     final today = ChoiceChip(
-      label: const Text('Today', style: TextStyle(fontSize: 12)),
+      label: Text(viewerText(context, 'Today', 'ဒီနေ့'), style: const TextStyle(fontSize: 12.5)),
       selected: todayOnly,
       onSelected: (_) => onTodayChanged(true),
-      visualDensity: VisualDensity.compact,
-      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      materialTapTargetSize: MaterialTapTargetSize.padded,
     );
     final allDates = ChoiceChip(
-      label: const Text('All dates', style: TextStyle(fontSize: 12)),
+      label: Text(viewerText(context, 'All dates', 'ရက်အားလုံး'), style: const TextStyle(fontSize: 12.5)),
       selected: !todayOnly,
       onSelected: (_) => onTodayChanged(false),
-      visualDensity: VisualDensity.compact,
-      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      materialTapTargetSize: MaterialTapTargetSize.padded,
     );
     final leagueButton = OutlinedButton(
       onPressed: () => _pickLeague(context),
       style: OutlinedButton.styleFrom(
-        minimumSize: const Size(0, 34),
+        minimumSize: const Size(0, 48),
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-        visualDensity: VisualDensity.compact,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        tapTargetSize: MaterialTapTargetSize.padded,
       ),
       child: Row(
         children: [
@@ -113,14 +112,14 @@ class SourceMatchFilters extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SizedBox(height: 43, child: TextField(
+          SizedBox(height: 52, child: TextField(
             key: const ValueKey('source-match-search'),
             controller: controller,
             onChanged: onQueryChanged,
             textInputAction: TextInputAction.search,
             style: const TextStyle(fontSize: 13),
             decoration: InputDecoration(
-              hintText: 'Search teams or leagues',
+              hintText: viewerText(context, 'Search teams or leagues', 'အသင်း သို့မဟုတ် လိဂ် ရှာရန်'),
               hintStyle: const TextStyle(fontSize: 13),
               prefixIcon: const Icon(Icons.search_rounded, size: 19),
               prefixIconConstraints: const BoxConstraints(minWidth: 37, minHeight: 35),
@@ -168,8 +167,7 @@ class SourceMatchFilters extends StatelessWidget {
                         style: TextStyle(fontSize: 12)),
                     selected: streamsOnly,
                     onSelected: (_) => onStreamsOnlyChanged?.call(true),
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    materialTapTargetSize: MaterialTapTargetSize.padded,
                   ),
                   const SizedBox(width: 7),
                   ChoiceChip(
@@ -178,8 +176,7 @@ class SourceMatchFilters extends StatelessWidget {
                         style: TextStyle(fontSize: 12)),
                     selected: !streamsOnly,
                     onSelected: (_) => onStreamsOnlyChanged?.call(false),
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    materialTapTargetSize: MaterialTapTargetSize.padded,
                   ),
                 ],
               ),
@@ -187,15 +184,14 @@ class SourceMatchFilters extends StatelessWidget {
           Row(
             children: [
               Expanded(child: Text(
-                '$visibleCount ${visibleCount == 1 ? 'match' : 'matches'}',
+                viewerText(context, '$visibleCount ${visibleCount == 1 ? 'match' : 'matches'}', 'ပွဲ $visibleCount ပွဲ'),
                 style: TextStyle(color: colors.onSurfaceVariant, fontSize: 11),
               )),
               IconButton(
                 tooltip: 'Refresh matches',
                 onPressed: onRefresh,
                 icon: const Icon(Icons.refresh_rounded, size: 20),
-                visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minHeight: 36, minWidth: 40),
+                constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
               ),
             ],
           ),

@@ -1,6 +1,7 @@
 import { withTelegramUpdateDedup } from './telegram_update_dedup.mjs';
 import { createViewerFeatures } from './viewer_bot_features.mjs';
 import { sendTelegramReleaseApk, ReleaseDeliveryError } from './telegram_apk_delivery.mjs';
+import { readLimitedJson } from './limited_body.mjs';
 // NCA Telegram bots: private webhook commands backed by safe Supabase metadata.
 // NO stream URLs, key IDs, key data, DRM, service keys or session tokens in replies.
 export const VIEWER_SITE = "https://nyeinchanaung75299-eng.github.io/football-stream-app/";
@@ -231,7 +232,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     if (!await sameSecret(req.headers.get("X-Telegram-Bot-Api-Secret-Token"), secret)) {
       return reply({ error: "Invalid webhook" }, 401);
     }
-    const update = await req.json().catch(() => null);
+    const update = await readLimitedJson(req, { limit: 262144, fallback: null });
     if (!update || typeof update !== "object") return reply({ error: "Bad update" }, 400);
     const callback = update.callback_query;
     const message = callback?.message || update.message;
@@ -351,7 +352,9 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
         ] };
       }
     } catch (error) {
-      responseText = error instanceof ReleaseDeliveryError
+      responseText = error instanceof ReleaseDeliveryError && error.code === "cooldown"
+        ? "📦 Your APK was just sent. Please wait a couple of minutes before requesting it again."
+        : error instanceof ReleaseDeliveryError
         ? "📦 APK delivery unavailable (" + error.code + "). The bot did not send an unverified file. Try /apk again later."
         : "NCA data is temporarily unavailable. Try again later.";
     }

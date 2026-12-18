@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../services/connected_channel_source.dart';
 import 'channels_page.dart';
+import '../widgets/admin_feedback.dart';
 
 class RepositoryChannelUpdatesPage extends StatefulWidget {
   const RepositoryChannelUpdatesPage({super.key});
@@ -19,16 +20,16 @@ class _RepositoryChannelUpdatesPageState extends State<RepositoryChannelUpdatesP
     setState(()=>working=true);
     try{
       final result=await source.request('sync');refresh();
-      if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(
+      if(mounted)(ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(SnackBar(content:Text(
         '${result['updated_lines']??0} updated • ${result['repaired']??0} published-key repairs • ${result['missing_or_ambiguous']??0} missing/ambiguous')));
-    }catch(_){if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Source check unavailable. Saved lines were kept.')));}
+    }catch(_){if(mounted)(ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(content:Text('Source check unavailable. Saved lines were kept.')));}
     finally{if(mounted)setState(()=>working=false);}
   }
   @override
-  Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Channel Source Updates'),actions:[
+  Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Channel source updates'),actions:[
     IconButton(tooltip:'Check source updates',onPressed:working?null:sync,icon:const Icon(Icons.sync)),
   ]),body:FutureBuilder<Map<String,dynamic>>(future:data,builder:(context,snapshot){
-    if(snapshot.hasError)return Center(child:TextButton(onPressed:refresh,child:const Text('Retry source updates')));
+    if(snapshot.hasError&&!snapshot.hasData)return AdminErrorPanel(message:'Could not load channel source updates. Check your connection and retry.',onRetry:refresh,retryLabel:'Retry source updates');
     if(!snapshot.hasData)return const Center(child:CircularProgressIndicator());
     final rows=(snapshot.data!['entries'] as List).whereType<Map>().toList();
     return Column(children:[
@@ -45,11 +46,7 @@ class _RepositoryChannelUpdatesPageState extends State<RepositoryChannelUpdatesP
             await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>ChannelsPage(initialQuery:row['name']?.toString()??'')));refresh();
           }));
       }))),
-      Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
-        IconButton(onPressed:page>0?(){page--;refresh();}:null,icon:const Icon(Icons.chevron_left)),
-        Text('${page*100+1}–${page*100+rows.length} / ${snapshot.data!['total']}'),
-        IconButton(onPressed:(page+1)*100<(snapshot.data!['total'] as num)?(){page++;refresh();}:null,icon:const Icon(Icons.chevron_right)),
-      ]),
+      AdminPagination(page:page,pageSize:100,total:(snapshot.data!['total'] as num?)?.toInt()??0,shown:rows.length,onPage:(value){page=value;refresh();}),
     ]);
   }));
 }

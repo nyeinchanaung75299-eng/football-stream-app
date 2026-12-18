@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../widgets/admin_feedback.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -38,7 +39,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
     try {
       await _service.request(action, fields);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
         SnackBar(
           content: Text(switch (action) {
             'github_rename' => 'Source name saved.',
@@ -54,7 +55,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
         final message = error is StateError
             ? error.message.toString()
             : 'Could not connect to the GitHub Sources service.';
-        ScaffoldMessenger.of(context)
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar())
             .showSnackBar(SnackBar(content: Text(message)));
       }
     } finally {
@@ -79,6 +80,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
+              style: destructiveFilledStyle(context),
               child: const Text('Turn off source'),
             ),
           ],
@@ -123,6 +125,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialog, true),
+            style: destructiveFilledStyle(dialog),
             child: const Text('Remove source'),
           ),
         ],
@@ -152,14 +155,14 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
       );
       if (mounted && saved == true) {
         setState(() => _busy = true);
-        ScaffoldMessenger.of(context).showSnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('JSON mapping saved. Sync requested.')),
         );
         await _reload();
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(SnackBar(
           content: Text(error is StateError
               ? error.message.toString()
               : 'Could not load the saved JSON mapping.'),
@@ -178,12 +181,12 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
         text: const JsonEncoder.withIndent('  ').convert(data['backup']),
       ));
       if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('Source backup JSON copied.')),
         );
     } catch (_) {
       if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('Could not copy the source backup.')),
         );
     } finally {

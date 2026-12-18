@@ -2,6 +2,7 @@ import { usesFirebaseAdminIdentity, lookupFirebaseAdmin } from "../_shared/admin
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import {createClient} from "jsr:@supabase/supabase-js@2";
 import {findVerifiedGuideMatches,isAuthorizedKeylessLine} from "../_shared/nca_epg_auto_match.mjs";
+import {readLimitedJson} from "../_shared/limited_body.mjs";
 
 // Server-side guide reconciliation. Cron and verified NCA administrators only.
 // Never return playback credentials, DRM keys or channel stream URLs.
@@ -156,7 +157,7 @@ Deno.serve(async req=>{
  if(!url||!key)return json({error:"Server not configured"},503);
  const admin=createClient(url,key,{auth:{persistSession:false,autoRefreshToken:false}});
  if(!await authorize(req,admin))return json({error:"Admin authorization required"},403);
- const body=await req.json().catch(()=>({}));
+ const body=await readLimitedJson(req,{limit:65536,fallback:{}});
  try{return await reconcile(req,admin,body);}
  catch{
   await recordRun(admin,"error",{}).catch(()=>{});

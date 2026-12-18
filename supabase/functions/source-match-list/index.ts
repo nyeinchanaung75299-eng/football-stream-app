@@ -9,6 +9,8 @@ import {parseFawaCatalog} from '../_shared/fawa_catalog.mjs';
 import { footballHighlights } from '../_shared/football_highlights.mjs';
 
 import { crichdCombatMatches } from '../_shared/crichd_combat.mjs';
+import { readLimitedJson, readLimitedText } from '../_shared/limited_body.mjs';
+import { publicSourceUrl } from '../_shared/darkbyte_catalog.mjs';
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -65,7 +67,7 @@ Deno.serve(async (req) => {
       return json({ error: "Admin access required." }, 403);
     }
 
-    const body = await req.json().catch(() => ({}));
+    const body = await readLimitedJson(req, { limit: 262144, fallback: {} });
     if (body.source === 'highlights') {
       return json(await footballHighlights(body, { includeDateCatalogue: true }));
     }
@@ -144,7 +146,7 @@ async function fallbackFootballMatches(args: { supabaseUrl: string; anonKey: str
     body: JSON.stringify({ mode: "all", date }),
   });
   if (!response.ok) throw new Error("Football fixture fallback returned HTTP " + response.status + ".");
-  const payload = await response.json();
+  const payload = await readLimitedJson(response, { limit: 6 * 1024 * 1024, fallback: {} });
   const fixtures = Array.isArray(payload?.fixtures) ? payload.fixtures : [];
   const matches = fixtures.map((row: any) => {
     const id = String(row?.fixture_id ?? row?.id ?? "").trim();
@@ -346,7 +348,7 @@ async function fetchColaMatchesPayload() {
     if (!response.ok) {
       throw new Error(`ColaTV API returned HTTP ${response.status}.`);
     }
-    const payload = await response.json();
+    const payload = await readLimitedJson(response, { limit: 6 * 1024 * 1024, fallback: {} });
     if (String(payload?.code ?? "") !== "0000") {
       throw new Error(
         String(payload?.message ?? payload?.msg ?? "ColaTV API returned an error."),
@@ -574,24 +576,35 @@ async function fetchText(url: string) {
   const timer = setTimeout(() => controller.abort(), 10000);
 
   try {
-    const response = await fetch(url, {
-      headers: {
-        Accept: "application/javascript,application/json,text/html,text/plain,*/*",
-        "User-Agent":
-          "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36 NCA-Admin/9.8",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Cache-Control": "no-cache",
-        Pragma: "no-cache",
-      },
-      redirect: "follow",
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      throw new Error(`Source returned HTTP ${response.status}.`);
+    let target = publicSourceUrl(url);
+    if (!target) throw new Error("Source address is unavailable.");
+    for (let hop = 0; hop <= 4; hop++) {
+      const response = await fetch(target.href, {
+        headers: {
+          Accept: "application/javascript,application/json,text/html,text/plain,*/*",
+          "User-Agent":
+            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36 NCA-Admin/9.8",
+          "Accept-Language": "en-US,en;q=0.9",
+          "Cache-Control": "no-cache",
+          Pragma: "no-cache",
+        },
+        redirect: "manual",
+        signal: controller.signal,
+      });
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.get("Location");
+        await response.body?.cancel();
+        target = location ? publicSourceUrl(new URL(location, target).href) : null;
+        if (!target || hop === 4) throw new Error("Source redirect is unavailable.");
+        continue;
+      }
+      if (!response.ok) {
+        throw new Error(`Source returned HTTP ${response.status}.`);
+      }
+      return await readLimitedText(response,
+        { limit: 6 * 1024 * 1024, signal: controller.signal });
     }
-
-    return await response.text();
+    throw new Error("Source redirect is unavailable.");
   } finally {
     clearTimeout(timer);
   }

@@ -79,22 +79,22 @@ void main() {
     await tester.pumpWidget(
         const MaterialApp(home: LiveLinksPage(initialMatchId: 'match-a')));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byTooltip('Server actions'));
-    await tester.tap(find.byTooltip('Server actions'));
+    await tester.ensureVisible(find.byTooltip('Line actions'));
+    await tester.tap(find.byTooltip('Line actions'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Edit'));
     await tester.pumpAndSettle();
     await tester.enterText(
-        find.widgetWithText(TextField, 'Server name'), 'Edited line');
+        find.widgetWithText(TextField, 'Line label *'), 'Edited line');
     FocusManager.instance.primaryFocus?.unfocus();
     await tester.pumpAndSettle();
     rowExists = false;
-    await tester.ensureVisible(find.text('SAVE CHANGES'));
-    await tester.tap(find.text('SAVE CHANGES'));
+    await tester.ensureVisible(find.text('Save changes'));
+    await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
     expect(updates, 1);
-    expect(find.text('Server updated.'), findsNothing);
-    expect(find.text('Edit Server'), findsOneWidget);
+    expect(find.text('Line updated.'), findsNothing);
+    expect(find.text('Edit line'), findsOneWidget);
   });
   testWidgets('review draft retention after server edit fails', (tester) async {
     tester.view.physicalSize = const Size(800, 1600);
@@ -104,21 +104,21 @@ void main() {
     await tester.pumpWidget(
         const MaterialApp(home: LiveLinksPage(initialMatchId: 'match-a')));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byTooltip('Server actions'));
-    await tester.tap(find.byTooltip('Server actions'));
+    await tester.ensureVisible(find.byTooltip('Line actions'));
+    await tester.tap(find.byTooltip('Line actions'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Edit'));
     await tester.pumpAndSettle();
     await tester.enterText(
-        find.widgetWithText(TextField, 'Server name'), 'Unsaved changed line');
+        find.widgetWithText(TextField, 'Line label *'), 'Unsaved changed line');
     FocusManager.instance.primaryFocus?.unfocus();
     await tester.pumpAndSettle();
     simulateFailure = true;
-    await tester.ensureVisible(find.text('SAVE CHANGES'));
-    await tester.tap(find.text('SAVE CHANGES'));
+    await tester.ensureVisible(find.text('Save changes'));
+    await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Save was not confirmed.'), findsOneWidget);
-    expect(find.text('Edit Server'), findsOneWidget);
+    expect(find.text('Edit line'), findsOneWidget);
     expect(find.text('Unsaved changed line'), findsOneWidget);
   });
 }

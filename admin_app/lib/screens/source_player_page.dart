@@ -27,13 +27,13 @@ class _SourcePlayerPageState extends State<SourcePlayerPage> {
         webOnlyWindowName: '_blank',
       );
       if (!opened && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('Could not open source website.')),
         );
       }
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('Could not open source website.')),
         );
       }
@@ -93,7 +93,7 @@ class _SourcePlayerPageState extends State<SourcePlayerPage> {
                         ClipboardData(text: source.toString()),
                       );
                       if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
+                        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
                           const SnackBar(
                             content: Text('Link copied. Paste it into Chrome.'),
                           ),

@@ -22,3 +22,14 @@ export async function readLimitedText(message, { limit, signal = AbortSignal.tim
     cancel();
   }
 }
+
+export async function readLimitedJson(message, { limit, fallback = null } = {}) {
+  try {
+    const text = await readLimitedText(message, { limit });
+    if (!text) return fallback;
+    const value = JSON.parse(text);
+    return value && typeof value === 'object' ? value : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}

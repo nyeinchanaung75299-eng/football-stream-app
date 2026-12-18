@@ -71,7 +71,13 @@ assert.match(
   /^https:\/\/football-api\.example\/p\//,
 );
 assert.equal(keyedProtectedRows[0].key_id, 'secret-id');
-assert.equal(keyedProtectedRows[0].key_data, 'secret-key');
+// Backend-3: raw ClearKey value is never emitted in list responses; it is
+// served only by the encrypted session's license endpoint.
+assert.equal(keyedProtectedRows[0].key_data, null);
+assert.equal(keyedProtectedRows[0].has_clearkey, true);
+assert.match(keyedProtectedRows[0].clearkey_license_url,
+  /^https:\/\/football-api\.example\/p\/[A-Za-z0-9_-]+\/clearkey$/);
+assert.ok(!JSON.stringify(keyedProtectedRows).includes('secret-key'));
 
 const protectedRows = await protectedClientLinks(
   [dashRow],

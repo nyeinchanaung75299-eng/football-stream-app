@@ -16,6 +16,7 @@ import '../services/function_gateway.dart';
 import '../services/channel_source_service.dart';
 import '../services/match_line_label.dart';
 import '../widgets/match_stream_card.dart';
+import '../widgets/admin_feedback.dart';
 import 'channel_source_picker_page.dart';
 
 class LiveLinksPage extends StatefulWidget {
@@ -88,6 +89,9 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
   final webViewUrl = TextEditingController();
 
   String streamType = 'auto';
+  String? _formError;
+  final _matchSearch = TextEditingController();
+  String _matchQuery = '';
   String? matchId;
   bool useWebView = false;
   bool loading = false;
@@ -160,6 +164,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
     ]) {
       controller.dispose();
     }
+    _matchSearch.dispose();
     _formExit.dispose();
     super.dispose();
   }
@@ -270,7 +275,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('📺 AUTOMATIC TV SCHEDULE MATCH',
+            const Text('Automatic TV schedule match',
                 style: TextStyle(fontWeight: FontWeight.w900)),
             const SizedBox(height: 8),
             FutureBuilder<List<Map<String, dynamic>>>(
@@ -287,7 +292,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('${mapped.length} TV channel(s) matched by EPG'),
+                    Text('${mapped.length} TV channel(s) matched by the programme guide (EPG)'),
                     for (final row in mapped)
                       ListTile(
                         dense: true,
@@ -339,9 +344,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
   }
 
   void message(String text) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(text)),
-    );
+    if (mounted) showAdminMessage(context, text);
   }
 
   Future<List<Map<String, dynamic>>> loadMatches() async {
@@ -405,17 +408,17 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
   Future<void> addLink() async {
     if (loading) return;
     if (matchId == null) {
-      message('Select a match first.');
+      setState(() => _formError = 'Select a match first.');
       return;
     }
 
     if (!useWebView && link.text.trim().isEmpty) {
-      message('Paste a stream URL.');
+      setState(() => _formError = 'Paste a stream URL.');
       return;
     }
 
     if (useWebView && webViewUrl.text.trim().isEmpty) {
-      message('Paste a WebView URL.');
+      setState(() => _formError = 'Paste a WebView URL.');
       return;
     }
 
@@ -426,9 +429,10 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
         origin.text, keyId.text, keyData.text,
         web: useWebView);
     if (inputError != null) {
-      message(inputError);
+      setState(() => _formError = inputError);
       return;
     }
+    setState(() => _formError = null);
     final savedMatchId = matchId!;
     final sentDraft = _draft;
     setState(() => loading = true);
@@ -490,12 +494,12 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
           _draft.entries.every((e) => sentDraft[e.key] == e.value)) {
         _restoreDraft({});
         _drafts.remove(savedMatchId);
-        message('Server added.');
+        message('Line added.');
         reloadLinks();
       } else {
         _drafts.remove(savedMatchId);
         if (matchId == savedMatchId)
-          message('Server added. Your newer draft was kept.');
+          message('Line added. Your newer draft was kept.');
       }
     } on TimeoutException {
       if (mounted) {
@@ -511,7 +515,8 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
         },
       ));
       if (!mounted) return;
-      message(e.toString());
+      showAdminError(context,
+          'Could not add the line. Check the URL and try again.', e);
     } finally {
       if (mounted) setState(() => loading = false);
     }
@@ -556,7 +561,10 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
         'stream health check failed',
         properties: {'scope': 'match'},
       ));
-      if (mounted) message('Health check failed: $e');
+      if (mounted) {
+        showAdminError(context,
+            'Health check failed. Refresh and try again.', e);
+      }
     } finally {
       if (mounted) setState(() => testingHealth = false);
     }
@@ -566,7 +574,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Delete server?'),
+        title: const Text('Delete line?'),
         content: Text(
           '$name · $type\n$match\n\n'
           'This link will be permanently deleted. The match will stay.',
@@ -591,6 +599,12 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
     if (ok != true || !mounted) return;
 
     try {
+      final snapshot = await Supabase.instance.client
+          .from('stream_links')
+          .select()
+          .eq('id', id)
+          .timeout(const Duration(seconds: 12));
+      final savedRows = List<Map<String, dynamic>>.from(snapshot);
       await Supabase.instance.client
           .from('stream_links')
           .delete()
@@ -605,12 +619,35 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
       ));
 
       if (mounted) {
-        message('Server deleted.');
+        showAdminMessage(
+          context,
+          'Line deleted.',
+          actionLabel: savedRows.isEmpty ? null : 'Undo',
+          onAction: () async {
+            try {
+              await Supabase.instance.client
+                  .from('stream_links')
+                  .insert(savedRows)
+                  .timeout(const Duration(seconds: 12));
+              message('Line restored.');
+            } catch (error) {
+              if (mounted) {
+                showAdminError(context,
+                    'Could not restore the line. Add it again manually.',
+                    error);
+              }
+            }
+            reloadLinks();
+          },
+        );
         reloadLinks();
       }
     } catch (e) {
       unawaited(AnalyticsService.capture('stream delete failed'));
-      if (mounted) message('Delete failed: $e');
+      if (mounted) {
+        showAdminError(
+            context, 'Delete failed. Refresh and try again.', e);
+      }
     }
   }
 
@@ -628,14 +665,22 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
       unawaited(AnalyticsService.capture('stream active changed',
           properties: {'is_active': value}));
 
+      if (mounted) {
+        showAdminMessage(
+          context,
+          value ? 'Line enabled.' : 'Line disabled.',
+          actionLabel: 'Undo',
+          onAction: () => setActive(id, !value),
+        );
+      }
       reloadLinks();
     } on TimeoutException {
       if (mounted) {
-        message('Could not confirm the change. Refresh to check the server.');
+        message('Could not confirm the change. Refresh to check the line.');
         reloadLinks();
       }
     } catch (_) {
-      if (mounted) message('Could not update the server. Please retry.');
+      if (mounted) message('Could not update the line. Please retry.');
     } finally {
       if (mounted) setState(() => updatingLinks.remove(id));
     }
@@ -677,7 +722,10 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
         'stream health check failed',
         properties: {'scope': 'link'},
       ));
-      if (mounted) message('Health check failed: $e');
+      if (mounted) {
+        showAdminError(context,
+            'Health check failed. Refresh and try again.', e);
+      }
     } finally {
       if (mounted) {
         setState(() => checkingLinks.remove(id));
@@ -731,7 +779,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                             children: [
                               const Expanded(
                                 child: Text(
-                                  'Edit Server',
+                                  'Edit line',
                                   style: TextStyle(
                                     fontSize: 21,
                                     fontWeight: FontWeight.w900,
@@ -739,6 +787,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                 ),
                               ),
                               IconButton(
+                                tooltip: 'Close line editor',
                                 onPressed: sheetSaving
                                     ? null
                                     : () => Navigator.of(sheetContext)
@@ -750,8 +799,9 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                           const SizedBox(height: 12),
                           TextField(
                             controller: name,
+                            enabled: !sheetSaving,
                             decoration: const InputDecoration(
-                              labelText: 'Server name',
+                              labelText: 'Line label *',
                               hintText: 'Main / Backup / Server 1',
                             ),
                           ),
@@ -769,7 +819,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                   ),
                                 )
                                 .toList(),
-                            onChanged: web
+                            onChanged: web || sheetSaving
                                 ? null
                                 : (v) =>
                                     setSheetState(() => type = v ?? 'auto'),
@@ -777,7 +827,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                           const SizedBox(height: 12),
                           TextField(
                             controller: url,
-                            enabled: !web,
+                            enabled: !web && !sheetSaving,
                             minLines: 2,
                             maxLines: 4,
                             onChanged: (value) {
@@ -787,7 +837,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                               }
                             },
                             decoration: const InputDecoration(
-                              labelText: 'Stream URL',
+                              labelText: 'Stream URL *',
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -807,6 +857,10 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                               const SizedBox(height: 8),
                               TextField(
                                 controller: ref,
+                                enabled: !sheetSaving,
+                                keyboardType: TextInputType.url,
+                                autocorrect: false,
+                                enableSuggestions: false,
                                 decoration: const InputDecoration(
                                   labelText: 'Referer header',
                                   hintText: 'Optional',
@@ -815,6 +869,10 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                               const SizedBox(height: 12),
                               TextField(
                                 controller: org,
+                                enabled: !sheetSaving,
+                                keyboardType: TextInputType.url,
+                                autocorrect: false,
+                                enableSuggestions: false,
                                 decoration: const InputDecoration(
                                   labelText: 'Origin header',
                                   hintText: 'Optional',
@@ -823,13 +881,15 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                               const SizedBox(height: 12),
                               if (!web && type == 'dash') ...[
                                 PlaybackKeyField(
+                                  enabled: !sheetSaving,
                                   controller: kid,
-                                  label: 'ClearKey keyID',
+                                  label: 'ClearKey ID',
                                 ),
                                 const SizedBox(height: 12),
                                 PlaybackKeyField(
+                                  enabled: !sheetSaving,
                                   controller: key,
-                                  label: 'ClearKey keyData',
+                                  label: 'ClearKey value',
                                 ),
                               ],
                               const SizedBox(height: 4),
@@ -837,14 +897,18 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                 contentPadding: EdgeInsets.zero,
                                 title: const Text('Use WebView instead'),
                                 value: web,
-                                onChanged: (v) => setSheetState(() => web = v),
+                                onChanged: sheetSaving ? null : (v) => setSheetState(() => web = v),
                               ),
                               if (web) ...[
                                 const SizedBox(height: 6),
                                 TextField(
                                   controller: webUrl,
+                                  enabled: !sheetSaving,
+                                  keyboardType: TextInputType.url,
+                                  autocorrect: false,
+                                  enableSuggestions: false,
                                   decoration: const InputDecoration(
-                                    labelText: 'WebView URL',
+                                    labelText: 'WebView URL *',
                                   ),
                                 ),
                               ],
@@ -964,7 +1028,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                       } catch (_) {
                                         if (sheetContext.mounted)
                                           setSheetState(() => sheetError =
-                                              'Save was not confirmed. Your changes are kept. Refresh the server before retrying.');
+                                              'Save was not confirmed. Your changes are kept. Refresh the line before retrying.');
                                       } finally {
                                         if (sheetContext.mounted)
                                           setSheetState(
@@ -973,7 +1037,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                     },
                               icon: const Icon(Icons.save_rounded),
                               label: Text(
-                                  sheetSaving ? 'SAVING…' : 'SAVE CHANGES'),
+                                  sheetSaving ? 'Saving…' : 'Save changes'),
                             ),
                           ),
                         ],
@@ -986,7 +1050,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
       );
 
       if (save == true && mounted) {
-        message('Server updated.');
+        message('Line updated.');
         reloadLinks();
       }
     } finally {
@@ -1086,7 +1150,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                               child: Text(
                                 type,
                                 style: TextStyle(
-                                  fontSize: 10,
+                                  fontSize: 12,
                                   fontWeight: FontWeight.w800,
                                   color: colors.onSurfaceVariant,
                                 ),
@@ -1102,7 +1166,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                     ),
                   ),
                   PopupMenuButton<String>(
-                    tooltip: 'Server actions',
+                    tooltip: 'Line actions',
                     onSelected: (value) {
                       if (value == 'details') {
                         showDialog<void>(
@@ -1170,7 +1234,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                     'Playback depends on the device and source.',
                     style: TextStyle(
                       color: colors.onPrimaryContainer,
-                      fontSize: 11,
+                      fontSize: 12,
                       fontWeight: FontWeight.w800,
                     ),
                   ),
@@ -1183,7 +1247,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12,
                     color: colors.onSurfaceVariant,
                   ),
                 ),
@@ -1203,7 +1267,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : const Icon(Icons.monitor_heart_rounded, size: 18),
-                      label: Text(checking ? 'CHECKING' : 'CHECK'),
+                      label: Text(checking ? 'Checking…' : 'Check line'),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -1212,11 +1276,15 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                     style: TextStyle(fontWeight: FontWeight.w800),
                   ),
                   const SizedBox(width: 4),
-                  Switch.adaptive(
+                  Semantics(
+                    container: true,
+                    label: active ? 'Line is active' : 'Line is inactive',
+                    child: Switch.adaptive(
                     value: active,
                     onChanged: updatingLinks.contains(row['id'].toString())
                         ? null
                         : (value) => setActive(row['id'].toString(), value),
+                    ),
                   ),
                 ],
               ),
@@ -1290,7 +1358,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
           body: FutureBuilder<List<Map<String, dynamic>>>(
               future: _matchesFuture,
               builder: (context, snapshot) {
-                if (snapshot.hasError)
+                if (snapshot.hasError && !snapshot.hasData)
                   return _loadFailure('Could not load matches.', reloadMatches);
                 if (!snapshot.hasData)
                   return const Center(child: CircularProgressIndicator());
@@ -1301,31 +1369,112 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                   if (matches.isEmpty)
                     return const Center(
                         child: Text('No published matches yet.'));
-                  return ListView.builder(
-                      padding: const EdgeInsets.all(12),
-                      itemCount: matches.length +
-                          (selectedChannelName == null ? 0 : 1),
-                      itemBuilder: (_, index) {
-                        if (selectedChannelName != null && index == 0) {
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child:
-                                Text('Choose a match for $selectedChannelName'),
-                          );
-                        }
-                        final row = matches[
-                            index - (selectedChannelName == null ? 0 : 1)];
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: MatchStreamCard(
-                              match: row,
-                              onTap: () => selectMatch(row['id'] as String)),
-                        );
-                      });
+                  final visible = matches.where((m) {
+                    final text =
+                        "${m['home_team']} ${m['away_team']} ${m['league']}"
+                            .toLowerCase();
+                    return _matchQuery
+                        .split(RegExp(r'\s+'))
+                        .every(text.contains);
+                  }).toList();
+                  return AdminMaxWidth(
+                    child: Column(children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                        child: TextField(
+                          controller: _matchSearch,
+                          autocorrect: false,
+                          enableSuggestions: false,
+                          textInputAction: TextInputAction.search,
+                          onChanged: (value) => setState(
+                              () => _matchQuery = value.trim().toLowerCase()),
+                          decoration: InputDecoration(
+                            hintText: 'Search teams or leagues',
+                            prefixIcon: const Icon(Icons.search),
+                            suffixIcon: _matchSearch.text.isEmpty
+                                ? null
+                                : IconButton(
+                                    tooltip: 'Clear search',
+                                    onPressed: () => setState(() {
+                                      _matchSearch.clear();
+                                      _matchQuery = '';
+                                    }),
+                                    icon: const Icon(Icons.close),
+                                  ),
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              '${visible.length} ${visible.length == 1 ? 'match' : 'matches'}'
+                              '${selectedChannelName == null ? '' : ' · Choose a match for $selectedChannelName'}',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: RefreshIndicator(
+                          onRefresh: () async {
+                            reloadMatches();
+                            await _matchesFuture;
+                          },
+                          child: visible.isEmpty
+                              ? ListView(
+                                  physics:
+                                      const AlwaysScrollableScrollPhysics(),
+                                  children: [
+                                    const SizedBox(height: 80),
+                                    const Center(
+                                        child: Text('No matching matches.')),
+                                    Center(
+                                      child: TextButton(
+                                        onPressed: () => setState(() {
+                                          _matchSearch.clear();
+                                          _matchQuery = '';
+                                        }),
+                                        child: const Text('Clear search'),
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              : ListView.builder(
+                                  physics:
+                                      const AlwaysScrollableScrollPhysics(),
+                                  padding: const EdgeInsets.all(12),
+                                  itemCount: visible.length,
+                                  itemBuilder: (_, index) {
+                                    final row = visible[index];
+                                    return Padding(
+                                      padding:
+                                          const EdgeInsets.only(bottom: 8),
+                                      child: MatchStreamCard(
+                                          match: row,
+                                          onTap: () => selectMatch(
+                                              row['id'] as String)),
+                                    );
+                                  },
+                                ),
+                        ),
+                      ),
+                    ]),
+                  );
                 }
                 final match = '${englishKnownFootballName(selected.first['home_team'].toString())} vs '
                     '${englishKnownFootballName(selected.first['away_team'].toString())}';
-                return ListView(
+                return AdminMaxWidth(child: RefreshIndicator(
+                    onRefresh: () async {
+                      reloadMatches();
+                      reloadLinks();
+                      await _matchesFuture;
+                    },
+                    child: ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
                     children: [
                       Text(
@@ -1336,29 +1485,41 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                         OutlinedButton.icon(
                           onPressed: loading ? null : chooseChannel,
                           icon: const Icon(Icons.tv),
-                          label: const Text('USE CHANNEL'),
+                          label: const Text('Use channel'),
                         ),
                         const SizedBox(height: 14),
-                        _input('Resolution', serverName),
-                        _input('Link', link, enabled: !useWebView),
-                        _input('Referer', referer),
-                        _input('Origin', origin),
+                        _input('Line label *', serverName, enabled: !loading),
+                        _input('Stream URL *', link, enabled: !useWebView && !loading),
+                        _input('Referer (optional)', referer, enabled: !loading),
+                        _input('Origin (optional)', origin, enabled: !loading),
                         PlaybackKeyField(
-                          label: 'keyID',
+                          label: 'ClearKey ID (optional)',
                           controller: keyId,
                           enabled: !useWebView && !loading,
                         ),
                         const SizedBox(height: 14),
                         PlaybackKeyField(
-                          label: 'keyData',
+                          label: 'ClearKey value (optional)',
                           controller: keyData,
                           enabled: !useWebView && !loading,
                         ),
+                        if (_formError case final error?) ...[
+                          const SizedBox(height: 12),
+                          Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              error,
+                              style: TextStyle(
+                                  color:
+                                      Theme.of(context).colorScheme.error),
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 12),
                         FilledButton.icon(
                             onPressed: loading ? null : addLink,
                             icon: const Icon(Icons.add_link),
-                            label: Text(loading ? 'SAVING...' : 'SAVE LINK')),
+                            label: Text(loading ? 'Saving…' : 'Save line')),
                       ],
                       const SizedBox(height: 22),
                       _autoGuideCard(colors),
@@ -1369,7 +1530,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Text(
-                              'Existing Servers',
+                              'Existing lines',
                               style: Theme.of(context)
                                   .textTheme
                                   .titleLarge
@@ -1388,7 +1549,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                           strokeWidth: 2),
                                     )
                                   : const Icon(Icons.monitor_heart_rounded),
-                              label: const Text('TEST ALL'),
+                              label: const Text('Test all lines'),
                             ),
                             const SizedBox(width: 6),
                             IconButton(
@@ -1411,13 +1572,11 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                           key: ValueKey(matchId),
                           future: _linksFuture ??= _startLinksLoad(),
                           builder: (context, linkSnapshot) {
-                            if (linkSnapshot.hasError) {
+                            if (linkSnapshot.hasError && !linkSnapshot.hasData) {
                               return _loadFailure(
-                                  'Could not load servers.', reloadLinks);
+                                  'Could not load lines.', reloadLinks);
                             }
-                            if (linkSnapshot.connectionState !=
-                                    ConnectionState.done ||
-                                !linkSnapshot.hasData) {
+                            if (!linkSnapshot.hasData) {
                               return const Center(
                                 child: Padding(
                                   padding: EdgeInsets.all(20),
@@ -1432,7 +1591,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                 child: Padding(
                                   padding: const EdgeInsets.all(18),
                                   child: Text(
-                                    'No servers added yet.',
+                                    'No lines added yet.',
                                     style: TextStyle(
                                       color: colors.onSurfaceVariant,
                                     ),
@@ -1443,6 +1602,9 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
 
                             return Column(
                               children: [
+                                if (linkSnapshot.connectionState ==
+                                    ConnectionState.waiting)
+                                  const LinearProgressIndicator(),
                                 if (rows.length <= 250)
                                   Align(
                                     alignment: Alignment.centerRight,
@@ -1467,20 +1629,14 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                           },
                         ),
                       ],
-                    ]);
+                    ])));
               }),
         ));
   }
 
-  Widget _loadFailure(String text, VoidCallback retry) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text(text),
-            const SizedBox(height: 12),
-            FilledButton(onPressed: retry, child: const Text('Retry')),
-          ]),
-        ),
+  Widget _loadFailure(String text, VoidCallback retry) => AdminErrorPanel(
+        message: '$text Check your connection and retry.',
+        onRetry: retry,
       );
 }
 
@@ -1510,7 +1666,9 @@ class _HealthChip extends StatelessWidget {
       _ => 'HTTP not checked',
     };
 
-    return Container(
+    return Semantics(
+      label: 'Line health: $label${latencyMs == null ? '' : ', $latencyMs milliseconds'}',
+      child: Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
       decoration: BoxDecoration(
         color: color.withValues(alpha: .10),
@@ -1521,9 +1679,10 @@ class _HealthChip extends StatelessWidget {
         latencyMs == null ? label : '$label • ${latencyMs}ms',
         style: TextStyle(
           color: color,
-          fontSize: 11,
+          fontSize: 12,
           fontWeight: FontWeight.w900,
         ),
+      ),
       ),
     );
   }

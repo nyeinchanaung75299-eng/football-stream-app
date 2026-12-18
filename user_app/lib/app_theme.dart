@@ -55,6 +55,20 @@ class AppTheme {
       useMaterial3: true,
       colorScheme: scheme,
       fontFamily: 'Roboto',
+      // Viewer-3: Myanmar glyphs must not rely on inconsistent device
+      // fallback or clip at tight line-heights.
+      fontFamilyFallback: const ['Noto Sans Myanmar', 'Padauk', 'Roboto'],
+      textTheme: const TextTheme(
+        bodyLarge: TextStyle(height: 1.4),
+        bodyMedium: TextStyle(height: 1.4),
+        bodySmall: TextStyle(height: 1.4),
+        labelLarge: TextStyle(height: 1.35),
+        labelMedium: TextStyle(height: 1.35),
+        labelSmall: TextStyle(height: 1.35),
+        titleLarge: TextStyle(height: 1.3),
+        titleMedium: TextStyle(height: 1.35),
+        titleSmall: TextStyle(height: 1.35),
+      ),
       visualDensity: VisualDensity.standard,
       splashFactory: InkSparkle.splashFactory,
       appBarTheme: AppBarTheme(

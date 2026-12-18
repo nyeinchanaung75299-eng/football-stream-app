@@ -11,9 +11,11 @@ class PublicHighlightsService {
   Future<List<Map<String, dynamic>>> list(int offset) async {
     final transport = client ?? http.Client();
     try {
+      // Vercel is the gated fallback only (free plan): try the
+      // independent route first.
       for (final base in [
-        vercelBackupBase,
         Uri.parse(independentPublicBase).origin,
+        vercelBackupBase,
       ]) {
         try {
           final uri = Uri.parse(

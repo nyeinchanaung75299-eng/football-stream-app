@@ -1211,24 +1211,36 @@ async function fetchText(url: string, timeoutMs = 10000) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(url, {
-      headers: {
-        Accept: "application/javascript,application/json,text/html,text/plain,*/*",
-        "User-Agent":
-          "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36 NCA-Admin/9.8",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Cache-Control": "no-cache",
-        Pragma: "no-cache",
-      },
-      redirect: "follow",
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      throw new Error(`Source returned HTTP ${response.status}.`);
+    // Manual redirects, re-validated per hop: a provider feed must not be
+    // able to bounce this function to private/internal targets.
+    let target = publicSourceUrl(url);
+    if (!target) throw new Error("Source address is unavailable.");
+    for (let hop = 0; hop <= 4; hop++) {
+      const response = await fetch(target.href, {
+        headers: {
+          Accept: "application/javascript,application/json,text/html,text/plain,*/*",
+          "User-Agent":
+            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36 NCA-Admin/9.8",
+          "Accept-Language": "en-US,en;q=0.9",
+          "Cache-Control": "no-cache",
+          Pragma: "no-cache",
+        },
+        redirect: "manual",
+        signal: controller.signal,
+      });
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.get("Location");
+        await response.body?.cancel();
+        target = location ? publicSourceUrl(new URL(location, target).href) : null;
+        if (!target || hop === 4) throw new Error("Source redirect is unavailable.");
+        continue;
+      }
+      if (!response.ok) {
+        throw new Error(`Source returned HTTP ${response.status}.`);
+      }
+      return await readLimitedText(response, { limit: 6 * 1024 * 1024, signal: controller.signal });
     }
-
-    return await readLimitedText(response, { limit: 6 * 1024 * 1024, signal: controller.signal });
+    throw new Error("Source redirect is unavailable.");
   } finally {
     clearTimeout(timer);
   }

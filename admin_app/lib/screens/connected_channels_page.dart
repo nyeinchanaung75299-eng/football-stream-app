@@ -9,6 +9,7 @@ import '../services/channel_source_service.dart';
 import '../services/connected_channel_source.dart';
 import '../widgets/match_destination_sheet.dart';
 import '../connected_channel_providers.dart';
+import '../widgets/admin_feedback.dart';
 
 class ConnectedChannelsPage extends StatefulWidget {
   const ConnectedChannelsPage({super.key, this.sportsOnly = false});
@@ -56,7 +57,7 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
   @override
   void dispose() { _debounce?.cancel(); search.dispose(); super.dispose(); }
   void notice(String text) {
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    if (mounted) (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(SnackBar(content: Text(text)));
   }
   Future<void> mutate(String action, Map<String, dynamic> fields) async {
     if (working) return;
@@ -145,7 +146,7 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
                 Text(line['stream_type']?.toString().toUpperCase() ?? 'AUTO'),
                 for (final field in const {'key_id': 'Key ID', 'key_data': 'Key Data'}.entries)
                   if (line[field.key]?.toString().isNotEmpty == true)
-                    SelectableText('${field.value}: ${line[field.key]}'),
+                      Text('${field.value}: saved (hidden)'),
               ]),
               trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                 if (lines.length > 1) IconButton(tooltip: 'Add to Match', icon: const Icon(Icons.playlist_add),
@@ -230,14 +231,16 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
         );
 
   Widget _buildCatalog(Map<String, String> sourceNames) => Scaffold(
-    appBar: AppBar(title: Text(widget.sportsOnly ? 'Live TV Sports' : 'Stream Hub'), actions: [
+    appBar: AppBar(title: Text(widget.sportsOnly ? 'Live TV Sports' : 'Connected channels'), actions: [
       TextButton.icon(onPressed: working ? null : () => mutate('sync', const {}),
         icon: working ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.sync, size: 18),
         label: const Text('Sync now')),
     ]),
     body: FutureBuilder<Map<String, dynamic>>(future: catalog, builder: (context, snapshot) {
-      if (snapshot.hasError) return Center(child: TextButton.icon(onPressed: refresh,
-        icon: const Icon(Icons.refresh), label: const Text('Could not load source. Retry')));
+      if (snapshot.hasError && !snapshot.hasData) return AdminErrorPanel(
+        message: 'Could not load connected channels. Check your connection and retry.',
+        onRetry: refresh,
+        retryLabel: 'Retry loading channels');
       if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
       final data = snapshot.data!;
       final state = Map<String, dynamic>.from(data['state'] as Map);
@@ -246,7 +249,7 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
       final total = (data['total'] as num?)?.toInt() ?? 0;
       return Column(children: [
         SwitchListTile.adaptive(dense: true, title: const Text('Auto-sync every 5 minutes', style: TextStyle(fontSize: 13)),
-          subtitle: Text('${state['status']} • ${checked == null ? 'Not checked yet' : DateFormat('dd MMM, h:mm a').format(checked)}', style: const TextStyle(fontSize: 11)),
+          subtitle: Text('${state['status']} • ${checked == null ? 'Not checked yet' : DateFormat('dd MMM, h:mm a').format(checked)}', style: const TextStyle(fontSize: 12)),
           value: state['enabled'] == true, onChanged: working ? null : (value) => mutate('settings', {'enabled': value})),
         if ((state['unavailable_repositories'] as List? ?? []).isNotEmpty)
           Padding(padding: const EdgeInsets.symmetric(horizontal:12,vertical:4),child:Text(
@@ -258,9 +261,15 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
           Padding(padding: const EdgeInsets.symmetric(horizontal:12,vertical:4),child:Text(
             'Unreadable Darkbyte files: ${(state['unavailable_source_files'] as List).take(3).join(', ')}',
             style:const TextStyle(fontSize:11))),
+        if (snapshot.connectionState == ConnectionState.waiting) const LinearProgressIndicator(),
         Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: TextField(controller: search,
-          decoration: const InputDecoration(hintText: 'Search source channels', prefixIcon: Icon(Icons.search), isDense: true),
-          onChanged: (_) { _debounce?.cancel(); _debounce = Timer(const Duration(milliseconds: 350), () => refresh(resetPage: true)); })),
+          autocorrect: false, enableSuggestions: false, textInputAction: TextInputAction.search,
+          decoration: InputDecoration(hintText: 'Search source channels', prefixIcon: const Icon(Icons.search), isDense: true,
+            suffixIcon: search.text.isEmpty ? null : IconButton(tooltip: 'Clear search', icon: const Icon(Icons.close),
+              onPressed: () { search.clear(); refresh(resetPage: true); })),
+          onChanged: (_) { setState(() {}); _debounce?.cancel(); _debounce = Timer(const Duration(milliseconds: 350), () => refresh(resetPage: true)); })),
+        Padding(padding: const EdgeInsets.fromLTRB(12, 4, 12, 0), child: Align(alignment: Alignment.centerLeft,
+          child: Semantics(liveRegion: true, child: Text('$total ${total == 1 ? 'result' : 'results'} for the current filters', style: const TextStyle(fontSize: 12))))),
         if (!widget.sportsOnly) Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Row(children: [
           Expanded(child: DropdownButton<String>(isExpanded: true, value: sourceFilter,
             items: [
@@ -287,11 +296,8 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
           child: rows.isEmpty ? ListView(children: const [Padding(padding: EdgeInsets.all(20), child: Text('No source entries. Try Sync now or clear filters.'))])
             : ListView.separated(itemCount: rows.length, itemBuilder: (_, index) => entryTile(rows[index], sourceNames),
                 separatorBuilder: (_, __) => const Divider(height: 1)))),
-        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          IconButton(onPressed: page > 0 ? () { page--; refresh(); } : null, icon: const Icon(Icons.chevron_left)),
-          Text('${total == 0 ? 0 : page * 100 + 1}–${page * 100 + rows.length} of $total', style: const TextStyle(fontSize: 12)),
-          IconButton(onPressed: (page + 1) * 100 < total ? () { page++; refresh(); } : null, icon: const Icon(Icons.chevron_right)),
-        ]),
+        AdminPagination(page: page, pageSize: 100, total: total, shown: rows.length,
+          onPage: (value) { page = value; refresh(); }),
       ]);
     }),
   );

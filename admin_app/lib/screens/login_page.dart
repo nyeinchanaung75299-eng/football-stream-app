@@ -251,7 +251,7 @@ class _LoginPageState extends State<LoginPage> {
                                     ? 'SIGNING IN...'
                                     : signInError == null
                                     ? 'SIGN IN'
-                                    : 'TRY AGAIN',
+                                    : 'Try again',
                               ),
                             ),
                           ),

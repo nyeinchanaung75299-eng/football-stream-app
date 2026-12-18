@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../viewer_language.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:media_kit_video/media_kit_video.dart';
 
@@ -49,6 +52,11 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
   late final VideoController _videoController;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   final Map<int, String> _routeOverrides = {};
+  // Backend-3: license URL paired with a route-fallback stream URL.
+  final Map<int, String> _routeLicenseOverrides = {};
+  // License JWK key (hex) by license URL, for this player session
+  // only. Never persisted and never logged.
+  final Map<String, String> _licenseKeyCache = {};
   bool _hasPendingRoute(int index) =>
       !_routeOverrides.containsKey(index) &&
       (widget.sources[index]['routeFallbackUrl'] ?? '').toString().isNotEmpty;
@@ -74,6 +82,26 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
   BoxFit _fitMode = BoxFit.contain;
   double _userPlaybackRate = 1.0;
   bool _controlsVisible = true;
+  Timer? _controlsTimer;
+  String? _switchMessage;
+  Timer? _switchTimer;
+  bool _showResumePrompt = false;
+
+  void _announce(String message) {
+    if (!mounted) return;
+    SemanticsService.sendAnnouncement(
+        View.of(context), message, Directionality.of(context));
+  }
+
+  void _armControlsAutoHide() {
+    _controlsTimer?.cancel();
+    // Viewer-23: landscape is true fullscreen; chrome auto-hides.
+    _controlsTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted && !_opening && _errorText == null) {
+        setState(() => _controlsVisible = false);
+      }
+    });
+  }
   String get _fitLabel => _fitMode == BoxFit.contain
       ? 'Fit'
       : _fitMode == BoxFit.fill
@@ -255,9 +283,23 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final wasForeground = _foreground;
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) _stallTimer?.cancel();
     _syncProgressSuspension();
+    // Viewer-29: returning from background offers Resume / Jump to live
+    // instead of silently staying paused behind the live edge.
+    if (_foreground &&
+        !wasForeground &&
+        _progress?.started == true &&
+        !_userPaused &&
+        mounted) {
+      setState(() {
+        _showResumePrompt = true;
+        _controlsVisible = true;
+      });
+      _announce('Paused in background. Resume or jump to live.');
+    }
   }
 
   void _syncProgressSuspension() {
@@ -387,6 +429,82 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     return raw.length == 32 ? raw : '';
   }
 
+  /// Backend-3: mpv/FFmpeg needs the raw CENC key, so when the list
+  /// no longer carries inline `key_data` the JWK is fetched from the
+  /// encrypted session's license URL at play time (route-paired,
+  /// cached for this player session, legacy inline key preferred).
+  Future<String> _cencKeyForSource(Map<String, dynamic> source) async {
+    final inline = _normalizedCencKey(source);
+    if (inline.isNotEmpty) return inline;
+    final rawUrl = (_routeLicenseOverrides[_selectedIndex] ??
+            source['clearkeyLicenseUrl'] ??
+            source['clearkey_license_url'] ??
+            '')
+        .toString()
+        .trim();
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.userInfo.isNotEmpty ||
+        uri.pathSegments.length != 3 ||
+        uri.pathSegments[0] != 'p' ||
+        uri.pathSegments[1].isEmpty ||
+        uri.pathSegments[2] != 'clearkey') {
+      return '';
+    }
+    final cached = _licenseKeyCache[rawUrl];
+    if (cached != null) return cached;
+    try {
+      final response = await http
+          .get(uri, headers: const {'Accept': 'application/json'})
+          .timeout(const Duration(seconds: 6));
+      if (response.statusCode != 200) return '';
+      final decoded = jsonDecode(response.body);
+      final keys = decoded is Map ? decoded['keys'] : null;
+      if (keys is! List || keys.isEmpty || keys.first is! Map) return '';
+      final jwk = Map<String, dynamic>.from(keys.first as Map);
+      String hexOf(Object? value) {
+        var encoded = (value ?? '').toString().trim();
+        if (encoded.isEmpty) return '';
+        encoded = encoded.padRight(
+          encoded.length + (4 - encoded.length % 4) % 4,
+          '=',
+        );
+        final bytes = base64Url.decode(encoded);
+        if (bytes.length != 16) return '';
+        return bytes
+            .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+            .join();
+      }
+
+      final key = hexOf(jwk['k']);
+      if (key.isEmpty) return '';
+      // Refuse a license whose key id does not match the line's
+      // advertised key id (when that id is a plain 16-byte hex value).
+      final advertisedKid = (source['keyId'] ?? source['key_id'] ?? '')
+          .toString()
+          .trim()
+          .replaceAll(RegExp(r'[^0-9a-fA-F]'), '')
+          .toLowerCase();
+      final licenseKid = hexOf(jwk['kid']);
+      if (advertisedKid.length == 32 &&
+          licenseKid.isNotEmpty &&
+          licenseKid != advertisedKid) {
+        return '';
+      }
+      _licenseKeyCache[rawUrl] = key;
+      return key;
+    } catch (error) {
+      // A failed license fetch (offline, expired session, bad JWK)
+      // falls through to the normal line recovery/fallback path
+      // instead of blocking the player. The error is not logged:
+      // it can contain the session license URL. A malformed JWK is
+      // deterministic, so cache the miss; network errors may retry.
+      if (error is FormatException) _licenseKeyCache[rawUrl] = '';
+      return '';
+    }
+  }
+
   Future<mk.NativePlayer?> _nativePlayer() async {
     try {
       await _player.handle;
@@ -437,7 +555,8 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       if (!await property('hls-bitrate', '3000000')) return false;
     } else if (type == 'dash') {
       if (!await property('demuxer-lavf-format', 'dash')) return false;
-      final key = _normalizedCencKey(source);
+      final key = await _cencKeyForSource(source);
+      if (!current()) return false;
       if (key.isNotEmpty) {
         // This key is the already-authorized per-line key supplied by Admin.
         // FFmpeg's DASH demuxer consumes it locally; it is never logged.
@@ -554,6 +673,16 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       _routeOverrides[_selectedIndex] = widget
           .sources[_selectedIndex]['routeFallbackUrl']
           .toString();
+      final fallbackLicense = (widget
+                  .sources[_selectedIndex]['routeFallbackLicenseUrl'] ??
+              '')
+          .toString()
+          .trim();
+      if (fallbackLicense.isNotEmpty) {
+        _routeLicenseOverrides[_selectedIndex] = fallbackLicense;
+      } else {
+        _routeLicenseOverrides.remove(_selectedIndex);
+      }
       _sameLineRecoveryCount = 0;
       unawaited(
         AnalyticsService.capture(
@@ -585,13 +714,19 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     await _fallbackToNext(reason);
   }
 
+  int _resolutionHeight(int index) {
+    final raw = (widget.sources[index]['resolution'] ?? '').toString();
+    final match = RegExp(r'(\d{3,4})\s*p').firstMatch(raw) ??
+        RegExp(r'^(\d{3,4})$').firstMatch(raw.trim());
+    return int.tryParse(match?.group(1) ?? '') ?? 0;
+  }
+
+  // Viewer-28: rank by playable format group, then resolution, then the
+  // original preference order (failed lines are already excluded).
   int _fallbackRank(int index) {
     final type = _sourceType(widget.sources[index]);
     return switch (type) {
-      'hls' => 0,
-      'dash' => 1,
-      'mp4' => 2,
-      'auto' => 3,
+      'hls' || 'dash' || 'mp4' || 'auto' => 0,
       'flv' => 9,
       _ => 6,
     };
@@ -611,7 +746,10 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       ..removeWhere(_failedLines.contains)
       ..sort((a, b) {
         final rank = _fallbackRank(a).compareTo(_fallbackRank(b));
-        return rank != 0 ? rank : a.compareTo(b);
+        if (rank != 0) return rank;
+        final resolution =
+            _resolutionHeight(b).compareTo(_resolutionHeight(a));
+        return resolution != 0 ? resolution : a.compareTo(b);
       });
 
     unawaited(
@@ -627,14 +765,30 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
           _opening = false;
           _buffering = false;
           _playing = false;
+          _controlsVisible = true;
           _errorText = 'This stream is not stable on iPhone. Try another line.';
         });
+        _announce('Playback failed. Retry or choose another line.');
       }
       return;
     }
 
     final next = candidates.first;
     _sameLineRecoveryCount = 0;
+    // Viewer-28/4: name the failed and backup lines, visibly + announced.
+    final message =
+        'Line ${from + 1} failed, trying Line ${next + 1}';
+    if (mounted) {
+      setState(() {
+        _switchMessage = message;
+        _controlsVisible = true;
+      });
+      _announce(message);
+      _switchTimer?.cancel();
+      _switchTimer = Timer(const Duration(seconds: 5), () {
+        if (mounted) setState(() => _switchMessage = null);
+      });
+    }
     unawaited(
       AnalyticsService.capture(
         'playback auto fallback',
@@ -686,10 +840,19 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
               ),
               title: Text(
                 name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w800),
+                maxLines: 2,
+                style: const TextStyle(
+                    fontWeight: FontWeight.w800, height: 1.35),
               ),
+              subtitle: Text([
+                type.toUpperCase(),
+                if ((source['resolution'] ?? '').toString().trim().isNotEmpty)
+                  (source['resolution']).toString().trim(),
+                if (_failedLines.contains(index))
+                  viewerText(sheetContext, 'Failed', 'မအောင်မြင်'),
+                if (selected)
+                  viewerText(sheetContext, 'Current', 'လက်ရှိ'),
+              ].join(' · ')),
               trailing: selected
                   ? Icon(Icons.check_rounded, color: colors.primary)
                   : null,
@@ -705,7 +868,13 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
 
   @override
   void dispose() {
-    unawaited(SystemChrome.setPreferredOrientations(DeviceOrientation.values));
+    _controlsTimer?.cancel();
+    _switchTimer?.cancel();
+    // Restore the pre-player policy: portrait channels stay portrait,
+    // others return to all orientations.
+    unawaited(SystemChrome.setPreferredOrientations(_portraitChannel
+        ? [DeviceOrientation.portraitUp]
+        : DeviceOrientation.values));
     _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     widget.sourceUpdates?.removeListener(_onSourcesUpdated);
@@ -723,9 +892,15 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
 
   @override
   Widget build(BuildContext context) {
+    final landscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape;
+    // Viewer-23: true fullscreen in landscape when chrome is hidden.
+    final showChrome = !landscape || _controlsVisible || _errorText != null;
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(
+      appBar: !showChrome
+          ? null
+          : AppBar(
         toolbarHeight: 48,
         backgroundColor: const Color(0xFF15151E),
         foregroundColor: Colors.white,
@@ -757,21 +932,28 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
             ),
           ),
           IconButton(
-            tooltip: 'Rotate video',
+            tooltip: _portraitChannel
+                ? 'This channel is portrait only'
+                : 'Rotate video',
             icon: const Icon(Icons.screen_rotation),
-            onPressed: () {
-              _landscape = !_landscape;
-              unawaited(
-                SystemChrome.setPreferredOrientations(
-                  _landscape
-                      ? [
-                          DeviceOrientation.landscapeLeft,
-                          DeviceOrientation.landscapeRight,
-                        ]
-                      : [DeviceOrientation.portraitUp],
-                ),
-              );
-            },
+            // Derive from actual orientation (no desync); respect
+            // portrait-only channels.
+            onPressed: _portraitChannel
+                ? null
+                : () {
+                    _landscape = !landscape;
+                    unawaited(
+                      SystemChrome.setPreferredOrientations(
+                        _landscape
+                            ? [
+                                DeviceOrientation.landscapeLeft,
+                                DeviceOrientation.landscapeRight,
+                              ]
+                            : [DeviceOrientation.portraitUp],
+                      ),
+                    );
+                    _armControlsAutoHide();
+                  },
           ),
           const SizedBox(width: 4),
         ],
@@ -809,11 +991,83 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                       Positioned.fill(
                         child: GestureDetector(
                           behavior: HitTestBehavior.translucent,
-                          onTap: () => setState(
-                            () => _controlsVisible = !_controlsVisible,
-                          ),
+                          onTap: () {
+                            setState(
+                                () => _controlsVisible = !_controlsVisible);
+                            if (_controlsVisible) _armControlsAutoHide();
+                          },
                         ),
                       ),
+                      if (_switchMessage != null)
+                        Positioned(
+                          top: 12,
+                          left: 0,
+                          right: 0,
+                          child: Center(
+                            child: Semantics(
+                              liveRegion: true,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 14, vertical: 8),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: .75),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(_switchMessage!,
+                                    style: const TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w700)),
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (_showResumePrompt && _errorText == null)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 64,
+                          child: Center(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: .8),
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  FilledButton(
+                                    onPressed: () {
+                                      setState(
+                                          () => _showResumePrompt = false);
+                                      unawaited(_player.play());
+                                    },
+                                    child: Text(viewerText(
+                                        context, 'Resume', 'ဆက်ကြည့်မယ်')),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  OutlinedButton(
+                                    onPressed: () {
+                                      setState(
+                                          () => _showResumePrompt = false);
+                                      final duration = _player.state.duration;
+                                      if (duration > Duration.zero) {
+                                        unawaited(_player.seek(duration));
+                                        unawaited(_player.play());
+                                      } else {
+                                        unawaited(_openLine(_selectedIndex,
+                                            userSelected: true));
+                                      }
+                                    },
+                                    child: Text(viewerText(context,
+                                        'Jump to live', 'Live သို့ သွားမယ်')),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
                       if (_controlsVisible)
                         Positioned(
                           left: 0,
@@ -828,7 +1082,12 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                           ),
                         ),
                       if (_opening || _buffering)
-                        IgnorePointer(
+                        Semantics(
+                          liveRegion: true,
+                          label: _progress?.started == true
+                              ? 'Buffering'
+                              : 'Starting stream',
+                          child: IgnorePointer(
                           child: Center(
                             child: Container(
                               padding: const EdgeInsets.symmetric(
@@ -865,6 +1124,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                             ),
                           ),
                         ),
+                        ),
                       if (_errorText != null)
                         Center(
                           child: Container(
@@ -886,13 +1146,16 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                                   size: 34,
                                 ),
                                 const SizedBox(height: 12),
-                                Text(
+                                Semantics(
+                                  liveRegion: true,
+                                  child: Text(
                                   viewerText(context, _errorText!, 'ဗီဒီယို ဖွင့်မရပါ။ လိုင်းပြောင်းကြည့်ပါ။'),
                                   textAlign: TextAlign.center,
                                   style: const TextStyle(
                                     color: Colors.white,
                                     height: 1.35,
                                     fontWeight: FontWeight.w700,
+                                  ),
                                   ),
                                 ),
                                 const SizedBox(height: 14),
@@ -916,7 +1179,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                 ),
               ),
             ),
-            PlayerServerRail(
+            if (showChrome) PlayerServerRail(
               sources: widget.sources,
               selectedIndex: _selectedIndex,
               failedIndices: _failedLines,

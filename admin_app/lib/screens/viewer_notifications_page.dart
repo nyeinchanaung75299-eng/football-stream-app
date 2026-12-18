@@ -4,6 +4,7 @@ import 'package:uuid/uuid.dart';
 
 import '../services/admin_identity.dart';
 import '../widgets/unsaved_changes_guard.dart';
+import '../widgets/admin_feedback.dart';
 
 class ViewerNotificationsPage extends StatefulWidget {
   const ViewerNotificationsPage({
@@ -24,6 +25,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
   late final _title = TextEditingController(text: widget.initialTitle);
   late final _body = TextEditingController(text: widget.initialBody);
   final _image = TextEditingController();
+  final _testCode = TextEditingController();
   late Future<dynamic> _report = _load();
   final _requests = <(String, String, String, String), String>{};
   String _destination = 'home';
@@ -40,6 +42,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
     _title.dispose();
     _body.dispose();
     _image.dispose();
+    _testCode.dispose();
     super.dispose();
   }
 
@@ -130,9 +133,13 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
       return;
     }
 
+    // Large sends need a typed confirmation (Admin-1).
+    final typed = TextEditingController();
+    final needsTyped = count >= 50;
     final accepted = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
         title: Text(title),
         content: SingleChildScrollView(
           child: Column(
@@ -157,6 +164,18 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
                   ),
                 ),
               ],
+              if (needsTyped) ...[
+                const SizedBox(height: 16),
+                Text('This reaches $count devices. Type SEND to confirm.'),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: typed,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: const InputDecoration(labelText: 'Type SEND *'),
+                  onChanged: (_) => setDialogState(() {}),
+                ),
+              ],
             ],
           ),
         ),
@@ -166,12 +185,16 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: needsTyped && typed.text.trim() != 'SEND'
+                ? null
+                : () => Navigator.pop(context, true),
             child: const Text('Send to viewers'),
           ),
         ],
+        ),
       ),
     );
+    typed.dispose();
     if (accepted != true || !mounted) return;
     final key = (title, body, destination, imageUrl);
     await _run(() async {
@@ -189,11 +212,79 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
     });
   }
 
+  /// Test-send to one viewer device using the existing backend
+  /// `testInstallation` support (Admin-1). No broadcast is sent.
+  Future<void> _sendTest() async {
+    if (_busy || _previewing) return;
+    final title = _title.text.trim();
+    final body = _body.text.trim();
+    final imageUrl = _image.text.trim();
+    final code = _testCode.text.trim();
+    final uuid = RegExp(
+      r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+      caseSensitive: false,
+    );
+    if (title.isEmpty || body.isEmpty) {
+      setState(() => _status = 'Enter a title and message first.');
+      return;
+    }
+    if (!uuid.hasMatch(code)) {
+      setState(() => _status =
+          'Paste the test device code (a UUID) from the Viewer device first.');
+      return;
+    }
+    if (imageUrl.isNotEmpty) {
+      final uri = Uri.tryParse(imageUrl);
+      if (uri == null || uri.scheme != 'https' || uri.host.isEmpty ||
+          uri.userInfo.isNotEmpty || imageUrl.contains(RegExp(r'\s'))) {
+        setState(() => _status = 'Enter a direct HTTPS image URL.');
+        return;
+      }
+    }
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Send test to my device?'),
+        content: Text(
+          'Only the test device receives “$title”. '
+          'No other viewer is notified.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Send test'),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    final destination = _destination;
+    final key = (title, body, destination, 'test:$code:$imageUrl');
+    await _run(() async {
+      final response = await _invoke({
+        'id': _requests.putIfAbsent(key, () => const Uuid().v4()),
+        'title': title,
+        'body': body,
+        'destination': destination,
+        'testInstallation': code,
+        if (imageUrl.isNotEmpty) 'imageUrl': imageUrl,
+      });
+      if (response['state'] != 'accepted')
+        return 'The test request is recorded. Check the report.';
+      _requests.remove(key);
+      return 'Test sent. Check the test device.';
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final blocked = _busy || _previewing;
     return UnsavedChangesGuard(
-      controllers: [_title, _body, _image],
+      controllers: [_title, _body, _image, _testCode],
       dirty: () => _destination != 'home',
       busy: blocked,
       child: Scaffold(
@@ -207,21 +298,21 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
             ),
           ],
         ),
-        body: ListView(
+        body: AdminMaxWidth(child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
             TextField(
               controller: _title,
               enabled: !blocked,
               maxLength: 80,
-              decoration: const InputDecoration(labelText: 'Title'),
+              decoration: const InputDecoration(labelText: 'Title *'),
             ),
             TextField(
               controller: _body,
               enabled: !blocked,
               maxLength: 240,
               maxLines: 3,
-              decoration: const InputDecoration(labelText: 'Message'),
+              decoration: const InputDecoration(labelText: 'Message *'),
             ),
             TextField(
               controller: _image,
@@ -232,6 +323,8 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
                 labelText: 'Image URL (Optional)',
               ),
             ),
+            AdminLogoPreview(controller: _image, label: 'Notification image preview'),
+            const SizedBox(height: 12),
             DropdownButtonFormField<String>(
               initialValue: _destination,
               decoration: const InputDecoration(labelText: 'Open in Viewer'),
@@ -242,6 +335,34 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
               onChanged: blocked
                   ? null
                   : (value) => setState(() => _destination = value ?? 'home'),
+            ),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              leading: const Icon(Icons.phone_android_outlined),
+              title: const Text('Send a test first'),
+              subtitle: const Text('Send only to your own Viewer device before broadcasting.'),
+              children: [
+                TextField(
+                  controller: _testCode,
+                  enabled: !blocked,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: const InputDecoration(
+                    labelText: 'Test device code *',
+                    helperText: 'The installation code from the Viewer device. Announcements must be enabled there.',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    onPressed: blocked ? null : _sendTest,
+                    icon: const Icon(Icons.send_outlined),
+                    label: const Text('Send test to my device'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
             ),
             const SizedBox(height: 12),
             FilledButton.icon(
@@ -317,7 +438,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
               ],
             ),
           ],
-        ),
+        )),
       ),
     );
   }

@@ -63,7 +63,7 @@ class AdminUpdateService {
       {bool automatic = false, Map<String, dynamic>? preparedRelease}) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
       if (!automatic && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
             content: Text('Admin APK updates are available on Android only.')));
       }
       return;
@@ -186,6 +186,6 @@ class AdminUpdateService {
   }
 
   static void _notice(BuildContext context, String message) =>
-      ScaffoldMessenger.of(context)
+      (ScaffoldMessenger.of(context)..hideCurrentSnackBar())
           .showSnackBar(SnackBar(content: Text(message)));
 }

@@ -130,7 +130,7 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _scanError = e.toString().replaceFirst('Bad state: ', '');
+          _scanError = 'The scan could not finish. Check the URL and your connection, then try again.';
         });
       }
     } finally {
@@ -223,13 +223,13 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
         webOnlyWindowName: '_blank',
       );
       if (!launched && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('Could not open source website.')),
         );
       }
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('Could not open source website.')),
         );
       }
@@ -646,7 +646,7 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                       key: const Key('web-check-stream'),
                       onPressed: _checkDirectLink,
                       icon: const Icon(Icons.fact_check_outlined),
-                      label: const Text('CHECK LINK'),
+                      label: const Text('Check link'),
                     ),
                     if (_manualError != null)
                       Text(_manualError!,

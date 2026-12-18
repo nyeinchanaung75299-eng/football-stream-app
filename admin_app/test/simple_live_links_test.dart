@@ -89,7 +89,7 @@ void main() {
     expect(find.text('Advanced options'), findsNothing);
     expect(find.byType(DropdownButtonFormField<String>), findsNothing);
     final linkField =
-        tester.widget<TextField>(find.widgetWithText(TextField, 'Link'));
+        tester.widget<TextField>(find.widgetWithText(TextField, 'Stream URL *'));
     expect(linkField.keyboardType, TextInputType.text);
     expect(linkField.enableSuggestions, isTrue,
         reason:
@@ -101,24 +101,24 @@ void main() {
       await tester.enterText(field, value);
     }
 
-    await fill('Resolution', '1080p');
-    await fill('Link', 'https://media.example/live.mpd');
-    await fill('Referer', 'https://player.example');
-    await fill('Origin', 'https://player.example');
-    await fill('keyID', '00112233445566778899aabbccddeeff');
-    await fill('keyData', 'ffeeddccbbaa99887766554433221100');
+    await fill('Line label *', '1080p');
+    await fill('Stream URL *', 'https://media.example/live.mpd');
+    await fill('Referer (optional)', 'https://player.example');
+    await fill('Origin (optional)', 'https://player.example');
+    await fill('ClearKey ID (optional)', '00112233445566778899aabbccddeeff');
+    await fill('ClearKey value (optional)', 'ffeeddccbbaa99887766554433221100');
     tester.testTextInput.hide();
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('SAVE LINK'));
+    await tester.ensureVisible(find.text('Save line'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('SAVE LINK'));
+    await tester.tap(find.text('Save line'));
     await tester.pumpAndSettle();
     expect(saved?['match_id'], 'match-1');
     expect(saved?['stream_type'], 'dash');
     expect(saved?['resolution'], '1080p');
     expect(saved?['referer'], 'https://player.example');
     expect(saved?['key_id'], '00112233445566778899aabbccddeeff');
-    expect(find.text('Server added.'), findsOneWidget);
+    expect(find.text('Line added.'), findsOneWidget);
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
     expect(find.text('Home'), findsOneWidget,

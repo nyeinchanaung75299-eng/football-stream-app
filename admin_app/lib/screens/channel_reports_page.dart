@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../widgets/admin_feedback.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -23,12 +24,18 @@ class _ChannelReportsPageState extends State<ChannelReportsPage> {
         icon: const Icon(Icons.refresh_rounded)),
     ]),
     body: FutureBuilder<List<Map<String, dynamic>>>(future: reports, builder: (context, snapshot) {
-      if (snapshot.hasError) return Center(child: FilledButton(
-        onPressed: () => setState(() => reports = _load()), child: const Text('RETRY')));
+      if (snapshot.hasError && !snapshot.hasData) return AdminErrorPanel(
+        message: 'Could not load viewer line reports. Check your connection and retry.',
+        onRetry: () => setState(() => reports = _load()),
+        retryLabel: 'Retry loading reports');
       if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
       final rows = snapshot.data!;
       if (rows.isEmpty) return const Center(child: Text('No line reports yet.'));
-      return ListView.builder(itemCount: rows.length, itemBuilder: (_, i) {
+      return RefreshIndicator(
+        onRefresh: () async { setState(() => reports = _load()); await reports; },
+        child: ListView.builder(
+          physics: const AlwaysScrollableScrollPhysics(),
+          itemCount: rows.length, itemBuilder: (_, i) {
         final row = rows[i];
         final channel = row['channels'] as Map?;
         final line = row['channel_lines'] as Map?;
@@ -36,7 +43,7 @@ class _ChannelReportsPageState extends State<ChannelReportsPage> {
         return ListTile(leading: const Icon(Icons.flag_outlined),
           title: Text(channel?['name']?.toString() ?? 'Channel'),
           subtitle: Text('${line?['label'] ?? 'Line'} • ${at == null ? '' : DateFormat('dd MMM, h:mm a').format(at.toLocal())}'));
-      });
+      }));
     }),
   );
 }

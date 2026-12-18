@@ -23,7 +23,7 @@ class SourceRoutePolicy {
   Future<String>? _probe;
   static const _cloudflare = {
     cloudflarePublicBase,
-    'https://football-api.nyeinchanaung.ccwu.cc'
+    cloudflarePublicBaseAlt
   };
 
   Future<String> preferred() {

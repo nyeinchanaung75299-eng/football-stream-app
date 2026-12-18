@@ -1,6 +1,6 @@
 # iOS playback repair and verification
 
-Read `IOS_PLAYBACK_AUDIT.md` for the investigation written before editing the player, including the current protected API's DASH/ClearKey exclusion and absent HLS backups. This change does not make those excluded DASH-only events playable.
+Read [`archive/IOS_PLAYBACK_AUDIT.md`](archive/IOS_PLAYBACK_AUDIT.md) for the investigation written before editing the player, including the current protected API's DASH/ClearKey exclusion and absent HLS backups. This change does not make those excluded DASH-only events playable.
 
 ## Implementation
 

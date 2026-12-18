@@ -515,7 +515,12 @@ String englishFootballName(Object? value, {String kind = 'team'}) {
       .replaceAll(RegExp(r'\s+'), ' ')
       .replaceAllMapped(RegExp(r'([a-z0-9])(?=U\d{1,2}\b)'), (m) => '${m[1]} ')
       .trim();
-  return _nonLatin.hasMatch(translated) ? original : translated;
+  // Viewer-7: keep partially translated text (known parts in English,
+  // unknown fragments/original script retained) instead of discarding the
+  // translation; Myanmar-script names display as-is.
+  if (!_unsupportedMatchScript.hasMatch(translated)) return translated;
+  final aliasApplied = _aliasPattern.hasMatch(original);
+  return aliasApplied ? translated : original;
 }
 
 String englishKnownFootballName(String raw, {String kind = 'team'}) =>

@@ -235,7 +235,7 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
                               : 'Last successful: ${DateFormat('dd MMM HH:mm').format(_lastSuccessfulAt!.toLocal())}'),
                           trailing: TextButton(
                             onPressed: _refresh,
-                            child: const Text('RETRY'),
+                            child: const Text('Retry'),
                           ),
                         ),
                       ),
@@ -272,7 +272,7 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
                       Expanded(
                           child: Text(
                               '${guide.channels.where((c) => coverage[c.id] == "ready").length} EPG ready • ${guide.channels.where((c) => coverage[c.id] == "awaiting_guide").length} waiting • ${guide.channels.where((c) => coverage[c.id] == "not_linked").length} not linked',
-                              style: const TextStyle(fontSize: 11))),
+                              style: const TextStyle(fontSize: 12))),
                       PopupMenuButton<String>(
                           tooltip: 'Filter EPG status',
                           icon: const Icon(Icons.filter_alt_outlined, size: 19),
@@ -352,7 +352,7 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
                       'Other sports, replays and highlights are excluded.',
                       style: const TextStyle(
                           color: FootballGuideColors.muted,
-                          fontSize: 11,
+                          fontSize: 12,
                           height: 1.5),
                     ),
                     const SizedBox(height: 14),
@@ -385,7 +385,7 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
                       '${channelListings.length} CHANNEL${channelListings.length == 1 ? '' : 'S'} • LIVE & NEXT MATCHES',
                       style: TextStyle(
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: FontWeight.w900,
                         letterSpacing: .65,
                       ),
@@ -488,7 +488,7 @@ class _GuideStat extends StatelessWidget {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(label,
               style: const TextStyle(
-                  color: FootballGuideColors.muted, fontSize: 11)),
+                  color: FootballGuideColors.muted, fontSize: 12)),
           const SizedBox(height: 6),
           Text(value,
               style: TextStyle(
@@ -599,7 +599,7 @@ class _ChannelScheduleCard extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                          color: FootballGuideColors.muted, fontSize: 11)),
+                          color: FootballGuideColors.muted, fontSize: 12)),
                 ],
               )),
               IconButton(
@@ -618,7 +618,7 @@ class _ChannelScheduleCard extends StatelessWidget {
                       color: channel.hasGuide
                           ? FootballGuideColors.mint
                           : FootballGuideColors.muted,
-                      fontSize: 11,
+                      fontSize: 12,
                       fontWeight: FontWeight.w900)),
             ]),
             const SizedBox(height: 13),
@@ -656,7 +656,7 @@ class _ChannelScheduleCard extends StatelessWidget {
                 alignment: Alignment.centerRight,
                 child: Text('${listings.length} football listings',
                     style: const TextStyle(
-                        color: FootballGuideColors.muted, fontSize: 11)),
+                        color: FootballGuideColors.muted, fontSize: 12)),
               ),
             ],
           ]),
@@ -745,7 +745,7 @@ class _ProgrammeRow extends StatelessWidget {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                    color: FootballGuideColors.muted, fontSize: 11)),
+                    color: FootballGuideColors.muted, fontSize: 12)),
           ],
         ],
       ),

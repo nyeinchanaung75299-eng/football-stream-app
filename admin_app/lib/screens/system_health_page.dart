@@ -87,12 +87,12 @@ class _SystemHealthPageState extends State<SystemHealthPage>
               ? SystemMonitorService.reportCsv(_data!)
               : SystemMonitorService.reportJson(_data!)));
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(SnackBar(
             content: Text(csv ? 'CSV report copied.' : 'Summary copied.')));
       }
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
             const SnackBar(content: Text('Could not copy the report.')));
       }
     }
@@ -218,7 +218,7 @@ Future<void> openMonitorLink(String raw, BuildContext context) async {
     if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
   } catch (_) {}
   if (context.mounted) {
-    ScaffoldMessenger.of(context).showSnackBar(
+    (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
         const SnackBar(content: Text('Could not open the dashboard.')));
   }
 }

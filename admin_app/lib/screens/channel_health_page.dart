@@ -109,7 +109,7 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
     try {
       await FunctionGateway.invoke('stream-health',body:{'action':action,'mode':mode,if(job['id']!=null)'job_id':job['id']});
       await _pollJob();
-    } catch (_) { if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Could not update the scan. Refresh and retry.'))); }
+    } catch (_) { if(mounted)(ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(content:Text('Could not update the scan. Refresh and retry.'))); }
   }
 
   Future<void> _check(Map<String, dynamic> channel) async {
@@ -121,7 +121,7 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
           .timeout(const Duration(seconds: 40));
       _refresh();
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted) (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
         const SnackBar(content: Text('Channel health check failed. Please retry.')),
       );
     } finally {
@@ -156,7 +156,7 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
           return Center(child: FilledButton.icon(
             onPressed: _refresh,
             icon: const Icon(Icons.refresh_rounded),
-            label: const Text('RETRY CHANNEL HEALTH'),
+            label: const Text('Retry channel health'),
           ));
         }
         if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
@@ -331,7 +331,7 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
                       child: checkingChannel == id
                           ? const SizedBox(width: 16, height: 16,
                               child: CircularProgressIndicator(strokeWidth: 2))
-                          : const Text('CHECK'),
+                          : const Text('Check'),
                     ),
                   ),
                 );

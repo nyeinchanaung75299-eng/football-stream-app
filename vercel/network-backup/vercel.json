@@ -6,7 +6,7 @@
   ],
   "functions": {
     "api/proxy.js": {
-      "maxDuration": 300,
+      "maxDuration": 180,
       "supportsCancellation": true
     }
   },

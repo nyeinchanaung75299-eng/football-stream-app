@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../widgets/unsaved_changes_guard.dart';
+import '../widgets/admin_feedback.dart';
 
 class BulkMatchLinesPage extends StatefulWidget {
   const BulkMatchLinesPage(
@@ -22,6 +23,34 @@ class _BulkMatchLinesPageState extends State<BulkMatchLinesPage> {
       row['id'].toString(): row['is_active'] == true,
   };
   bool _saving = false;
+
+  void _setAll(bool value) {
+    final previous = Map<String, bool>.from(_active);
+    setState(() => _active.updateAll((_, __) => value));
+    showAdminMessage(
+      context,
+      value ? 'All lines enabled.' : 'All lines disabled.',
+      actionLabel: 'Undo',
+      onAction: () {
+        if (mounted) {
+          setState(() {
+            _active
+              ..clear()
+              ..addAll(previous);
+          });
+        }
+      },
+    );
+  }
+
+  void _move(int index, int delta) {
+    final target = index + delta;
+    if (_saving || target < 0 || target >= _rows.length) return;
+    setState(() {
+      final row = _rows.removeAt(index);
+      _rows.insert(target, row);
+    });
+  }
   String? _error;
 
   bool _hasChanges() => _rows.indexed.any((entry) {
@@ -101,7 +130,7 @@ class _BulkMatchLinesPageState extends State<BulkMatchLinesPage> {
         busy: _saving,
         child: Scaffold(
           appBar: AppBar(title: const Text('Manage lines')),
-          body: Column(
+          body: AdminMaxWidth(child: Column(
             children: [
               Padding(
                 padding:
@@ -115,17 +144,11 @@ class _BulkMatchLinesPageState extends State<BulkMatchLinesPage> {
                                 .toString() +
                             ' active')),
                     TextButton(
-                      onPressed: _saving
-                          ? null
-                          : () => setState(
-                              () => _active.updateAll((_, __) => true)),
+                      onPressed: _saving ? null : () => _setAll(true),
                       child: const Text('Enable all'),
                     ),
                     TextButton(
-                      onPressed: _saving
-                          ? null
-                          : () => setState(
-                              () => _active.updateAll((_, __) => false)),
+                      onPressed: _saving ? null : () => _setAll(false),
                       child: const Text('Disable all'),
                     ),
                   ],
@@ -145,19 +168,51 @@ class _BulkMatchLinesPageState extends State<BulkMatchLinesPage> {
                     final id = row['id'].toString();
                     return ListTile(
                       key: ValueKey(id),
-                      leading: ReorderableDragStartListener(
-                        index: index,
-                        enabled: !_saving,
-                        child: const Icon(Icons.drag_handle),
+                      leading: Semantics(
+                        label: 'Drag to reorder, or use move up and down',
+                        child: ReorderableDragStartListener(
+                          index: index,
+                          enabled: !_saving,
+                          child: const Icon(Icons.drag_handle),
+                        ),
                       ),
                       title: Text(
                           (row['label'] ?? 'Line ' + (index + 1).toString())
                               .toString()),
-                      trailing: Switch(
-                        value: _active[id] == true,
-                        onChanged: _saving
-                            ? null
-                            : (value) => setState(() => _active[id] = value),
+                      subtitle: Text(
+                          'Position ${index + 1} of ${_rows.length} · '
+                          '${_active[id] == true ? 'Active' : 'Inactive'}'),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: 'Move line up',
+                            onPressed: _saving || index == 0
+                                ? null
+                                : () => _move(index, -1),
+                            icon: const Icon(Icons.arrow_upward),
+                          ),
+                          IconButton(
+                            tooltip: 'Move line down',
+                            onPressed: _saving || index == _rows.length - 1
+                                ? null
+                                : () => _move(index, 1),
+                            icon: const Icon(Icons.arrow_downward),
+                          ),
+                          Semantics(
+                            container: true,
+                            label: _active[id] == true
+                                ? 'Line is active'
+                                : 'Line is inactive',
+                            child: Switch(
+                              value: _active[id] == true,
+                              onChanged: _saving
+                                  ? null
+                                  : (value) =>
+                                      setState(() => _active[id] = value),
+                            ),
+                          ),
+                        ],
                       ),
                     );
                   },
@@ -183,7 +238,7 @@ class _BulkMatchLinesPageState extends State<BulkMatchLinesPage> {
                 ),
               ),
             ],
-          ),
+          )),
         ),
       );
 }

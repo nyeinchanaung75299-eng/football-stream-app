@@ -1,3 +1,6 @@
+-- BOOTSTRAP SUBSET ONLY: production state is schema.sql + every file in
+-- supabase/migrations/ applied in filename order. Provisioning from this
+-- file alone does not reproduce production policies/functions.
 create extension if not exists pgcrypto;
 
 create table if not exists public.profiles (
@@ -146,18 +149,12 @@ to authenticated
 using (public.is_admin())
 with check (public.is_admin());
 
+-- Backend-23: stream_links contains raw URLs and ClearKey values and must
+-- NEVER be readable by anon/authenticated viewers. Playback goes through
+-- the gateway-secret RPCs (see migrations). Do not re-add a public policy.
 drop policy if exists "public read active stream links" on public.stream_links;
-create policy "public read active stream links"
-on public.stream_links for select
-to anon, authenticated
-using (
-  is_active = true
-  and exists (
-    select 1 from public.matches m
-    where m.id = stream_links.match_id
-      and m.is_active = true
-  )
-);
+revoke all on public.stream_links from public, anon;
+grant select, insert, update, delete on public.stream_links to authenticated;
 
 drop policy if exists "admins manage stream library" on public.stream_library;
 create policy "admins manage stream library"

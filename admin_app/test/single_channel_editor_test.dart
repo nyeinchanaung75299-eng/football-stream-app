@@ -81,7 +81,7 @@ void main() {
     await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
     expect(find.text('Edit Channel'), findsOneWidget);
-    expect(find.text('Server name'), findsNothing);
+    expect(find.text('Line label *'), findsNothing);
     expect(find.text('ADD LINE'), findsNothing);
     expect(find.text('Line 1'), findsNothing);
     expect(find.widgetWithText(TextField, 'Stream URL (M3U8 / MPD / MP4)'),
@@ -103,15 +103,15 @@ void main() {
       final form = find.ancestor(
           of: find.widgetWithText(TextField, 'Channel name'),
           matching: find.byType(ListView));
-      await tester.scrollUntilVisible(find.text('SAVE CHANNEL'), 400,
+      await tester.scrollUntilVisible(find.text('Save channel'), 400,
           scrollable: find
               .descendant(of: form, matching: find.byType(Scrollable))
               .first);
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('SAVE CHANNEL'));
+      await tester.ensureVisible(find.text('Save channel'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('SAVE CHANNEL'));
+      await tester.tap(find.text('Save channel'));
       await tester.pumpAndSettle();
       expect(channelUpdates, hasLength(1));
       if (changeLogo) {

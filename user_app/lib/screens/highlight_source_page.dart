@@ -5,6 +5,7 @@ import '../analytics_service.dart';
 import '../highlight_source_service.dart';
 import '../native_player.dart';
 import '../viewer_navigation.dart';
+import '../viewer_language.dart';
 import '../widgets/premium_bottom_nav.dart';
 import '../widgets/premium_match_card.dart';
 import '../widgets/source_match_filters.dart';
@@ -115,6 +116,11 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
               'referer': line['referer'] ?? '',
               'origin': line['origin'] ?? '',
               'userAgent': line['user_agent'] ?? '',
+              'keyId': (line['key_id'] ?? '').toString(),
+              'keyData': (line['key_data'] ?? '').toString(),
+              'hasClearKey': line['has_clearkey'] == true,
+              'clearkeyLicenseUrl':
+                  (line['clearkey_license_url'] ?? '').toString(),
               'viewerTab': 'hl',
             },
       ];
@@ -234,14 +240,35 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
           ),
           if (_loading || _opening) const LinearProgressIndicator(),
           if (_hasMore && (_query.trim().isNotEmpty || _league != null || _todayOnly))
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-              child: Text('Filters apply to loaded highlights. Load more to search more results.'),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(_loading
+                    ? viewerText(context, 'Searching more highlights…',
+                        'အနှစ်ချုပ်များ ဆက်ရှာနေသည်…')
+                    : viewerText(context,
+                        'Search covers loaded highlights. Load more to search more results.',
+                        'ဖွင့်ပြီးသော အနှစ်ချုပ်များတွင်သာ ရှာသည်။ ဆက်ဖွင့်ပါ။')),
+              ),
             ),
           if (_error != null)
-            TextButton(
-              onPressed: () => _load(more: _retryMore),
-              child: Text(_error!),
+            Semantics(
+              liveRegion: true,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.error_outline_rounded, size: 18),
+                  const SizedBox(width: 6),
+                  Flexible(child: Text(viewerText(context,
+                      'Highlights could not load.',
+                      'အနှစ်ချုပ်များ ဖွင့်မရပါ။'))),
+                  TextButton(
+                    onPressed: () => _load(more: _retryMore),
+                    child: Text(viewerText(context, 'Retry', 'ပြန်စမ်းမယ်')),
+                  ),
+                ],
+              ),
             ),
           Expanded(
             child: RefreshIndicator(
@@ -258,10 +285,23 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
                   if (visible.isEmpty && index == 0)
                     return Padding(
                       padding: const EdgeInsets.all(24),
-                      child: Text(
-                        _loading
-                            ? 'Loading highlights…'
-                            : _items.isEmpty ? 'No highlights found.' : 'No highlights for these filters.',
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          _loading
+                              ? viewerText(context, 'Loading highlights…',
+                                  'အနှစ်ချုပ်များ ဖွင့်နေပါတယ်…')
+                              : _items.isEmpty
+                                  ? viewerText(context, 'No highlights found.',
+                                      'အနှစ်ချုပ် မတွေ့ပါ။')
+                                  : _hasMore
+                                      ? viewerText(context,
+                                          'No loaded highlights match. Load more to keep searching.',
+                                          'ဖွင့်ပြီးသားတွင် မတွေ့ပါ။ ဆက်ဖွင့်ပြီး ရှာပါ။')
+                                      : viewerText(context,
+                                          'No highlights for these filters.',
+                                          'ဒီ filter နှင့် ကိုက်ညီတာ မတွေ့ပါ။'),
+                        ),
                       ),
                     );
                   if (index >= visible.length)

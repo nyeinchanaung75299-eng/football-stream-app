@@ -61,12 +61,37 @@ bool programmeCoversMatch(Map programme, Map match, {DateTime? now}) {
   return false;
 }
 
+/// Viewer-8: Burmese aliases for common teams (transliterations Myanmar
+/// users actually type). Keys are normalized with [_words] semantics.
+const burmeseTeamAliases = <String, String>{
+  'စပါး': 'tottenham',
+  'အာဆင်နယ်': 'arsenal',
+  'ချဲလ်ဆီး': 'chelsea',
+  'လီဗာပူး': 'liverpool',
+  'မန်စီးတီး': 'manchester city',
+  'မန်ယူ': 'manchester united',
+  'မန်ချက်စတာ': 'manchester',
+  'ရီးရဲလ်': 'real madrid',
+  'ဘာစီလိုနာ': 'barcelona',
+  'ဘိုင်ယန်': 'bayern',
+  'ပီအက်စ်ဂျီ': 'paris saint germain',
+  'အင်တာ': 'inter',
+  'မီလန်': 'milan',
+  'ဂျူဗင်တပ်': 'juventus',
+  'နယူးကာဆယ်': 'newcastle',
+  'မြန်မာ': 'myanmar',
+  'ရန်ကုန်': 'yangon',
+  'ပရီးမီးယားလိဂ်': 'premier league',
+  'ချန်ပီယံလိဂ်': 'champions league',
+};
+
 bool channelMatchesProgrammeQuery(Map channel, List<Map<String, dynamic>> programmes, String query) {
   final original = _words(query);
   if (original.isEmpty) return true;
   final terms = original.split(' ');
   final expanded = terms.map((term) {
-    return term == 'spurs' || term == 'စပါး' ? 'tottenham' : term;
+    if (term == 'spurs') return 'tottenham';
+    return burmeseTeamAliases[term] ?? term;
   }).toList();
   final metadata = _words('${channel['name'] ?? ''} ${channel['category'] ?? ''}');
   bool matches(String text) =>

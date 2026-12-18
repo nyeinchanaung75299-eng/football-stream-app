@@ -35,7 +35,7 @@ void main() {
       expect(find.text('6 UNIQUE LINES'), findsOneWidget);
       expect(find.text('PICK IN BIG MATCHES'), findsNothing);
       expect(find.byIcon(Icons.playlist_add_rounded), findsNothing);
-      await tester.tap(find.text('VIEW LINES'));
+      await tester.tap(find.text('View lines'));
       expect(opened, 1);
       expect(find.byIcon(Icons.delete_outline_rounded), findsNothing);
       expect(tester.takeException(), isNull);

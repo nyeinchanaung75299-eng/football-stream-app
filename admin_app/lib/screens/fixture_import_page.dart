@@ -16,6 +16,7 @@ import '../widgets/resilient_logo.dart';
 import '../services/function_gateway.dart';
 import '../services/connected_channel_source.dart';
 import '../widgets/repository_match_import_sheet.dart';
+import '../widgets/admin_feedback.dart';
 
 class FixtureImportPage extends StatefulWidget {
   const FixtureImportPage({super.key, this.onPublished, this.initialSource = 'cola', this.initialRepositoryEntryId});
@@ -60,6 +61,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
   bool loading = false;
   bool importing = false;
   String? errorText;
+  String? _errorDetails;
   String? _sourceFixtureDiagnostic;
   bool _offerAllDates = false;
 
@@ -523,6 +525,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
     setState(() {
       loading = true;
       errorText = null;
+      _errorDetails = null;
       _sourceFixtureDiagnostic = null;
       _offerAllDates = false;
       if (!nextPage) selectedIds.clear();
@@ -601,9 +604,10 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
         if (!nextPage) _repositoryHasMore = false;
         final raw = e.toString();
         final lower = raw.toLowerCase();
+        _errorDetails = redactedErrorDetails(e);
         if (fixtureSource != 'cola') {
-          errorText = '${_providerLabel(fixtureSource)} match data failed: '
-              '${raw.replaceFirst('Exception: ', '')}';
+          errorText = '${_providerLabel(fixtureSource)} match data could not be loaded. '
+              'Check your connection and try again.';
         } else if (lower.contains('football_providers_missing') ||
             lower.contains('no football fixture provider is configured')) {
           errorText =
@@ -614,7 +618,8 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
               'ColaTV had no usable matches and API-Football is suspended. Configure the backup fixture provider.';
         } else {
           errorText =
-              'ColaTV and fallback fixtures could not be loaded: ${raw.replaceFirst('Exception: ', '')}';
+              'ColaTV and fallback fixtures could not be loaded. '
+              'Check your connection and try again.';
         }
       });
     } finally {
@@ -718,7 +723,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
         '$restored previously deleted match(es) restored and re-published.',
       if (retryIds.isNotEmpty) '${retryIds.length} need attention and remain selected.',
     ].join(' ');
-    ScaffoldMessenger.of(context).showSnackBar(
+    (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
       SnackBar(content: Text(details), duration: const Duration(seconds: 7)),
     );
     if (errors.isNotEmpty) {
@@ -791,7 +796,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
         .toList();
 
     if (chosen.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
+      (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
         const SnackBar(content: Text('Select at least one match.')),
       );
       return;
@@ -864,12 +869,12 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       setState(() => selectedIds.clear());
 
       if (restoredCount > 0) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(SnackBar(
           content: Text('$restoredCount deleted match(es) restored and re-published.'),
         ));
       }
       if (skippedDeleted > 0) {
-        ScaffoldMessenger.of(context).showSnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           SnackBar(
             content: Text(
               '$skippedDeleted deleted match(es) were skipped and not restored.',
@@ -908,7 +913,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
                   child: FilledButton.icon(
                     onPressed: () => Navigator.pop(sheetContext, 'source'),
                     icon: const Icon(Icons.podcasts_rounded),
-                    label: const Text('PICK STREAM SOURCE'),
+                    label: const Text('Pick stream source'),
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -917,13 +922,13 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
                   child: OutlinedButton.icon(
                     onPressed: () => Navigator.pop(sheetContext, 'manual'),
                     icon: const Icon(Icons.add_link_rounded),
-                    label: const Text('ADD STREAM MANUALLY'),
+                    label: const Text('Add stream manually'),
                   ),
                 ),
                 const SizedBox(height: 8),
                 TextButton(
                   onPressed: () => Navigator.pop(sheetContext, 'done'),
-                  child: const Text('DONE'),
+                  child: const Text('Done'),
                 ),
               ],
             ),
@@ -955,10 +960,10 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
           );
         }
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           SnackBar(
             content: Text(
-              '${chosen.length} matches published. Open Stream Sources or Stream Servers to add lines.',
+              '${chosen.length} matches published. Open Stream Sources or Add live stream lines to add lines.',
             ),
           ),
         );
@@ -966,16 +971,17 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
     } on PostgrestException catch (e) {
       if (!mounted) return;
       final deleted = e.message.contains('All selected matches were previously deleted');
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(deleted
-            ? 'These matches were deleted in Controls. Nothing was republished. '
-              'Choose a different match or restore explicitly in Controls.'
-            : 'Publish failed: ${e.message}'),
-        duration: const Duration(seconds: 6),
-      ));
+      if (deleted) {
+        showAdminMessage(context,
+            'These matches were deleted in Controls. Nothing was republished. '
+            'Choose a different match or restore explicitly in Controls.');
+      } else {
+        showAdminError(context,
+            'Publish failed. Check Controls before trying again.', e);
+      }
     } on TimeoutException {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
             content: Text(
                 'Could not confirm publishing. Check Matches before trying again.')));
       }
@@ -985,9 +991,8 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
         properties: {'requested_count': chosen.length},
       ));
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.toString())),
-      );
+      showAdminError(context,
+          'Publish failed. Check Controls before trying again.', e);
     } finally {
       if (mounted) setState(() => importing = false);
     }
@@ -1150,14 +1155,14 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
             if (_repositoryHasMore && !loading && mode != 'live')
               OutlinedButton(
                 onPressed: importing ? null : () => loadFixtures(nextPage: true),
-                child: const Text('LOAD MORE FIXTURES'),
+                child: const Text('Load more fixtures'),
               ),
           ],
           if (fixtures.isEmpty && !loading)
             FilledButton.tonalIcon(
               onPressed: loadFixtures,
               icon: const Icon(Icons.refresh_rounded),
-              label: const Text('LOAD MATCHES'),
+              label: const Text('Load matches'),
             ),
           if (loading)
             const Padding(
@@ -1186,13 +1191,33 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
                             loadFixtures();
                           },
                           icon: const Icon(Icons.view_list_rounded),
-                          label: const Text('SHOW ALL DATES'),
+                          label: const Text('Show all dates'),
                         ),
                       ),
-                    OutlinedButton(
-                      onPressed: loadFixtures,
-                      child: const Text('TRY AGAIN'),
-                    ),
+                    Wrap(spacing: 8, children: [
+                      OutlinedButton(
+                        onPressed: loadFixtures,
+                        child: const Text('Try again'),
+                      ),
+                      if (_errorDetails != null)
+                        TextButton(
+                          onPressed: () => showDialog<void>(
+                            context: context,
+                            builder: (dialog) => AlertDialog(
+                              title: const Text('Error details'),
+                              content: SingleChildScrollView(
+                                  child: SelectableText(_errorDetails!)),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.pop(dialog),
+                                  child: const Text('Close'),
+                                ),
+                              ],
+                            ),
+                          ),
+                          child: const Text('Details'),
+                        ),
+                    ]),
                   ],
                 ),
               ),
@@ -1299,12 +1324,12 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
                                         (f['source_civil_date']?.toString().trim() ?? '').isNotEmpty))
                                   Text(
                                     "Source time (timezone unconfirmed): ${[f['source_civil_date'], f['source_time']].whereType<String>().where((value) => value.isNotEmpty).join(' ')}",
-                                    style: const TextStyle(fontSize: 10.5),
+                                    style: const TextStyle(fontSize: 12),
                                   ),
                                 if (f['kickoff_estimated'] == true)
                                   const Text(
                                     'Calculated from source countdown • verify before publishing',
-                                    style: TextStyle(fontSize: 10.5),
+                                    style: TextStyle(fontSize: 12),
                                   ),
                               ],
                             ),

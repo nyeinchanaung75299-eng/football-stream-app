@@ -22,6 +22,9 @@ from pathlib import Path
 RAW = 'https://raw.githubusercontent.com/'
 MAX_XML_BYTES = 256 * 1024 * 1024
 MAX_XML_PROGRAMMES = 1_000_000
+MAX_XML_CHANNELS = 20_000
+CACHE_TTL_SECONDS = 6 * 60 * 60
+CACHE_MAX_STALE_SECONDS = 48 * 60 * 60
 FEEDS = [
     ('talk_us', RAW+'acidjesuz/EPGTalk/master/US_lite.xml.gz', 'US'),
     ('talk_uk', RAW+'acidjesuz/EPGTalk/master/UK_lite.xml.gz', 'GB'),
@@ -161,12 +164,42 @@ class XmlBudget:
         return data
 
 
+def refresh_cache_file(path, url, now, limit=80*1024*1024):
+    # Cache files expire (Backend-35): refetch after the TTL with an
+    # atomic replace; fall back to a bounded-stale copy only when the
+    # refetch fails, so a dead feed cannot freeze guide data forever.
+    import os, tempfile, time
+    if path.exists():
+        age = now.timestamp() - path.stat().st_mtime
+        if age < CACHE_TTL_SECONDS:
+            return
+    else:
+        age = None
+    try:
+        data = read_url(url, limit)
+    except Exception:
+        if age is not None and age < CACHE_MAX_STALE_SECONDS:
+            return
+        raise
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def read_feed(spec, cache, now):
     feed,url,country=spec
     suffix='.xml.gz' if url.endswith('.gz') else '.xml'
     path=cache/(feed+suffix)
-    if not path.exists():
-        path.write_bytes(read_url(url))
+    cache.mkdir(parents=True, exist_ok=True)
+    refresh_cache_file(path, url, now)
     channels={}; programmes=defaultdict(list)
     earliest=int((now-timedelta(hours=6)).timestamp()*1000)
     latest=int((now+timedelta(days=8)).timestamp()*1000)
@@ -178,6 +211,8 @@ def read_feed(spec, cache, now):
         for event,node in iterator:
             if event!='end': continue
             if node.tag=='channel':
+                if len(channels) >= MAX_XML_CHANNELS:
+                    raise ValueError('EPG exceeds channel count budget')
                 identity=node.get('id','')
                 names=[text(x.text) for x in node.findall('display-name') if x.text]
                 # The provider distinguishes the English service from Arabic
@@ -277,7 +312,7 @@ def main():
     options=parser.parse_args()
     now=datetime.now(timezone.utc);cache=Path(options.cache_dir);cache.mkdir(parents=True,exist_ok=True)
     directory=cache/'official-channels.csv'
-    if not directory.exists():directory.write_bytes(read_url(RAW+'iptv-org/database/master/data/channels.csv',5*1024*1024))
+    refresh_cache_file(directory, RAW+'iptv-org/database/master/data/channels.csv', now, 5*1024*1024)
     official,aliases=official_directory(directory.read_bytes())
     payload=json.loads(Path(options.catalog).read_text())
     channels=payload.get('channels',[]) if isinstance(payload,dict) else payload

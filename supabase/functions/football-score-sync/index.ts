@@ -1,6 +1,10 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { probeStreamFirstChunk } from "../_shared/stream_probe.mjs";
+import { readLimitedJson } from "../_shared/limited_body.mjs";
+import { sameSecret, secretAttemptAllowed, noteSecretFailure } from "../_shared/secret_compare.mjs";
+
+let maintenanceRunning = false;
 
 Deno.serve(async (req) => {
   try {
@@ -11,15 +15,21 @@ Deno.serve(async (req) => {
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const serviceRole = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
     const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
-    const cronSecret = Deno.env.get("CRON_SECRET");
+    const cronSecret = Deno.env.get("SCORE_SYNC_CRON_SECRET") || Deno.env.get("CRON_SECRET");
 
     if (!supabaseUrl || !serviceRole) {
       return json({ error: "Supabase server credentials are missing." }, 500);
     }
 
     const authHeader = req.headers.get("Authorization") ?? "";
-    const cronAuthorized =
-      !!cronSecret && req.headers.get("x-cron-secret") === cronSecret;
+    let cronAuthorized = false;
+    if (cronSecret && req.headers.has("x-cron-secret")) {
+      if (!secretAttemptAllowed("score-sync-cron", req)) {
+        return json({ error: "Too many attempts." }, 429);
+      }
+      cronAuthorized = await sameSecret(req.headers.get("x-cron-secret"), cronSecret);
+      if (!cronAuthorized) noteSecretFailure("score-sync-cron", req);
+    }
 
     let adminAuthorized = false;
     if (!cronAuthorized && anonKey && authHeader.startsWith("Bearer ")) {
@@ -45,9 +55,14 @@ Deno.serve(async (req) => {
       return json({ error: "Unauthorized" }, 401);
     }
 
-    const body = await req.json().catch(() => ({}));
+    const body = await readLimitedJson(req, { limit: 16384, fallback: {} });
     const force = adminAuthorized && body?.force === true;
 
+    if (maintenanceRunning) {
+      return json({ ok: false, skipped: "already_running" }, 409);
+    }
+    maintenanceRunning = true;
+    try {
     const client = createClient(supabaseUrl, serviceRole);
     const now = new Date();
 
@@ -59,23 +74,26 @@ Deno.serve(async (req) => {
     ]);
     const healthSummary = await syncStreamHealth(client, now, force);
 
+    // Partial failures are reported, never disguised as success
+    // (Backend-30): cron monitoring can alert on ok:false / partial:true.
+    const failures = [staleCleanup, expiredStreamCleanup, healthSummary]
+      .filter((part: any) => part?.error).length;
     return json({
-      ok: true,
+      ok: failures === 0,
+      partial: failures > 0 && failures < 3,
       maintenance_only: true,
       stale_cleanup: staleCleanup,
       expired_stream_cleanup: expiredStreamCleanup,
       stream_health: healthSummary,
       forced: force,
       checked_at: now.toISOString(),
-    });
+    }, failures === 3 ? 502 : 200);
+    } finally {
+      maintenanceRunning = false;
+    }
   } catch (error) {
-    console.error("football maintenance failed:", error);
-    return json(
-      {
-        error: error instanceof Error ? error.message : String(error),
-      },
-      500,
-    );
+    console.error("football maintenance failed");
+    return json({ error: "Football maintenance failed." }, 500);
   }
 });
 
@@ -88,11 +106,13 @@ async function hideStaleMatches(client: any, now: Date) {
     .eq("publish_state", "published")
     .eq("is_featured", true)
     .eq("is_live", false)
-    .lt("kickoff_at", cutoff);
+    .lt("kickoff_at", cutoff)
+    .order("kickoff_at", { ascending: true })
+    .limit(500);
 
   if (error) {
-    console.error("Stale-match cleanup query failed:", error);
-    return { hidden: 0, grace_hours: 5 };
+    console.error("Stale-match cleanup query failed");
+    return { hidden: 0, grace_hours: 5, error: true };
   }
 
   const ids = (rows ?? []).map((row: any) => row.id).filter(Boolean);
@@ -109,8 +129,8 @@ async function hideStaleMatches(client: any, now: Date) {
     .in("id", ids);
 
   if (updateError) {
-    console.error("Stale-match cleanup update failed:", updateError);
-    return { hidden: 0, grace_hours: 5 };
+    console.error("Stale-match cleanup update failed");
+    return { hidden: 0, grace_hours: 5, error: true };
   }
 
   return { hidden: ids.length, grace_hours: 5 };
@@ -129,8 +149,8 @@ async function disableExpiredStreams(client: any, now: Date) {
     .select("id");
 
   if (error) {
-    console.error("Expired-stream cleanup failed:", error);
-    return { disabled: 0 };
+    console.error("Expired-stream cleanup failed");
+    return { disabled: 0, error: true };
   }
 
   return { disabled: (rows ?? []).length };
@@ -141,17 +161,22 @@ async function syncStreamHealth(
   now: Date,
   force: boolean,
 ) {
+  // Ordered window that rotates every 5 minutes so matches beyond the
+  // first 200 are eventually health-checked instead of starved.
+  const windowOffset = (Math.floor(now.getTime() / 300000) % 5) * 200;
   const { data: matches, error: matchError } = await client
     .from("matches")
     .select("id")
     .eq("is_active", true)
     .eq("publish_state", "published")
     .eq("is_featured", true)
-    .limit(200);
+    .order("kickoff_at", { ascending: true })
+    .order("id", { ascending: true })
+    .range(windowOffset, windowOffset + 199);
 
   if (matchError) {
-    console.error("Health match query failed:", matchError);
-    return { checked: 0, healthy: 0, slow: 0, failed: 0, unknown: 0 };
+    console.error("Health match query failed");
+    return { checked: 0, healthy: 0, slow: 0, failed: 0, unknown: 0, error: true };
   }
 
   const matchIds = (matches ?? [])
@@ -186,8 +211,8 @@ async function syncStreamHealth(
   const { data: links, error: linkError } = await linkQuery;
 
   if (linkError) {
-    console.error("Health link query failed:", linkError);
-    return { checked: 0, healthy: 0, slow: 0, failed: 0, unknown: 0 };
+    console.error("Health link query failed");
+    return { checked: 0, healthy: 0, slow: 0, failed: 0, unknown: 0, error: true };
   }
 
   const due = links ?? [];
@@ -262,7 +287,7 @@ async function updateHealth(
     .eq("id", id);
 
   if (error) {
-    console.error(`Health update failed for ${id}:`, error);
+    console.error("Health update failed");
   }
 }
 

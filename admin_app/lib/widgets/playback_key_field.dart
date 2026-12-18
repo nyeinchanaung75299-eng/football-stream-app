@@ -6,11 +6,13 @@ class PlaybackKeyField extends StatefulWidget {
     required this.controller,
     required this.label,
     this.enabled = true,
+    this.validator,
   });
 
   final TextEditingController controller;
   final String label;
   final bool enabled;
+  final String? Function(String?)? validator;
 
   @override
   State<PlaybackKeyField> createState() => _PlaybackKeyFieldState();
@@ -20,9 +22,10 @@ class _PlaybackKeyFieldState extends State<PlaybackKeyField> {
   bool _visible = false;
 
   @override
-  Widget build(BuildContext context) => TextField(
+  Widget build(BuildContext context) => TextFormField(
         controller: widget.controller,
         enabled: widget.enabled,
+        validator: widget.validator,
         obscureText: !_visible || !widget.enabled,
         autocorrect: false,
         enableSuggestions: false,

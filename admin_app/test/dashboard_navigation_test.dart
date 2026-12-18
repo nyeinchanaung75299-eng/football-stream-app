@@ -31,7 +31,7 @@ void main() {
       expect(find.text('Stream Detector'), findsNothing);
       expect(find.text('Pick Big Matches'), findsOneWidget);
       expect(find.text('Edit & Delete Live'), findsOneWidget);
-      expect(find.text('HL Edit & Delete'), findsOneWidget);
+      expect(find.text('Highlights edit & delete'), findsOneWidget);
       expect(find.text('Channel Management'), findsOneWidget);
       expect(find.text('Stream Source Picker'), findsNothing);
       expect(find.text('My Channels'), findsWidgets);
@@ -46,8 +46,8 @@ void main() {
       await tester.tap(find.text('Controls'));
       await tester.pumpAndSettle();
       expect(find.text('Pick Big Matches'), findsOneWidget);
-      expect(find.text('Upload Live'), findsOneWidget);
-      expect(find.text('Upload Live Links'), findsOneWidget);
+      expect(find.text('Upload live match'), findsOneWidget);
+      expect(find.text('Add live stream lines'), findsOneWidget);
       expect(find.text('Edit & Delete Live'), findsOneWidget);
       expect(find.text('Upload Channels'), findsOneWidget);
       expect(find.text('Edit & Delete Channels'), findsOneWidget);
@@ -73,8 +73,8 @@ void main() {
 
       await tester.tap(find.text('Tools').last);
       await tester.pumpAndSettle();
-      expect(find.text('Repository Matches'), findsOneWidget);
-      expect(find.text('Stream Hub'), findsOneWidget);
+      expect(find.text('Source repository matches'), findsOneWidget);
+      expect(find.text('Connected channels'), findsOneWidget);
       expect(find.text('Stream Detector'), findsOneWidget);
       expect(find.text('GitHub Sources'), findsOneWidget);
       expect(find.text('Live TV Sports'), findsOneWidget);
@@ -87,12 +87,12 @@ void main() {
       expect(find.text('Connect Telegram Bots'), findsNothing);
       expect(find.text('EPG mismatch reports'), findsNothing);
       await tester.scrollUntilVisible(
-        find.text('Stream Hub'),
+        find.text('Connected channels'),
         -140,
         scrollable: find.byType(Scrollable).first,
       );
-      await tester.ensureVisible(find.text('Stream Hub'));
-      await tester.tap(find.text('Stream Hub'));
+      await tester.ensureVisible(find.text('Connected channels'));
+      await tester.tap(find.text('Connected channels'));
       await tester.pumpAndSettle();
       expect(find.byType(ConnectedChannelsPage), findsOneWidget);
       expect(find.text('Source catalogues'), findsNothing);

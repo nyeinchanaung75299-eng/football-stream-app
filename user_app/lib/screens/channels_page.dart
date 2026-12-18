@@ -21,6 +21,7 @@ import 'source_browser_page.dart';
 import 'highlight_source_page.dart';
 import '../viewer_navigation.dart';
 import '../viewer_tab_cache.dart';
+import '../viewer_language.dart';
 
 class ChannelsPage extends StatefulWidget {
   const ChannelsPage({super.key, this.active = true, this.onTabSelected});
@@ -494,7 +495,17 @@ class _ChannelsPageState extends State<ChannelsPage>
     final watchTappedAtMs = DateTime.now().millisecondsSinceEpoch;
     FocusManager.instance.primaryFocus?.unfocus();
     final id = channel['id']?.toString() ?? '';
-    if (!RegExp(r'^[0-9a-fA-F-]{36}$').hasMatch(id)) return;
+    if (!RegExp(r'^[0-9a-fA-F-]{36}$').hasMatch(id)) {
+      // Viewer-9: never fail silently on an invalid/unavailable channel.
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(viewerText(context,
+              'This channel is unavailable right now.',
+              'ဒီချန်နယ် လောလောဆယ် မရပါ။')),
+        ));
+      }
+      return;
+    }
     setState(() => _openingChannel = id);
     try {
       // A stream-link request often needs an upstream service after the
@@ -528,6 +539,9 @@ class _ChannelsPageState extends State<ChannelsPage>
               'streamType': row['stream_type']?.toString() ?? 'auto',
               'keyId': row['key_id']?.toString() ?? '',
               'keyData': row['key_data']?.toString() ?? '',
+              'hasClearKey': row['has_clearkey'] == true,
+              'clearkeyLicenseUrl':
+                  row['clearkey_license_url']?.toString() ?? '',
               'portraitStart': true,
             };
           })
@@ -550,7 +564,8 @@ class _ChannelsPageState extends State<ChannelsPage>
         viewerTab: 'channels',
       );
       NativePlayer.prewarm(sources: playerLines);
-      unawaited(library.recordRecent(id).catchError((Object _) {}));
+      // Viewer-38b: record in Recently Watched only after the player
+      // opens successfully, not before.
       await NativePlayer.open(
         context: context,
         sources: playerLines,
@@ -559,6 +574,7 @@ class _ChannelsPageState extends State<ChannelsPage>
         matchId: id,
         watchTappedAtMs: watchTappedAtMs,
       );
+      unawaited(library.recordRecent(id).catchError((Object _) {}));
     } catch (_) {
       if (mounted) {
         // Do not expose upstream URLs, auth tokens or internal error strings.
@@ -622,6 +638,12 @@ class _ChannelsPageState extends State<ChannelsPage>
       if (action == 'favorite') {
         await library.toggleFavorite(id);
         if (mounted) setState(() {});
+      } else if (action == 'remove_recent') {
+        await library.removeRecent(id);
+        if (mounted) setState(() {});
+      } else if (action == 'clear_recent') {
+        await library.clearRecent();
+        if (mounted) setState(() {});
       } else {
         final opened = await launchUrl(
           Uri.https('t.me', '/NCAFootballViewer_bot', {'start': 'report_$id'}),
@@ -646,11 +668,11 @@ class _ChannelsPageState extends State<ChannelsPage>
       toolbarHeight: 0,
       automaticallyImplyLeading: false,
       bottom: PreferredSize(
-        preferredSize: const Size.fromHeight(53),
+        preferredSize: const Size.fromHeight(62),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 0, 12, 5),
           child: SizedBox(
-            height: 43,
+            height: 52,
             child: TextField(
               controller: search,
               onChanged: (_) => setState(() {}),
@@ -658,7 +680,7 @@ class _ChannelsPageState extends State<ChannelsPage>
               enableSuggestions: false,
               textInputAction: TextInputAction.search,
               decoration: InputDecoration(
-                hintText: 'Search channels, teams or matches',
+                hintText: viewerText(context, 'Search channels, teams or matches', 'ချန်နယ်၊ အသင်း ရှာရန်'),
                 prefixIcon: const Icon(Icons.search),
                 suffixIcon: search.text.isEmpty
                     ? IconButton(
@@ -915,14 +937,41 @@ class _ChannelsPageState extends State<ChannelsPage>
                               ],
                               onChanged: matchChoices.isEmpty
                                   ? null
-                                  : (value) => setState(() {
-                                      selectedMatchId = value == 'all'
-                                          ? null
-                                          : value;
-                                      selectedGroup = 'All';
-                                      libraryFilter = 'all';
-                                      search.clear();
-                                    }),
+                                  : (value) {
+                                      final prevSearch = search.text;
+                                      final prevGroup = selectedGroup;
+                                      final prevLibrary = libraryFilter;
+                                      final hadFilters =
+                                          prevSearch.isNotEmpty ||
+                                              prevGroup != 'All' ||
+                                              prevLibrary != 'all';
+                                      setState(() {
+                                        selectedMatchId = value == 'all'
+                                            ? null
+                                            : value;
+                                        selectedGroup = 'All';
+                                        libraryFilter = 'all';
+                                        search.clear();
+                                      });
+                                      if (hadFilters && value != 'all') {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(SnackBar(
+                                          content: Text(viewerText(context,
+                                              'Filters cleared for this match.',
+                                              'ဒီပွဲအတွက် filter များ ရှင်းလိုက်သည်။')),
+                                          action: SnackBarAction(
+                                            label: viewerText(
+                                                context, 'Undo', 'ပြန်ထားမယ်'),
+                                            onPressed: () => setState(() {
+                                              search.text = prevSearch;
+                                              selectedGroup = prevGroup;
+                                              libraryFilter = prevLibrary;
+                                              selectedMatchId = null;
+                                            }),
+                                          ),
+                                        ));
+                                      }
+                                    },
                             ),
                           ),
                         ],
@@ -999,7 +1048,31 @@ class _ChannelsPageState extends State<ChannelsPage>
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(rows.isEmpty ? 'No published channels yet.' : 'No matching channels.'),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              rows.isEmpty
+                                  ? viewerText(context,
+                                      'No published channels yet.',
+                                      'ချန်နယ်များ မရှိသေးပါ။')
+                                  : libraryFilter == 'favorites'
+                                      ? viewerText(context,
+                                          'No favorites yet. Open a channel menu and choose Add favorite.',
+                                          'အကြိုက်ဆုံး မရှိသေးပါ။ ချန်နယ် menu မှ Add favorite ရွေးပါ။')
+                                      : libraryFilter == 'recent' &&
+                                              library.recent.isEmpty
+                                          ? viewerText(context,
+                                              'Nothing watched yet. Channels you open will appear here.',
+                                              'ကြည့်ထားတာ မရှိသေးပါ။ ဖွင့်သောချန်နယ်များ ဒီမှာ ပေါ်မည်။')
+                                          : viewerText(context,
+                                              'No matching channels.',
+                                              'ကိုက်ညီသော ချန်နယ် မတွေ့ပါ။'),
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                        ),
                         TextButton(
                           onPressed: rows.isEmpty ? () => refresh() : () {
                             search.clear();
@@ -1009,8 +1082,20 @@ class _ChannelsPageState extends State<ChannelsPage>
                               selectedMatchId = null;
                             });
                           },
-                          child: Text(rows.isEmpty ? 'Refresh channels' : 'Clear filters'),
+                          child: Text(rows.isEmpty
+                              ? viewerText(context, 'Refresh channels', 'ပြန်စမ်းမယ်')
+                              : viewerText(context, 'Clear search and filters', 'ရှာဖွေမှုနှင့် filter ရှင်းမယ်')),
                         ),
+                        if (libraryFilter == 'recent' &&
+                            library.recent.isNotEmpty)
+                          TextButton(
+                            onPressed: () async {
+                              await library.clearRecent();
+                              if (mounted) setState(() {});
+                            },
+                            child: Text(viewerText(context,
+                                'Clear watch history', 'ကြည့်မှတ်တမ်း ရှင်းမယ်')),
+                          ),
                       ],
                     ),
                   ),
@@ -1032,11 +1117,14 @@ class _ChannelsPageState extends State<ChannelsPage>
                   padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                   sliver: SliverGrid.builder(
                     gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 2,
+                        SliverGridDelegateWithMaxCrossAxisExtent(
+                          maxCrossAxisExtent: 220,
                           crossAxisSpacing: 10,
                           mainAxisSpacing: 12,
-                          mainAxisExtent: 176,
+                          mainAxisExtent: 176 *
+                              MediaQuery.textScalerOf(context)
+                                  .scale(1)
+                                  .clamp(1.0, 1.6),
                         ),
                     itemCount: group.value.length,
                     itemBuilder: (context, index) {
@@ -1046,9 +1134,20 @@ class _ChannelsPageState extends State<ChannelsPage>
                       final opening = _openingChannel != null &&
                           _openingChannel == channel['id']?.toString();
                       final colors = Theme.of(context).colorScheme;
+                      final isFavorite =
+                          library.favorites.contains(channel['id'].toString());
                       return SizedBox(
                         width: 160,
-                        child: InkWell(
+                        child: Semantics(
+                          button: true,
+                          enabled: _openingChannel == null,
+                          label: opening
+                              ? 'Opening $title'
+                              : 'Watch $title${isFavorite ? ', favorite' : ''}',
+                          onTap: _openingChannel == null
+                              ? () => watch(channel)
+                              : null,
+                          child: InkWell(
                           onTap: _openingChannel == null ? () => watch(channel) : null,
                           child: Column(
                             children: [
@@ -1075,18 +1174,23 @@ class _ChannelsPageState extends State<ChannelsPage>
                                             semanticsLabel: 'Opening channel',
                                           )),
                                         ),
+                                      if (isFavorite)
+                                        const Positioned(
+                                          top: 6,
+                                          left: 6,
+                                          child: ExcludeSemantics(
+                                            child: Icon(Icons.star_rounded,
+                                                size: 18,
+                                                color: Colors.amber),
+                                          ),
+                                        ),
                                       Positioned(
                                         top: 0,
                                         right: 0,
                                         child: PopupMenuButton<String>(
-                                          tooltip: 'Channel options',
-                                          icon: Icon(
-                                            library.favorites.contains(
-                                                  channel['id'].toString(),
-                                                )
-                                                ? Icons.star_rounded
-                                                : Icons.more_vert_rounded,
-                                          ),
+                                          tooltip: 'Options for $title',
+                                          icon: const Icon(
+                                              Icons.more_vert_rounded),
                                           onSelected: (action) =>
                                               _channelAction(action, channel),
                                           itemBuilder: (_) => [
@@ -1106,6 +1210,13 @@ class _ChannelsPageState extends State<ChannelsPage>
                                                 'Try another connection',
                                               ),
                                             ),
+                                            if (library.recent.contains(
+                                                channel['id'].toString()))
+                                              const PopupMenuItem(
+                                                value: 'remove_recent',
+                                                child: Text(
+                                                    'Remove from Recently watched'),
+                                              ),
                                             const PopupMenuItem(
                                               value: 'report',
                                               child: Text('Report broken line'),
@@ -1119,10 +1230,12 @@ class _ChannelsPageState extends State<ChannelsPage>
                               ),
                               Text(
                                 title,
-                                maxLines: 1,
+                                maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
                                 style: const TextStyle(
                                   fontWeight: FontWeight.w600,
+                                  height: 1.35,
                                 ),
                               ),
                               if (guideLoaded &&
@@ -1133,7 +1246,7 @@ class _ChannelsPageState extends State<ChannelsPage>
                                   '● EPG',
                                   style: TextStyle(
                                     color: colors.primary,
-                                    fontSize: 11,
+                                    fontSize: 11.5,
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
@@ -1146,17 +1259,18 @@ class _ChannelsPageState extends State<ChannelsPage>
                                   ),
                                   child: Text(
                                     nextFootball[channel['id']!.toString()]!,
-                                    maxLines: 1,
+                                    maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
                                     textAlign: TextAlign.center,
                                     style: TextStyle(
                                       color: colors.primary,
-                                      fontSize: 10,
+                                      fontSize: 11.5,
                                       fontWeight: FontWeight.w700,
                                     ),
                                   ),
                                 ),
                             ],
+                          ),
                           ),
                         ),
                       );

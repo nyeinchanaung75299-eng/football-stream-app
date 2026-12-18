@@ -9,6 +9,7 @@ import '../services/channel_source_service.dart';
 import '../services/channel_group_order_service.dart';
 import 'channel_group_order_page.dart';
 import '../widgets/channel_search_field.dart';
+import '../widgets/admin_feedback.dart';
 import 'live_links_page.dart';
 
 const channelGroupPresets = <String>[
@@ -141,7 +142,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
       ));
     } catch (_) {
       if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(
               content: Text('Could not load this channel. Please retry.')),
         );
@@ -171,11 +172,12 @@ class _ChannelsPageState extends State<ChannelsPage> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialog).pop(false),
-            child: const Text('CANCEL'),
+            child: const Text('Cancel'),
           ),
           FilledButton(
             onPressed: () => Navigator.of(dialog).pop(true),
-            child: const Text('DELETE'),
+            style: destructiveFilledStyle(dialog),
+            child: const Text('Delete'),
           ),
         ],
       ),
@@ -185,12 +187,10 @@ class _ChannelsPageState extends State<ChannelsPage> {
     try {
       await Supabase.instance.client.from('channels').delete().eq('id', id);
       if (mounted) refresh();
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-              content: Text('Could not delete channel. Please retry.')),
-        );
+        showAdminError(
+            context, 'Could not delete channel. Please retry.', error);
       }
     } finally {
       if (mounted) setState(() => addingChannelId = null);
@@ -247,13 +247,12 @@ class _ChannelsPageState extends State<ChannelsPage> {
               if (!snapshot.hasData && !snapshot.hasError) {
                 return const Center(child: CircularProgressIndicator());
               }
-              if (snapshot.hasError) {
-                return Center(
-                  child: FilledButton.icon(
-                    onPressed: refresh,
-                    icon: const Icon(Icons.refresh),
-                    label: const Text('Retry loading channels'),
-                  ),
+              if (snapshot.hasError && !snapshot.hasData) {
+                return AdminErrorPanel(
+                  message:
+                      'Could not load channels. Check your connection and retry.',
+                  onRetry: refresh,
+                  retryLabel: 'Retry loading channels',
                 );
               }
               if (snapshot.data!.isEmpty) {
@@ -317,6 +316,20 @@ class _ChannelsPageState extends State<ChannelsPage> {
                       ],
                     ),
                   ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          '${rows.length} ${rows.length == 1 ? 'channel' : 'channels'}'
+                          '${activeGroup == 'All' ? '' : ' in $activeGroup'}',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ),
+                  ),
                   Expanded(
                     child: rows.isEmpty
                         ? Center(child: Column(
@@ -332,7 +345,13 @@ class _ChannelsPageState extends State<ChannelsPage> {
                               ),
                             ],
                           ))
-                        : ListView.builder(
+                        : RefreshIndicator(
+                            onRefresh: () async {
+                              refresh();
+                              await catalog;
+                            },
+                            child: ListView.builder(
+                            physics: const AlwaysScrollableScrollPhysics(),
                             padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
                             itemCount: rows.length,
                             itemBuilder: (context, index) {
@@ -406,7 +425,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                                                 ),
                                                 PopupMenuItem(
                                                   value: 'delete',
-                                                  child: Text('Delete Channel'),
+                                                  child: Text('Delete channel'),
                                                 ),
                                               ],
                                             ),
@@ -416,7 +435,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                                 ],
                               );
                             },
-                          ),
+                          )),
                   ),
                 ],
               );
@@ -447,9 +466,9 @@ class _ChannelsPageState extends State<ChannelsPage> {
       floatingActionButton: FloatingActionButton.extended(
         onPressed: addingChannelId == null ? () => edit() : null,
         icon: const Icon(Icons.add),
-        label: const Text('ADD CHANNEL'),
+        label: const Text('Add channel'),
       ),
-      body: content,
+      body: AdminMaxWidth(child: content),
     );
   }
 }
@@ -525,6 +544,11 @@ class _ChannelEditorState extends State<_ChannelEditor> {
   final lines = <_Line>[];
   final removed = <_Line>[];
   bool loading = false, loadFailed = false, saving = false;
+  final _form = GlobalKey<FormState>();
+  final _nameFocus = FocusNode();
+  final _categoryFocus = FocusNode();
+  final _imageFocus = FocusNode();
+  final _orderFocus = FocusNode();
   bool _manageLines = false;
 
   void addLine() {
@@ -545,7 +569,10 @@ class _ChannelEditorState extends State<_ChannelEditor> {
         content: const Text('The line will be removed when you save the channel.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Remove line')),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              style: destructiveFilledStyle(dialog),
+              child: const Text('Remove line')),
         ],
       ),
     );
@@ -600,6 +627,9 @@ class _ChannelEditorState extends State<_ChannelEditor> {
     for (final field in [name, category, image, order]) {
       field.dispose();
     }
+    for (final node in [_nameFocus, _categoryFocus, _imageFocus, _orderFocus]) {
+      node.dispose();
+    }
     for (final line in [...lines, ...removed]) {
       line.dispose();
     }
@@ -617,9 +647,25 @@ class _ChannelEditorState extends State<_ChannelEditor> {
   }
 
   void notice(String text) =>
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+      (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(SnackBar(content: Text(text)));
   Future<void> save() async {
     if (loading || loadFailed || saving) return;
+    if (_form.currentState?.validate() != true) {
+      // Reveal line-label errors and focus the first bad main field.
+      if (!_manageLines) setState(() => _manageLines = true);
+      if (name.text.trim().isEmpty) {
+        _nameFocus.requestFocus();
+      } else if (category.text.trim().isEmpty) {
+        _categoryFocus.requestFocus();
+      } else if (!valid(image.text.trim(), optional: true) ||
+          (image.text.trim().isNotEmpty &&
+              !image.text.trim().startsWith('https://'))) {
+        _imageFocus.requestFocus();
+      } else if (int.tryParse(order.text.trim()) == null) {
+        _orderFocus.requestFocus();
+      }
+      return;
+    }
     if (name.text.trim().isEmpty ||
         category.text.trim().isEmpty ||
         lines.isEmpty ||
@@ -712,7 +758,10 @@ class _ChannelEditorState extends State<_ChannelEditor> {
       });
       if (mounted) _formExit.savedPop(context, true);
     } catch (error) {
-      if (mounted) notice('Save failed: $error');
+      if (mounted) {
+        showAdminError(context,
+            'Save failed. Check the channel and try again.', error);
+      }
     } finally {
       if (mounted) setState(() => saving = false);
     }
@@ -745,35 +794,44 @@ class _ChannelEditorState extends State<_ChannelEditor> {
           minimum: const EdgeInsets.fromLTRB(16, 6, 16, 12),
           child: FilledButton(
             onPressed: saving ? null : save,
-            child: Text(saving ? 'SAVING…' : 'SAVE CHANNEL'),
+            child: Text(saving ? 'Saving…' : 'Save channel'),
           ),
         ),
         body: loading
             ? const Center(child: CircularProgressIndicator())
             : loadFailed
-            ? Center(child: FilledButton.icon(
-                onPressed: () {
+            ? AdminErrorPanel(
+                message:
+                    'Could not load channel lines. Check your connection and retry.',
+                onRetry: () {
                   setState(() => loading = true);
                   unawaited(loadLines());
                 },
-                icon: const Icon(Icons.refresh),
-                label: const Text('Retry loading channel lines'),
-              ))
-            : ListView(
+                retryLabel: 'Retry loading channel lines',
+              )
+            : AdminMaxWidth(child: Form(key: _form, child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
                 children: [
-                  TextField(
+                  TextFormField(
                     controller: name,
+                    focusNode: _nameFocus,
                     enabled: !saving,
+                    validator: (v) => (v ?? '').trim().isEmpty
+                        ? 'Enter the channel name.'
+                        : null,
                     decoration:
-                        const InputDecoration(labelText: 'Channel name'),
+                        const InputDecoration(labelText: 'Channel name *'),
                   ),
                   const SizedBox(height: 12),
-                  TextField(
+                  TextFormField(
                     controller: category,
+                    focusNode: _categoryFocus,
                     enabled: !saving,
+                    validator: (v) => (v ?? '').trim().isEmpty
+                        ? 'Enter or choose a channel group.'
+                        : null,
                     decoration: InputDecoration(
-                      labelText: 'Channel group',
+                      labelText: 'Channel group *',
                       suffixIcon: PopupMenuButton<String>(
                         enabled: !saving,
                         tooltip: 'Choose a channel group',
@@ -787,20 +845,42 @@ class _ChannelEditorState extends State<_ChannelEditor> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  TextField(
+                  TextFormField(
                     controller: image,
+                    focusNode: _imageFocus,
                     enabled: !saving,
                     keyboardType: TextInputType.url,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    validator: (v) {
+                      final text = (v ?? '').trim();
+                      return text.isEmpty ||
+                              (valid(text) && text.startsWith('https://'))
+                          ? null
+                          : 'Enter an HTTPS image URL.';
+                    },
                     decoration: const InputDecoration(
                       labelText: 'Image URL (HTTPS)',
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  AdminLogoPreview(
+                      controller: image, label: 'Channel logo preview'),
                   const SizedBox(height: 12),
-                  TextField(
+                  TextFormField(
                     controller: order,
+                    focusNode: _orderFocus,
                     enabled: !saving,
                     keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(labelText: 'Order'),
+                    validator: (v) {
+                      final value = int.tryParse((v ?? '').trim());
+                      return value == null ||
+                              value < -2147483648 ||
+                              value > 2147483647
+                          ? 'Enter a valid whole number.'
+                          : null;
+                    },
+                    decoration: const InputDecoration(labelText: 'Order *'),
                   ),
                   SwitchListTile(
                     title: const Text('Visible to viewers'),
@@ -814,55 +894,91 @@ class _ChannelEditorState extends State<_ChannelEditor> {
                         padding: const EdgeInsets.all(12),
                         child: Column(
                           children: [
-                            TextField(
+                            TextFormField(
                               controller: lines[i].url,
                               enabled: !saving,
                               keyboardType: TextInputType.url,
+                              autocorrect: false,
+                              enableSuggestions: false,
+                              validator: (v) => valid((v ?? '').trim())
+                                  ? null
+                                  : 'Enter a valid stream URL.',
                               decoration: const InputDecoration(
-                                labelText: 'Stream URL (M3U8 / MPD / MP4)',
+                                labelText: 'Stream URL (M3U8 / MPD / MP4) *',
                               ),
                             ),
                             const SizedBox(height: 12),
-                            TextField(
+                            TextFormField(
                               controller: lines[i].referer,
                               enabled: !saving,
+                              keyboardType: TextInputType.url,
+                              autocorrect: false,
+                              enableSuggestions: false,
+                              validator: (v) =>
+                                  valid((v ?? '').trim(), optional: true)
+                                      ? null
+                                      : 'Enter a valid HTTP(S) URL.',
                               decoration: const InputDecoration(
                                 labelText: 'Referer (optional)',
                               ),
                             ),
                             const SizedBox(height: 12),
-                            TextField(
+                            TextFormField(
                               controller: lines[i].origin,
                               enabled: !saving,
+                              keyboardType: TextInputType.url,
+                              autocorrect: false,
+                              enableSuggestions: false,
+                              validator: (v) =>
+                                  valid((v ?? '').trim(), optional: true)
+                                      ? null
+                                      : 'Enter a valid HTTP(S) URL.',
                               decoration: const InputDecoration(
-                                  labelText: 'Origin (optional)'),
+                                labelText: 'Origin (optional)',
+                              ),
                             ),
+                            const SizedBox(height: 12),
                             PlaybackKeyField(
                               controller: lines[i].keyId,
-                              label: 'Key One / ClearKey ID (optional)',
+                              label: 'ClearKey ID (optional)',
                               enabled: !saving,
+                              validator: (v) =>
+                                  (v ?? '').trim().isEmpty !=
+                                          lines[i].keyData.text.trim().isEmpty
+                                      ? 'Enter both ClearKey ID and value, or neither.'
+                                      : null,
                             ),
+                            const SizedBox(height: 12),
                             PlaybackKeyField(
                               controller: lines[i].keyData,
-                              label: 'Key Two / ClearKey value (optional)',
+                              label: 'ClearKey value (optional)',
                               enabled: !saving,
+                              validator: (v) =>
+                                  (v ?? '').trim().isEmpty !=
+                                          lines[i].keyId.text.trim().isEmpty
+                                      ? 'Enter both ClearKey ID and value, or neither.'
+                                      : null,
                             ),
                           ],
                         ),
                       ),
                     ),
                   ExpansionTile(
-                    key: const ValueKey('channel-line-management'),
+                    key: ValueKey('channel-line-management-$_manageLines'),
                     initiallyExpanded: _manageLines,
                     onExpansionChanged: (expanded) => _manageLines = expanded,
                     title: const Text('Manage lines'),
                     children: [
                       for (final line in lines)
                         ListTile(
-                          title: TextField(
+                          title: TextFormField(
                             controller: line.label,
                             enabled: !saving,
-                            decoration: const InputDecoration(labelText: 'Line label'),
+                            validator: (v) => (v ?? '').trim().isEmpty
+                                ? 'Enter a line label.'
+                                : null,
+                            decoration: const InputDecoration(
+                                labelText: 'Line label *'),
                           ),
                           trailing: IconButton(
                             tooltip: 'Remove line',
@@ -878,6 +994,6 @@ class _ChannelEditorState extends State<_ChannelEditor> {
                     ],
                   ),
                 ],
-              ),
+              ))),
       ));
 }

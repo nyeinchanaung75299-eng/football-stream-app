@@ -83,7 +83,7 @@ class _ChannelSourcePickerPageState extends State<ChannelSourcePickerPage> {
       if (mounted) Navigator.of(context).pop(selected);
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(
               content: Text(
                   'Could not load this channel. Try another channel or retry.')),

@@ -8,6 +8,7 @@ import '../services/connected_channel_source.dart';
 import '../services/line_share_payload.dart';
 import '../widgets/line_share_sheet.dart';
 import '../widgets/repository_match_card.dart';
+import '../widgets/admin_feedback.dart';
 import 'repository_channel_updates_page.dart';
 
 class RepositoryMatchesPage extends StatefulWidget {
@@ -39,7 +40,7 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
 
   void notice(String value) {
     if (mounted)
-      ScaffoldMessenger.of(context)
+      (ScaffoldMessenger.of(context)..hideCurrentSnackBar())
           .showSnackBar(SnackBar(content: Text(value)));
   }
 
@@ -197,7 +198,7 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(
-          title: const Text('Repository Matches'),
+          title: const Text('Source repository matches'),
           actions: [
             IconButton(
               tooltip: 'Sync matches',
@@ -205,6 +206,7 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
               icon: const Icon(Icons.sync),
             ),
             PopupMenuButton<String>(
+              tooltip: 'More actions',
               onSelected: (_) => Navigator.of(context).push(
                 MaterialPageRoute<void>(
                   builder: (_) => const RepositoryChannelUpdatesPage(),
@@ -222,12 +224,12 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
         body: FutureBuilder<Map<String, dynamic>>(
           future: catalog,
           builder: (context, snapshot) {
-            if (snapshot.hasError)
-              return Center(
-                child: TextButton(
-                  onPressed: refresh,
-                  child: const Text('Retry repository catalog'),
-                ),
+            if (snapshot.hasError && !snapshot.hasData)
+              return AdminErrorPanel(
+                message:
+                    'Could not load source matches. Check your connection and retry.',
+                onRetry: refresh,
+                retryLabel: 'Retry loading matches',
               );
             if (!snapshot.hasData)
               return const Center(child: CircularProgressIndicator());
@@ -250,7 +252,7 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
                   ),
                   subtitle: Text(
                     '${state['status']} • ${data['total']} football matches',
-                    style: const TextStyle(fontSize: 11),
+                    style: const TextStyle(fontSize: 12),
                   ),
                   value: state['enabled'] == true,
                   onChanged: (value) async {
@@ -263,12 +265,27 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: TextField(
                     controller: search,
-                    decoration: const InputDecoration(
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    textInputAction: TextInputAction.search,
+                    decoration: InputDecoration(
                       hintText: 'Search teams or leagues',
-                      prefixIcon: Icon(Icons.search),
+                      prefixIcon: const Icon(Icons.search),
                       isDense: true,
+                      suffixIcon: search.text.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: 'Clear search',
+                              icon: const Icon(Icons.close),
+                              onPressed: () {
+                                search.clear();
+                                page = 0;
+                                refresh();
+                              },
+                            ),
                     ),
                     onChanged: (_) {
+                      setState(() {});
                       debounce?.cancel();
                       debounce = Timer(const Duration(milliseconds: 300), () {
                         page = 0;
@@ -303,32 +320,15 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
                     ),
                   ),
                 ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    IconButton(
-                      onPressed: page > 0
-                          ? () {
-                              page--;
-                              refresh();
-                            }
-                          : null,
-                      icon: const Icon(Icons.chevron_left),
-                    ),
-                    Text(
-                      '${page * 100 + 1}–${page * 100 + rows.length} / ${data['total']}',
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                    IconButton(
-                      onPressed: (page + 1) * 100 < (data['total'] as num)
-                          ? () {
-                              page++;
-                              refresh();
-                            }
-                          : null,
-                      icon: const Icon(Icons.chevron_right),
-                    ),
-                  ],
+                AdminPagination(
+                  page: page,
+                  pageSize: 100,
+                  total: (data['total'] as num?)?.toInt() ?? 0,
+                  shown: rows.length,
+                  onPage: (value) {
+                    page = value;
+                    refresh();
+                  },
                 ),
               ],
             );

@@ -1,0 +1,5 @@
+{
+  "_comment": "Quality-12 ratchet floors (percent line coverage). Raise as tests land; never lower.",
+  "admin_app": 1.0,
+  "user_app": 1.0
+}

@@ -1,7 +1,7 @@
 name: football_viewer
-description: Football streaming viewer app starter.
+description: NCA Football Viewer - live match schedules, channels and stream playback.
 publish_to: "none"
-version: 9.8.31+20
+version: 9.8.32+21
 
 environment:
   sdk: ">=3.13.0 <4.0.0"

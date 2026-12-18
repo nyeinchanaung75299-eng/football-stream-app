@@ -44,6 +44,8 @@ class AppTheme {
       useMaterial3: true,
       colorScheme: scheme,
       fontFamily: 'Roboto',
+      // Myanmar glyphs fall back with roomier line height (Admin-33).
+      fontFamilyFallback: const ['Noto Sans Myanmar', 'Padauk', 'sans-serif'],
       visualDensity: VisualDensity.standard,
       appBarTheme: AppBarTheme(
         centerTitle: false,
@@ -69,7 +71,7 @@ class AppTheme {
             const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
         labelStyle: TextStyle(color: scheme.onSurfaceVariant),
         hintStyle: TextStyle(
-          color: scheme.onSurfaceVariant.withValues(alpha: .72),
+          color: scheme.onSurfaceVariant.withValues(alpha: .92),
         ),
         prefixIconColor: scheme.onSurfaceVariant,
         border: OutlineInputBorder(
@@ -112,10 +114,12 @@ class AppTheme {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(999),
         ),
-        side: BorderSide.none,
+        // Visible outline so unselected chips read in both themes (Admin-34).
+        side: BorderSide(color: scheme.outlineVariant),
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
+        showCloseIcon: true,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),
         ),

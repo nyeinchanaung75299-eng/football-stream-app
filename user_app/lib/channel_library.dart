@@ -34,6 +34,18 @@ class ChannelLibrary {
     await _save();
   }
 
+  Future<void> removeRecent(String id) async {
+    await load();
+    recent.remove(id);
+    await _save();
+  }
+
+  Future<void> clearRecent() async {
+    await load();
+    recent.clear();
+    await _save();
+  }
+
   Future<void> _save() {
     final favoritesSnapshot = favorites.toList();
     final recentSnapshot = recent.toList();

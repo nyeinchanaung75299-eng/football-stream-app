@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../analytics_service.dart';
 import '../widgets/unsaved_changes_guard.dart';
+import '../widgets/admin_feedback.dart';
 import '../services/myanmar_time.dart';
 import 'package:uuid/uuid.dart';
 import '../services/repository_logo.dart';
@@ -210,7 +211,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
         },
       ));
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
         const SnackBar(content: Text('Live match uploaded.')),
       );
       if (isLive && notifyViewers) {
@@ -224,7 +225,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
       if (mounted) _formExit.savedPop(context);
     } on TimeoutException {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
           content: Text(
               'Could not confirm the save. Check Matches before trying again.')));
     } catch (_) {
@@ -233,7 +234,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
         properties: {'is_live': isLive},
       ));
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
         content: Text('Could not publish the match. Refresh and try again.'),
       ));
     } finally {
@@ -259,10 +260,10 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
               icon: loading
                   ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
                   : const Icon(Icons.cloud_upload_rounded),
-              label: Text(loading ? 'UPLOADING...' : 'UPLOAD LIVE MATCH'),
+              label: Text(loading ? 'Uploading…' : 'Upload live match'),
             ),
           ),
-          body: Form(key: _form, child: ListView(
+          body: AdminMaxWidth(child: Form(key: _form, child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
             children: [
               _Section(
@@ -275,7 +276,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                       enabled: !loading,
                       validator: _requiredName,
                       decoration: const InputDecoration(
-                        labelText: 'League',
+                        labelText: 'League *',
                         hintText: 'Premier League',
                         prefixIcon: Icon(Icons.emoji_events_outlined),
                       ),
@@ -287,7 +288,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                             enabled: !loading,
                             validator: _requiredName,
                             decoration: const InputDecoration(
-                              labelText: 'Home team',
+                              labelText: 'Home team *',
                               prefixIcon: Icon(Icons.home_filled),
                             ),
                       );
@@ -298,7 +299,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                                 (value!.trim().toLowerCase() == homeTeam.text.trim().toLowerCase()
                                     ? 'Choose a different team.' : null),
                             decoration: const InputDecoration(
-                              labelText: 'Away team',
+                              labelText: 'Away team *',
                               prefixIcon: Icon(Icons.flight_takeoff_rounded),
                             ),
                       );
@@ -321,24 +322,34 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                       enabled: !loading,
                       validator: _validateLogo,
                       keyboardType: TextInputType.url,
+                      autocorrect: false,
+                      enableSuggestions: false,
                       decoration: const InputDecoration(
                         labelText: 'Home logo URL',
                         hintText: 'https://.../home.png',
                         prefixIcon: Icon(Icons.link_rounded),
                       ),
                     ),
+                    const SizedBox(height: 8),
+                    AdminLogoPreview(
+                        controller: homeLogo, label: 'Home logo preview'),
                     const SizedBox(height: 14),
                     TextFormField(
                       controller: awayLogo,
                       enabled: !loading,
                       validator: _validateLogo,
                       keyboardType: TextInputType.url,
+                      autocorrect: false,
+                      enableSuggestions: false,
                       decoration: const InputDecoration(
                         labelText: 'Away logo URL',
                         hintText: 'https://.../away.png',
                         prefixIcon: Icon(Icons.link_rounded),
                       ),
                     ),
+                    const SizedBox(height: 8),
+                    AdminLogoPreview(
+                        controller: awayLogo, label: 'Away logo preview'),
                   ],
                 ),
               ),
@@ -382,7 +393,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                       },
                       keyboardType: TextInputType.number,
                       decoration: const InputDecoration(
-                        labelText: 'Display order',
+                        labelText: 'Display order *',
                         prefixIcon: Icon(Icons.format_list_numbered_rounded),
                       ),
                     ),
@@ -400,7 +411,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                         style: TextStyle(color: colors.onSurfaceVariant),
                       ),
                       value: isLive,
-                      onChanged: (v) => setState(() => isLive = v),
+                      onChanged: loading ? null : (v) => setState(() => isLive = v),
                     ),
                   ],
                 ),
@@ -417,7 +428,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                 label: const Text('Preview as Viewer'),
               ),
             ],
-          )),
+          ))),
         ));
   }
 }

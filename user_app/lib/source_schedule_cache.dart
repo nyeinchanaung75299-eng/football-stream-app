@@ -28,6 +28,12 @@ class SourceScheduleCache {
         'authorization',
         'cookie',
         'license_url',
+        // Backend-3: the license URL carries the encrypted session
+        // token, so it is a credential and must never be persisted.
+        'clearkey_license_url',
+        'clearkeylicenseurl',
+        'routefallbacklicenseurl',
+        'route_fallback_license_url',
         'drm',
         'stream_links',
         'secret',
