@@ -11,6 +11,7 @@ import {fetchLiveTvSports,sportsNeedsDrm} from "../_shared/livetv_sports.mjs";
 import {preserveRepositoryMatchLines} from '../_shared/repository_matches.mjs';
 import {repositoryChannelUpdates,publicRepositoryUpdate} from '../_shared/repository_updates.mjs';
 import {collectLive2Mpds} from '../_shared/repository_mpd_sync.mjs';
+import {readLimitedText} from '../_shared/limited_body.mjs';
 
 const cors={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization,apikey,content-type,x-client-info"};
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{...cors,"Cache-Control":"no-store"}});
@@ -177,7 +178,13 @@ export async function channelSourceRequest(req:Request,client:any){
  let role;
  try{role=await access(req,client);}catch{return json({error:"Could not verify Admin access"},503);}
  if(!role)return json({error:"Admin authorization required"},403);
- const body=await req.json().catch(()=>({}));
+ let body;
+ try {
+  body=JSON.parse(await readLimitedText(req,{limit:512*1024})||'{}');
+  if(!body||typeof body!=='object'||Array.isArray(body))throw new SyntaxError();
+ } catch (error) {
+  return json({error:"Invalid channel-source request"},error instanceof RangeError ? 413 : 400);
+ }
  const action=String(body.action||"catalog");
  const source=['livetv','repository','repository-imports'].includes(body.source)?body.source:'darkbyte';
  if(role==="scheduler"&&action!=="sync")return json({error:"Scheduler can only sync"},403);

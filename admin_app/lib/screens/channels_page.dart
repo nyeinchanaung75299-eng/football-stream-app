@@ -60,18 +60,6 @@ const channelGroupPresets = <String>[
   'Music',
 ];
 
-const channelQuickGroups = <String>[
-  'All',
-  'beIN Sports',
-  'TNT Sports',
-  'Fubo',
-  'FanCode',
-  'CazéTV',
-  'Arena Sports',
-  'FOX Sports',
-  'TSN',
-];
-
 String catalogGroup(Map<String, dynamic> channel) {
   final value = channel['category']?.toString().trim() ?? '';
   return value.isEmpty ? 'Other' : value;
@@ -261,7 +249,11 @@ class _ChannelsPageState extends State<ChannelsPage> {
               }
               if (snapshot.hasError) {
                 return Center(
-                  child: Text('Could not load channels: ${snapshot.error}'),
+                  child: FilledButton.icon(
+                    onPressed: refresh,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Retry loading channels'),
+                  ),
                 );
               }
               if (snapshot.data!.isEmpty) {
@@ -304,43 +296,13 @@ class _ChannelsPageState extends State<ChannelsPage> {
               });
               return Column(
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-                    child: DropdownButtonFormField<String>(
-                      key: ValueKey('admin-group-$activeGroup'),
-                      value: activeGroup,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Channel group',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      items: [
-                        DropdownMenuItem(
-                          value: 'All',
-                          child:
-                              Text('All Channels (${snapshot.data!.length})'),
-                        ),
-                        for (final group in availableGroups)
-                          DropdownMenuItem(
-                            value: group,
-                            child: Text('$group (${groupCounts[group]})'),
-                          ),
-                      ],
-                      onChanged: (group) {
-                        if (group != null)
-                          setState(() => selectedGroup = group);
-                      },
-                    ),
-                  ),
                   SizedBox(
                     height: 48,
                     child: ListView(
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       scrollDirection: Axis.horizontal,
                       children: [
-                        for (final group in channelQuickGroups)
-                          if (group == 'All' || groupCounts.containsKey(group))
+                        for (final group in ['All', ...availableGroups.where((group) => group != 'All')])
                             Padding(
                               padding: const EdgeInsets.only(right: 7),
                               child: ChoiceChip(
@@ -357,7 +319,19 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   ),
                   Expanded(
                     child: rows.isEmpty
-                        ? const Center(child: Text('No matching channels.'))
+                        ? Center(child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Text('No matching channels.'),
+                              TextButton(
+                                onPressed: () => setState(() {
+                                  search.clear();
+                                  selectedGroup = 'All';
+                                }),
+                                child: const Text('Clear filters'),
+                              ),
+                            ],
+                          ))
                         : ListView.builder(
                             padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
                             itemCount: rows.length,

@@ -111,7 +111,14 @@ jobs:
         working-directory: admin_app
         run: |
           flutter analyze --no-fatal-infos
-          flutter test
+          flutter test --coverage
+      - name: Upload Admin coverage
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nca-admin-test-coverage
+          path: admin_app/coverage/lcov.info
+          retention-days: 7
+          if-no-files-found: error
       - name: Verify Web-only Admin source cache in Chrome
         if: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.title, '[admin-web-only]') }}
         working-directory: admin_app
@@ -230,7 +237,14 @@ jobs:
         working-directory: user_app
         run: |
           flutter analyze --no-fatal-infos
-          flutter test
+          flutter test --coverage
+      - name: Upload Viewer coverage
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nca-viewer-test-coverage
+          path: user_app/coverage/lcov.info
+          retention-days: 7
+          if-no-files-found: error
       - name: Compile Viewer debug APK
         working-directory: user_app
         run: bash ../scripts/ci_retry_gradle_429.sh flutter build apk --debug

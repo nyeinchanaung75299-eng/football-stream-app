@@ -1553,6 +1553,17 @@ function workerFetchUrl(value) {
   return url;
 }
 
+function publicMediaTarget(value) {
+  const target = workerFetchUrl(value);
+  const host = target.hostname.toLowerCase().replace(/\.$/, "");
+  if (!["http:", "https:"].includes(target.protocol) || target.username || target.password ||
+      !host.includes(".") || host.includes(":") || /^(?:\d+\.){3}\d+$/.test(host) ||
+      /(?:^|\.)(?:localhost|local|internal)\.?$/.test(host)) {
+    throw new Error("Invalid upstream media target.");
+  }
+  return target;
+}
+
 function isFawaSession(session) {
   const referer = String(session?.r || "").toLowerCase();
   const origin = String(session?.o || "").toLowerCase();
@@ -1584,6 +1595,12 @@ async function handleProtectedPlayback(request, sessionToken, childPath, env) {
     });
   }
 
+  if (!(await allowRequest(request, env, "playback:" + sessionToken.slice(0, 22), 360))) {
+    return json({ error: "Too many media requests for this playback session." }, 429, {
+      "Cache-Control": "no-store", "Retry-After": "60",
+    });
+  }
+
   let upstreamUrl;
   try {
     upstreamUrl = await resolveProtectedTarget(
@@ -1600,12 +1617,9 @@ async function handleProtectedPlayback(request, sessionToken, childPath, env) {
     // Cloudflare Workers cannot subrequest raw IP-literal URLs. Known Fawa
     // origins are routed through DNS-only A-record aliases in our zone while
     // the protected session keeps the original URL private.
-    upstream = workerFetchUrl(upstreamUrl);
+    upstream = publicMediaTarget(upstreamUrl);
   } catch (_) {
     return json({ error: "Invalid upstream URL." }, 400);
-  }
-  if (upstream.protocol !== "http:" && upstream.protocol !== "https:") {
-    return json({ error: "Unsupported upstream protocol." }, 400);
   }
 
   const headers = new Headers();
@@ -1647,10 +1661,18 @@ async function handleProtectedPlayback(request, sessionToken, childPath, env) {
   let mediaStreaming = false;
   try {
     const fetchOptions = {
-      method: request.method, headers, redirect: "follow", signal,
+      method: request.method, headers, redirect: "manual", signal,
     };
     if (liveManifestRequest) fetchOptions.cache = "no-store";
-    const response = await fetch(upstream, fetchOptions);
+    let response;
+    for (let hop = 0; hop <= 4; hop++) {
+      response = await fetch(upstream, fetchOptions);
+      if (![301, 302, 303, 307, 308].includes(response.status)) break;
+      const location = response.headers.get("Location");
+      await response.body?.cancel();
+      if (!location || hop === 4) throw new Error("Could not resolve upstream media redirect.");
+      upstream = publicMediaTarget(new URL(location, upstream));
+    }
     clearTimeout(timer);
     // Aggregate only safe failure categories. Never log the URL, encrypted
     // session token, headers, manifests, key IDs, or media bytes.

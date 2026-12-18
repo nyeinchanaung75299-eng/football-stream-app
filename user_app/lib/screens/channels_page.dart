@@ -996,10 +996,22 @@ class _ChannelsPageState extends State<ChannelsPage>
                 SliverFillRemaining(
                   hasScrollBody: false,
                   child: Center(
-                    child: Text(
-                      rows.isEmpty
-                          ? 'No published channels yet.'
-                          : 'No matching channels.',
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(rows.isEmpty ? 'No published channels yet.' : 'No matching channels.'),
+                        TextButton(
+                          onPressed: rows.isEmpty ? () => refresh() : () {
+                            search.clear();
+                            setState(() {
+                              selectedGroup = 'All';
+                              libraryFilter = 'all';
+                              selectedMatchId = null;
+                            });
+                          },
+                          child: Text(rows.isEmpty ? 'Refresh channels' : 'Clear filters'),
+                        ),
+                      ],
                     ),
                   ),
                 ),

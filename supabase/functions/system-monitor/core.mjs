@@ -1,4 +1,5 @@
 import { usesFirebaseAdminIdentity, lookupFirebaseAdmin } from "../_shared/admin_firebase_identity.mjs";
+import { readLimitedText } from "../_shared/limited_body.mjs";
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
@@ -330,8 +331,9 @@ export function createMonitor(env, { fetcher = fetch } = {}) {
       return output({error:error?.status === 401 || error?.status === 403 ? "Invalid session." : "Admin access could not be verified."},error?.status === 401 || error?.status === 403 ? 401 : 503);
     }
     try {
-      const raw = await req.text();
-      if (raw.length > 20000) return output({error:"Request too large."},413);
+      let raw;
+      try { raw = await readLimitedText(req, {limit: 20000}); }
+      catch (error) { return output({error:"Invalid request."},error instanceof RangeError ? 413 : 400); }
       let body; try { body = raw ? JSON.parse(raw) : {}; } catch { return output({error:"Invalid request."},400); }
       if (body.action === "connect") {
         let config; try { config = validateConfig(body.provider,body.config); } catch { return output({error:"Check the provider IDs."},400); }

@@ -140,13 +140,22 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text('Send to about $count ${count == 1 ? 'device' : 'devices'}.'),
-              Text(destination == 'live2' ? 'Opens Live 2.' : 'Opens Home.'),
+              Text(destination == 'live2' ? 'Opens the Live 2 match list.' : 'Opens the Viewer home screen.'),
               const Text('A sent announcement cannot be recalled.'),
               const SizedBox(height: 12),
               Text(body),
               if (imageUrl.isNotEmpty) ...[
                 const SizedBox(height: 12),
-                Text(imageUrl, maxLines: 2, overflow: TextOverflow.ellipsis),
+                SizedBox(
+                  width: double.infinity,
+                  height: 130,
+                  child: Image.network(
+                    imageUrl,
+                    fit: BoxFit.contain,
+                    semanticLabel: 'Notification image',
+                    errorBuilder: (_, __, ___) => const Center(child: Text('Image preview unavailable.')),
+                  ),
+                ),
               ],
             ],
           ),
@@ -228,18 +237,28 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
               decoration: const InputDecoration(labelText: 'Open in Viewer'),
               items: const [
                 DropdownMenuItem(value: 'home', child: Text('Home')),
-                DropdownMenuItem(value: 'live2', child: Text('Live 2')),
+                DropdownMenuItem(value: 'live2', child: Text('Live 2 match list')),
               ],
               onChanged: blocked
                   ? null
                   : (value) => setState(() => _destination = value ?? 'home'),
             ),
             const SizedBox(height: 12),
-            FilledButton(
+            FilledButton.icon(
               onPressed: blocked ? null : _confirm,
-              child: Text(_previewing ? 'Checking audience…' : 'Preview announcement'),
+              icon: blocked
+                  ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.preview_outlined),
+              label: Text(_previewing ? 'Checking audience…' : _busy ? 'Working…' : 'Preview announcement'),
             ),
-            if (_status case final message?) Semantics(liveRegion: true, child: Text(message)),
+            if (_status case final message?) Semantics(
+              liveRegion: true,
+              child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.info_outline),
+                title: Text(message),
+              ),
+            ),
             const Divider(),
             ExpansionTile(
               tilePadding: EdgeInsets.zero,

@@ -17,8 +17,10 @@ Future<void> main() async {
 
   // Render the app before optional network/storage setup finishes.
   unawaited(_loadTheme());
-  unawaited(ViewerNotifications.instance.initialize(backendReady).catchError((Object _) {}));
-  unawaited(AnalyticsService.initialize());
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(ViewerNotifications.instance.initialize(backendReady).catchError((Object _) {}));
+    unawaited(AnalyticsService.initialize());
+  });
 }
 
 Future<void> _initializeBackend() async {
