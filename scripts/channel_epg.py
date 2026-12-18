@@ -20,6 +20,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 RAW = 'https://raw.githubusercontent.com/'
+MAX_XML_BYTES = 256 * 1024 * 1024
+MAX_XML_PROGRAMMES = 1_000_000
 FEEDS = [
     ('talk_us', RAW+'acidjesuz/EPGTalk/master/US_lite.xml.gz', 'US'),
     ('talk_uk', RAW+'acidjesuz/EPGTalk/master/UK_lite.xml.gz', 'GB'),
@@ -145,6 +147,20 @@ def official_directory(data):
             if key: aliases[(key,row['country'])].add(row['id'])
     return ids,aliases
 
+class XmlBudget:
+    def __init__(self, stream):
+        self.stream = stream
+        self.remaining = MAX_XML_BYTES
+
+    def read(self, size=-1):
+        limit = self.remaining + 1
+        data = self.stream.read(limit if size < 0 else min(size, limit))
+        self.remaining -= len(data)
+        if self.remaining < 0:
+            raise ValueError('EPG exceeds decompressed size budget')
+        return data
+
+
 def read_feed(spec, cache, now):
     feed,url,country=spec
     suffix='.xml.gz' if url.endswith('.gz') else '.xml'
@@ -155,8 +171,9 @@ def read_feed(spec, cache, now):
     earliest=int((now-timedelta(hours=6)).timestamp()*1000)
     latest=int((now+timedelta(days=8)).timestamp()*1000)
     source=gzip.open(path,'rb') if suffix.endswith('gz') else open(path,'rb')
+    programme_count = 0
     with source:
-        iterator=ET.iterparse(source,events=('start','end'))
+        iterator=ET.iterparse(XmlBudget(source),events=('start','end'))
         _,root=next(iterator)
         for event,node in iterator:
             if event!='end': continue
@@ -172,6 +189,9 @@ def read_feed(spec, cache, now):
                                     'feed':feed,'country':country,'programmes':[]}
                 node.clear()
             elif node.tag=='programme':
+                programme_count += 1
+                if programme_count > MAX_XML_PROGRAMMES:
+                    raise ValueError('EPG exceeds programme count budget')
                 start,end=timestamp(node.get('start')),timestamp(node.get('stop'))
                 title=text(node.findtext('title'),180)
                 if (start is not None and end is not None and earliest<=start<latest and
