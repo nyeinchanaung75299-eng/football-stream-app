@@ -594,6 +594,7 @@ async function invokeViewerSourceFunction(env, body) {
 async function invokeViewerSourceFunctionOnce(env, body) {
   const base = env.SUPABASE_URL?.trim() || "";
   const key = env.SUPABASE_PUBLISHABLE_KEY?.trim() || "";
+  const gateway = body.action === "streams" ? env.PLAYBACK_BACKEND_SECRET?.trim() : null;
   if (!base || !key) {
     throw new Error("Source browser backend is not configured.");
   }
@@ -609,6 +610,7 @@ async function invokeViewerSourceFunctionOnce(env, body) {
           apikey: key,
           "Content-Type": "application/json",
           Accept: "application/json",
+          ...(gateway ? { "X-NCA-Playback-Gateway": gateway } : {}),
         },
         body: JSON.stringify({
           ...body,

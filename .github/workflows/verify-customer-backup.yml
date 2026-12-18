@@ -36,6 +36,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            .github/workflows/verify-customer-backup.yml
+            admin_app/pubspec.lock
+            user_app/pubspec.lock
+            scripts/customer_build.py
+            scripts/configure_gradle_distribution.py
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: stable

@@ -19,6 +19,27 @@ def response(value):
 
 
 class PublicFeedDiagnosticsTests(unittest.TestCase):
+    def test_rejects_private_fields_without_replacing_previous_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "matches.json"
+            out.write_text("[]")
+            replies = [
+                response([{"id": "football"}]),
+                response([]),
+                response({"ok": True, "lines": [{
+                    "match_id": "football",
+                    "stream_url": "https://stream.invalid/test.mpd",
+                    "key_data": "fixture-value",
+                }]}),
+                response([]),
+            ]
+            with patch.dict(os.environ, ENV), patch.object(sys, "argv", [str(SCRIPT), str(out)]), patch(
+                "urllib.request.urlopen", side_effect=replies
+            ), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaisesRegex(SystemExit, "contains private fields"):
+                    runpy.run_path(str(SCRIPT), run_name="__main__")
+            self.assertEqual(out.read_text(), "[]")
+
     def test_backup_timeout_names_stage_and_preserves_previous_snapshot(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "matches.json"

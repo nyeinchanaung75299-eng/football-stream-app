@@ -27,6 +27,24 @@ const FAWA_BASE = "http://www.fawanews.sc";
 const FAWA_HOME = FAWA_BASE + "/";
 const COLA_HOME = "https://colatv66.live/";
 const COLA_API = "https://api.cltvlv.com/api/matches";
+let verifiedGateway: { fingerprint: string; expiresAt: number } | undefined;
+
+async function viewerGatewayVerified(request: Request): Promise<boolean> {
+  const value = request.headers.get("X-NCA-Playback-Gateway") ?? "";
+  if (!value || value.length > 512) return false;
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  const fingerprint = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+  if (verifiedGateway?.fingerprint === fingerprint && verifiedGateway.expiresAt > Date.now()) return true;
+  const client = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!);
+  // A null match requests no stream rows. The RPC validates the Worker
+  // credential before checking whether the match exists.
+  const { data, error } = await client.rpc("get_stream_metadata_for_gateway", {
+    p_match_id: null, p_secret: value,
+  }).abortSignal(AbortSignal.timeout(3000));
+  if (error || data?.match_valid !== false) return false;
+  verifiedGateway = { fingerprint, expiresAt: Date.now() + 60_000 };
+  return true;
+}
 
 Deno.serve(async (req) => {
   let failureSource = "unknown";
@@ -73,6 +91,9 @@ Deno.serve(async (req) => {
     const action = body.action === "streams" ? "streams" : "matches";
     failureSource = source;
     failureAction = action;
+    if (viewerPublic && action === "streams" && !await viewerGatewayVerified(req)) {
+      return json({ error: "Use the Viewer playback gateway." }, 403);
+    }
     // Admin continues to require a verified admin session. The Viewer may use
     // this function only in explicit read-only source-browser mode; this
     // function fetches public provider match/stream metadata and never writes
