@@ -44,7 +44,9 @@ void main() {
 
   testWidgets('saving zero active lines requires confirmation', (tester) async {
     await openPage(tester);
-    await tester.tap(find.text('Disable all'));
+    // Toggle the only line off directly; Disable all shows an Undo
+    // SnackBar that overlays the Save button.
+    await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save lines'));
     await tester.pumpAndSettle();
