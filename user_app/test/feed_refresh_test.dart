@@ -33,21 +33,16 @@ void main() {
     );
   });
 
-  testWidgets('Live prioritizes current matches and filters by team or league', (tester) async {
+  testWidgets('Live prioritizes current matches, no search bar or heading', (tester) async {
     await http.runWithClient(
       () async {
         await tester.pumpWidget(const MaterialApp(home: HomePage()));
         await tester.pumpAndSettle();
-        expect(find.text('Live Now'), findsOneWidget);
+        // Previous layout (owner 2026-12-19): no search bar, no heading.
+        expect(find.text('Live Now'), findsNothing);
+        expect(find.byType(TextField), findsNothing);
         expect(tester.getTopLeft(find.text('Team Gamma')).dy,
             lessThan(tester.getTopLeft(find.text('Team Alpha')).dy));
-        await tester.enterText(find.byType(TextField), 'League Beta');
-        await tester.pumpAndSettle();
-        expect(find.text('Team Alpha'), findsOneWidget);
-        expect(find.text('Team Gamma'), findsNothing);
-        await tester.tap(find.byTooltip('Clear match search'));
-        await tester.pumpAndSettle();
-        expect(find.text('Team Gamma'), findsOneWidget);
         await tester.pumpWidget(const SizedBox());
       },
       () => MockClient((request) async => http.Response(jsonEncode({
