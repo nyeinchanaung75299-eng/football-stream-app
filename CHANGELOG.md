@@ -15,6 +15,14 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Viewer 9.8.34 / Admin 2.5.53
+
+- Fallback: cached last-good data on all Viewer tabs (source snapshots
+  kept 12 hours, stale rows filtered) plus bounded automatic background
+  retry (10s/25s/60s, then stop) on timeout/outage. Client-side only;
+  no extra polling and no added Vercel traffic. Device code section
+  removed from Viewer settings (owner request).
+
 ## Viewer 9.8.33 / Admin 2.5.53
 
 - Regression fix: single-row Viewer bottom navigation restored (owner

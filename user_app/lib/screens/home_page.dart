@@ -1664,43 +1664,6 @@ class _HomePageState extends State<HomePage> {
                   ViewerNotifications.instance.openNotificationSettings();
                 },
               ),
-              // Admin-1: copyable installation code so the operator
-              // can send a test notification to this device. The
-              // Backend-2 installation secret is never shown.
-              ValueListenableBuilder<String?>(
-                valueListenable:
-                    ViewerNotifications.instance.installationCode,
-                builder: (context, code, _) => ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.badge_outlined),
-                  title: Text(
-                      viewerText(context, 'Device code', 'စက်ကုဒ်'),
-                      style: const TextStyle(fontWeight: FontWeight.w800)),
-                  subtitle: Text(
-                    code == null
-                        ? viewerText(context, 'Preparing…', 'ပြင်ဆင်နေသည်…')
-                        : '$code\n${viewerText(context, 'Tap to copy. Give this code to the admin for a test notification.', 'ကူးရန် နှိပ်ပါ။ စမ်းသပ် အသိပေးချက်အတွက် ဒီကုဒ်ကို admin ကို ပေးပါ။')}',
-                    style: const TextStyle(fontSize: 12.5),
-                  ),
-                  trailing: const Icon(Icons.copy_rounded),
-                  onTap: code == null
-                      ? null
-                      : () async {
-                          await Clipboard.setData(
-                            ClipboardData(text: code),
-                          );
-                          if (!sheetContext.mounted) return;
-                          ScaffoldMessenger.of(sheetContext).showSnackBar(
-                            SnackBar(
-                              content: Text(viewerText(
-                                  sheetContext,
-                                  'Device code copied',
-                                  'စက်ကုဒ် ကူးပြီးပါပြီ')),
-                            ),
-                          );
-                        },
-                ),
-              ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.send_outlined),
