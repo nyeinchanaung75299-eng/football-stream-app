@@ -1,6 +1,12 @@
 import {socoCatalog} from './soco_catalog.mjs';
 const KEY='soco-public-metadata-v1';
 const MAX_AGE=15*60000;
+// KV free tier: reads are the scarce operation when many viewers poll the
+// soco catalogue. Cache the snapshot in-isolate for 60s (and misses for
+// 30s) so viewer traffic does not translate into a KV get per request.
+// Freshness bound is unchanged: snapshot itself is at most 15 minutes old
+// and cron refreshes it every 10 minutes.
+const READ_CACHE=new WeakMap();
 async function boundedText(response,limit=6*1024*1024){
  const reader=response.body.getReader(),decoder=new TextDecoder();let size=0,text='';
  try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;
@@ -10,13 +16,17 @@ async function boundedText(response,limit=6*1024*1024){
 }
 export async function readSocoSnapshot(env,{now=Date.now()}={}){
  if(!env.SOURCE_SNAPSHOTS)return null;
+ const cached=READ_CACHE.get(env);
+ if(cached&&now-cached.at<(cached.data?60000:30000))return cached.data;
+ let data=null;
  try{
-  const data=await env.SOURCE_SNAPSHOTS.get(KEY,'json');
-  const age=now-Date.parse(data?.generated_at||'');
-  if(data?.ok!==true||!Array.isArray(data.matches)||!Number.isFinite(age)||age<0||age>MAX_AGE)return null;
-  // Keep the actual successful acquisition time; reads never make a snapshot newer.
-  return data;
- }catch{return null;}
+  const raw=await env.SOURCE_SNAPSHOTS.get(KEY,'json');
+  const age=now-Date.parse(raw?.generated_at||'');
+  if(raw?.ok===true&&Array.isArray(raw.matches)&&Number.isFinite(age)&&age>=0&&age<=MAX_AGE)data=raw;
+ }catch{data=null;}
+ // Keep the actual successful acquisition time; reads never make a snapshot newer.
+ READ_CACHE.set(env,{at:now,data});
+ return data;
 }
 export async function refreshSocoSnapshot(env,{fetcher=fetch,now=Date.now()}={}){
  if(!env.SOURCE_SNAPSHOTS)return {ok:false,reason:'storage_missing'};

@@ -50,7 +50,9 @@ export default {
     const {refreshSocoSnapshot}=await import('./soco_snapshot.mjs');
     ctx.waitUntil(refreshSocoSnapshot(env).then(async result=>{
       const status={event:'soco_snapshot_refresh',attempted_at:new Date().toISOString(),...result};
-      if(env.SOURCE_SNAPSHOTS)await env.SOURCE_SNAPSHOTS.put('soco-refresh-status',JSON.stringify(status),{expirationTtl:172800});
+      // No KV status write: cron runs every 10 minutes and this put alone
+      // was 144 writes/day against the 1k/day free write cap. The log line
+      // carries the same status for observability.
       console.log(JSON.stringify(status));
     }));
   },

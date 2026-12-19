@@ -29,3 +29,10 @@ test('browser budget exhaustion never opens a browser or publishes empty success
  assert.deepEqual(await refreshSocoSnapshot(e,{now,fetcher:async()=>new Response('',{status:403})}),{ok:false,reason:'daily_browser_budget'});
  assert.equal(await readSocoSnapshot(e,{now}),null);
 });
+test('viewer reads are served from in-isolate cache, not a KV get per request',async()=>{
+ const e=env();await refreshSocoSnapshot(e,{now,fetcher:async()=>new Response(fixture)});
+ let gets=0;const get=e.SOURCE_SNAPSHOTS.get;
+ e.SOURCE_SNAPSHOTS.get=async(...args)=>{gets++;return get(...args);};
+ for(let i=0;i<20;i++)assert.equal((await readSocoSnapshot(e,{now:now+i*1000})).matches.length,1);
+ assert.equal(gets,1);
+});
