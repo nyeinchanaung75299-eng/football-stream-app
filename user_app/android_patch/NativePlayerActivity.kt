@@ -436,18 +436,14 @@ class NativePlayerActivity : Activity() {
             }
         }
         if (visibleServerIndices().size == 1) serverButton.visibility = View.GONE
-        // Previous compact layout (owner preference 2026-12-19): server +
-        // quality stay attached/visible, at the old small sizes.
+        // Desired layout (owner screenshot 2026-12-19): top bar is only
+        // back, title, Fit, rotate. Lines via Change-line pill, quality
+        // via settings gear; server/quality buttons stay unattached.
         qualityButton.contentDescription = "Quality. Tap to change"
         topBar.addView(back, LinearLayout.LayoutParams(dp(36), dp(36)))
         topBar.addView(
             titleText,
             LinearLayout.LayoutParams(0, dp(36), 1f)
-        )
-        topBar.addView(serverButton, LinearLayout.LayoutParams(dp(36), dp(36)))
-        topBar.addView(
-            qualityButton,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36))
         )
         topBar.addView(
             displayModeButton,
@@ -1406,10 +1402,10 @@ class NativePlayerActivity : Activity() {
         val shownIndex = displayServerIndex()
         val current = TextView(this).apply {
             text = "✓ ${serverLabel(shownIndex)} · ${safeLineFormat(shownIndex)}   ▾ Change line"
-            textSize = 12f
+            textSize = 10.5f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), 0, dp(10), 0)
+            setPadding(dp(7), 0, dp(7), 0)
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
             maxWidth = resources.displayMetrics.widthPixels - dp(16)
@@ -1422,7 +1418,7 @@ class NativePlayerActivity : Activity() {
             setOnClickListener { showServerMenu() }
         }
         serverRail.addView(current, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)
         ))
     }
 

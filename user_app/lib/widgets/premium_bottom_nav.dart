@@ -23,7 +23,7 @@ const _navItems = <_NavItem>[
   (icon: Icons.tv_outlined, selected: Icons.tv, label: 'ColaTV', burmese: 'ColaTV'),
   (icon: Icons.language_outlined, selected: Icons.language, label: 'Fawa', burmese: 'Fawa'),
   (icon: Icons.tv_outlined, selected: Icons.tv, label: 'Channels', burmese: 'ချန်နယ်များ'),
-  (icon: Icons.video_library_outlined, selected: Icons.video_library, label: 'Highlights', burmese: 'အနှစ်ချုပ်'),
+  (icon: Icons.video_library_outlined, selected: Icons.video_library, label: 'HL', burmese: 'HL'),
 ];
 
 /// All eight routes remain visible in one row at every supported width

@@ -49,20 +49,22 @@ class SourceMatchFilters extends StatelessWidget {
       label: Text(viewerText(context, 'Today', 'ဒီနေ့'), style: const TextStyle(fontSize: 12.5)),
       selected: todayOnly,
       onSelected: (_) => onTodayChanged(true),
-      materialTapTargetSize: MaterialTapTargetSize.padded,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.compact,
     );
     final allDates = ChoiceChip(
       label: Text(viewerText(context, 'All dates', 'ရက်အားလုံး'), style: const TextStyle(fontSize: 12.5)),
       selected: !todayOnly,
       onSelected: (_) => onTodayChanged(false),
-      materialTapTargetSize: MaterialTapTargetSize.padded,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.compact,
     );
     final leagueButton = OutlinedButton(
       onPressed: () => _pickLeague(context),
       style: OutlinedButton.styleFrom(
-        minimumSize: const Size(0, 48),
+        minimumSize: const Size(0, 36),
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-        tapTargetSize: MaterialTapTargetSize.padded,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
       child: Row(
         children: [
@@ -108,11 +110,11 @@ class SourceMatchFilters extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 2, 8, 0),
+      padding: const EdgeInsets.fromLTRB(8, 0, 8, 0),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SizedBox(height: 52, child: TextField(
+          SizedBox(height: 40, child: TextField(
             key: const ValueKey('source-match-search'),
             controller: controller,
             onChanged: onQueryChanged,
@@ -140,13 +142,18 @@ class SourceMatchFilters extends StatelessWidget {
               ),
             ),
           )),
-          const SizedBox(height: 4),
+          const SizedBox(height: 2),
           if (showDateChoices)
             _filterChoices(context)
           else
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 36),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.compact,
+                ),
                 onPressed: () => _pickLeague(context),
                 icon: const Icon(Icons.filter_list_rounded, size: 16),
                 label: Text(
@@ -170,7 +177,8 @@ class SourceMatchFilters extends StatelessWidget {
                         style: TextStyle(fontSize: 12)),
                     selected: streamsOnly,
                     onSelected: (_) => onStreamsOnlyChanged?.call(true),
-                    materialTapTargetSize: MaterialTapTargetSize.padded,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.compact,
                   ),
                   ChoiceChip(
                     key: const ValueKey('yyzb-all-football'),
@@ -178,7 +186,8 @@ class SourceMatchFilters extends StatelessWidget {
                         style: TextStyle(fontSize: 12)),
                     selected: !streamsOnly,
                     onSelected: (_) => onStreamsOnlyChanged?.call(false),
-                    materialTapTargetSize: MaterialTapTargetSize.padded,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.compact,
                   ),
                 ],
               ),
@@ -193,7 +202,7 @@ class SourceMatchFilters extends StatelessWidget {
                 tooltip: viewerText(context, 'Refresh matches', 'ပွဲများ ပြန်ဖွင့်မယ်'),
                 onPressed: onRefresh,
                 icon: const Icon(Icons.refresh_rounded, size: 20),
-                constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+                constraints: const BoxConstraints(minHeight: 36, minWidth: 36),
               ),
             ],
           ),

@@ -34,7 +34,6 @@ import '../viewer_language.dart';
 import '../viewer_notifications.dart';
 import '../player_loading.dart';
 import '../football_english.dart';
-import '../channel_match_search.dart';
 
 class _MatchLoadResult {
   const _MatchLoadResult(this.rows, this.label);
@@ -79,8 +78,6 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   late final LiveFeedController<List<Map<String, dynamic>>> _feed;
-  final _matchSearch = TextEditingController();
-  String _matchQuery = '';
   RealtimeChannel? _channel;
   Timer? _debounce;
   Timer? _feedRefresh;
@@ -1683,7 +1680,6 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _feed.dispose();
-    _matchSearch.dispose();
     _debounce?.cancel();
     _feedRefresh?.cancel();
     _updateCheckTimer?.cancel();
@@ -1828,12 +1824,6 @@ class _HomePageState extends State<HomePage> {
             );
           }
 
-          final query = _matchQuery.trim().toLowerCase();
-          final terms = query.isEmpty
-              ? const <String>[]
-              : query.split(RegExp(r'\s+'))
-                  .map((term) => burmeseTeamAliases[term] ?? term)
-                  .toList();
           final groups = <String, List<Map<String, dynamic>>>{
             'Live Now': [],
             'Upcoming': [],
@@ -1841,15 +1831,6 @@ class _HomePageState extends State<HomePage> {
             'Finished': [],
           };
           for (final match in matches) {
-            if (terms.isNotEmpty) {
-              final searchText = [
-                match['league'], match['home_team'], match['away_team'],
-                englishKnownFootballName((match['league'] ?? '').toString(), kind: 'league'),
-                englishKnownFootballName((match['home_team'] ?? '').toString()),
-                englishKnownFootballName((match['away_team'] ?? '').toString()),
-              ].whereType<String>().join(' ').toLowerCase();
-              if (!terms.every(searchText.contains)) continue;
-            }
             groups[_matchGroup(match, now)]!.add(match);
           }
           final visible = groups.values.expand((group) => group).toList();
@@ -1946,27 +1927,6 @@ class _HomePageState extends State<HomePage> {
           return Center(child: ConstrainedBox(
             constraints: BoxConstraints(maxWidth: wideHome ? 1120 : 760),
             child: Column(children: [
-            if (!widget.combatOnly)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-                child: TextField(
-                  controller: _matchSearch,
-                  onChanged: (value) => setState(() => _matchQuery = value),
-                  textInputAction: TextInputAction.search,
-                  decoration: InputDecoration(
-                    hintText: viewerText(context, 'Search teams or leagues', 'အသင်း သို့မဟုတ် လိဂ် ရှာရန်'),
-                    prefixIcon: const Icon(Icons.search_rounded),
-                    suffixIcon: _matchQuery.isEmpty ? null : IconButton(
-                      tooltip: viewerText(context, 'Clear match search', 'ရှာဖွေမှု ရှင်းရန်'),
-                      onPressed: () {
-                        _matchSearch.clear();
-                        setState(() => _matchQuery = '');
-                      },
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                  ),
-                ),
-              ),
             if (widget.initialMatchId != null && linkedIndex < 0)
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
@@ -1996,7 +1956,6 @@ class _HomePageState extends State<HomePage> {
                 final entries = <Object>[];
                 for (final group in groups.entries) {
                   if (group.value.isEmpty) continue;
-                  entries.add(group.key);
                   for (var i = 0; i < group.value.length; i += 2) {
                     entries.add(group.value.sublist(
                         i, (i + 2).clamp(0, group.value.length)));
@@ -2011,18 +1970,6 @@ class _HomePageState extends State<HomePage> {
                     separatorBuilder: (_, __) => const SizedBox(height: 8),
                     itemBuilder: (context, index) {
                       final entry = entries[index];
-                      if (entry is String) {
-                        return Padding(
-                          padding: const EdgeInsets.fromLTRB(5, 10, 5, 0),
-                          child: Semantics(
-                            header: true,
-                            child: Text(entry,
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .titleMedium),
-                          ),
-                        );
-                      }
                       final pair = entry as List<Map<String, dynamic>>;
                       return Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2051,27 +1998,12 @@ class _HomePageState extends State<HomePage> {
                   if (visible.isEmpty) {
                     return Padding(
                       padding: const EdgeInsets.all(20),
-                      child: Text(viewerText(context, 'No matches for this search', 'ရှာဖွေမှုနှင့် ကိုက်ညီသောပွဲ မတွေ့ပါ')),
+                      child: Text(viewerText(context, 'No matches right now', 'ပွဲများ မရှိသေးပါ')),
                     );
                   }
-                  final m = visible[index];
-                  final card = matchCardFor(m);
-                  final group = _matchGroup(m, now);
-                  final startsGroup = index == 0 || _matchGroup(visible[index - 1], now) != group;
-                  if (!startsGroup) return card;
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(5, 10, 5, 8),
-                        child: Semantics(
-                          header: true,
-                          child: Text(group, style: Theme.of(context).textTheme.titleMedium),
-                        ),
-                      ),
-                      card,
-                    ],
-                  );
+                  // Previous layout (owner 2026-12-19): match cards
+                  // directly under the header, no group headings.
+                  return matchCardFor(visible[index]);
                 },
               ),
 

@@ -1102,19 +1102,6 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                         ),
                       ),
                     ),
-                  if (SourceScheduleCache.savedAt(source) case final updated?)
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
-                        child: Text(
-                          'Last updated ' +
-                              MaterialLocalizations.of(context).formatShortDate(updated.toLocal()) +
-                              ' · ' + MaterialLocalizations.of(context).formatTimeOfDay(
-                                TimeOfDay.fromDateTime(updated.toLocal())),
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                    ),
                   SliverToBoxAdapter(
                     child: SourceMatchFilters(
                       controller: _searchController,
