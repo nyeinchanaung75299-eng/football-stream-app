@@ -85,7 +85,7 @@ void main() {
     await tester.tap(find.text('Edit'));
     await tester.pumpAndSettle();
     await tester.enterText(
-        find.widgetWithText(TextField, 'Line label *'), 'Edited line');
+        find.widgetWithText(TextField, 'Line label *').last, 'Edited line');
     FocusManager.instance.primaryFocus?.unfocus();
     await tester.pumpAndSettle();
     rowExists = false;
@@ -110,7 +110,7 @@ void main() {
     await tester.tap(find.text('Edit'));
     await tester.pumpAndSettle();
     await tester.enterText(
-        find.widgetWithText(TextField, 'Line label *'), 'Unsaved changed line');
+        find.widgetWithText(TextField, 'Line label *').last, 'Unsaved changed line');
     FocusManager.instance.primaryFocus?.unfocus();
     await tester.pumpAndSettle();
     simulateFailure = true;
