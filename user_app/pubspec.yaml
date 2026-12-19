@@ -43,13 +43,15 @@ flutter:
   assets:
     - assets/nca_icon.png
     - assets/embedded_player.html
-  # Viewer-3: bundled Myanmar font (subset, OFL) so Burmese UI/team names
-  # do not depend on inconsistent device fallback. Family name matches the
-  # first fontFamilyFallback entry in app_theme.dart.
-  fonts:
-    - family: Noto Sans Myanmar
-      fonts:
-        - asset: assets/fonts/NotoSansMyanmar-Regular.ttf
-          weight: 400
-        - asset: assets/fonts/NotoSansMyanmar-Bold.ttf
-          weight: 700
+  # Viewer-3: Myanmar rendering uses the system Noto Sans Myanmar/Padauk
+  # fallback chain in app_theme.dart. A bundled subset font exists locally
+  # (assets/fonts/, OFL) but binary assets cannot be pushed through the
+  # current GitHub connector; re-add the fonts: declaration below once the
+  # .ttf files land in the repo:
+  # fonts:
+  #   - family: Noto Sans Myanmar
+  #     fonts:
+  #       - asset: assets/fonts/NotoSansMyanmar-Regular.ttf
+  #         weight: 400
+  #       - asset: assets/fonts/NotoSansMyanmar-Bold.ttf
+  #         weight: 700
