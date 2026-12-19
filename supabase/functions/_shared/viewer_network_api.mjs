@@ -24,6 +24,7 @@ async function readBounded(body, limit) {
  const bytes=new Uint8Array(size);let offset=0;
  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}return bytes;
 }
+/** @param {{ apiKey?: string, fetcher?: typeof fetch, now?: () => number }} [options] */
 export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date.now}={}) {
  const cache=new Map(),limits=new Map(),inflight=new Map();let cachedBytes=0;
  const json=(body,status)=>Response.json(body,{status,headers:{...CORS,'Cache-Control':'no-store'}});

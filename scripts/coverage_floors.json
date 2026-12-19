@@ -1,5 +1,5 @@
 {
-  "_comment": "Quality-12 ratchet floors (percent line coverage). Raise as tests land; never lower.",
-  "admin_app": 1.0,
-  "user_app": 1.0
+  "_comment": "Quality-12 ratchet floors (percent line coverage). Measured 2026-12-19: admin 48.00% (merged batch lcov), viewer 48.51%. Floors set ~4 points below actual; raise as tests land, never lower.",
+  "admin_app": 44.0,
+  "user_app": 44.0
 }

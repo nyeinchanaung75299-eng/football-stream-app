@@ -1,5 +1,8 @@
 import { getCompatibleAdminUser } from "../_shared/admin_firebase_identity.mjs";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+
+// Provided by the Supabase Edge Runtime; not in the JSR type package.
+declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
 import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { probeStreamFirstChunk } from "../_shared/stream_probe.mjs";
 import { probeChannelMedia } from "../_shared/channel_media_probe.mjs";

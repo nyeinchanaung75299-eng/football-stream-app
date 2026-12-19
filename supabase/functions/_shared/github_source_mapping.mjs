@@ -153,6 +153,11 @@ export async function githubConfiguredSource(row){
  return builtin||{repository:row.repository,key:'custom-'+(await sourceHash(row.repository.toLowerCase())).slice(0,16),
   provider:15,name:row.repository,format:row.format,mapping:row.mapping};
 }
+/**
+ * @param {any} body
+ * @param {{ fetcher?: typeof fetch, githubToken?: string }} [options]
+ * @returns {Promise<any>}
+ */
 export async function inspectGithubSource(body,{fetcher=fetch,githubToken}={}){
  const requested=githubRepository(body.url);
  if(REPOSITORY_TREE_SOURCES.some(repo=>repo.toLowerCase()===requested.toLowerCase()))throw Error('This repository is already listed');

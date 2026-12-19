@@ -189,6 +189,7 @@ export function reconcilePriorRepositoryFixtures(entries,previous,{partial=false
  }
  return {entries:[...byId.values()],superseded:[...superseded]};
 }
+/** @param {any[]} entries @param {{ revision?: string, missingRepositories?: any[], complete?: boolean, previous?: any[], repositories?: any, useSavedHub?: boolean, priorities?: any }} [options] @returns {Promise<any>} */
 export async function repositoryMatchesFromHub(entries,{revision='',missingRepositories=[],complete=true,previous=[],repositories=REPOSITORY_TREE_SOURCES,useSavedHub=false,priorities={}}={}){
  const missing=new Set(!complete&&!missingRepositories.length?repositories:missingRepositories),rows=[];
  for(const entry of entries){

@@ -23,6 +23,11 @@ export async function readLimitedText(message, { limit, signal = AbortSignal.tim
   }
 }
 
+/**
+ * @param {any} message Request or Response with a readable body.
+ * @param {{ limit: number, fallback?: any }} [options]
+ * @returns {Promise<any>} Parsed JSON object, or `fallback` on any failure.
+ */
 export async function readLimitedJson(message, { limit, fallback = null } = {}) {
   try {
     const text = await readLimitedText(message, { limit });

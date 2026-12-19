@@ -24,6 +24,16 @@ Versioning policy (Quality-6):
 
 ## Unreleased
 
+- Quality gates round 2 (2026-12-19): apps dart-formatted with blocking
+  format check, info-lint baseline ratchet (admin 307->118, viewer
+  118->47 infos), coverage floors 44% (measured ~48% both apps),
+  ruff/deno/actionlint/node-syntax blocking in Security Scan, all
+  workflow actions SHA-pinned, endpoint literals 56->23, silent
+  catches logged (admin 107->101, viewer 57->53), giant-file splits
+  (guide widgets, GitHub dialogs, saved highlights), lockfile skew
+  zero. Also fixed an auto-match-channels authorization TDZ bug found
+  by deno check.
+
 - Quality gates: `analysis_options.yaml` in both apps, coverage floors,
   test-wiring and ratchet guards, security scanning workflow
   (CodeQL/gitleaks/actionlint/shellcheck), PR triggers for deploy

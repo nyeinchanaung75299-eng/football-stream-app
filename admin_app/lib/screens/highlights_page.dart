@@ -638,7 +638,8 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
         items.addAll(next.where((r) => ids.add(r['id'])));
         hasMore = next.length == pageSize;
       });
-    } catch (_) {
+    } catch (loadError) {
+      debugPrint('[highlights] load highlights failed: $loadError');
       if (mounted) setState(() => error = 'Could not load. Retry');
     } finally {
       if (mounted) setState(() => loading = false);

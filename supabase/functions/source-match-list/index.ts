@@ -97,7 +97,7 @@ Deno.serve(async (req) => {
     }
 
     if (source === "arena") {
-      const payload = { ok: true, source, matches: await websiteMatches(source, { date: body.date }), generated_at: new Date().toISOString() };
+      const payload = { ok: true, source, matches: await websiteMatches(source), generated_at: new Date().toISOString() };
       return json(payload);
     }
 
@@ -122,7 +122,7 @@ Deno.serve(async (req) => {
   }
 });
 
-function normalizeSource(value: unknown): "soco" | "yyzb" | "fawa" | "cola" | "arena" | "sofascore" | null {
+function normalizeSource(value: unknown): string | null {
   const source = String(value ?? "").trim().toLowerCase();
   if (!source) return "soco";
   if (isExperimentalFootballSource(source)) return source as any;
@@ -579,7 +579,7 @@ async function fetchText(url: string) {
     let target = publicSourceUrl(url);
     if (!target) throw new Error("Source address is unavailable.");
     for (let hop = 0; hop <= 4; hop++) {
-      const response = await fetch(target.href, {
+      const response: Response = await fetch(target.href, {
         headers: {
           Accept: "application/javascript,application/json,text/html,text/plain,*/*",
           "User-Agent":
@@ -592,7 +592,7 @@ async function fetchText(url: string) {
         signal: controller.signal,
       });
       if ([301, 302, 303, 307, 308].includes(response.status)) {
-        const location = response.headers.get("Location");
+        const location: string | null = response.headers.get("Location");
         await response.body?.cancel();
         target = location ? publicSourceUrl(new URL(location, target).href) : null;
         if (!target || hop === 4) throw new Error("Source redirect is unavailable.");

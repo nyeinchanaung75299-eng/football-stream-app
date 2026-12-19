@@ -11,14 +11,15 @@ const SOURCES=[
  "https://nca-network-backup-test.vercel.app",
  "https://football-public-api.nyeinchanaung75299-eng.workers.dev",
 ];
-const json=(data,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
-const hex=bytes=>Array.from(bytes,x=>x.toString(16).padStart(2,"0")).join("");
-async function hash(value){return hex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))));}
-function equal(a,b){
+const json=(data:any,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
+const hex=(bytes:any)=>Array.from(bytes,(x:any)=>x.toString(16).padStart(2,"0")).join("");
+async function hash(value:any){return hex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))));}
+function equal(a:any,b:any){
  if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;
  let d=0;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i);return d===0;
 }
-async function authorize(req,admin){
+async function authorize(req:any,admin:any){
+ const auth=req.headers.get("authorization")||"";
  const pulse=req.headers.get("x-nca-auto-map-key");
  if(pulse){
   if(!/^[0-9a-f]{64}$/i.test(pulse))return false;
@@ -30,7 +31,6 @@ async function authorize(req,admin){
  const {data,error}=await admin.from("nca_epg_auto_sync_auth").select("secret_sha256").eq("id",1).maybeSingle();
   return !error && !!data?.secret_sha256 && equal(await hash(pulse),data.secret_sha256);
  }
- const auth=req.headers.get("authorization")||"";
  if(!/^Bearer \S+$/.test(auth))return false;
  const {data,error}=await admin.auth.getUser(auth.slice(7));
  if(error||!data?.user?.id)return false;
@@ -38,19 +38,19 @@ async function authorize(req,admin){
   .eq("id",data.user.id).maybeSingle();
  return !roleError&&profile?.role==="admin";
 }
-const checked=async(query,label)=>{
+const checked=async(query:any,label:any)=>{
  const {data,error}=await query;
  if(error)throw new Error(label+" failed");
  return data||[];
 };
-async function checkedPages(build,label){
+async function checkedPages(build:any,label:any){
  const rows=[];
  for(let offset=0;;offset+=500){
   const page=await checked(build().order('id').range(offset,offset+499),label);
   rows.push(...page);if(page.length<500)return rows;
  }
 }
-async function guideFromNCA(now){
+async function guideFromNCA(now:any){
  const date=new Date(now.getTime()+390*60000).toISOString().slice(0,10);
  for(const base of SOURCES){
   try{
@@ -64,13 +64,13 @@ async function guideFromNCA(now){
  }
  throw new Error("NCA public TV schedule currently unavailable");
 }
-async function recordRun(admin,result,counts){
+async function recordRun(admin:any,result:any,counts:any){
  await admin.from("nca_epg_auto_sync_runs").insert({
   result,guide_channels:counts.guideChannels||0,guide_matches:counts.candidates||0,
   mapped:counts.mapped||0,added_lines:counts.addedLines||0,
  });
 }
-async function reconcile(req,admin,body){
+async function reconcile(req:any,admin:any,body:any){
  const now=new Date();
  const dryRun=body?.dry_run===true;
  const selectedId=typeof body?.match_id==="string"?body.match_id:null;
@@ -91,7 +91,7 @@ async function reconcile(req,admin,body){
   checked(admin.from("stream_links").select("id,match_id,channel_line_id,sort_order")
    .not("channel_line_id","is",null).limit(1500),"Existing match links"),
  ]);
- const matchRows=selectedId?matches.filter(m=>m.id===selectedId):matches;
+ const matchRows=selectedId?matches.filter((m:any)=>m.id===selectedId):matches;
  const candidates=findVerifiedGuideMatches(matchRows,guide,channels,now).slice(0,350);
  const directByChannel=new Map();
  for(const line of lines){
@@ -99,10 +99,10 @@ async function reconcile(req,admin,body){
   if(!directByChannel.has(line.channel_id))directByChannel.set(line.channel_id,[]);
   directByChannel.get(line.channel_id).push(line);
  }
- const existing=new Set(links.map(l=>l.match_id+":"+l.channel_line_id));
+ const existing=new Set(links.map((l:any)=>l.match_id+":"+l.channel_line_id));
  const latestSort=new Map();
  for(const link of links)latestSort.set(link.match_id,Math.max(latestSort.get(link.match_id)||0,Number(link.sort_order)||0));
- const summary={ok:true,dryRun,guideChannels:guide.channels.filter(ch=>ch.matchedEPG===true).length,
+ const summary={ok:true,dryRun,guideChannels:guide.channels.filter((ch:any)=>ch.matchedEPG===true).length,
   candidates:candidates.length,mapped:0,eligibleDirectLines:0,addedLines:0,skippedProtected:0,
   unmatchedMatches:matchRows.length-new Set(candidates.map(c=>c.match_id)).size};
  const guideUpdatedAt=Number.isFinite(Date.parse(guide.updated_at))?

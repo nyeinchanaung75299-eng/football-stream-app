@@ -143,7 +143,7 @@ Deno.serve(async (req) => {
       // the room READY simply because a string ended in .m3u8 or .mpd.
       const statusOnly = body.status_only === true || body.status_only === "true" ||
         body.status_only === "1";
-      const resolved = await experimentalStreams(source, { ...body, status_only: false });
+      const resolved:any = await experimentalStreams(source, { ...body, status_only: false });
       // CricHD and Roxie can expose public, unverified candidates. Avoid
       // slow first-byte probes when the operator explicitly selects a link.
       // Background status-only checks remain strict and unchanged.
@@ -277,7 +277,7 @@ Deno.serve(async (req) => {
   }
 });
 
-function normalizeSource(value: unknown): "soco" | "yyzb" | "fawa" | "cola" | "arena" | null {
+function normalizeSource(value: unknown): string | null {
   const source = String(value ?? "").trim().toLowerCase();
   if (!source) return "soco";
   if (isExperimentalFootballSource(source)) return source as any;
@@ -1216,7 +1216,7 @@ async function fetchText(url: string, timeoutMs = 10000) {
     let target = publicSourceUrl(url);
     if (!target) throw new Error("Source address is unavailable.");
     for (let hop = 0; hop <= 4; hop++) {
-      const response = await fetch(target.href, {
+      const response: Response = await fetch(target.href, {
         headers: {
           Accept: "application/javascript,application/json,text/html,text/plain,*/*",
           "User-Agent":
@@ -1229,7 +1229,7 @@ async function fetchText(url: string, timeoutMs = 10000) {
         signal: controller.signal,
       });
       if ([301, 302, 303, 307, 308].includes(response.status)) {
-        const location = response.headers.get("Location");
+        const location: string | null = response.headers.get("Location");
         await response.body?.cancel();
         target = location ? publicSourceUrl(new URL(location, target).href) : null;
         if (!target || hop === 4) throw new Error("Source redirect is unavailable.");

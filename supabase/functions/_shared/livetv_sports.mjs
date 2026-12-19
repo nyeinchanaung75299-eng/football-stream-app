@@ -84,6 +84,7 @@ export async function parseLiveTvSports(path,payload,channels=[]){
  }
  return [...entries.values()];
 }
+/** @param {{ fetcher?: typeof fetch, revision?: any, channels?: any[] }} [options] @returns {Promise<any>} */
 export async function fetchLiveTvSports({fetcher=fetch,revision=null,channels=[]}={}){
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),35000);
  try{
