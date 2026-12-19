@@ -19,6 +19,7 @@ Versioning policy (Quality-6):
 
 - Live tab back to previous layout: no search bar, no group headings,
   match cards directly under the header, bottom nav HL label.
+  Compact top spacing on Live 2/Soco/YYZB/ColaTV/Fawa tabs.
 
 ## Viewer 9.8.34 / Admin 2.5.53
 
