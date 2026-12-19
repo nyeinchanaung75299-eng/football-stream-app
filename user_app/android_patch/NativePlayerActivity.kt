@@ -436,24 +436,24 @@ class NativePlayerActivity : Activity() {
             }
         }
         if (visibleServerIndices().size == 1) serverButton.visibility = View.GONE
-        // Viewer-1/20/27: server + quality are attached, visible controls
-        // with 48dp targets (previously built but never added).
+        // Previous compact layout (owner preference 2026-12-19): server +
+        // quality stay attached/visible, at the old small sizes.
         qualityButton.contentDescription = "Quality. Tap to change"
-        topBar.addView(back, LinearLayout.LayoutParams(dp(48), dp(48)))
+        topBar.addView(back, LinearLayout.LayoutParams(dp(36), dp(36)))
         topBar.addView(
             titleText,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            LinearLayout.LayoutParams(0, dp(36), 1f)
         )
-        topBar.addView(serverButton, LinearLayout.LayoutParams(dp(48), dp(48)))
+        topBar.addView(serverButton, LinearLayout.LayoutParams(dp(36), dp(36)))
         topBar.addView(
             qualityButton,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48))
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36))
         )
         topBar.addView(
             displayModeButton,
-            LinearLayout.LayoutParams(dp(48), dp(48))
+            LinearLayout.LayoutParams(dp(34), dp(34))
         )
-        topBar.addView(rotateButton, LinearLayout.LayoutParams(dp(48), dp(48)))
+        topBar.addView(rotateButton, LinearLayout.LayoutParams(dp(36), dp(36)))
 
         root.addView(
             topBar,
@@ -486,7 +486,7 @@ class NativePlayerActivity : Activity() {
         videoHost.addView(
             serverRailScroll,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(45), Gravity.BOTTOM).apply {
-                bottomMargin = dp(48)
+                bottomMargin = dp(36)
             }
         )
         // One compact transport row. No Previous/Next server shortcuts.
@@ -494,7 +494,7 @@ class NativePlayerActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), 0, dp(4), 0)
-            setBackgroundColor(Color.argb(180, 0, 0, 0))
+            setBackgroundColor(Color.argb(90, 0, 0, 0))
             visibility = View.GONE
         }
         fun transportButton(label: String, description: String): TextView =
@@ -549,7 +549,7 @@ class NativePlayerActivity : Activity() {
             }
         }
         compactTime = transportButton("LIVE", "Playback time").apply {
-            textSize = 11.5f
+            textSize = 10f
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             setSingleLine(true)
             setPadding(dp(2), 0, dp(2), 0)
@@ -621,16 +621,14 @@ class NativePlayerActivity : Activity() {
             setOnClickListener { showPlaybackSettings(); setControlsVisible(true) }
         }
         for (view in listOf(rewindButton, compactPlay, forwardButton)) {
-            compactControls.addView(view, LinearLayout.LayoutParams(dp(48), dp(48)))
+            compactControls.addView(view, LinearLayout.LayoutParams(dp(35), dp(35)))
         }
         compactControls.addView(compactTime, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
-        compactControls.addView(compactSeek, LinearLayout.LayoutParams(0, dp(48), 1f))
-        compactControls.addView(liveButton, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
-        compactControls.addView(settingsButton, LinearLayout.LayoutParams(dp(48), dp(48)))
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(35)))
+        compactControls.addView(compactSeek, LinearLayout.LayoutParams(0, dp(35), 1f))
+        compactControls.addView(settingsButton, LinearLayout.LayoutParams(dp(35), dp(35)))
         videoHost.addView(compactControls, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(48), Gravity.BOTTOM
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(35), Gravity.BOTTOM
         ))
         val ticker = object : Runnable {
             override fun run() {
@@ -668,7 +666,7 @@ class NativePlayerActivity : Activity() {
                     width = ViewGroup.LayoutParams.MATCH_PARENT
                     height = dp(45)
                     gravity = Gravity.BOTTOM
-                    bottomMargin = dp(48)
+                    bottomMargin = dp(36)
                 }
             serverRailScroll.visibility = if (hasLines && controlsVisible) View.VISIBLE else View.GONE
             if (::settingsPanel.isInitialized) positionSettingsPanel(root, landscape)

@@ -21,7 +21,8 @@ Versioning policy (Quality-6):
   kept 12 hours, stale rows filtered) plus bounded automatic background
   retry (10s/25s/60s, then stop) on timeout/outage. Client-side only;
   no extra polling and no added Vercel traffic. Device code section
-  removed from Viewer settings (owner request).
+  removed from Viewer settings (owner request). Player controls back
+  to the previous compact layout (36dp top bar, 35dp seek row).
 
 ## Viewer 9.8.33 / Admin 2.5.53
 

@@ -9,7 +9,7 @@ const embedded = readFileSync('user_app/assets/embedded_player.html','utf8');
 test('Android portrait player is top-aligned and landscape header overlays picture', () => {
   assert.match(native, /height = if \(landscape\) root.height else portraitHeight/);
   assert.match(native, /videoHost\.addView\(\s*serverRailScroll/);
-  assert.match(native, /bottomMargin = dp\(48\)/);
+  assert.match(native, /bottomMargin = dp\(36\)/);
   assert.match(native, /topMargin = 0/);
   assert.doesNotMatch(native, /\(root\.height - headerHeight - portraitHeight - railHeight\) \/ 2/);
   assert.match(native, /val portraitHeight = \(root\.width \* 9f \/ 16f\)/);
