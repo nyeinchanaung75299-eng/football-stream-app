@@ -185,8 +185,8 @@ class AppUpdateService {
         );
         if (force && context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Could not check for updates right now.'),
+            SnackBar(
+              content: Text(viewerText(context, 'Could not check for updates right now.', 'အခု update စစ်မရပါ။')),
             ),
           );
         }
@@ -219,8 +219,8 @@ class AppUpdateService {
         );
         if (force && context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('The update package could not be verified.'),
+            SnackBar(
+              content: Text(viewerText(context, 'The update package could not be verified.', 'Update package ကို အတည်ပြုမရပါ။')),
             ),
           );
         }
@@ -323,8 +323,8 @@ class AppUpdateService {
       );
       if (force && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not check for updates right now.'),
+          SnackBar(
+            content: Text(viewerText(context, 'Could not check for updates right now.', 'အခု update စစ်မရပါ။')),
           ),
         );
       }
@@ -350,7 +350,7 @@ class AppUpdateService {
         child: ValueListenableBuilder<double>(
           valueListenable: progress,
           builder: (context, value, _) => AlertDialog(
-            title: const Text('Downloading verified NCA APK'),
+            title: Text(viewerText(context, 'Downloading verified NCA APK', 'NCA APK ဒေါင်းလုဒ်လုပ်နေသည်')),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -361,14 +361,14 @@ class AppUpdateService {
                 Text(
                   value > 0
                       ? '${(value * 100).clamp(0, 100).toStringAsFixed(0)}%'
-                      : 'Starting download…',
+                      : viewerText(context, 'Starting download…', 'ဒေါင်းလုဒ် စတင်နေသည်…'),
                 ),
               ],
             ),
             actions: [
               TextButton(
                 onPressed: value >= 1 ? null : cancellation.cancel,
-                child: const Text('Cancel download'),
+                child: Text(viewerText(context, 'Cancel download', 'ဒေါင်းလုဒ် ရပ်မယ်')),
               ),
             ],
           ),
@@ -416,7 +416,7 @@ class AppUpdateService {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(message),
-          action: SnackBarAction(label: 'Retry', onPressed: () => check(context, force: true)),
+          action: SnackBarAction(label: viewerText(context, 'Retry', 'ပြန်စမ်းမယ်'), onPressed: () => check(context, force: true)),
         ));
       }
     } finally {

@@ -214,7 +214,13 @@ async function handleChannelLogo(request, id, env) {
   let failure = 'lookup_failed';
   try {
     const hit = cache && await cache.match(key);
-    if (hit) return new Response(request.method === 'HEAD' ? null : hit.body, hit);
+    if (hit) {
+      const hitEtag = hit.headers.get('ETag');
+      if (hitEtag && ifNoneMatchHits(request, hitEtag)) {
+        return new Response(null, {status: 304, headers: hit.headers});
+      }
+      return new Response(request.method === 'HEAD' ? null : hit.body, hit);
+    }
     if (!(await allowRequest(request, env, 'channel-logo-miss', 300))) {
       return json({error: 'Too many logo requests'}, 429, {'Cache-Control':'no-store'});
     }
@@ -242,7 +248,7 @@ async function handleChannelLogo(request, id, env) {
     const response = await fetch(source, {redirect: 'manual',
       headers: {Accept: 'image/png,image/jpeg,image/webp', 'User-Agent': 'Mozilla/5.0'},
       signal: AbortSignal.timeout(7500), cf: {cacheTtl: 86400, cacheEverything: true}});
-    if (!response.ok || Number(response.headers.get('Content-Length') || 0) > 1048576) {
+    if (!response.ok || Number(response.headers.get('Content-Length') || 0) > 524288) {
       failure = response.ok ? 'image_too_large' : 'upstream_http_' + response.status;
       await response.body?.cancel(); throw Error('Image unavailable');
     }
@@ -253,7 +259,7 @@ async function handleChannelLogo(request, id, env) {
     try {
       while (true) {
         const {done, value} = await reader.read(); if (done) break;
-        size += value.byteLength; if (size > 1048576) throw Error('Image too large');
+        size += value.byteLength; if (size > 524288) throw Error('Image too large');
         chunks.push(value);
       }
     } finally { await reader.cancel().catch(() => {}); }
@@ -264,10 +270,14 @@ async function handleChannelLogo(request, id, env) {
       new TextDecoder().decode(bytes.slice(0, 4)) === 'RIFF' &&
       new TextDecoder().decode(bytes.slice(8, 12)) === 'WEBP' ? 'image/webp' : null;
     if (!type) throw Error('Invalid image');
+    const etag = await etagForBytes(bytes);
     const image = new Response(bytes, {headers: {...corsHeaders(),
-      'Content-Type': type, 'X-Content-Type-Options': 'nosniff',
+      'Content-Type': type, 'X-Content-Type-Options': 'nosniff', ETag: etag,
       'Cache-Control': 'public, max-age=86400, s-maxage=604800, immutable'}});
     if (cache) await cache.put(key, image.clone()).catch(() => {});
+    if (ifNoneMatchHits(request, etag)) {
+      return new Response(null, {status: 304, headers: image.headers});
+    }
     return request.method === 'HEAD' ? new Response(null, image) : image;
   } catch (error) { return json({error: 'Channel logo unavailable', code: failure, category: error?.name || 'Error'}, 502, {'Cache-Control': 'no-store'}); }
 }
@@ -283,7 +293,10 @@ async function handleTeamLogo(request,id){
   try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>256*1024)throw Error('Image exceeds budget');chunks.push(value);}}
   finally{await reader.cancel().catch(()=>{});}
   const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
-  return new Response(request.method==='HEAD'?null:bytes,{headers:{...corsHeaders(),'Content-Type':type,'Cache-Control':'public, max-age=86400, s-maxage=604800, immutable'}});
+  const etag=await etagForBytes(bytes);
+  const headers={...corsHeaders(),'Content-Type':type,ETag:etag,'Cache-Control':'public, max-age=86400, s-maxage=604800, immutable'};
+  if(ifNoneMatchHits(request,etag))return new Response(null,{status:304,headers});
+  return new Response(request.method==='HEAD'?null:bytes,{headers});
  }catch{return json({error:'Team logo unavailable'},502,{'Cache-Control':'no-store'});}
 }
 
@@ -318,8 +331,8 @@ async function handleRepositorySource(request,env,publicOrigin,streamsOnly){
   }
   if(!Array.isArray(data?.matches))throw Error('Invalid Live 2 catalogue');
   const fresh=params.get('fresh')==='1'||/no-cache/i.test(request.headers.get('Cache-Control')||'');
-  return json({ok:true,source:'repository',matches:data.matches,results:data.matches.length,
-   ...(paging?{next_offset:data.next_offset}:{})},200,{'Cache-Control':fresh?'no-store':'public, max-age=15, s-maxage=30, stale-while-revalidate=60'});
+  return publicJson(request,{ok:true,source:'repository',matches:data.matches,results:data.matches.length,
+   ...(paging?{next_offset:data.next_offset}:{})},{'Cache-Control':fresh?'no-store':'public, max-age=15, s-maxage=30, stale-while-revalidate=60'});
  }catch{return json({error:'Live 2 is temporarily unavailable'},502,{'Cache-Control':'no-store'});}
 }
 
@@ -612,15 +625,16 @@ async function handleMatches(env, request, ctx) {
       .map((raw) => sanitizeMatchMetadata(raw))
       .sort(compareMatches);
 
-    const response = json({
+    const response = await publicJson(request, {
       ok: true,
       source: loaded.source,
       matches,
       generated_at: new Date().toISOString(),
-    }, 200, { "Cache-Control": bypass
+    }, { "Cache-Control": bypass
       ? "no-store, max-age=0"
       : "public, max-age=" + MATCHES_CACHE_TTL_SECONDS +
         ", stale-while-revalidate=30" });
+    if (response.status === 304) return response;
     if (cache && !bypass) {
       const store = cache.put(cacheKey, response.clone()).catch(() => {});
       if (ctx?.waitUntil) ctx.waitUntil(store); else await store;
@@ -910,7 +924,7 @@ async function loadChannelRows(env, {fresh = false} = {}) {
 
 async function handleChannels(env, request) {
   try {
-    return json({ok: true, channels: await loadChannelRows(env, {fresh: bypassPublicCache(request)})}, 200,
+    return publicJson(request, {ok: true, channels: await loadChannelRows(env, {fresh: bypassPublicCache(request)})},
       {"Cache-Control": bypassPublicCache(request) ? 'no-store' : "public, max-age=15, s-maxage=30, stale-while-revalidate=60"});
   } catch (_) {
     return json({error: "Channel catalog is unavailable."}, 502);
@@ -987,8 +1001,8 @@ async function handleTvSchedule(request, env, incoming, ctx) {
       const baseline = withCatalog(sanitizeTvSchedule(cached || {}, date, days));
       const guide = withCatalog(sanitizeTvSchedule(mergeTvScheduleSources(baseline,
         [{source:'github-epg', ok:true, data:verified}]), date, days));
-      const response = json(guide, 200, {'Cache-Control': bypassPublicCache(request) ? 'no-store' : 'public, max-age=30'});
-      if (cache && !bypassPublicCache(request)) {
+      const response = await publicJson(request, guide, {'Cache-Control': bypassPublicCache(request) ? 'no-store' : 'public, max-age=30'});
+      if (cache && response.status === 200 && !bypassPublicCache(request)) {
         const cachedResponse = response.clone();
         cachedResponse.headers.set('X-NCA-Cached-Guide', '1');
         const store = cache.put(responseKey, cachedResponse).catch(() => {});
@@ -997,7 +1011,7 @@ async function handleTvSchedule(request, env, incoming, ctx) {
       return response;
     }
     if (cached && catalog !== null && !bypassPublicCache(request)) {
-      return json(withCatalog(sanitizeTvSchedule(cached, date, days)), 200,
+      return publicJson(request, withCatalog(sanitizeTvSchedule(cached, date, days)),
         {'Cache-Control': 'public, max-age=60'});
     }
     const upstream = new URL("/api/schedule", TV_GUIDE_ORIGIN);
@@ -1028,7 +1042,7 @@ async function handleTvSchedule(request, env, incoming, ctx) {
       guide.updated_at = guide.matched_channels ? cached?.updated_at ?? null : null;
       guide.sources = [...(guide.matched_channels ? saved.sources : []),
         {name: "Programme guide", ok: false}];
-      return json(guide, 200, {
+      return publicJson(request, guide, {
         "Cache-Control": bypassPublicCache(request) ? "no-store" : "public, max-age=15, s-maxage=30, stale-while-revalidate=60",
       });
     }
@@ -1068,7 +1082,7 @@ async function handleTvSchedule(request, env, incoming, ctx) {
       }
     }).catch(() => {});
     if (ctx?.waitUntil) ctx.waitUntil(complete); else await complete;
-    return json(schedule, 200, {
+    return publicJson(request, schedule, {
       // A baseline-only response gets a short TTL so regional enrichment can
       // appear on the next request; full guides stay cacheable for 2 minutes.
       "Cache-Control": bypassPublicCache(request) ? 'no-store' : schedule.channels.some(channel => channel.name === 'NBC' && channel.matchedEPG) || cached
@@ -2521,8 +2535,8 @@ function corsHeaders() {
   return {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET,HEAD,POST,OPTIONS",
-    "Access-Control-Allow-Headers": "Authorization, Content-Type, apikey, Range, Cache-Control",
-    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, apikey, Range, Cache-Control, If-None-Match",
+    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, ETag",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
   };
@@ -2537,4 +2551,50 @@ function json(data, status = 200, extraHeaders = {}) {
       ...extraHeaders,
     },
   });
+}
+
+// S2: weak ETag + If-None-Match 304 for already-public metadata, so
+// revalidation after max-age/s-maxage expiry costs headers, not the full
+// catalogue body (bandwidth saving; never applies to no-store/live data).
+async function etagFor(text) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256", new TextEncoder().encode(text));
+  const hex = [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return 'W/"' + hex.slice(0, 32) + '"';
+}
+
+async function etagForBytes(bytes) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const hex = [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return 'W/"' + hex.slice(0, 32) + '"';
+}
+
+function ifNoneMatchHits(request, etag) {
+  const header = request?.headers.get("If-None-Match");
+  if (!header) return false;
+  return header.split(",").some((candidate) => {
+    const value = candidate.trim();
+    return value === "*" || value === etag ||
+      value.replace(/^W\//, "") === etag.replace(/^W\//, "");
+  });
+}
+
+async function publicJson(request, data, extraHeaders = {}) {
+  const cacheControl = extraHeaders["Cache-Control"] || "";
+  if (!cacheControl.includes("public")) return json(data, 200, extraHeaders);
+  // generated_at changes per response; exclude it so unchanged catalogues
+  // actually revalidate as 304.
+  const { generated_at: _ignored, ...stable } =
+    data && typeof data === "object" ? data : { value: data };
+  const etag = await etagFor(JSON.stringify(stable));
+  const headers = { ...extraHeaders, ETag: etag };
+  if (ifNoneMatchHits(request, etag)) {
+    return new Response(null, {
+      status: 304,
+      headers: { ...corsHeaders(), ...headers },
+    });
+  }
+  return json(data, 200, headers);
 }

@@ -870,11 +870,10 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
   void dispose() {
     _controlsTimer?.cancel();
     _switchTimer?.cancel();
-    // Restore the pre-player policy: portrait channels stay portrait,
-    // others return to all orientations.
-    unawaited(SystemChrome.setPreferredOrientations(_portraitChannel
-        ? [DeviceOrientation.portraitUp]
-        : DeviceOrientation.values));
+    // Restore the pre-player policy (the app itself has no orientation
+    // lock, including after a portrait-only channel).
+    unawaited(
+        SystemChrome.setPreferredOrientations(DeviceOrientation.values));
     _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     widget.sourceUpdates?.removeListener(_onSourcesUpdated);
@@ -896,6 +895,14 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
         MediaQuery.orientationOf(context) == Orientation.landscape;
     // Viewer-23: true fullscreen in landscape when chrome is hidden.
     final showChrome = !landscape || _controlsVisible || _errorText != null;
+    // Rotating into landscape must also auto-hide chrome, not only taps.
+    if (landscape &&
+        _controlsVisible &&
+        !_opening &&
+        _errorText == null &&
+        _controlsTimer?.isActive != true) {
+      _armControlsAutoHide();
+    }
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: !showChrome
@@ -960,19 +967,23 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       ),
       body: SafeArea(
         top: false,
+        bottom: showChrome,
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Flexible(
               fit: FlexFit.loose,
-              child: Align(
+              child: LayoutBuilder(
+                builder: (context, box) => Align(
                 heightFactor: 1,
                 alignment: Alignment.center,
                 child: AspectRatio(
+                  // Landscape fills the body box actually available
+                  // (chrome/safe-area aware), not the raw screen aspect.
                   aspectRatio:
                       MediaQuery.orientationOf(context) == Orientation.portrait
                       ? 16 / 9
-                      : MediaQuery.sizeOf(context).aspectRatio,
+                      : (box.maxWidth / box.maxHeight).clamp(1.2, 2.6),
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
@@ -1176,6 +1187,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                         ),
                     ],
                   ),
+                ),
                 ),
               ),
             ),

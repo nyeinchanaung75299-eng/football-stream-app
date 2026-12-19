@@ -176,4 +176,13 @@ void main() {
       );
     },
   );
+
+  test('Viewer-7 unknown names are logged once for curation; Myanmar is not', () {
+    UnknownFootballNames.resetForTest();
+    expect(englishKnownFootballName('未知球队'), '未知球队');
+    expect(englishKnownFootballName('未知球队'), '未知球队');
+    expect(englishKnownFootballName('ရန်ကုန်'), 'ရန်ကုန်');
+    expect(UnknownFootballNames.entries, ['team: 未知球队']);
+    UnknownFootballNames.resetForTest();
+  });
 }

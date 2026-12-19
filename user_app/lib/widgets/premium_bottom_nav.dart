@@ -4,6 +4,30 @@ import 'package:flutter/material.dart';
 
 import '../viewer_language.dart';
 
+/// Viewer-18: set by the tab shell when it renders a NavigationRail on
+/// wide layouts, so pages hide their bottom nav only in that case (a
+/// standalone pushed page on a wide screen keeps its bottom nav).
+class ViewerRailScope extends InheritedWidget {
+  const ViewerRailScope({super.key, required super.child});
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<ViewerRailScope>() != null;
+  @override
+  bool updateShouldNotify(ViewerRailScope oldWidget) => false;
+}
+
+typedef _NavItem = ({IconData icon, IconData selected, String label, String burmese});
+
+const _navItems = <_NavItem>[
+  (icon: Icons.live_tv_outlined, selected: Icons.live_tv, label: 'Live', burmese: 'တိုက်ရိုက်'),
+  (icon: Icons.play_circle_outline, selected: Icons.play_circle, label: 'Live 2', burmese: 'Live 2'),
+  (icon: Icons.sports_soccer_outlined, selected: Icons.sports_soccer, label: 'Soco', burmese: 'Soco'),
+  (icon: Icons.sensors_outlined, selected: Icons.sensors, label: 'YYZB', burmese: 'YYZB'),
+  (icon: Icons.tv_outlined, selected: Icons.tv, label: 'ColaTV', burmese: 'ColaTV'),
+  (icon: Icons.language_outlined, selected: Icons.language, label: 'Fawa', burmese: 'Fawa'),
+  (icon: Icons.tv_outlined, selected: Icons.tv, label: 'Channels', burmese: 'ချန်နယ်များ'),
+  (icon: Icons.video_library_outlined, selected: Icons.video_library, label: 'Highlights', burmese: 'အနှစ်ချုပ်'),
+];
+
 /// Keep every route directly available without shrinking labels or tap targets.
 class PremiumBottomNav extends StatelessWidget {
   const PremiumBottomNav({
@@ -15,22 +39,13 @@ class PremiumBottomNav extends StatelessWidget {
   final int selectedIndex;
   final ValueChanged<int> onSelected;
 
-  // Viewer-3: spell out abbreviations; Burmese labels where the source
-  // name itself is not a proper noun.
-  static const _items =
-      <({IconData icon, IconData selected, String label, String burmese})>[
-    (icon: Icons.live_tv_outlined, selected: Icons.live_tv, label: 'Live', burmese: 'တိုက်ရိုက်'),
-    (icon: Icons.play_circle_outline, selected: Icons.play_circle, label: 'Live 2', burmese: 'Live 2'),
-    (icon: Icons.sports_soccer_outlined, selected: Icons.sports_soccer, label: 'Soco', burmese: 'Soco'),
-    (icon: Icons.sensors_outlined, selected: Icons.sensors, label: 'YYZB', burmese: 'YYZB'),
-    (icon: Icons.tv_outlined, selected: Icons.tv, label: 'ColaTV', burmese: 'ColaTV'),
-    (icon: Icons.language_outlined, selected: Icons.language, label: 'Fawa', burmese: 'Fawa'),
-    (icon: Icons.tv_outlined, selected: Icons.tv, label: 'Channels', burmese: 'ချန်နယ်များ'),
-    (icon: Icons.video_library_outlined, selected: Icons.video_library, label: 'Highlights', burmese: 'အနှစ်ချုပ်'),
-  ];
-
   @override
   Widget build(BuildContext context) {
+    // Viewer-18: the shell's NavigationRail replaces this on wide layouts.
+    if (ViewerRailScope.of(context) &&
+        MediaQuery.sizeOf(context).width >= 900) {
+      return const SizedBox.shrink();
+    }
     final colors = Theme.of(context).colorScheme;
     const labelStyle = TextStyle(
       fontSize: 11,
@@ -42,10 +57,10 @@ class PremiumBottomNav extends StatelessWidget {
       textDirection: Directionality.of(context),
       textScaler: MediaQuery.textScalerOf(context),
     );
-    String labelOf(({IconData icon, IconData selected, String label, String burmese}) item) =>
+    String labelOf(_NavItem item) =>
         viewerText(context, item.label, item.burmese);
     var minimumWidth = 48.0;
-    for (final item in _items) {
+    for (final item in _navItems) {
       painter.text = TextSpan(text: labelOf(item), style: measuredStyle);
       painter.layout();
       minimumWidth = math.max(minimumWidth, painter.width.ceilToDouble() + 12);
@@ -62,13 +77,13 @@ class PremiumBottomNav extends StatelessWidget {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final fitting = math.max(1, (constraints.maxWidth / minimumWidth).floor());
-            final rows = (_items.length / fitting).ceil();
-            final columns = (_items.length / rows).ceil();
+            final rows = (_navItems.length / fitting).ceil();
+            final columns = (_navItems.length / rows).ceil();
             final width = (constraints.maxWidth / columns).floorToDouble();
             return Wrap(
               alignment: WrapAlignment.center,
-              children: List.generate(_items.length, (index) {
-                final item = _items[index];
+              children: List.generate(_navItems.length, (index) {
+                final item = _navItems[index];
                 final selected = selectedIndex == index;
                 final color = selected ? colors.primary : colors.onSurfaceVariant;
                 void select() => onSelected(index);
@@ -123,6 +138,38 @@ class PremiumBottomNav extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+
+/// Viewer-18: wide-layout navigation rail (same destinations/labels as the
+/// bottom nav). Labels always shown; destinations keep >=48dp targets via
+/// NavigationRail defaults.
+class PremiumNavigationRail extends StatelessWidget {
+  const PremiumNavigationRail({
+    super.key,
+    required this.selectedIndex,
+    required this.onSelected,
+  });
+  final int selectedIndex;
+  final ValueChanged<int> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return NavigationRail(
+      selectedIndex: selectedIndex,
+      onDestinationSelected: onSelected,
+      labelType: NavigationRailLabelType.all,
+      destinations: [
+        for (var i = 0; i < _navItems.length; i++)
+          NavigationRailDestination(
+            icon: Icon(_navItems[i].icon),
+            selectedIcon: Icon(_navItems[i].selected),
+            label: Text(viewerText(
+                context, _navItems[i].label, _navItems[i].burmese)),
+          ),
+      ],
     );
   }
 }

@@ -2,6 +2,15 @@ package com.example.football_viewer
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.drawable.Icon
+import android.util.Rational
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
@@ -156,6 +165,7 @@ class NativePlayerActivity : Activity() {
     private lateinit var forwardButton: TextView
     private lateinit var liveButton: TextView
     private var pausedForBackground = false
+    private var pipReceiver: BroadcastReceiver? = null
     private var forcedQualityHeight: Int? = null
     private lateinit var settingsPanel: LinearLayout
     private lateinit var settingsScroll: ScrollView
@@ -206,6 +216,7 @@ class NativePlayerActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        registerPipReceiver()
 
         // The fullscreen Media3 player must be allowed to paint behind the
         // punch-hole camera. Resizing the PlayerView to Full/Zoom alone cannot
@@ -979,6 +990,10 @@ class NativePlayerActivity : Activity() {
                 !isFinishing && !isDestroyed
 
             exo.addListener(object : Player.Listener {
+                override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                    if (currentPlayback()) updatePipParams()
+                }
+
                 override fun onTracksChanged(tracks: Tracks) {
                     if (!currentPlayback()) return
                     rebuildQualityOptions(tracks)
@@ -1012,6 +1027,7 @@ class NativePlayerActivity : Activity() {
 
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                     if (!currentPlayback()) return
+                    updatePipParams()
                     updatePlaybackTiming(activityResumed && playWhenReady)
                     progressWatchdog.resetBaseline(SystemClock.elapsedRealtime(), exo.currentPosition)
                 }
@@ -1900,7 +1916,112 @@ class NativePlayerActivity : Activity() {
         }
     }
 
+    // Viewer-29: native Android picture-in-picture. Entering PiP (Home /
+    // recents while playing) keeps video+audio with a play/pause action;
+    // leaving the app any other way still pauses cleanly in onPause.
+    private fun pipAction(): String = packageName + ".PIP_PLAY_PAUSE"
+
+    private fun registerPipReceiver() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val exo = player ?: return
+                if (exo.isPlaying) exo.pause() else exo.play()
+                updatePipParams()
+            }
+        }
+        pipReceiver = receiver
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(receiver, IntentFilter(pipAction()),
+                    Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(receiver, IntentFilter(pipAction()))
+            }
+        } catch (_: Throwable) {
+            pipReceiver = null
+        }
+    }
+
+    private fun pipParams(): PictureInPictureParams? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val exo = player
+        val playing = exo?.isPlaying == true
+        val width = exo?.videoSize?.width ?: 0
+        val height = exo?.videoSize?.height ?: 0
+        // Android only accepts aspect ratios between 0.418 and 2.39.
+        val ratio = if (width > 0 && height > 0) {
+            val value = width.toFloat() / height.toFloat()
+            when {
+                value < 0.42f -> Rational(42, 100)
+                value > 2.39f -> Rational(239, 100)
+                else -> Rational(width, height)
+            }
+        } else Rational(16, 9)
+        val intent = PendingIntent.getBroadcast(
+            this, 0, Intent(pipAction()).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val action = RemoteAction(
+            Icon.createWithResource(this,
+                if (playing) android.R.drawable.ic_media_pause
+                else android.R.drawable.ic_media_play),
+            if (playing) "Pause" else "Play",
+            if (playing) "Pause" else "Play",
+            intent)
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(ratio)
+            .setActions(listOf(action))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(playing)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    private fun updatePipParams() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        try {
+            pipParams()?.let { setPictureInPictureParams(it) }
+        } catch (_: Throwable) {
+            // PiP is optional; playback must continue without it.
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            player?.isPlaying == true && !isInPictureInPictureMode) {
+            try {
+                pipParams()?.let { enterPictureInPictureMode(it) }
+            } catch (_: Throwable) {
+                // Fall through to the clean-pause policy in onPause.
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode) {
+            // Video only in the small window; system shows PiP actions.
+            setControlsVisible(false)
+            if (::statusText.isInitialized) statusText.visibility = View.GONE
+            if (::terminalActions.isInitialized)
+                terminalActions.visibility = View.GONE
+        } else {
+            setControlsVisible(true)
+        }
+        updatePipParams()
+    }
+
     override fun onDestroy() {
+        pipReceiver?.let {
+            try { unregisterReceiver(it) } catch (_: Throwable) {}
+        }
+        pipReceiver = null
         clearControlsHideTimer()
         sourceSessions.close(sessionId)
         if (activePlayer.get() === this) activePlayer.clear()
@@ -1917,9 +2038,16 @@ class NativePlayerActivity : Activity() {
 
     override fun onPause() {
         clearControlsHideTimer()
+        // Viewer-29: in PiP the activity is paused but visible; keep
+        // playing. Otherwise pause cleanly in background (no unexplained
+        // audio / data drain, no media notification in this player).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+            isInPictureInPictureMode) {
+            activityResumed = true
+            super.onPause()
+            return
+        }
         activityResumed = false
-        // Viewer-29: pause cleanly in background (no unexplained audio /
-        // data drain, no media notification in this player).
         if (player?.isPlaying == true) {
             pausedForBackground = true
             player?.pause()

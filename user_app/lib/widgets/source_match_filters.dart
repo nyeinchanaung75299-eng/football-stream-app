@@ -70,7 +70,7 @@ class SourceMatchFilters extends StatelessWidget {
           const SizedBox(width: 4),
           Expanded(
             child: Text(
-              league ?? 'All leagues',
+              league ?? viewerText(context, 'All leagues', 'လိဂ်အားလုံး'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 12),
@@ -126,7 +126,7 @@ class SourceMatchFilters extends StatelessWidget {
               suffixIcon: controller.text.isEmpty
                   ? null
                   : IconButton(
-                      tooltip: 'Clear search',
+                      tooltip: viewerText(context, 'Clear search', 'ရှာဖွေမှု ရှင်းရန်'),
                       icon: const Icon(Icons.close_rounded),
                       onPressed: () {
                         controller.clear();
@@ -150,7 +150,7 @@ class SourceMatchFilters extends StatelessWidget {
                 onPressed: () => _pickLeague(context),
                 icon: const Icon(Icons.filter_list_rounded, size: 16),
                 label: Text(
-                  league ?? 'All leagues',
+                  league ?? viewerText(context, 'All leagues', 'လိဂ်အားလုံး'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -159,20 +159,22 @@ class SourceMatchFilters extends StatelessWidget {
           if (showStreamRoomFilter)
             Padding(
               padding: const EdgeInsets.only(top: 5, bottom: 3),
-              child: Row(
+              // Viewer-22: wrap instead of overflowing at 200% text.
+              child: Wrap(
+                spacing: 7,
+                runSpacing: 5,
                 children: [
                   ChoiceChip(
                     key: const ValueKey('yyzb-streams-only'),
-                    label: const Text('Streams only',
+                    label: Text(viewerText(context, 'Streams only', 'လိုင်းရှိသောပွဲများ'),
                         style: TextStyle(fontSize: 12)),
                     selected: streamsOnly,
                     onSelected: (_) => onStreamsOnlyChanged?.call(true),
                     materialTapTargetSize: MaterialTapTargetSize.padded,
                   ),
-                  const SizedBox(width: 7),
                   ChoiceChip(
                     key: const ValueKey('yyzb-all-football'),
-                    label: const Text('All football',
+                    label: Text(viewerText(context, 'All football', 'ဘောလုံးပွဲအားလုံး'),
                         style: TextStyle(fontSize: 12)),
                     selected: !streamsOnly,
                     onSelected: (_) => onStreamsOnlyChanged?.call(false),
@@ -188,7 +190,7 @@ class SourceMatchFilters extends StatelessWidget {
                 style: TextStyle(color: colors.onSurfaceVariant, fontSize: 11),
               )),
               IconButton(
-                tooltip: 'Refresh matches',
+                tooltip: viewerText(context, 'Refresh matches', 'ပွဲများ ပြန်ဖွင့်မယ်'),
                 onPressed: onRefresh,
                 icon: const Icon(Icons.refresh_rounded, size: 20),
                 constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
@@ -246,7 +248,7 @@ class _LeaguePickerState extends State<_LeaguePicker> {
                         ? widget.selected == null
                         : widget.selected == name;
                     return ListTile(
-                      title: Text(name.isEmpty ? 'All leagues' : name),
+                      title: Text(name.isEmpty ? viewerText(context, 'All leagues', 'လိဂ်အားလုံး') : name),
                       trailing: selected
                           ? const Icon(Icons.check_rounded)
                           : null,

@@ -550,8 +550,8 @@ class _ChannelsPageState extends State<ChannelsPage>
       if (!mounted) return;
       if (lines.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('No active stream line for this channel.'),
+          SnackBar(
+            content: Text(viewerText(context, 'No active stream line for this channel.', 'ဒီချန်နယ်အတွက် လိုင်း မရှိပါ။')),
           ),
         );
         return;
@@ -654,8 +654,8 @@ class _ChannelsPageState extends State<ChannelsPage>
     } catch (_) {
       if (mounted)
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not complete this action. Please try again.'),
+          SnackBar(
+            content: Text(viewerText(context, 'Could not complete this action. Please try again.', 'လုပ်ဆောင်မရပါ။ ပြန်စမ်းပါ။')),
           ),
         );
     }
@@ -684,12 +684,12 @@ class _ChannelsPageState extends State<ChannelsPage>
                 prefixIcon: const Icon(Icons.search),
                 suffixIcon: search.text.isEmpty
                     ? IconButton(
-                        tooltip: 'Refresh channels',
+                        tooltip: viewerText(context, 'Refresh channels', 'ချန်နယ်များ ပြန်ဖွင့်မယ်'),
                         onPressed: refresh,
                         icon: const Icon(Icons.refresh_rounded),
                       )
                     : IconButton(
-                        tooltip: 'Clear search',
+                        tooltip: viewerText(context, 'Clear search', 'ရှာဖွေမှု ရှင်းရန်'),
                         onPressed: () {
                           search.clear();
                           setState(() {});
@@ -719,14 +719,14 @@ class _ChannelsPageState extends State<ChannelsPage>
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
+                Text(viewerText(context,
                   'Channels could not load. Check your connection and retry.',
-                ),
+                  'ချန်နယ်များ ဖွင့်မရပါ။ အင်တာနက် စစ်ပြီး ပြန်စမ်းပါ။')),
                 const SizedBox(height: 12),
                 FilledButton.icon(
                   onPressed: () => refresh(),
                   icon: const Icon(Icons.refresh),
-                  label: const Text('Retry'),
+                  label: Text(viewerText(context, 'Retry', 'ပြန်စမ်းမယ်')),
                 ),
               ],
             ),
@@ -1188,7 +1188,7 @@ class _ChannelsPageState extends State<ChannelsPage>
                                         top: 0,
                                         right: 0,
                                         child: PopupMenuButton<String>(
-                                          tooltip: 'Options for $title',
+                                          tooltip: viewerText(context, 'Options for $title', '$title အတွက် ရွေးချယ်စရာများ'),
                                           icon: const Icon(
                                               Icons.more_vert_rounded),
                                           onSelected: (action) =>
@@ -1200,26 +1200,27 @@ class _ChannelsPageState extends State<ChannelsPage>
                                                 library.favorites.contains(
                                                       channel['id'].toString(),
                                                     )
-                                                    ? 'Remove favorite'
-                                                    : 'Add favorite',
+                                                    ? viewerText(context, 'Remove favorite', 'အကြိုက်ဆုံး ဖယ်မယ်')
+                                                    : viewerText(context, 'Add favorite', 'အကြိုက်ဆုံး ထည့်မယ်'),
                                               ),
                                             ),
-                                            const PopupMenuItem(
+                                            PopupMenuItem(
                                               value: 'vercel',
-                                              child: Text(
+                                              child: Text(viewerText(context,
                                                 'Try another connection',
-                                              ),
+                                                'အခြားချိတ်ဆက်မှု စမ်းမယ်')),
                                             ),
                                             if (library.recent.contains(
                                                 channel['id'].toString()))
-                                              const PopupMenuItem(
+                                              PopupMenuItem(
                                                 value: 'remove_recent',
-                                                child: Text(
-                                                    'Remove from Recently watched'),
+                                                child: Text(viewerText(context,
+                                                    'Remove from Recently watched',
+                                                    'မကြာသေးမီက ကြည့်ခဲ့သည်မှ ဖယ်မယ်')),
                                               ),
-                                            const PopupMenuItem(
+                                            PopupMenuItem(
                                               value: 'report',
-                                              child: Text('Report broken line'),
+                                              child: Text(viewerText(context, 'Report broken line', 'လိုင်းပျက် တိုင်ကြားမယ်')),
                                             ),
                                           ],
                                         ),

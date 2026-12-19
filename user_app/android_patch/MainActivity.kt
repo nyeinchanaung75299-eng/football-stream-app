@@ -10,6 +10,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import io.flutter.embedding.android.FlutterActivity
@@ -91,6 +93,34 @@ class MainActivity : FlutterActivity() {
                 getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
                     AlarmManager.RTC_WAKEUP, maxOf(now, kickoff - 10 * 60 * 1000), pending)
                 result.success("scheduled")
+            }
+
+        // S3: offline/metered state so Dart can throttle background polls
+        // on mobile data. ACCESS_NETWORK_STATE is already declared.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger,
+            "football_stream/connectivity")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "getState") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                try {
+                    val manager = getSystemService(ConnectivityManager::class.java)
+                    val network = manager?.activeNetwork
+                    val capabilities = network?.let {
+                        manager.getNetworkCapabilities(it)
+                    }
+                    val offline = capabilities == null ||
+                        !capabilities.hasCapability(
+                            NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    val metered = !offline && !capabilities!!.hasCapability(
+                        NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    result.success(mapOf("offline" to offline,
+                        "metered" to metered))
+                } catch (_: Exception) {
+                    result.success(mapOf("offline" to false,
+                        "metered" to false))
+                }
             }
 
         channel.setMethodCallHandler { call, result ->

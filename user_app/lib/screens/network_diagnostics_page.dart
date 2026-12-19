@@ -11,6 +11,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../app_update_service.dart';
 import '../backend_endpoint.dart';
 import '../network_endpoints.dart';
+import '../football_english.dart';
 import '../viewer_language.dart';
 
 class NetworkDiagnosticsPage extends StatefulWidget {
@@ -506,17 +507,21 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
 
   Future<void> _copyReport() async {
     final info = await PackageInfo.fromPlatform();
+    final unknownNames = await UnknownFootballNames.loadPersisted();
     final lines = [
       'NCA Viewer ${info.version} (${info.buildNumber})',
       'Checked at ${DateTime.now().toUtc().toIso8601String()}',
       for (final row in _results)
         '${row.title}: ${row.status.name}'
             "${RegExp(r'\bHTTP [0-9]{3}\b|\b[0-9]+ ms\b', caseSensitive: false).allMatches(row.detail).map((m) => ' · ${m[0]}').join()}",
+      // Viewer-7: unknown team/league aliases awaiting curation (local log).
+      if (unknownNames.isNotEmpty) 'Unknown football names:',
+      ...unknownNames.map((name) => '  $name'),
     ];
     await Clipboard.setData(ClipboardData(text: lines.join('\n')));
     if (mounted)
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Connection report copied.')),
+        SnackBar(content: Text(viewerText(context, 'Connection report copied.', 'ချိတ်ဆက်မှု အစီရင်ခံစာ ကူးပြီးပါပြီ။'))),
       );
   }
 
@@ -544,12 +549,12 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
         title: Text(viewerText(context, 'Connection check', 'ချိတ်ဆက်မှု စစ်ဆေးခြင်း')),
         actions: [
           IconButton(
-            tooltip: 'Copy report',
+            tooltip: viewerText(context, 'Copy report', 'အစီရင်ခံစာ ကူးရန်'),
             icon: const Icon(Icons.copy),
             onPressed: _results.isEmpty || _running ? null : _copyReport,
           ),
           IconButton(
-            tooltip: 'Run again',
+            tooltip: viewerText(context, 'Run again', 'ပြန်စမ်းရန်'),
             onPressed: _running ? null : _run,
             icon: const Icon(Icons.refresh_rounded),
           ),

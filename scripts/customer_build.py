@@ -42,7 +42,7 @@ def android(app,kind,p,mode):
   for host in [p['hosts'][role] for role in ['fawa41','fawa44','fawa55','fawa59']]+['193.47.62.41','193.47.62.44','193.47.62.55','193.47.62.59']:
    ET.SubElement(allowed,'domain',{'includeSubdomains':'false'}).text=host
   path=android/'app/src/main/res/xml/network_security_config.xml';path.parent.mkdir(parents=True,exist_ok=True);ET.ElementTree(network).write(path,encoding='unicode')
- if kind=='viewer':ET.SubElement(application,'activity',{ns+'name':'.NativePlayerActivity',ns+'exported':'false',ns+'screenOrientation':'unspecified',ns+'configChanges':'orientation|screenSize|keyboardHidden',ns+'theme':'@style/LaunchTheme'})
+ if kind=='viewer':ET.SubElement(application,'activity',{ns+'name':'.NativePlayerActivity',ns+'exported':'false',ns+'screenOrientation':'unspecified',ns+'configChanges':'orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden',ns+'supportsPictureInPicture':'true',ns+'resizeableActivity':'true',ns+'theme':'@style/LaunchTheme'})
  tree.write(manifest,encoding='unicode')
  from configure_android_permissions import configure
  configure(manifest)

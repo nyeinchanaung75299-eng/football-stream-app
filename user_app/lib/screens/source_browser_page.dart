@@ -27,6 +27,7 @@ import '../repository_logo.dart';
 import '../widgets/premium_bottom_nav.dart';
 import '../widgets/premium_match_card.dart';
 import '../widgets/source_match_filters.dart';
+import '../viewer_connectivity.dart';
 import '../viewer_language.dart';
 
 class SourceBrowserPage extends StatefulWidget {
@@ -133,6 +134,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
       // Restore its last verified public list without pausing revalidation.
       unawaited(_restoreLastGood(source, _feed));
     }
+    viewerConnectivityCached(); // Warm the S3 poll-throttle state.
     _sourceRefreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       final state = WidgetsBinding.instance.lifecycleState;
       if (mounted && widget.active &&
@@ -142,9 +144,15 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
         final live = _feed.data?.any(_live) ?? false;
         final now = DateTime.now();
         if (ViewerTabCache.sourceFresh(source)) return;
-        if (!live &&
-            _lastSourcePoll != null &&
-            now.difference(_lastSourcePoll!) < const Duration(minutes: 5)) {
+        // S3: no polls offline; slower polls on metered mobile data.
+        final connectivity = viewerConnectivityCached();
+        if (!shouldPollMetadata(
+          now: now,
+          lastPoll: _lastSourcePoll,
+          live: live,
+          offline: connectivity.offline,
+          metered: connectivity.metered,
+        )) {
           return;
         }
         _lastSourcePoll = now;
@@ -613,8 +621,8 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     await refresh;
     if (!silent && mounted && _feed.hasData && _feed.error != null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Could not refresh. Showing the previous results.'),
+        SnackBar(
+          content: Text(viewerText(context, 'Could not refresh. Showing the previous results.', 'ပြန်ဖွင့်မရပါ။ ယခင်ရလဒ်များ ပြထားသည်။')),
         ),
       );
     }
@@ -1046,7 +1054,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
             if (allMatches.isEmpty) {
               final hasFilters = _query.trim().isNotEmpty || _league != null;
               return _StateView(
-                title: 'No $title matches',
+                title: viewerText(context, 'No $title matches', '$title ပွဲ မရှိပါ'),
                 text: hasFilters
                     ? viewerText(context,
                         'This source returned no matches. Your search/filter is still saved and will apply when matches return.',
@@ -1089,8 +1097,8 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                         padding: const EdgeInsets.fromLTRB(12, 5, 12, 3),
                         child: Semantics(
                           liveRegion: true,
-                          child: const Text('Offline • showing last available results',
-                              style: TextStyle(fontSize: 11)),
+                          child: Text(viewerText(context, 'Offline • showing last available results', 'အင်တာနက်မရ • နောက်ဆုံးရလဒ်များ ပြထားသည်'),
+                              style: const TextStyle(fontSize: 11)),
                         ),
                       ),
                     ),

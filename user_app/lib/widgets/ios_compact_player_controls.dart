@@ -59,7 +59,7 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
         shrinkWrap: true,
         children: [
           ListTile(
-            title: const Text('Resolution'),
+            title: Text(viewerText(context, 'Resolution', 'ရုပ်ထွက်အရည်အသွေး')),
             subtitle: Text(viewerText(context,
                 'Auto is capped near 3 Mbps on iPhone for stable live playback.',
                 'iPhone တွင် တည်ငြိမ်ရန် Auto ကို 3 Mbps ခန့် ကန့်သတ်ထားသည်။')),
@@ -77,7 +77,7 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
             },
           ),
           if (videos.isEmpty)
-            const ListTile(title: Text('No manual resolutions available'), enabled: false),
+            ListTile(title: Text(viewerText(context, 'No manual resolutions available', 'ကိုယ်တိုင်ရွေးရန် အရည်အသွေး မရှိပါ')), enabled: false),
           for (final track in videos)
             ListTile(
               title: Text(track.h != null && track.h! > 0
@@ -99,7 +99,7 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
     await showModalBottomSheet<void>(
       context: context, showDragHandle: true,
       builder: (sheet) => SafeArea(child: ListView(shrinkWrap: true, children: [
-        const ListTile(title: Text('Audio track'), enabled: false),
+        ListTile(title: Text(viewerText(context, 'Audio track', 'အသံ')), enabled: false),
         ListTile(
           title: const Text('Auto'),
           selected: player.state.track.audio.id == 'auto',
@@ -109,7 +109,7 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
           },
         ),
         if (audios.isEmpty)
-          const ListTile(title: Text('No alternate audio tracks available'), enabled: false),
+          ListTile(title: Text(viewerText(context, 'No alternate audio tracks available', 'အခြားအသံ မရှိပါ')), enabled: false),
         for (final track in audios)
           ListTile(
             title: Text([
@@ -132,9 +132,9 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
     await showModalBottomSheet<void>(
       context: context, showDragHandle: true,
       builder: (sheet) => SafeArea(child: ListView(shrinkWrap: true, children: [
-        const ListTile(title: Text('Subtitles'), enabled: false),
+        ListTile(title: Text(viewerText(context, 'Subtitles', 'စာတန်းထိုး')), enabled: false),
         ListTile(
-          title: const Text('Off'),
+          title: Text(viewerText(context, 'Off', 'ပိတ်ရန်')),
           selected: player.state.track.subtitle.id == 'no',
           onTap: () {
             Navigator.pop(sheet);
@@ -142,7 +142,7 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
           },
         ),
         if (subtitles.isEmpty)
-          const ListTile(title: Text('No subtitles available'), enabled: false),
+          ListTile(title: Text(viewerText(context, 'No subtitles available', 'စာတန်းထိုး မရှိပါ')), enabled: false),
         for (final track in subtitles)
           ListTile(
             title: Text([
@@ -163,10 +163,10 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
     await showModalBottomSheet<void>(
       context: context, showDragHandle: true,
       builder: (sheet) => SafeArea(child: ListView(shrinkWrap: true, children: [
-        const ListTile(title: Text('Playback speed'), enabled: false),
+        ListTile(title: Text(viewerText(context, 'Playback speed', 'ဖွင့်နှုန်း')), enabled: false),
         for (final value in const [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
           ListTile(
-            title: Text(value == 1.0 ? 'Normal • 1×' : '${value}×'),
+            title: Text(value == 1.0 ? viewerText(context, 'Normal • 1×', 'ပုံမှန် • 1×') : '${value}×'),
             trailing: rate == value ? const Icon(Icons.check_rounded) : null,
             onTap: () {
               Navigator.pop(sheet);
@@ -182,11 +182,11 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
     await showModalBottomSheet<void>(
       context: context, showDragHandle: true,
       builder: (sheet) => SafeArea(child: ListView(shrinkWrap: true, children: [
-        const ListTile(title: Text('Player settings'), enabled: false),
+        ListTile(title: Text(viewerText(context, 'Player settings', 'Player ဆက်တင်များ')), enabled: false),
         ListTile(
           leading: const Icon(Icons.high_quality_rounded),
-          title: const Text('Resolution'),
-          subtitle: const Text('Available video tracks only'),
+          title: Text(viewerText(context, 'Resolution', 'ရုပ်ထွက်အရည်အသွေး')),
+          subtitle: Text(viewerText(context, 'Available video tracks only', 'ရနိုင်သော ဗီဒီယိုများသာ')),
           onTap: () {
             Navigator.pop(sheet);
             unawaited(_chooseVideo(context));
@@ -194,7 +194,7 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
         ),
         ListTile(
           leading: const Icon(Icons.speed_rounded),
-          title: const Text('Playback speed'),
+          title: Text(viewerText(context, 'Playback speed', 'ဖွင့်နှုန်း')),
           onTap: () {
             Navigator.pop(sheet);
             unawaited(_chooseSpeed(context));
@@ -202,7 +202,7 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
         ),
         ListTile(
           leading: const Icon(Icons.subtitles_rounded),
-          title: const Text('Subtitles'),
+          title: Text(viewerText(context, 'Subtitles', 'စာတန်းထိုး')),
           onTap: () {
             Navigator.pop(sheet);
             unawaited(_chooseSubtitles(context));
@@ -210,7 +210,7 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
         ),
         ListTile(
           leading: const Icon(Icons.volume_up_rounded),
-          title: const Text('Audio track'),
+          title: Text(viewerText(context, 'Audio track', 'အသံ')),
           onTap: () {
             Navigator.pop(sheet);
             unawaited(_chooseAudio(context));

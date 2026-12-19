@@ -6,7 +6,7 @@ const publicHeaders = {
 };
 const reply = (message, status) => new Response(message, { status, headers: publicHeaders });
 const legacyHosts = new Set(['images.fotmob.com', 'thumb.wikimedia.org']);
-const maxImageBytes = 1024 * 1024;
+const maxImageBytes = 512 * 1024;
 
 export function imageSource(value) {
   let url;
@@ -18,16 +18,29 @@ export function imageSource(value) {
 }
 
 async function cachedWorkerImage(request, path) {
+  const ifNoneMatch = request.headers.get('if-none-match');
   const response = await fetch('https://football-api.nyeinchanaung.us.ci' + path, {
     signal: AbortSignal.any([request.signal, AbortSignal.timeout(7500)]),
-    headers: {Accept: 'image/png,image/jpeg,image/webp'}, redirect: 'error',
+    headers: {Accept: 'image/png,image/jpeg,image/webp',
+      ...(ifNoneMatch ? {'If-None-Match': ifNoneMatch} : {})},
+    redirect: 'error',
   });
+  // S4: propagate the worker ETag/304 so revalidation stays header-only
+  // even on the Vercel fallback path.
+  const etag = response.headers.get('etag');
+  if (response.status === 304) {
+    return new Response(null, {status: 304, headers: {...publicHeaders,
+      ...(etag ? {ETag: etag} : {}),
+      'Cache-Control': 'public, max-age=3600',
+      'Vercel-CDN-Cache-Control': 'public, s-maxage=86400'}});
+  }
   const type = response.headers.get('Content-Type') || '';
   if (!response.ok || !/^image\/(png|jpe?g|webp)(?:;|$)/i.test(type)) {
     await response.body?.cancel(); throw Error('Image unavailable');
   }
   return new Response(response.body, {headers: {...publicHeaders,
-    'Content-Type': type, 'Cache-Control': 'public, max-age=3600',
+    'Content-Type': type, ...(etag ? {ETag: etag} : {}),
+    'Cache-Control': 'public, max-age=3600',
     'Vercel-CDN-Cache-Control': 'public, s-maxage=86400'}});
 }
 

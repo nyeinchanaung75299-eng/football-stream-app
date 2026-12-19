@@ -29,6 +29,7 @@ import '../widgets/compact_stream_line_title.dart';
 import '../app_update_service.dart';
 import '../live_feed_controller.dart';
 import '../myanmar_time.dart';
+import '../viewer_connectivity.dart';
 import '../viewer_language.dart';
 import '../viewer_notifications.dart';
 import '../player_loading.dart';
@@ -297,6 +298,7 @@ class _HomePageState extends State<HomePage> {
     }
 
     // Keep metadata fresh even when Realtime is unavailable.
+    viewerConnectivityCached(); // Warm the S3 poll-throttle state.
     _feedRefresh = Timer.periodic(const Duration(seconds: 60), (_) {
       final state = WidgetsBinding.instance.lifecycleState;
       if (mounted && widget.active &&
@@ -306,11 +308,17 @@ class _HomePageState extends State<HomePage> {
         final live =
             _feed.data?.any(_matchLive) ?? false;
         final now = DateTime.now();
-        // Keep live matches fresh; avoid repeating unchanged off-air catalog
-        // requests every minute when no match is in progress.
-        if (!live &&
-            _lastBackgroundPoll != null &&
-            now.difference(_lastBackgroundPoll!) < const Duration(minutes: 5)) {
+        // S3: no polls offline; slower polls on metered mobile data.
+        // Keep live matches fresh; avoid repeating unchanged off-air
+        // catalog requests every minute when no match is in progress.
+        final connectivity = viewerConnectivityCached();
+        if (!shouldPollMetadata(
+          now: now,
+          lastPoll: _lastBackgroundPoll,
+          live: live,
+          offline: connectivity.offline,
+          metered: connectivity.metered,
+        )) {
           return;
         }
         _lastBackgroundPoll = now;
@@ -997,8 +1005,8 @@ class _HomePageState extends State<HomePage> {
     await _feed.refresh(force: !silent);
     if (!silent && mounted && _feed.hasData && _feed.error != null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Could not refresh. Showing the previous results.'),
+        SnackBar(
+          content: Text(viewerText(context, 'Could not refresh. Showing the previous results.', 'ပြန်ဖွင့်မရပါ။ ယခင်ရလဒ်များ ပြထားသည်။')),
         ),
       );
     }
@@ -1244,8 +1252,8 @@ class _HomePageState extends State<HomePage> {
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('This match currently has no native stream.'),
+        SnackBar(
+          content: Text(viewerText(context, 'This match currently has no native stream.', 'ဒီပွဲအတွက် လိုင်း မရှိသေးပါ။')),
         ),
       );
       return;
@@ -1493,7 +1501,7 @@ class _HomePageState extends State<HomePage> {
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Player could not be opened.')),
+        SnackBar(content: Text(viewerText(context, 'Player could not be opened.', 'Player ဖွင့်မရပါ။'))),
       );
     }
   }
@@ -1508,7 +1516,7 @@ class _HomePageState extends State<HomePage> {
     }
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not open Telegram.')),
+        SnackBar(content: Text(viewerText(context, 'Could not open Telegram.', 'Telegram ဖွင့်မရပါ။'))),
       );
     }
   }
@@ -1570,8 +1578,8 @@ class _HomePageState extends State<HomePage> {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.sports_mma_outlined),
-                title: const Text('Combat Sports',
-                    style: TextStyle(fontWeight: FontWeight.w800)),
+                title: Text(viewerText(sheetContext, 'Combat Sports', 'ကိုယ်ခံပညာ အားကစား'),
+                    style: const TextStyle(fontWeight: FontWeight.w800)),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () {
                   Navigator.of(sheetContext).pop();
@@ -1608,11 +1616,11 @@ class _HomePageState extends State<HomePage> {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.monitor_heart_outlined),
-                title: const Text(
-                  'Connection diagnostics',
-                  style: TextStyle(fontWeight: FontWeight.w800),
+                title: Text(
+                  viewerText(sheetContext, 'Connection diagnostics', 'ချိတ်ဆက်မှု စစ်ဆေးခြင်း'),
+                  style: const TextStyle(fontWeight: FontWeight.w800),
                 ),
-                subtitle: const Text('Check API and fallback connectivity'),
+                subtitle: Text(viewerText(sheetContext, 'Check API and fallback connectivity', 'API နှင့် အရန် ချိတ်ဆက်မှု စစ်ရန်')),
                 onTap: () {
                   Navigator.of(sheetContext).pop();
                   Navigator.of(context).push(
@@ -1625,9 +1633,9 @@ class _HomePageState extends State<HomePage> {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.system_update_alt_rounded),
-                title: const Text(
-                  'Check for updates',
-                  style: TextStyle(fontWeight: FontWeight.w800),
+                title: Text(
+                  viewerText(sheetContext, 'Check for updates', 'Update စစ်ရန်'),
+                  style: const TextStyle(fontWeight: FontWeight.w800),
                 ),
                 subtitle: FutureBuilder<String>(
                   future: _updateVersionLabel,
@@ -1696,8 +1704,8 @@ class _HomePageState extends State<HomePage> {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.send_outlined),
-                title: const Text('Contact Telegram',
-                    style: TextStyle(fontWeight: FontWeight.w800)),
+                title: Text(viewerText(sheetContext, 'Contact Telegram', 'Telegram ဆက်သွယ်ရန်'),
+                    style: const TextStyle(fontWeight: FontWeight.w800)),
                 subtitle: const Text('@NyeinCHANAUNG7'),
                 trailing: const Icon(Icons.open_in_new_rounded),
                 onTap: _openTelegramContact,
@@ -1765,7 +1773,7 @@ class _HomePageState extends State<HomePage> {
         ),
         actions: [
           if (!widget.combatOnly) IconButton(
-            tooltip: 'Highlights',
+            tooltip: viewerText(context, 'Highlights', 'အနှစ်ချုပ်'),
             icon: const Icon(Icons.movie_outlined),
             onPressed: () {
               if (widget.onTabSelected != null) { widget.onTabSelected!(7); return; }
@@ -1786,7 +1794,7 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
           if (!widget.combatOnly) IconButton(
-            tooltip: 'Settings',
+            tooltip: viewerText(context, 'Settings', 'ဆက်တင်များ'),
             onPressed: _openAppMenu,
             icon: const Icon(Icons.tune_rounded),
           ),
@@ -1883,9 +1891,97 @@ class _HomePageState extends State<HomePage> {
           }
           final visible = groups.values.expand((group) => group).toList();
 
+          // Viewer-18: one card builder shared by the phone list and the
+          // wide two-column layout (natural heights, no fixed extent).
+          Widget matchCardFor(Map<String, dynamic> match) {
+          final m = match;
+          final links = playableLinks(m['stream_links']);
+          final nativeLinkCount = links.where((x) {
+            if (x['use_webview'] == true) return false;
+            return (x['stream_url']?.toString() ?? '').trim().isNotEmpty;
+          }).length;
+          final fallbackCount = (m['stream_count'] as num?)?.toInt() ?? 0;
+          final displayCount = nativeLinkCount > fallbackCount
+              ? nativeLinkCount
+              : fallbackCount;
+          final kickoff = DateTime.tryParse(
+            m['kickoff_at']?.toString() ?? '',
+          )?.toLocal();
+          final canWatch = displayCount > 0;
+
+          final matchCard = PremiumMatchCard(
+            eventTitle: widget.combatOnly ? m['event_title']?.toString() : null,
+            metaLabel: widget.combatOnly && kickoff == null && m['source_civil_date'] != null
+                ? "Source date · ${m['source_civil_date']}" : null,
+            league: englishKnownFootballName(
+              (m['league'] ?? 'Football').toString(),
+              kind: 'league',
+            ),
+            homeName: englishKnownFootballName(
+              (m['home_team'] ?? 'Home').toString(),
+            ),
+            awayName: englishKnownFootballName(
+              (m['away_team'] ?? 'Away').toString(),
+            ),
+            homeLogo: m['home_logo_url']?.toString(),
+            awayLogo: m['away_logo_url']?.toString(),
+            kickoff: kickoff == null ? null : myanmarTime(kickoff),
+            timeZoneLabel: 'MMT',
+            isLive: _matchLive(m),
+            canWatch: canWatch,
+            actionLabel: canWatch
+                ? (displayCount > 1
+                      ? 'WATCH LIVE  •  ' +
+                            displayCount.toString() +
+                            ' LINES'
+                      : 'WATCH LIVE')
+                : 'NOT READY',
+            onWatch: () => openPlayer(m),
+          );
+          final title = widget.combatOnly && m['event_title'] != null
+              ? m['event_title'].toString()
+              : "${m['home_team'] ?? 'Home'} vs ${m['away_team'] ?? 'Away'}";
+          final canRemind = !kIsWeb &&
+              defaultTargetPlatform == TargetPlatform.android &&
+              m['id'] != null &&
+              m['is_finished'] != true &&
+              kickoff != null &&
+              kickoff.isAfter(now);
+          final linked = widget.initialMatchId != null &&
+              m['id'] == widget.initialMatchId;
+          final highlightedCard = linked
+              ? Semantics(
+                  label: viewerText(context, 'Shared match', 'မျှဝေထားသော ပွဲ'),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                          color: Theme.of(context).colorScheme.primary,
+                          width: 2),
+                    ),
+                    child: matchCard,
+                  ),
+                )
+              : matchCard;
+          final card = canRemind
+              ? Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  highlightedCard,
+                  TextButton.icon(
+                    onPressed: () => _scheduleKickoffReminder(
+                      context, m['id'].toString(), title, kickoff,
+                    ),
+                    icon: const Icon(Icons.notifications_none),
+                    label: Text(viewerText(context, 'Remind me', 'သတိပေးပါ')),
+                  ),
+                ])
+              : highlightedCard;
+            return card;
+          }
+
           // Viewer-18: cap content width on tablet/desktop/web.
+          final wideHome = MediaQuery.sizeOf(context).width >= 900;
           return Center(child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
+            constraints: BoxConstraints(maxWidth: wideHome ? 1120 : 760),
             child: Column(children: [
             if (!widget.combatOnly)
               Padding(
@@ -1930,120 +2026,94 @@ class _HomePageState extends State<HomePage> {
                   ]),
                 ),
               ),
-            Expanded(child: RefreshIndicator(
-            onRefresh: refresh,
-            child: ListView.separated(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(10, 6, 10, 16),
-              itemCount: visible.isEmpty ? 1 : visible.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 8),
-              itemBuilder: (context, index) {
-                if (visible.isEmpty) {
-                  return Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Text(viewerText(context, 'No matches for this search', 'ရှာဖွေမှုနှင့် ကိုက်ညီသောပွဲ မတွေ့ပါ')),
-                  );
+            Expanded(child: LayoutBuilder(builder: (context, constraints) {
+              // Viewer-18: two columns on wide layouts; pairs keep natural
+              // card heights so 200% text cannot overflow a fixed extent.
+              if (constraints.maxWidth >= 720 && visible.isNotEmpty) {
+                final entries = <Object>[];
+                for (final group in groups.entries) {
+                  if (group.value.isEmpty) continue;
+                  entries.add(group.key);
+                  for (var i = 0; i < group.value.length; i += 2) {
+                    entries.add(group.value.sublist(
+                        i, (i + 2).clamp(0, group.value.length)));
+                  }
                 }
-                final m = visible[index];
-                final links = playableLinks(m['stream_links']);
-                final nativeLinkCount = links.where((x) {
-                  if (x['use_webview'] == true) return false;
-                  return (x['stream_url']?.toString() ?? '').trim().isNotEmpty;
-                }).length;
-                final fallbackCount = (m['stream_count'] as num?)?.toInt() ?? 0;
-                final displayCount = nativeLinkCount > fallbackCount
-                    ? nativeLinkCount
-                    : fallbackCount;
-                final kickoff = DateTime.tryParse(
-                  m['kickoff_at']?.toString() ?? '',
-                )?.toLocal();
-                final canWatch = displayCount > 0;
-
-                final matchCard = PremiumMatchCard(
-                  eventTitle: widget.combatOnly ? m['event_title']?.toString() : null,
-                  metaLabel: widget.combatOnly && kickoff == null && m['source_civil_date'] != null
-                      ? "Source date · ${m['source_civil_date']}" : null,
-                  league: englishKnownFootballName(
-                    (m['league'] ?? 'Football').toString(),
-                    kind: 'league',
+                return RefreshIndicator(
+                  onRefresh: refresh,
+                  child: ListView.separated(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(10, 6, 10, 16),
+                    itemCount: entries.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (context, index) {
+                      final entry = entries[index];
+                      if (entry is String) {
+                        return Padding(
+                          padding: const EdgeInsets.fromLTRB(5, 10, 5, 0),
+                          child: Semantics(
+                            header: true,
+                            child: Text(entry,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .titleMedium),
+                          ),
+                        );
+                      }
+                      final pair = entry as List<Map<String, dynamic>>;
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: matchCardFor(pair[0])),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: pair.length > 1
+                                ? matchCardFor(pair[1])
+                                : const SizedBox.shrink(),
+                          ),
+                        ],
+                      );
+                    },
                   ),
-                  homeName: englishKnownFootballName(
-                    (m['home_team'] ?? 'Home').toString(),
-                  ),
-                  awayName: englishKnownFootballName(
-                    (m['away_team'] ?? 'Away').toString(),
-                  ),
-                  homeLogo: m['home_logo_url']?.toString(),
-                  awayLogo: m['away_logo_url']?.toString(),
-                  kickoff: kickoff == null ? null : myanmarTime(kickoff),
-                  timeZoneLabel: 'MMT',
-                  isLive: _matchLive(m),
-                  canWatch: canWatch,
-                  actionLabel: canWatch
-                      ? (displayCount > 1
-                            ? 'WATCH LIVE  •  ' +
-                                  displayCount.toString() +
-                                  ' LINES'
-                            : 'WATCH LIVE')
-                      : 'NOT READY',
-                  onWatch: () => openPlayer(m),
                 );
-                final title = widget.combatOnly && m['event_title'] != null
-                    ? m['event_title'].toString()
-                    : "${m['home_team'] ?? 'Home'} vs ${m['away_team'] ?? 'Away'}";
-                final canRemind = !kIsWeb &&
-                    defaultTargetPlatform == TargetPlatform.android &&
-                    m['id'] != null &&
-                    m['is_finished'] != true &&
-                    kickoff != null &&
-                    kickoff.isAfter(now);
-                final linked = widget.initialMatchId != null &&
-                    m['id'] == widget.initialMatchId;
-                final highlightedCard = linked
-                    ? Semantics(
-                        label: 'Shared match',
-                        child: Container(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                                color: Theme.of(context).colorScheme.primary,
-                                width: 2),
-                          ),
-                          child: matchCard,
+              }
+              return RefreshIndicator(
+              onRefresh: refresh,
+              child: ListView.separated(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(10, 6, 10, 16),
+                itemCount: visible.isEmpty ? 1 : visible.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 8),
+                itemBuilder: (context, index) {
+                  if (visible.isEmpty) {
+                    return Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Text(viewerText(context, 'No matches for this search', 'ရှာဖွေမှုနှင့် ကိုက်ညီသောပွဲ မတွေ့ပါ')),
+                    );
+                  }
+                  final m = visible[index];
+                  final card = matchCardFor(m);
+                  final group = _matchGroup(m, now);
+                  final startsGroup = index == 0 || _matchGroup(visible[index - 1], now) != group;
+                  if (!startsGroup) return card;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(5, 10, 5, 8),
+                        child: Semantics(
+                          header: true,
+                          child: Text(group, style: Theme.of(context).textTheme.titleMedium),
                         ),
-                      )
-                    : matchCard;
-                final card = canRemind
-                    ? Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                        highlightedCard,
-                        TextButton.icon(
-                          onPressed: () => _scheduleKickoffReminder(
-                            context, m['id'].toString(), title, kickoff,
-                          ),
-                          icon: const Icon(Icons.notifications_none),
-                          label: const Text('Remind me'),
-                        ),
-                      ])
-                    : highlightedCard;
-                final group = _matchGroup(m, now);
-                final startsGroup = index == 0 || _matchGroup(visible[index - 1], now) != group;
-                if (!startsGroup) return card;
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(5, 10, 5, 8),
-                      child: Semantics(
-                        header: true,
-                        child: Text(group, style: Theme.of(context).textTheme.titleMedium),
                       ),
-                    ),
-                    card,
-                  ],
-                );
-              },
-            ),
-            )),
+                      card,
+                    ],
+                  );
+                },
+              ),
+
+              );
+            })),
             ]),
           ));
         },
@@ -2110,48 +2180,128 @@ class _PremiumLoadingState extends State<_PremiumLoading> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-
+    Widget bar(double width, double height) => Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest.withValues(alpha: .8),
+        borderRadius: BorderRadius.circular(8),
+      ),
+    );
+    // Viewer-15: skeleton match cards (static placeholders, no shimmer
+    // cost) under the status pill, instead of a lone spinner. Scrollable
+    // so landscape / 200% text cannot overflow.
     return Semantics(
       liveRegion: true,
       label: _slow
           ? 'Still loading. Check your connection.'
           : 'Loading live feed',
-      child: Center(
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-        decoration: BoxDecoration(
-          color: colors.surfaceContainerHighest.withValues(alpha: .55),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: colors.outlineVariant.withValues(alpha: .24),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 760),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 16,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.surfaceContainerHighest.withValues(
+                        alpha: .55,
+                      ),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: colors.outlineVariant.withValues(alpha: .24),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.4,
+                            color: colors.primary,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Flexible(
+                          child: Text(
+                            _slow
+                                ? viewerText(
+                                    context,
+                                    'Still loading — check your connection…',
+                                    'ဆက်လက် ဖွင့်နေဆဲ — အင်တာနက် စစ်ပါ…',
+                                  )
+                                : viewerText(
+                                    context,
+                                    'Loading live feed…',
+                                    'ပွဲစာရင်း ဖွင့်နေပါတယ်…',
+                                  ),
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                ExcludeSemantics(
+                  child: Column(
+                    children: [
+                      for (var i = 0; i < 3; i++) ...[
+                        Container(
+                          key: ValueKey('home-skeleton-$i'),
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: colors.surface,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: colors.outlineVariant.withValues(
+                                alpha: .28,
+                              ),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              bar(110, 14),
+                              const SizedBox(height: 14),
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  bar(46, 46),
+                                  bar(64, 16),
+                                  bar(46, 46),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [bar(90, 14), bar(90, 14)],
+                              ),
+                              const SizedBox(height: 14),
+                              bar(double.infinity, 48),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              width: 20,
-              height: 20,
-              child: CircularProgressIndicator(
-                strokeWidth: 2.4,
-                color: colors.primary,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Flexible(
-              child: Text(
-                _slow
-                    ? viewerText(context,
-                        'Still loading — check your connection…',
-                        'ဆက်လက် ဖွင့်နေဆဲ — အင်တာနက် စစ်ပါ…')
-                    : viewerText(
-                        context, 'Loading live feed…', 'ပွဲစာရင်း ဖွင့်နေပါတယ်…'),
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
-            ),
-          ],
-        ),
-      ),
       ),
     );
   }

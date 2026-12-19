@@ -33,6 +33,11 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
   bool _todayOnly = false;
   bool _loading = false, _hasMore = true, _opening = false;
   bool _retryMore = false;
+  // Viewer-32: true when the server applied search/filter (complete
+  // results); false only on the pre-migration local-filter fallback.
+  bool _serverFiltered = true;
+  final _knownLeagues = <String>{};
+  Timer? _filterDebounce;
   int _offset = 0, _epoch = 0;
   String? _error;
   @override
@@ -44,6 +49,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
 
   @override
   void dispose() {
+    _filterDebounce?.cancel();
     _scroll.dispose();
     _searchController.dispose();
     super.dispose();
@@ -67,9 +73,14 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
       _error = null;
     });
     try {
-      final rows = await widget.service.list(offset);
+      final page = await widget.service.search(offset,
+          query: _query, league: _league, todayOnly: _todayOnly);
+      final rows = page.rows;
       if (!mounted || epoch != _epoch) return;
       setState(() {
+        _serverFiltered = page.serverFiltered;
+        _knownLeagues.addAll(
+            rows.map((row) => (row['league'] ?? 'Highlights').toString()));
         final map = <String, Map<String, dynamic>>{
           if (more)
             for (final row in _items) row['id'].toString(): row,
@@ -96,6 +107,15 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
         });
       }
     }
+  }
+
+  // Viewer-32: re-query the server (debounced) instead of only filtering
+  // loaded pages.
+  void _scheduleFilterReload() {
+    _filterDebounce?.cancel();
+    _filterDebounce = Timer(const Duration(milliseconds: 350), () {
+      if (mounted) _load();
+    });
   }
 
   Future<void> _play(Map<String, dynamic> row) async {
@@ -221,7 +241,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
   @override
   Widget build(BuildContext context) {
     final visible = _visibleHighlights();
-    final leagues = _items.map((row) => (row['league'] ?? 'Highlights').toString()).toSet().toList()..sort();
+    final leagues = _knownLeagues.toList()..sort();
     return Scaffold(
     body: SafeArea(
       bottom: false,
@@ -234,12 +254,21 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
             league: _league,
             visibleCount: visible.length,
             onRefresh: () => _load(),
-            onQueryChanged: (value) => setState(() => _query = value),
-            onTodayChanged: (value) => setState(() => _todayOnly = value),
-            onLeagueChanged: (value) => setState(() => _league = value),
+            onQueryChanged: (value) {
+              setState(() => _query = value);
+              _scheduleFilterReload();
+            },
+            onTodayChanged: (value) {
+              setState(() => _todayOnly = value);
+              _scheduleFilterReload();
+            },
+            onLeagueChanged: (value) {
+              setState(() => _league = value);
+              _scheduleFilterReload();
+            },
           ),
           if (_loading || _opening) const LinearProgressIndicator(),
-          if (_hasMore && (_query.trim().isNotEmpty || _league != null || _todayOnly))
+          if (!_serverFiltered && _hasMore && (_query.trim().isNotEmpty || _league != null || _todayOnly))
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               child: Semantics(
@@ -291,7 +320,14 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
                           _loading
                               ? viewerText(context, 'Loading highlights…',
                                   'အနှစ်ချုပ်များ ဖွင့်နေပါတယ်…')
-                              : _items.isEmpty
+                              : _serverFiltered &&
+                                      (_query.trim().isNotEmpty ||
+                                          _league != null ||
+                                          _todayOnly)
+                                  ? viewerText(context,
+                                      'No highlights for these filters.',
+                                      'ဒီ filter နှင့် ကိုက်ညီတာ မတွေ့ပါ။')
+                                  : _items.isEmpty
                                   ? viewerText(context, 'No highlights found.',
                                       'အနှစ်ချုပ် မတွေ့ပါ။')
                                   : _hasMore

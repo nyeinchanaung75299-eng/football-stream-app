@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../theme_controller.dart';
+import '../viewer_language.dart';
 
 class ThemeModeButton extends StatelessWidget {
   const ThemeModeButton({super.key, this.asListTile = false});
@@ -19,18 +20,18 @@ class ThemeModeButton extends StatelessWidget {
           ThemeMode.system => Icons.brightness_auto_rounded,
         };
         final current = switch (controller.mode) {
-          ThemeMode.system => 'System',
-          ThemeMode.light => 'Light',
-          ThemeMode.dark => 'Dark',
+          ThemeMode.system => viewerText(context, 'System', 'စနစ်'),
+          ThemeMode.light => viewerText(context, 'Light', 'အလင်း'),
+          ThemeMode.dark => viewerText(context, 'Dark', 'အမှောင်'),
         };
 
         return PopupMenuButton<ThemeMode>(
-          tooltip: 'Theme · $current',
+          tooltip: viewerText(context, 'Theme · $current', 'အသွင်အပြင် · $current'),
           icon: asListTile ? null : Icon(icon),
           child: asListTile ? ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.palette_outlined),
-            title: const Text('Appearance', style: TextStyle(fontWeight: FontWeight.w800)),
+            title: Text(viewerText(context, 'Appearance', 'အသွင်အပြင်'), style: const TextStyle(fontWeight: FontWeight.w800)),
             subtitle: Text(current),
             trailing: Icon(icon),
           ) : null,
@@ -39,19 +40,19 @@ class ThemeModeButton extends StatelessWidget {
             _item(
               ThemeMode.system,
               Icons.brightness_auto_rounded,
-              'System',
+              viewerText(context, 'System', 'စနစ်'),
               controller.mode,
             ),
             _item(
               ThemeMode.light,
               Icons.light_mode_rounded,
-              'Light',
+              viewerText(context, 'Light', 'အလင်း'),
               controller.mode,
             ),
             _item(
               ThemeMode.dark,
               Icons.dark_mode_rounded,
-              'Dark',
+              viewerText(context, 'Dark', 'အမှောင်'),
               controller.mode,
             ),
           ],
