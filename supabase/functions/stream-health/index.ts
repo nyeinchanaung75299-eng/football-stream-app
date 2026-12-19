@@ -1,9 +1,14 @@
 import { getCompatibleAdminUser } from "../_shared/admin_firebase_identity.mjs";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+
+// Provided by the Supabase Edge Runtime; not in the JSR type package.
+declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
 import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { probeStreamFirstChunk } from "../_shared/stream_probe.mjs";
 import { probeChannelMedia } from "../_shared/channel_media_probe.mjs";
 import { sourceHash } from "../_shared/darkbyte_catalog.mjs";
+import { readLimitedJson } from "../_shared/limited_body.mjs";
+import { sameSecret, sameSecretDigest, secretAttemptAllowed, noteSecretFailure } from "../_shared/secret_compare.mjs";
 
 type LinkRow = {
   id: string;
@@ -35,22 +40,29 @@ Deno.serve(async (req) => {
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
     const serviceRole = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-    const cronSecret = Deno.env.get("CRON_SECRET");
+    // Per-function secret preferred; shared CRON_SECRET is the fallback
+    // during rotation (Backend-13).
+    const cronSecret = Deno.env.get("STREAM_HEALTH_CRON_SECRET") || Deno.env.get("CRON_SECRET");
 
     if (!supabaseUrl || !serviceRole) {
       return json({ error: "Supabase server credentials are missing." }, 500);
     }
 
-    let cronAuthorized =
-      !!cronSecret &&
-      req.headers.get("x-cron-secret") === cronSecret;
+    let cronAuthorized = false;
+    if (cronSecret && req.headers.has("x-cron-secret")) {
+      if (!secretAttemptAllowed("stream-health-cron", req)) {
+        return json({ error: "Too many attempts." }, 429);
+      }
+      cronAuthorized = await sameSecret(req.headers.get("x-cron-secret"), cronSecret);
+      if (!cronAuthorized) noteSecretFailure("stream-health-cron", req);
+    }
 
     const admin = createClient(supabaseUrl, serviceRole);
     const pulse = req.headers.get('x-nca-channel-source-key');
     let healthWorker = false;
     if (pulse && /^[a-f\d]{64}$/i.test(pulse)) {
       const {data: auth} = await admin.from('channel_source_sync_auth').select('secret_sha256').eq('id',1).maybeSingle();
-      healthWorker = auth?.secret_sha256 === await sourceHash(pulse);
+      healthWorker = await sameSecretDigest(pulse, auth?.secret_sha256 || "");
       cronAuthorized ||= healthWorker;
     }
     let adminAuthorized = false;
@@ -88,7 +100,7 @@ Deno.serve(async (req) => {
       return json({ error: "Admin or cron access required." }, 401);
     }
 
-    const body = await req.json().catch(() => ({}));
+    const body = await readLimitedJson(req, { limit: 16384, fallback: {} });
     const linkId = body?.link_id?.toString();
     const matchId = body?.match_id?.toString();
     const channelLineId = body?.channel_line_id?.toString();
@@ -139,10 +151,16 @@ Deno.serve(async (req) => {
       if(action==='preview' || action==='record_playback'){
         const id=String(body.channel_line_id||'');
         if(!/^[a-f\d-]{36}$/i.test(id))return json({error:'Invalid channel line'},400);
-        const {data:line,error}=await admin.from('channel_lines').select('id,label,stream_url,stream_type,referer,origin,key_id,key_data').eq('id',id).single();
+        const {data:line,error}=await admin.from('channel_lines').select('id,label,stream_type,key_id,key_data').eq('id',id).single();
         if(error||!line)return json({error:'Channel line unavailable'},404);
         const version=await rpc('channel_line_config_hash',{p_id:id});
-        if(action==='preview')return json({ok:true,line,version});
+        // Masked preview only (Backend-31): Admin playback test loads the
+        // protected line through the public streams route; raw URL/keys
+        // never leave this function.
+        if(action==='preview')return json({ok:true,line:{
+          id:line.id,label:line.label,stream_type:line.stream_type,
+          has_clearkey:Boolean(line.key_id&&line.key_data),
+        },version});
         if(body.version!==version)return json({error:'Source changed; test the current line'},409);
         const status=String(body.status);
         if(!['verified','failed','unsupported'].includes(status))return json({error:'Invalid playback result'},400);
@@ -241,14 +259,8 @@ Deno.serve(async (req) => {
       results,
     });
   } catch (error) {
-    console.error(error);
-    return json(
-      {
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      },
-      500,
-    );
+    console.error("stream-health failed");
+    return json({ ok: false, error: "Stream health check failed." }, 500);
   }
 });
 

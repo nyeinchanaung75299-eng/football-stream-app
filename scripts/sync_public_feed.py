@@ -2,6 +2,9 @@
 import json
 import os
 import sys
+import tempfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -24,12 +27,74 @@ headers = {
     "Accept": "application/json",
     "User-Agent": "football-stream-public-feed/5.0",
 }
+# Optional shared secret for public-feed-lines (Backend-7). Set the same
+# value as the FEED_SYNC_SECRET function secret and workflow secret.
+_feed_secret = os.environ.get("FEED_SYNC_SECRET", "").strip()
+if _feed_secret:
+    headers["x-feed-sync-secret"] = _feed_secret
+
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+PAGE_SIZE = 500
+MAX_PAGES = 20
 
 
-def get_json(url):
-    request = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(request, timeout=20) as response:
-        return json.loads(response.read().decode("utf-8"))
+def get_json(stage, url):
+    # Supabase reads occasionally time out transiently; retry with backoff
+    # instead of failing the whole feed sync (and leaving a stale snapshot).
+    last_reason = "connection failed"
+    for attempt in range(3):
+        started = time.monotonic()
+        request = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                raw = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    raise SystemExit(f"Public feed: {stage} exceeded the response size limit")
+                payload = json.loads(raw.decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            # 4xx will not fix itself; 5xx may be transient.
+            if error.code < 500:
+                raise SystemExit(f"Public feed: {stage} HTTP {error.code}")
+            last_reason = f"HTTP {error.code}"
+        except urllib.error.URLError as error:
+            last_reason = "timed out" if isinstance(error.reason, TimeoutError) else "connection failed"
+        except TimeoutError:
+            last_reason = "timed out"
+        except (UnicodeError, json.JSONDecodeError):
+            last_reason = "invalid JSON response"
+        else:
+            elapsed = time.monotonic() - started
+            print(f"Public feed: {stage} completed in {elapsed:.2f}s", file=sys.stderr)
+            return payload
+        elapsed = time.monotonic() - started
+        print(f"Public feed: {stage} {last_reason} after {elapsed:.2f}s (attempt {attempt + 1}/3)", file=sys.stderr)
+        if attempt < 2:
+            time.sleep(5 * (attempt + 1))
+    raise SystemExit(f"Public feed: {stage} {last_reason} after 3 attempts")
+
+
+def get_rows(stage, url):
+    rows = []
+    for page in range(MAX_PAGES):
+        payload = get_json(stage, f"{url}&limit={PAGE_SIZE}&offset={page * PAGE_SIZE}")
+        if not isinstance(payload, list):
+            raise SystemExit(f"Public feed: {stage} did not return a list")
+        rows.extend(payload)
+        if len(payload) < PAGE_SIZE:
+            return rows
+    raise SystemExit(f"Public feed: {stage} exceeded the page limit")
+
+
+def contains_private_fields(value):
+    if isinstance(value, dict):
+        private = {"keyid", "keydata", "clearkey", "privatekey", "servicerolekey"}
+        for key, item in value.items():
+            normalized = key.lower().replace("_", "").replace("-", "")
+            if (normalized in private and item) or contains_private_fields(item):
+                return True
+    if isinstance(value, list):
+        return any(contains_private_fields(item) for item in value)
+    return False
 
 
 match_params = {
@@ -37,7 +102,7 @@ match_params = {
     "is_active": "eq.true",
     "publish_state": "eq.published",
     "is_featured": "eq.true",
-    "order": "kickoff_at.asc,sort_order.asc",
+    "order": "kickoff_at.asc,sort_order.asc,id.asc",
 }
 
 match_url = (
@@ -52,22 +117,20 @@ counts_url = (
     + urllib.parse.urlencode(
         {
             "select": "match_id,stream_count",
+            "order": "match_id.asc",
         }
     )
 )
 
-data = get_json(match_url)
-counts = get_json(counts_url)
+data = get_rows("featured matches", match_url)
+counts = get_rows("stream counts", counts_url)
 
 backup_lines = get_json(
+    "public-feed-lines",
     SUPABASE_URL.rstrip("/")
     + "/functions/v1/public-feed-lines"
 )
 
-if not isinstance(data, list):
-    raise SystemExit("Supabase match feed did not return a list")
-if not isinstance(counts, list):
-    raise SystemExit("Supabase stream count view did not return a list")
 if not isinstance(backup_lines, dict) or backup_lines.get("ok") is not True:
     raise SystemExit("Safe stream backup function did not return a valid payload")
 
@@ -110,20 +173,29 @@ for row in data:
     clean["stream_links"] = direct_lines
     safe_data.append(clean)
 
-combat_schedule = get_json(SUPABASE_URL.rstrip("/") + "/rest/v1/rpc/get_viewer_combat_schedule")
+combat_schedule = get_json(
+    "combat schedule", SUPABASE_URL.rstrip("/") + "/rest/v1/rpc/get_viewer_combat_schedule"
+)
 if not isinstance(combat_schedule, list):
     raise SystemExit("Combat schedule unavailable")
 safe_data.extend(combat_schedule)
 
 out = sys.argv[1] if len(sys.argv) > 1 else "matches.json"
 
-with open(out, "w", encoding="utf-8") as fh:
-    json.dump(
-        safe_data,
-        fh,
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
+if contains_private_fields(safe_data):
+    raise SystemExit("Public feed contains private fields. The existing snapshot was preserved.")
+
+temporary_output = None
+try:
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=os.path.dirname(os.path.abspath(out)), delete=False,
+    ) as fh:
+        temporary_output = fh.name
+        json.dump(safe_data, fh, ensure_ascii=False, separators=(",", ":"))
+    os.replace(temporary_output, out)
+finally:
+    if temporary_output and os.path.exists(temporary_output):
+        os.unlink(temporary_output)
 
 print(
     json.dumps(

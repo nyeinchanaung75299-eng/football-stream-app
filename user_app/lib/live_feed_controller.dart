@@ -17,6 +17,8 @@ class LiveFeedController<T> extends ChangeNotifier {
   Object? get error => _error;
   bool get hasData => _data != null;
   bool get loading => _loading;
+  DateTime? _lastSuccessAt;
+  DateTime? get lastSuccessAt => _lastSuccessAt;
 
   /// Paint a persisted snapshot without waiting for the current API request.
   /// Never replace an authoritative successful response, even an empty list.
@@ -26,20 +28,31 @@ class LiveFeedController<T> extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> refresh() {
+  Future<void> refresh({bool force = false}) {
     if (_disposed) return Future<void>.value();
     final pending = _pending;
-    if (pending != null) return pending;
+    if (pending != null) {
+      // Viewer-38c: a manual (forced) refresh must not silently coalesce
+      // into an earlier silent one; queue one fresh attempt after it.
+      return force
+          ? pending.then((_) => refresh(force: true))
+          : pending;
+    }
 
     final completed = Completer<void>();
     _pending = completed.future;
     _loading = true;
-    _error = null;
+    // Keep the prior error visible until this attempt resolves so the
+    // stale/offline banner does not flicker or re-announce (Viewer-38c).
     notifyListeners();
     unawaited(() async {
       try {
         final next = await load();
-        if (!_disposed) _data = next;
+        if (!_disposed) {
+          _data = next;
+          _error = null;
+          _lastSuccessAt = DateTime.now();
+        }
       } catch (error) {
         if (!_disposed) _error = error;
       } finally {

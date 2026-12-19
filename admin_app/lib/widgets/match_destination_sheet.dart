@@ -12,6 +12,13 @@ class MatchDestinationSheet extends StatefulWidget {
 
 class _MatchDestinationSheetState extends State<MatchDestinationSheet> {
   String query = '';
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
   @override
   Widget build(BuildContext context) {
     final matches = widget.matches
@@ -30,15 +37,54 @@ class _MatchDestinationSheetState extends State<MatchDestinationSheet> {
         Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14),
             child: TextField(
-              decoration: const InputDecoration(
+              controller: _search,
+              autocorrect: false,
+              enableSuggestions: false,
+              textInputAction: TextInputAction.search,
+              decoration: InputDecoration(
                   isDense: true,
                   hintText: 'Search teams or leagues',
-                  prefixIcon: Icon(Icons.search)),
+                  prefixIcon: const Icon(Icons.search),
+                  suffixIcon: query.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Clear search',
+                          icon: const Icon(Icons.close),
+                          onPressed: () => setState(() {
+                            _search.clear();
+                            query = '';
+                          }),
+                        )),
               onChanged: (value) => setState(() => query = value),
+            )),
+        Padding(
+            padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Semantics(
+                liveRegion: true,
+                child: Text(
+                    '${matches.length} of ${widget.matches.length} matches',
+                    style: const TextStyle(fontSize: 12)),
+              ),
             )),
         Expanded(
             child: matches.isEmpty
-                ? const Center(child: Text('No matching NCA matches.'))
+                ? Center(
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      const Text('No matching NCA matches.'),
+                      if (query.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        OutlinedButton(
+                          onPressed: () => setState(() {
+                            _search.clear();
+                            query = '';
+                          }),
+                          child: const Text('Clear search'),
+                        ),
+                      ],
+                    ]),
+                  )
                 : ListView.builder(
                     controller: controller,
                     itemCount: matches.length,

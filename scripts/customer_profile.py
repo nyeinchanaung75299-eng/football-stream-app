@@ -11,6 +11,9 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parents[1]
 OLD_OWNER = 'nyeinchanaung75299-eng'
 OLD_PROJECT = 'woggzixprvyjnfjzsglz'
+OLD_TELEGRAM_HANDLE = 'NyeinCHANAUNG7'
+OLD_FIREBASE_PROJECT = 'nca-admin'
+ADMIN_IDENTITY = 'admin_app/lib/services/admin_identity.dart'
 OWNED_HOSTS = {
  'football-api.nyeinchanaung.us.ci':'api', 'football-api.nyeinchanaung.ccwu.cc':'api_alt',
  'football-public-api.nyeinchanaung75299-eng.workers.dev':'api_workers',
@@ -30,8 +33,10 @@ ALLOWED = ('admin_app/lib/', 'admin_app/web/', 'user_app/lib/', 'user_app/web/',
 def load_profile(path):
  p=json.loads(Path(path).read_text())
  required={'id','test_only','viewer_name','admin_name','viewer_package','admin_package',
-           'supabase_ref','publishable_key','repository','hosts','primary_color','logo_png'}
- if set(p)!=required:raise ValueError('Profile has missing or unknown fields')
+           'supabase_ref','publishable_key','repository','hosts','primary_color','logo_png',
+           'telegram_handle'}
+ if not required <= p.keys() or p.keys() - required - {'firebase_project_id'}:
+  raise ValueError('Profile has missing or unknown fields')
  if not re.fullmatch(r'[a-z][a-z0-9-]{2,40}',p['id']):raise ValueError('Invalid customer id')
  if type(p['test_only']) is not bool:raise ValueError('test_only must be boolean')
  for key in ('viewer_name','admin_name'):
@@ -44,6 +49,12 @@ def load_profile(path):
  if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',p['repository']) or OLD_OWNER in p['repository']:
   raise ValueError('Separate release repository required')
  if not re.fullmatch(r'#[A-Fa-f0-9]{6}',p['primary_color']):raise ValueError('Invalid theme color')
+ if not isinstance(p['telegram_handle'],str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{4,31}',p['telegram_handle']) or p['telegram_handle'].lower()==OLD_TELEGRAM_HANDLE.lower():
+  raise ValueError('A customer-owned Telegram handle is required')
+ firebase=p.get('firebase_project_id')
+ if firebase is not None and (not isinstance(firebase,str) or
+    not re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]',firebase) or firebase==OLD_FIREBASE_PROJECT):
+  raise ValueError('Use a separate customer Firebase project')
  if set(p['hosts'])!=set(OWNED_HOSTS.values()):raise ValueError('Every backend/relay/guide/origin route must be configured')
  if len(set(p['hosts'].values()))!=len(p['hosts']):raise ValueError('Endpoint aliases must be distinct to preserve constant route sets')
  for host in p['hosts'].values():
@@ -64,7 +75,8 @@ def mapping(p):
  owner,repo=p['repository'].split('/')
  return {**{old:p['hosts'][role] for old,role in OWNED_HOSTS.items()},
   OLD_PROJECT:p['supabase_ref'], OLD_OWNER+'.github.io':owner+'.github.io',
-  OLD_OWNER:owner, 'football-stream-app':repo,
+  OLD_OWNER:owner, 'football-stream-app':repo, OLD_TELEGRAM_HANDLE:p['telegram_handle'],
+  OLD_FIREBASE_PROJECT:p.get('firebase_project_id') or 'customer-firebase-unconfigured',
   'com/example/football_viewer':p['viewer_package'].replace('.','/'),
   'com/example/football_admin':p['admin_package'].replace('.','/'),
   'com.example.football_viewer':p['viewer_package'], 'com.example.football_admin':p['admin_package']}
@@ -108,7 +120,23 @@ def prepare(profile,output,root=ROOT):
    if name in ('scripts/customer_profile.py','scripts/customer_build.py'):
     rendered[name]=data;continue
    text=transform(data.decode(),p)
-   if re.search(r'nyeinchanaung(?:[.]|[0-9])|woggzixprvyjnfjzsglz|phc_[A-Za-z0-9]',text,re.I):
+   if name==ADMIN_IDENTITY:
+    start=text.index('      options: FirebaseOptions(')
+    end=text.index('\n      ),',start)+len('\n      ),')
+    text=text[:start]+'''      options: FirebaseOptions(
+        apiKey: kIsWeb
+            ? const String.fromEnvironment('CUSTOMER_FIREBASE_WEB_API_KEY')
+            : const String.fromEnvironment('CUSTOMER_FIREBASE_ANDROID_API_KEY'),
+        appId: kIsWeb
+            ? const String.fromEnvironment('CUSTOMER_FIREBASE_WEB_APP_ID')
+            : const String.fromEnvironment('CUSTOMER_FIREBASE_ANDROID_APP_ID'),
+        projectId: const String.fromEnvironment('CUSTOMER_FIREBASE_PROJECT_ID'),
+        messagingSenderId: const String.fromEnvironment('CUSTOMER_FIREBASE_SENDER_ID'),
+        authDomain: kIsWeb
+            ? const String.fromEnvironment('CUSTOMER_FIREBASE_AUTH_DOMAIN')
+            : null,
+      ),'''+text[end:]
+   if re.search(r'nyeinchanaung(?:[.]|[0-9])|woggzixprvyjnfjzsglz|phc_[A-Za-z0-9]|nca-admin|218156804573',text,re.I):
     raise ValueError('Unmapped production reference in '+name)
    data=text.encode()
   except UnicodeDecodeError:pass
@@ -123,6 +151,7 @@ def prepare(profile,output,root=ROOT):
   rendered[name]=data
  logo=(ROOT/p['logo_png']).read_bytes()
  rendered['user_app/assets/customer_icon.png']=logo
+ rendered['admin_app/assets/customer_icon.png']=logo
  rendered[p['logo_png']]=logo
  for name in list(rendered):
   if name.endswith('nca_icon.png'):rendered[name]=logo

@@ -3,12 +3,26 @@ import gzip
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timezone
 
 spec=importlib.util.spec_from_file_location('channel_epg',pathlib.Path(__file__).with_name('channel_epg.py'))
 epg=importlib.util.module_from_spec(spec);spec.loader.exec_module(epg)
 
 class ChannelEpgTests(unittest.TestCase):
+    def test_xml_budgets_reject_oversized_feeds_and_programme_lists(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache = pathlib.Path(folder)
+            with gzip.open(cache / 'fixture.xml.gz', 'wb') as output:
+                output.write(b'<tv><programme/><programme/></tv>')
+            args = ('fixture', 'https://example.invalid/guide.xml.gz', 'QA'), cache, datetime(2026,11,8,6,tzinfo=timezone.utc)
+            with patch.object(epg, 'MAX_XML_BYTES', 16):
+                with self.assertRaisesRegex(ValueError, 'decompressed size budget'):
+                    epg.read_feed(*args)
+            with patch.object(epg, 'MAX_XML_PROGRAMMES', 1):
+                with self.assertRaisesRegex(ValueError, 'programme count budget'):
+                    epg.read_feed(*args)
+
     def test_timezone_and_invalid_wall_time(self):
         self.assertEqual(epg.timestamp('20261108103000 +0530'),epg.timestamp('20261108050000 +0000'))
         self.assertIsNone(epg.timestamp('20260230123000 +0000'))

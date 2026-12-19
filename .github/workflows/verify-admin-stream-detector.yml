@@ -7,6 +7,7 @@ on:
       - 'admin_app/**'
       - 'user_app/**'
       - 'supabase/functions/viewer-network-api/**'
+      - 'supabase/functions/viewer-notify/**'
       - 'supabase/functions/_shared/viewer_network_api.mjs'
       - 'scripts/test_viewer_network_api.mjs'
       - 'cloudflare/public-api/src/website_stream_scanner.mjs'
@@ -38,6 +39,10 @@ on:
       - 'scripts/test_configure_android_permissions.py'
       - 'scripts/test_detector_resource_observer.mjs'
       - 'scripts/test_channel_media_probe.mjs'
+      - 'scripts/test_highlight_details_error.mjs'
+      - 'scripts/test_repository_fixture_scope.mjs'
+      - 'scripts/test_repository_mpd_sync.mjs'
+      - 'scripts/test_viewer_notify.mjs'
       - '.github/workflows/verify-admin-stream-detector.yml'
   workflow_dispatch:
 
@@ -51,9 +56,10 @@ permissions:
 jobs:
   admin-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Test website scanner API and network backup
         run: |
           python3 -m unittest discover -s scripts -p 'test_configure_android_permissions.py'
@@ -77,31 +83,60 @@ jobs:
           node --test scripts/test_epg_host_match.mjs
           node --test scripts/test_football_highlights.mjs
           node --test scripts/test_public_highlights.mjs
+          node --test scripts/test_highlight_details_error.mjs scripts/test_repository_fixture_scope.mjs scripts/test_repository_mpd_sync.mjs scripts/test_viewer_notify.mjs
           node --test supabase/functions/_shared/nca_private_admin_bot.test.mjs
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '21'
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: stable
+          flutter-version: "3.50.3"
           cache: true
       - name: Generate Android project
         working-directory: admin_app
         run: |
+          had_widget_test=false
+          if test -e test/widget_test.dart; then had_widget_test=true; fi
           flutter create --platforms=android .
           python3 ../scripts/configure_gradle_distribution.py android/gradle/wrapper/gradle-wrapper.properties
-          rm -f test/widget_test.dart
+          if [ "$had_widget_test" = false ]; then rm -f test/widget_test.dart; fi
       - name: Install dependencies
         working-directory: admin_app
         run: flutter pub get
       - name: Analyze and test
+        id: admin-tests
         working-directory: admin_app
         run: |
           flutter analyze --no-fatal-infos
-          flutter test
+          set -o pipefail
+          test_log="$(mktemp)"
+          trap 'rm -f "$test_log"' EXIT
+          if timeout --kill-after=20s 5m flutter test --coverage --concurrency=1 --reporter expanded 2>&1 | tee "$test_log"; then
+            echo 'coverage_collected=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          else
+            test_status=$?
+          fi
+          if ! grep -Fq 'Shell subprocess crashed with segmentation fault.' "$test_log"; then
+            exit "$test_status"
+          fi
+          if grep -E ' \[E\]$' "$test_log" | grep -vE '^[0-9]{2}:[0-9]{2} .*: loading ' > /dev/null; then
+            exit "$test_status"
+          fi
+          echo '::warning::Flutter tester crashed during the coverage run. Re-running every Admin test without coverage.'
+          timeout --kill-after=20s 5m flutter test --concurrency=1 --reporter expanded
+      - name: Upload Admin coverage
+        if: steps.admin-tests.outputs.coverage_collected == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nca-admin-test-coverage
+          path: admin_app/coverage/lcov.info
+          retention-days: 7
+          if-no-files-found: error
       - name: Verify Web-only Admin source cache in Chrome
         if: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.title, '[admin-web-only]') }}
         working-directory: admin_app
@@ -125,7 +160,7 @@ jobs:
           grep -q 'flutter_bootstrap.js?v=' build/web/index.html
       - name: Upload reviewable Admin Web preview
         if: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.title, '[admin-web-only]') }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: admin-web-preview
           path: admin_app/build/web/
@@ -140,25 +175,29 @@ jobs:
     # These changes touch only Admin Web; skip native Viewer generation/build.
     if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.event.pull_request.title, '[admin-web-only]') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '21'
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: stable
+          flutter-version: "3.50.3"
           cache: true
       - name: Generate Viewer Android project
         working-directory: user_app
         run: |
+          had_widget_test=false
+          if test -e test/widget_test.dart; then had_widget_test=true; fi
           flutter create --platforms=android .
           python3 ../scripts/configure_gradle_distribution.py android/gradle/wrapper/gradle-wrapper.properties
-          rm -f test/widget_test.dart
+          if [ "$had_widget_test" = false ]; then rm -f test/widget_test.dart; fi
       - name: Verify compact Web and native player UI contracts
         run: |
           python3 scripts/generate_embedded_player.py --check
@@ -186,8 +225,11 @@ jobs:
           gk.write_text(s)
           dest = Path('android/app/src/main/kotlin/com/example/football_viewer')
           dest.mkdir(parents=True, exist_ok=True)
-          for name in ('MainActivity.kt', 'NativePlayerActivity.kt'):
-              shutil.copy2(Path('android_patch') / name, dest / name)
+          for source in Path('android_patch').glob('*.kt'):
+              shutil.copy2(source, dest / source.name)
+          icon = Path('android/app/src/main/res/drawable/nca_icon.png')
+          icon.parent.mkdir(parents=True, exist_ok=True)
+          shutil.copy2('assets/nca_icon.png', icon)
           java = Path('android/app/src/main/java/com/example/football_viewer')
           java.mkdir(parents=True, exist_ok=True)
           shutil.copy2(Path('android_patch/PlaybackSourceSessions.java'), java / 'PlaybackSourceSessions.java')
@@ -213,7 +255,14 @@ jobs:
         working-directory: user_app
         run: |
           flutter analyze --no-fatal-infos
-          flutter test
+          flutter test --coverage
+      - name: Upload Viewer coverage
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nca-viewer-test-coverage
+          path: user_app/coverage/lcov.info
+          retention-days: 7
+          if-no-files-found: error
       - name: Compile Viewer debug APK
         working-directory: user_app
         run: bash ../scripts/ci_retry_gradle_429.sh flutter build apk --debug

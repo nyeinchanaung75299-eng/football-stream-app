@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../widgets/admin_feedback.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -42,17 +43,15 @@ class _ActiveViewersPageState extends State<ActiveViewersPage> {
       body: FutureBuilder<Map<String, dynamic>>(
         future: _report,
         builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
+          if (!snapshot.hasData && !snapshot.hasError) {
             return const Center(child: CircularProgressIndicator());
           }
           final report = snapshot.data;
-          if (report == null || snapshot.hasError) {
-            return Center(
-              child: FilledButton.icon(
-                onPressed: _refresh,
-                icon: const Icon(Icons.refresh_rounded),
-                label: const Text('Activity unavailable · Retry'),
-              ),
+          if (report == null) {
+            return AdminErrorPanel(
+              message: 'Viewer activity is unavailable. Check your connection and retry.',
+              onRetry: _refresh,
+              retryLabel: 'Retry loading activity',
             );
           }
           final total = (report['month'] as num?) ?? 0;
@@ -65,6 +64,9 @@ class _ActiveViewersPageState extends State<ActiveViewersPage> {
               child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
+                  if (snapshot.connectionState == ConnectionState.waiting ||
+                      snapshot.hasError)
+                    const LinearProgressIndicator(),
                   Container(
                     padding: const EdgeInsets.all(18),
                     decoration: BoxDecoration(

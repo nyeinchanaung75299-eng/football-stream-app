@@ -63,14 +63,17 @@ class SourceRoutePolicy {
       client.close();
     }
     _base = base;
-    _until = _now().add(const Duration(minutes: 1));
+    // S1: cache a failed Cloudflare probe for 5 minutes and a success for
+    // 15, instead of re-probing every minute. A later verified Cloudflare
+    // read (knownPrimary) still overrides a cached Vercel choice above.
+    _until = _now().add(Duration(minutes: base == vercelBackupBase ? 5 : 15));
     return base;
   }
 
   void failed(String base) {
     if (!_cloudflare.contains(base)) return;
     _base = vercelBackupBase;
-    _until = _now().add(const Duration(minutes: 1));
+    _until = _now().add(const Duration(minutes: 5));
   }
 
   Future<T> read<T>(Future<T> Function(String base) load) async {

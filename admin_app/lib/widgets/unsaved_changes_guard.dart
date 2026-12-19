@@ -111,7 +111,7 @@ class _UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
       onPopInvokedWithResult: (didPop, result) async {
         if (didPop || asking) return;
         if (widget.busy) {
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+          ScaffoldMessenger.maybeOf(context)?..hideCurrentSnackBar()..showSnackBar(const SnackBar(
               content: Text(
                   'Save is still running. Please wait for confirmation.')));
           return;

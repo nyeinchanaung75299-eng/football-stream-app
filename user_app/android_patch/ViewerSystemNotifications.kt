@@ -10,6 +10,7 @@ import android.graphics.BitmapFactory
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -29,6 +30,21 @@ internal class ViewerSystemNotifications(
                     result.success(null)
                 }
                 "consumeTap" -> result.success(consumeTap())
+                "openNotificationSettings" -> {
+                    // Viewer-34 recovery path after permission denial.
+                    try {
+                        val intent = if (Build.VERSION.SDK_INT >= 26) {
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                        } else {
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                .setData(Uri.parse("package:" + activity.packageName))
+                        }
+                        activity.startActivity(intent)
+                    } catch (_: Exception) {
+                    }
+                    result.success(null)
+                }
                 "show" -> {
                     show(call)
                     result.success(null)

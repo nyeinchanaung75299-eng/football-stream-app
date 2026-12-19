@@ -7,11 +7,35 @@ import 'package:football_viewer/app_update_installer_io.dart';
 import 'package:football_viewer/apk_action.dart';
 
 void main() {
+  test('cancelled APK is removed and never delivered', () async {
+    final dir = await Directory.systemTemp.createTemp('cancelled-apk-test');
+    addTearDown(() => dir.delete(recursive: true));
+    final cancellation = ApkDownloadCancellation();
+    var requested = 0;
+    await expectLater(
+      downloadAndInstallApk(
+        'https://release.example/app.apk',
+        expectedSha256: sha256.convert([1, 2, 3]).toString(),
+        temporaryDirectory: () async => dir,
+        clientFactory: () => MockClient((_) async {
+          requested++;
+          return http.Response.bytes([1, 2, 3], 200, headers: {'content-length': '3'});
+        }),
+        cancellation: cancellation,
+        onProgress: (_) => cancellation.cancel(),
+        deliverVerifiedFile: (_, __) async => fail('Cancelled package was delivered.'),
+      ),
+      throwsA(isA<ApkDownloadCancelled>()),
+    );
+    expect(requested, 1);
+    expect(await dir.list().isEmpty, isTrue);
+  });
   for (final action in ApkAction.values) {
     test('$action receives only hash-verified APK bytes', () async {
       final dir = await Directory.systemTemp.createTemp('verified-apk-test');
       final bytes = [80, 75, 3, 4, 1, 2, 3];
       var delivered = 0;
+      final progress = <double>[];
       try {
         await downloadAndInstallApk(
           'https://release.example/app.apk',
@@ -19,7 +43,10 @@ void main() {
           action: action,
           temporaryDirectory: () async => dir,
           clientFactory: () =>
-              MockClient((_) async => http.Response.bytes(bytes, 200)),
+              MockClient((_) async => http.Response.bytes(bytes, 200, headers: {
+                'content-length': bytes.length.toString(),
+              })),
+          onProgress: progress.add,
           deliverVerifiedFile: (path, actual) async {
             delivered++;
             expect(actual, action);
@@ -27,6 +54,7 @@ void main() {
           },
         );
         expect(delivered, 1);
+        expect(progress, [0.99, 1.0]);
       } finally {
         await dir.delete(recursive: true);
       }
@@ -50,6 +78,7 @@ void main() {
           throwsStateError,
         );
         expect(delivered, 0);
+        expect(await dir.list().isEmpty, isTrue);
       } finally {
         await dir.delete(recursive: true);
       }

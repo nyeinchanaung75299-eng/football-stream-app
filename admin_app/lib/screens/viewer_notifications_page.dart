@@ -3,6 +3,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
 import '../services/admin_identity.dart';
+import '../widgets/unsaved_changes_guard.dart';
+import '../widgets/admin_feedback.dart';
 
 class ViewerNotificationsPage extends StatefulWidget {
   const ViewerNotificationsPage({
@@ -23,10 +25,18 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
   late final _title = TextEditingController(text: widget.initialTitle);
   late final _body = TextEditingController(text: widget.initialBody);
   final _image = TextEditingController();
+  final _testCode = TextEditingController();
   late Future<dynamic> _report = _load();
   final _requests = <(String, String, String, String), String>{};
+  final _form = GlobalKey<FormState>();
+  final _titleFocus = FocusNode();
+  final _bodyFocus = FocusNode();
+  final _imageFocus = FocusNode();
+  final _testCodeFocus = FocusNode();
+  bool _requireTestCode = false;
   String _destination = 'home';
   bool _busy = false;
+  bool _previewing = false;
   String? _status;
 
   Future<dynamic> _load() => Supabase.instance.client
@@ -38,6 +48,11 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
     _title.dispose();
     _body.dispose();
     _image.dispose();
+    _testCode.dispose();
+    _titleFocus.dispose();
+    _bodyFocus.dispose();
+    _imageFocus.dispose();
+    _testCodeFocus.dispose();
     super.dispose();
   }
 
@@ -85,40 +100,105 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
     }
   }
 
+  String? _validateImage(String? value) {
+    final imageUrl = (value ?? '').trim();
+    if (imageUrl.isEmpty) return null;
+    final uri = Uri.tryParse(imageUrl);
+    return uri == null ||
+            uri.scheme != 'https' ||
+            uri.host.isEmpty ||
+            uri.userInfo.isNotEmpty ||
+            imageUrl.contains(RegExp(r'\s'))
+        ? 'Enter a direct HTTPS image URL.'
+        : null;
+  }
+
+  /// Per-field validation with focus on the first error (Admin-9).
+  bool _validate({required bool testSend}) {
+    _requireTestCode = testSend;
+    if (_form.currentState?.validate() == true) return true;
+    final focus = _title.text.trim().isEmpty
+        ? _titleFocus
+        : _body.text.trim().isEmpty
+            ? _bodyFocus
+            : _validateImage(_image.text) != null
+                ? _imageFocus
+                : _testCodeFocus;
+    focus.requestFocus();
+    return false;
+  }
+
   Future<void> _confirm() async {
+    if (_busy || _previewing) return;
+    if (!_validate(testSend: false)) return;
     final title = _title.text.trim();
     final body = _body.text.trim();
     final destination = _destination;
     final imageUrl = _image.text.trim();
-    if (imageUrl.isNotEmpty) {
-      final uri = Uri.tryParse(imageUrl);
-      if (uri == null ||
-          uri.scheme != 'https' ||
-          uri.host.isEmpty ||
-          uri.userInfo.isNotEmpty ||
-          imageUrl.contains(RegExp(r'\s'))) {
-        setState(() => _status = 'Enter a direct HTTPS image URL.');
-        return;
+
+    setState(() => _previewing = true);
+    final int? count;
+    try {
+      final preview = await _invoke({'action': 'preview_audience'});
+      count = preview['count'] is int ? preview['count'] as int : null;
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _previewing = false;
+          _status = 'Could not verify how many devices will receive this. Try again.';
+        });
       }
+      return;
     }
-    if (title.isEmpty || body.isEmpty) {
-      setState(() => _status = 'Enter a title and message.');
+    if (!mounted) return;
+    setState(() => _previewing = false);
+    if (count == null || count < 1) {
+      setState(() => _status = 'No viewer devices are opted in yet.');
       return;
     }
 
+    // Large sends need a typed confirmation (Admin-1).
+    final typed = TextEditingController();
+    final needsTyped = count >= 50;
     final accepted = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
         title: Text(title),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Text('Send to about $count ${count == 1 ? 'device' : 'devices'}.'),
+              Text(destination == 'live2' ? 'Opens the Live 2 match list.' : 'Opens the Viewer home screen.'),
+              const Text('A sent announcement cannot be recalled.'),
+              const SizedBox(height: 12),
               Text(body),
               if (imageUrl.isNotEmpty) ...[
                 const SizedBox(height: 12),
-                Text(imageUrl, maxLines: 2, overflow: TextOverflow.ellipsis),
+                SizedBox(
+                  width: double.infinity,
+                  height: 130,
+                  child: Image.network(
+                    imageUrl,
+                    fit: BoxFit.contain,
+                    semanticLabel: 'Notification image',
+                    errorBuilder: (_, __, ___) => const Center(child: Text('Image preview unavailable.')),
+                  ),
+                ),
+              ],
+              if (needsTyped) ...[
+                const SizedBox(height: 16),
+                Text('This reaches $count devices. Type SEND to confirm.'),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: typed,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: const InputDecoration(labelText: 'Type SEND *'),
+                  onChanged: (_) => setDialogState(() {}),
+                ),
               ],
             ],
           ),
@@ -129,12 +209,16 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: needsTyped && typed.text.trim() != 'SEND'
+                ? null
+                : () => Navigator.pop(context, true),
             child: const Text('Send to viewers'),
           ),
         ],
+        ),
       ),
     );
+    typed.dispose();
     if (accepted != true || !mounted) return;
     final key = (title, body, destination, imageUrl);
     await _run(() async {
@@ -152,8 +236,62 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
     });
   }
 
+  /// Test-send to one viewer device using the existing backend
+  /// `testInstallation` support (Admin-1). No broadcast is sent.
+  Future<void> _sendTest() async {
+    if (_busy || _previewing) return;
+    final title = _title.text.trim();
+    final body = _body.text.trim();
+    final imageUrl = _image.text.trim();
+    final code = _testCode.text.trim();
+    if (!_validate(testSend: true)) return;
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Send test to my device?'),
+        content: Text(
+          'Only the test device receives “$title”. '
+          'No other viewer is notified.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Send test'),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    final destination = _destination;
+    final key = (title, body, destination, 'test:$code:$imageUrl');
+    await _run(() async {
+      final response = await _invoke({
+        'id': _requests.putIfAbsent(key, () => const Uuid().v4()),
+        'title': title,
+        'body': body,
+        'destination': destination,
+        'testInstallation': code,
+        if (imageUrl.isNotEmpty) 'imageUrl': imageUrl,
+      });
+      if (response['state'] != 'accepted')
+        return 'The test request is recorded. Check the report.';
+      _requests.remove(key);
+      return 'Test sent. Check the test device.';
+    });
+  }
+
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) {
+    final blocked = _busy || _previewing;
+    return UnsavedChangesGuard(
+      controllers: [_title, _body, _image, _testCode],
+      dirty: () => _destination != 'home',
+      busy: blocked,
+      child: Scaffold(
         appBar: AppBar(
           title: const Text('Viewer Notifications'),
           actions: [
@@ -164,48 +302,111 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
             ),
           ],
         ),
-        body: ListView(
+        body: AdminMaxWidth(child: Form(key: _form, child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            TextField(
+            TextFormField(
               controller: _title,
-              enabled: !_busy,
+              focusNode: _titleFocus,
+              enabled: !blocked,
               maxLength: 80,
-              decoration: const InputDecoration(labelText: 'Title'),
+              validator: (value) => (value ?? '').trim().isEmpty
+                  ? 'Enter a notification title.'
+                  : null,
+              decoration: const InputDecoration(labelText: 'Title *'),
             ),
-            TextField(
+            TextFormField(
               controller: _body,
-              enabled: !_busy,
+              focusNode: _bodyFocus,
+              enabled: !blocked,
               maxLength: 240,
               maxLines: 3,
-              decoration: const InputDecoration(labelText: 'Message'),
+              validator: (value) => (value ?? '').trim().isEmpty
+                  ? 'Enter the notification message.'
+                  : null,
+              decoration: const InputDecoration(labelText: 'Message *'),
             ),
-            TextField(
+            TextFormField(
               controller: _image,
-              enabled: !_busy,
+              focusNode: _imageFocus,
+              enabled: !blocked,
               maxLength: 1024,
               keyboardType: TextInputType.url,
+              autocorrect: false,
+              enableSuggestions: false,
+              validator: _validateImage,
               decoration: const InputDecoration(
-                labelText: 'Image URL (Optional)',
+                labelText: 'Image URL (optional)',
               ),
             ),
+            AdminLogoPreview(controller: _image, label: 'Notification image preview'),
+            const SizedBox(height: 12),
             DropdownButtonFormField<String>(
               initialValue: _destination,
               decoration: const InputDecoration(labelText: 'Open in Viewer'),
               items: const [
                 DropdownMenuItem(value: 'home', child: Text('Home')),
-                DropdownMenuItem(value: 'live2', child: Text('Live 2')),
+                DropdownMenuItem(value: 'live2', child: Text('Live 2 match list')),
               ],
-              onChanged: _busy
+              onChanged: blocked
                   ? null
                   : (value) => setState(() => _destination = value ?? 'home'),
             ),
-            const SizedBox(height: 12),
-            FilledButton(
-              onPressed: _busy ? null : _confirm,
-              child: const Text('Preview announcement'),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              leading: const Icon(Icons.phone_android_outlined),
+              title: const Text('Send a test first'),
+              subtitle: const Text('Send only to your own Viewer device before broadcasting.'),
+              children: [
+                TextFormField(
+                  controller: _testCode,
+                  focusNode: _testCodeFocus,
+                  enabled: !blocked,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  validator: (value) {
+                    if (!_requireTestCode) return null;
+                    final code = (value ?? '').trim();
+                    return RegExp(
+                      r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+                      caseSensitive: false,
+                    ).hasMatch(code)
+                        ? null
+                        : 'Paste the test device code (a UUID) from the Viewer device.';
+                  },
+                  decoration: const InputDecoration(
+                    labelText: 'Test device code *',
+                    helperText: 'The installation code from the Viewer device. Announcements must be enabled there.',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    onPressed: blocked ? null : _sendTest,
+                    icon: const Icon(Icons.send_outlined),
+                    label: const Text('Send test to my device'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
             ),
-            if (_status case final message?) Text(message),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: blocked ? null : _confirm,
+              icon: blocked
+                  ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.preview_outlined),
+              label: Text(_previewing ? 'Checking audience…' : _busy ? 'Working…' : 'Preview announcement'),
+            ),
+            if (_status case final message?) Semantics(
+              liveRegion: true,
+              child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.info_outline),
+                title: Text(message),
+              ),
+            ),
             const Divider(),
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
@@ -213,7 +414,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
               title: const Text('Notification history'),
               children: [
                 TextButton.icon(
-                  onPressed: _busy
+                  onPressed: blocked
                       ? null
                       : () => _run(() async {
                             await _invoke({'action': 'refresh_delivery'});
@@ -227,10 +428,20 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
                   builder: (context, snapshot) {
                     if (snapshot.connectionState != ConnectionState.done)
                       return const LinearProgressIndicator();
-                    if (snapshot.hasError)
-                      return const Text('Report unavailable. Tap Refresh.');
+                    if (snapshot.hasError || snapshot.data is! Map)
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.cloud_off_outlined,
+                            color: Theme.of(context).colorScheme.error),
+                        title: const Text('Delivery report unavailable.'),
+                        trailing: TextButton.icon(
+                          onPressed: () =>
+                              setState(() => _report = _load()),
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Retry'),
+                        ),
+                      );
                     final data = snapshot.data;
-                    if (data is! Map) return const Text('Report unavailable.');
                     final campaigns = (data['campaigns'] as List? ?? const [])
                         .whereType<Map>();
                     if (campaigns.isEmpty) {
@@ -264,6 +475,8 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
               ],
             ),
           ],
-        ),
-      );
+        ))),
+      ),
+    );
+  }
 }

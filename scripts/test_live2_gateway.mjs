@@ -6,7 +6,7 @@ const {default:worker}=await import('data:text/javascript;base64,'+Buffer.from(s
 const env={SUPABASE_URL:'https://backend.example.org',SUPABASE_PUBLISHABLE_KEY:'fixture-public',PLAYBACK_BACKEND_SECRET:'server-private-secret-for-gateway-tests'};
 const entry='repo:match:'+'a'.repeat(28);
 async function withFetch(fetcher,run){const old=globalThis.fetch;globalThis.fetch=fetcher;try{await run();}finally{globalThis.fetch=old;}}
-test('Live 2 lists independent repository fixtures and protects native MPD playback with its published key pair',async()=>{
+test('Live 2 lists independent repository fixtures and protects native MPD playback without publishing its key pair',async()=>{
  await withFetch(async(url,init)=>{
   assert.equal(new URL(url).pathname,'/rest/v1/rpc/get_repository_metadata_for_gateway');
   const body=JSON.parse(init.body);assert.equal(body.p_secret,env.PLAYBACK_BACKEND_SECRET);
@@ -18,7 +18,7 @@ test('Live 2 lists independent repository fixtures and protects native MPD playb
   const response=await worker.fetch(new Request('https://api.example.org/sources/repository/streams',{method:'POST',body:JSON.stringify({source_id:entry})}),env,{});
   assert.equal(response.status,200);const data=await response.json();assert.equal(data.streams.length,1);
   assert(data.streams[0].stream_url.startsWith('https://api.example.org/p/'));
-  assert.equal(data.streams[0].key_id,'a'.repeat(32));assert.equal(data.streams[0].key_data,'b'.repeat(32));
+  assert.equal(data.streams[0].key_id,'a'.repeat(32));assert.equal(data.streams[0].key_data,null);assert.equal(data.streams[0].has_clearkey,true);assert.match(data.streams[0].clearkey_license_url,/\/p\/[A-Za-z0-9_-]+\/clearkey$/);assert(!JSON.stringify(data).includes('b'.repeat(32)));
   assert(!JSON.stringify(data).includes('private-cdn'));assert(!JSON.stringify(data).includes('private-player'));assert(!JSON.stringify(data).includes(env.PLAYBACK_BACKEND_SECRET));
  });
 });

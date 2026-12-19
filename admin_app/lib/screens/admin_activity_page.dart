@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../widgets/admin_feedback.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -38,22 +39,29 @@ class _AdminActivityPageState extends State<AdminActivityPage> {
         body: FutureBuilder<List<Map<String, dynamic>>>(
           future: _items,
           builder: (context, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
+            if (!snapshot.hasData && !snapshot.hasError) {
               return const Center(child: CircularProgressIndicator());
             }
-            if (snapshot.hasError) {
-              return Center(
-                  child: TextButton(
-                onPressed: _refresh,
-                child: const Text('Could not load activity. Retry'),
-              ));
+            if (snapshot.hasError && !snapshot.hasData) {
+              return AdminErrorPanel(
+                message: 'Could not load Admin activity. Check your connection and retry.',
+                onRetry: _refresh,
+                retryLabel: 'Retry loading activity',
+              );
             }
             final items = snapshot.data ?? const [];
             if (items.isEmpty) {
               return const Center(
                   child: Text('No Admin activity recorded yet.'));
             }
-            return ListView.builder(
+            return Column(children: [
+              if (snapshot.connectionState == ConnectionState.waiting ||
+                  snapshot.hasError)
+                const LinearProgressIndicator(),
+              Expanded(child: RefreshIndicator(
+              onRefresh: () async { _refresh(); await _items; },
+              child: ListView.builder(
+              physics: const AlwaysScrollableScrollPhysics(),
               itemCount: items.length,
               itemBuilder: (context, index) {
                 final item = items[index];
@@ -71,7 +79,8 @@ class _AdminActivityPageState extends State<AdminActivityPage> {
                   isThreeLine: true,
                 );
               },
-            );
+            ))),
+            ]);
           },
         ),
       );

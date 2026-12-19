@@ -18,10 +18,19 @@ async function flush() {
   for (let i = 0; i < 20; i++) await Promise.resolve();
 }
 
-function createHarness({ ios = true, streaming = true, webCrypto = true, nativeHls = true, plans = {}, attachGate, engineLoads, pageBase } = {}) {
+function tapVideo({overlay, video}) {
+  const pointer = {
+    target: video, pointerType: 'touch', isPrimary: true,
+    button: 0, pointerId: 1, clientX: 25, clientY: 25,
+  };
+  overlay.emit('pointerdown', pointer);
+  overlay.emit('pointerup', pointer);
+}
+
+function createHarness({ ios = true, streaming = true, webCrypto = true, nativeHls = true, plans = {}, attachGate, engineLoads, pageBase, licenseJwks = {} } = {}) {
   let clock = 0, nextTimer = 1;
   const timers = new Map(), elements = new Map();
-  const events = [], loads = [], plays = [], players = [], flvPlayers = [], logs = [], scripts = [];
+  const events = [], loads = [], plays = [], players = [], flvPlayers = [], logs = [], scripts = [], fetches = [];
 
   class Element {
     constructor(id = '') {
@@ -158,6 +167,13 @@ function createHarness({ ios = true, streaming = true, webCrypto = true, nativeH
     ...(pageBase ? { location: new URL(pageBase) } : {}),
     navigator: { userAgent: ios ? 'iPhone Safari' : 'Chrome Android', platform: ios ? 'iPhone' : 'Linux', maxTouchPoints: 1 },
     btoa: value => Buffer.from(value, 'binary').toString('base64'),
+    fetch: async url => {
+      fetches.push(String(url));
+      const jwk = licenseJwks[String(url)];
+      return jwk
+        ? { ok: true, json: async () => ({ keys: [jwk], type: 'temporary' }) }
+        : { ok: false, status: 404, json: async () => ({}) };
+    },
     console: { error: (...args) => logs.push(args) },
     setTimeout(fn, delay = 0) { const id = nextTimer++; timers.set(id, { at: clock + delay, fn }); return id; },
     clearTimeout(id) { timers.delete(id); },
@@ -179,7 +195,7 @@ function createHarness({ ios = true, streaming = true, webCrypto = true, nativeH
   vm.runInContext(playerScript, context, { filename: htmlPath });
 
   return {
-    video, overlay, message, elements, events, loads, plays, players, flvPlayers, logs, scripts, document, window,
+    video, overlay, message, elements, events, loads, plays, players, flvPlayers, logs, scripts, fetches, document, window,
     async open(sources, index = 0, match = 'test-match', session = 'test-session') {
       await window.openFootballPlayer(JSON.stringify(sources), index, 'Test match', match, session);
       await flush();
@@ -419,7 +435,7 @@ test('in-player controls show progress/time and Settings video audio speed tabs'
   await h.open([source('hls')]);
   h.video.duration=3600;h.video.currentTime=120;
   h.video.emit('timeupdate');
-  assert.equal(h.elements.get('nca-player-time').textContent,'2:00 / 1:00:00');
+  assert.equal(h.elements.get('nca-player-time').textContent,'2:00 / 1:00:00 · -58:00');
   h.elements.get('nca-player-settings').click();
   const tabs=h.elements.get('football-player-menu-items').children[0];
   assert.equal(tabs.children.length,4);
@@ -458,18 +474,26 @@ test('server rail is inside the video, tap toggles everything, and idle hides at
   for (const el of [rail, topbar, footer])
     assert.equal(el.classList.contains('controls-hidden'), true);
 
-  h.overlay.emit('pointerup', { target:h.video, pointerType:'touch' });
+  const swipe = {
+    target: h.video, pointerType: 'touch', isPrimary: true,
+    button: 0, pointerId: 1, clientX: 25, clientY: 25,
+  };
+  h.overlay.emit('pointerdown', swipe);
+  h.overlay.emit('pointermove', {...swipe, clientX: 110});
+  h.overlay.emit('pointerup', swipe);
+  assert.equal(rail.classList.contains('controls-hidden'), true);
+  tapVideo(h);
   for (const el of [rail, topbar, footer])
     assert.equal(el.classList.contains('controls-hidden'), false);
-  h.overlay.emit('pointerup', { target:h.video, pointerType:'touch' });
+  tapVideo(h);
   for (const el of [rail, topbar, footer])
     assert.equal(el.classList.contains('controls-hidden'), true,
       'Second tap hides all overlays immediately');
-  h.overlay.emit('pointerup', { target:h.video, pointerType:'touch' });
+  tapVideo(h);
   await h.tick(7000);
   assert.equal(rail.classList.contains('controls-hidden'), true);
 
-  h.overlay.emit('pointermove', {pointerType:'mouse'});
+  h.overlay.emit('pointermove', {pointerType:'mouse', buttons:0});
   assert.equal(rail.classList.contains('controls-hidden'), false);
   await h.close();
 });
@@ -489,7 +513,7 @@ test('line chooser and settings stay visible while open, then restart seven-seco
   await h.tick(1);
   assert.equal(rail.classList.contains('controls-hidden'), true);
 
-  h.overlay.emit('pointerup', {target:h.video});
+  tapVideo(h);
   h.elements.get('nca-player-settings').click();
   await h.tick(8000);
   assert.equal(h.elements.get('football-player-menu').classList.contains('hidden'),false);
@@ -681,6 +705,83 @@ test('iOS without WebCrypto selects a playable backup for ClearKey DASH', async 
   const hls = source('hls'), h = createHarness({ webCrypto: false });
   await h.open([dash, hls]);
   assert.equal(h.loads.length, 0);
+  assert.deepEqual(h.plays, [hls.url]);
+});
+
+test('Backend-3 license URL supplies ClearKey without inline key_data', async () => {
+  const kidHex = '00112233445566778899aabbccddeeff';
+  const keyHex = 'ffeeddccbbaa99887766554433221100';
+  const licenseUrl = 'https://football-api.nyeinchanaung.us.ci/p/session-token/clearkey';
+  const dash = {
+    ...source('dash', 'licensed'),
+    url: 'https://football-api.nyeinchanaung.us.ci/p/session-token',
+    keyId: kidHex,
+    hasClearKey: true,
+    clearkeyLicenseUrl: licenseUrl,
+  };
+  const h = createHarness({
+    licenseJwks: {
+      [licenseUrl]: {
+        kty: 'oct',
+        kid: Buffer.from(kidHex, 'hex').toString('base64url'),
+        k: Buffer.from(keyHex, 'hex').toString('base64url'),
+      },
+    },
+  });
+  await h.open([dash]);
+  assert.deepEqual(h.fetches, [licenseUrl]);
+  const drm = h.players[0].configurations.find(config => config.drm)?.drm;
+  assert.equal(drm.clearKeys[kidHex], keyHex);
+  assert.equal(drm.servers['org.w3.clearkey'], licenseUrl);
+  assert.deepEqual(h.plays, [dash.url]);
+  // The fetched key is cached for this open: replaying the same line
+  // through the chooser must not refetch the license.
+  await h.choose(0);
+  assert.deepEqual(h.fetches, [licenseUrl]);
+});
+
+test('Backend-3 route fallback keeps the license request on the fallback route', async () => {
+  const kidHex = '00112233445566778899aabbccddeeff';
+  const keyHex = 'ffeeddccbbaa99887766554433221100';
+  const primaryLicense = 'https://football-api.nyeinchanaung.us.ci/p/session-token/clearkey';
+  const fallbackLicense = 'https://nca25-live-relay.vercel.app/p/session-token/clearkey';
+  const dash = {
+    ...source('dash', 'licensed'),
+    url: 'https://football-api.nyeinchanaung.us.ci/p/session-token',
+    routeFallbackUrl: 'https://nca25-live-relay.vercel.app/p/session-token',
+    routeFallbackLicenseUrl: fallbackLicense,
+    keyId: kidHex,
+    hasClearKey: true,
+    clearkeyLicenseUrl: primaryLicense,
+  };
+  const jwk = {
+    kty: 'oct',
+    kid: Buffer.from(kidHex, 'hex').toString('base64url'),
+    k: Buffer.from(keyHex, 'hex').toString('base64url'),
+  };
+  const h = createHarness({
+    ios: false,
+    plans: { [dash.url]: { loadError: new Error('route blocked') } },
+    licenseJwks: { [primaryLicense]: jwk, [fallbackLicense]: jwk },
+  });
+  await h.open([dash]);
+  assert.deepEqual(h.fetches, [primaryLicense, fallbackLicense]);
+  assert.deepEqual(h.plays, [dash.routeFallbackUrl]);
+  const drm = h.players.at(-1).configurations.find(config => config.drm)?.drm;
+  assert.equal(drm.servers['org.w3.clearkey'], fallbackLicense);
+  assert.equal(drm.clearKeys[kidHex], keyHex);
+});
+
+test('iOS without WebCrypto selects a backup for license-only ClearKey DASH', async () => {
+  const dash = {
+    ...source('dash'),
+    hasClearKey: true,
+    clearkeyLicenseUrl: 'https://football-api.nyeinchanaung.us.ci/p/session-token/clearkey',
+  };
+  const hls = source('hls'), h = createHarness({ webCrypto: false });
+  await h.open([dash, hls]);
+  assert.equal(h.loads.length, 0);
+  assert.deepEqual(h.fetches, []);
   assert.deepEqual(h.plays, [hls.url]);
 });
 
@@ -1211,8 +1312,11 @@ test('startup and rebuffer telemetry measure elapsed playback time with host-onl
   const hls = { ...source('hls'), id: 'line-123', url: 'https://proxy.example.invalid/p/SECRET?token=SECRET' };
   const h = createHarness({ plans: { [hls.url]: { noPlaying: true } } });
   await h.open([hls]);
+  const status = h.elements.get('football-player-status');
+  assert.equal(status.textContent, 'Opening stream…');
   await h.tick(400);
   h.video.emit('playing');
+  assert.equal(status.textContent, '');
   const started = h.events.find(event => event.name === 'playback started');
   assert.equal(started.properties.startup_ms, 400);
   assert.equal(started.properties.line_id, 'line-123');
@@ -1223,10 +1327,12 @@ test('startup and rebuffer telemetry measure elapsed playback time with host-onl
   h.video.currentTime = 1;
   h.video.emit('timeupdate');
   h.video.emit('waiting');
+  assert.equal(status.textContent, 'Buffering…');
   h.video.emit('waiting');
   await h.tick(1700);
   h.video.currentTime = 2;
   h.video.emit('timeupdate');
+  assert.equal(status.textContent, '');
   completed = h.events.filter(event => event.name === 'playback buffering ended');
   assert.equal(completed.length, 2, 'Duplicate waiting must describe one buffering episode');
   assert.equal(completed[1].properties.phase, 'rebuffer');

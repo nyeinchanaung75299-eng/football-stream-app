@@ -1,5 +1,6 @@
 import '../widgets/guide_clock.dart';
 import 'package:flutter/material.dart';
+import '../widgets/admin_feedback.dart';
 import '../widgets/resilient_logo.dart';
 import 'package:intl/intl.dart';
 
@@ -51,6 +52,13 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
   String selectedGroup = 'All';
   String epgFilter = 'all';
   String _channelQuery = '';
+  final _channelSearch = TextEditingController();
+
+  @override
+  void dispose() {
+    _channelSearch.dispose();
+    super.dispose();
+  }
   late String? _focusedChannel = widget.initialChannelId;
   DateTime _lastRefreshAt = DateTime.now();
   Map<String, int> groupPositions = const {};
@@ -235,7 +243,7 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
                               : 'Last successful: ${DateFormat('dd MMM HH:mm').format(_lastSuccessfulAt!.toLocal())}'),
                           trailing: TextButton(
                             onPressed: _refresh,
-                            child: const Text('RETRY'),
+                            child: const Text('Retry'),
                           ),
                         ),
                       ),
@@ -272,7 +280,7 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
                       Expanded(
                           child: Text(
                               '${guide.channels.where((c) => coverage[c.id] == "ready").length} EPG ready • ${guide.channels.where((c) => coverage[c.id] == "awaiting_guide").length} waiting • ${guide.channels.where((c) => coverage[c.id] == "not_linked").length} not linked',
-                              style: const TextStyle(fontSize: 11))),
+                              style: const TextStyle(fontSize: 12))),
                       PopupMenuButton<String>(
                           tooltip: 'Filter EPG status',
                           icon: const Icon(Icons.filter_alt_outlined, size: 19),
@@ -352,7 +360,7 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
                       'Other sports, replays and highlights are excluded.',
                       style: const TextStyle(
                           color: FootballGuideColors.muted,
-                          fontSize: 11,
+                          fontSize: 12,
                           height: 1.5),
                     ),
                     const SizedBox(height: 14),
@@ -366,9 +374,23 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
                         padding: const EdgeInsets.only(bottom: 10),
                         child: TextField(
                           key: const ValueKey('channel-guide-search'),
-                          decoration: const InputDecoration(
+                          controller: _channelSearch,
+                          autocorrect: false,
+                          enableSuggestions: false,
+                          textInputAction: TextInputAction.search,
+                          decoration: InputDecoration(
                             hintText: 'Search channels',
-                            prefixIcon: Icon(Icons.search),
+                            prefixIcon: const Icon(Icons.search),
+                            suffixIcon: _channelQuery.isEmpty
+                                ? null
+                                : IconButton(
+                                    tooltip: 'Clear search',
+                                    icon: const Icon(Icons.close),
+                                    onPressed: () => setState(() {
+                                      _channelSearch.clear();
+                                      _channelQuery = '';
+                                    }),
+                                  ),
                           ),
                           onChanged: (value) => setState(
                               () => _channelQuery = value.trim().toLowerCase()),
@@ -385,13 +407,21 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
                       '${channelListings.length} CHANNEL${channelListings.length == 1 ? '' : 'S'} • LIVE & NEXT MATCHES',
                       style: TextStyle(
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: FontWeight.w900,
                         letterSpacing: .65,
                       ),
                     ),
                     const SizedBox(height: 7),
-                    if (channelListings.isEmpty) const _NoChannelMatches(),
+                    if (channelListings.isEmpty)
+                      _NoChannelMatches(
+                        onClearSearch: _channelQuery.isEmpty
+                            ? null
+                            : () => setState(() {
+                                  _channelSearch.clear();
+                                  _channelQuery = '';
+                                }),
+                      ),
                   ]),
                 ),
                 if (channelListings.isNotEmpty)
@@ -488,7 +518,7 @@ class _GuideStat extends StatelessWidget {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(label,
               style: const TextStyle(
-                  color: FootballGuideColors.muted, fontSize: 11)),
+                  color: FootballGuideColors.muted, fontSize: 12)),
           const SizedBox(height: 6),
           Text(value,
               style: TextStyle(
@@ -599,7 +629,7 @@ class _ChannelScheduleCard extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                          color: FootballGuideColors.muted, fontSize: 11)),
+                          color: FootballGuideColors.muted, fontSize: 12)),
                 ],
               )),
               IconButton(
@@ -618,7 +648,7 @@ class _ChannelScheduleCard extends StatelessWidget {
                       color: channel.hasGuide
                           ? FootballGuideColors.mint
                           : FootballGuideColors.muted,
-                      fontSize: 11,
+                      fontSize: 12,
                       fontWeight: FontWeight.w900)),
             ]),
             const SizedBox(height: 13),
@@ -656,7 +686,7 @@ class _ChannelScheduleCard extends StatelessWidget {
                 alignment: Alignment.centerRight,
                 child: Text('${listings.length} football listings',
                     style: const TextStyle(
-                        color: FootballGuideColors.muted, fontSize: 11)),
+                        color: FootballGuideColors.muted, fontSize: 12)),
               ),
             ],
           ]),
@@ -745,7 +775,7 @@ class _ProgrammeRow extends StatelessWidget {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                    color: FootballGuideColors.muted, fontSize: 11)),
+                    color: FootballGuideColors.muted, fontSize: 12)),
           ],
         ],
       ),
@@ -754,17 +784,33 @@ class _ProgrammeRow extends StatelessWidget {
 }
 
 class _NoChannelMatches extends StatelessWidget {
-  const _NoChannelMatches();
+  const _NoChannelMatches({this.onClearSearch});
+
+  final VoidCallback? onClearSearch;
 
   @override
   Widget build(BuildContext context) => Card(
         margin: EdgeInsets.zero,
         child: Padding(
           padding: const EdgeInsets.all(16),
-          child: Text(
-            'No live or upcoming TV matches are listed right now.',
-            style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurfaceVariant),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                onClearSearch == null
+                    ? 'No live or upcoming TV matches are listed right now.'
+                    : 'No channels match your search.',
+                style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant),
+              ),
+              if (onClearSearch != null) ...[
+                const SizedBox(height: 8),
+                OutlinedButton(
+                  onPressed: onClearSearch,
+                  child: const Text('Clear search'),
+                ),
+              ],
+            ],
           ),
         ),
       );
@@ -776,27 +822,10 @@ class _GuideRetry extends StatelessWidget {
   final VoidCallback onRetry;
 
   @override
-  Widget build(BuildContext context) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.cloud_off_rounded, size: 34),
-              const SizedBox(height: 10),
-              const Text(
-                'Could not load the TV guide.',
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 10),
-              FilledButton.icon(
-                onPressed: onRetry,
-                icon: const Icon(Icons.refresh_rounded),
-                label: const Text('Retry'),
-              ),
-            ],
-          ),
-        ),
+  Widget build(BuildContext context) => AdminErrorPanel(
+        message: 'Could not load the TV guide. Check your connection and retry.',
+        onRetry: onRetry,
+        retryLabel: 'Retry loading TV guide',
       );
 }
 

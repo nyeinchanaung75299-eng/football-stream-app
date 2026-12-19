@@ -10,8 +10,10 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'analytics_service.dart';
 import 'backend_endpoint.dart';
+import 'network_endpoints.dart';
 import 'app_theme.dart';
 import 'screens/auth_gate.dart';
+import 'services/error_logging.dart';
 import 'screens/startup_gate.dart';
 import 'theme_controller.dart';
 
@@ -77,7 +79,9 @@ Future<void> main() async {
 Future<void> _loadTheme() async {
   try {
     await AppThemeController.instance.load();
-  } catch (_) {}
+  } catch (error, stackTrace) {
+    logCaughtError('admin theme load', error, stackTrace);
+  }
 }
 
 Future<void>? _backendInitialization;
@@ -95,7 +99,7 @@ Future<void> _initializeBackend() =>
     _backendInitialization ??= _initializeBackendOnce();
 
 Future<void> _initializeBackendOnce() async {
-  const directUrl = 'https://woggzixprvyjnfjzsglz.supabase.co';
+  const directUrl = supabaseDirectBase;
   const anonKey = 'sb_publishable_ka-rZxHdJUMYng6WJDDQUg_ZcWZJl3O';
   try {
     await AdminIdentity.initialize();

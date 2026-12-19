@@ -1,0 +1,7 @@
+# Quality-27: route review for release/signing/workflow changes.
+# The owner account reviews everything until a team exists.
+* @nyeinchanaung75299-eng
+/.github/workflows/ @nyeinchanaung75299-eng
+/scripts/verify_android_update_signing.py @nyeinchanaung75299-eng
+/scripts/check_release_source_hygiene.py @nyeinchanaung75299-eng
+/customer_profiles/ @nyeinchanaung75299-eng

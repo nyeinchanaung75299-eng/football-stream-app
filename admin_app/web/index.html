@@ -6,7 +6,8 @@
   <meta http-equiv="X-UA-Compatible" content="IE=Edge">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="description" content="NCA Admin — Manage live matches and TV channels">
-  <meta name="theme-color" content="#0A121C">
+  <meta name="theme-color" content="#f6f8f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0A121C" media="(prefers-color-scheme: dark)">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
@@ -28,6 +29,13 @@
     @keyframes nca-spin {to{transform:rotate(360deg)}}
     #nca-startup-retry {display:none;margin:14px auto 0;padding:12px 22px;border:0;border-radius:13px;background:#54E6C1;color:#052018;font-size:14px;font-weight:800;cursor:pointer}
     #nca-startup-detail {margin-top:14px;color:#879c98;font-size:12px}
+    @media (prefers-color-scheme:light){
+      html,body,#nca-startup-shell{background:#f6f8f7;color:#173631}
+      #nca-startup-logo{background:#d7ece5;color:#145944}
+      #nca-startup-message,#nca-startup-detail{color:#465e57}
+      #nca-startup-spinner{border-color:#cbdcd5;border-top-color:#17684e}
+      #nca-startup-retry{background:#17684e;color:#fff}
+    }
     @media (prefers-reduced-motion:reduce){#nca-startup-spinner{animation:none}}
   </style>
 </head>

@@ -88,7 +88,7 @@ Future<void> showAdminVersionDialog(BuildContext context) async {
     }
   } catch (_) {
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
+      (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
         const SnackBar(
           content: Text('Could not read this installation\'s version.'),
         ),

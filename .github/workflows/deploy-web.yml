@@ -31,9 +31,10 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Verify monitoring authentication and credential handling
         run: node --test scripts/test_system_monitor.mjs
@@ -42,9 +43,10 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_stamp_flutter_web_cache.py'
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: stable
+          flutter-version: "3.50.3"
           cache: true
 
       - name: Get Viewer dependencies
@@ -71,11 +73,13 @@ jobs:
           curl --fail --location --retry 3 \
             "https://ajax.googleapis.com/ajax/libs/shaka-player/5.2.12/shaka-player.compiled.js" \
             -o web/vendor/shaka-player.compiled.js
-          test -s web/vendor/shaka-player.compiled.js
           curl --fail --location --retry 3 \
             "https://cdn.jsdelivr.net/npm/mpegts.js@1.8.2/dist/mpegts.js" \
             -o web/vendor/mpegts.js
-          test -s web/vendor/mpegts.js
+          sha256sum --check <<'CHECKSUMS'
+          b22dfdba631104c48a654cb623b08b0f79e2d52c83c0e9b4b7cff54730b55894  web/vendor/shaka-player.compiled.js
+          bda31748736a69cb610c2edf4623e633f1f4f47b5bda83668c8d287e51b0c3a8  web/vendor/mpegts.js
+          CHECKSUMS
 
       - name: Build Viewer Web
         working-directory: user_app
@@ -173,13 +177,13 @@ jobs:
           fi
 
       - name: Upload Web build artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: NCA-V9.8-Web
           path: user_app/build/web
 
       - name: Upload GitHub Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: user_app/build/web
 
@@ -232,13 +236,14 @@ jobs:
     if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
 
 
   report:
@@ -246,9 +251,10 @@ jobs:
     if: always() && github.ref == 'refs/heads/main'
     needs: [build, deploy]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 

@@ -99,7 +99,7 @@ void main() {
         }),
       );
       expect(await policy.preferred(), vercelBackupBase);
-      now = now.add(const Duration(minutes: 2));
+      now = now.add(const Duration(minutes: 6)); // S1: 5-minute negative cache
       expect(await policy.preferred(), cloudflarePublicBase);
       expect(probes, 2);
     },

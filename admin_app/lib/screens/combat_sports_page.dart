@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../services/connected_channel_source.dart';
 import '../services/stream_detector_service.dart';
 import 'stream_preview_page.dart';
+import '../widgets/admin_feedback.dart';
 
 class CombatSportsPage extends StatefulWidget {
   const CombatSportsPage({super.key, this.service});
@@ -18,12 +19,14 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
   final search = TextEditingController();
   Timer? debounce;
   int page = 0;
+  int pageSize = 50;
+  static const _backendPageSize = 50;
   String category = 'all', status = 'all';
   bool opening = false;
   late Future<Map<String, dynamic>> catalog = load();
   Future<Map<String, dynamic>> load() => service.request('combat_catalog', {
         'query': search.text.trim(),
-        'page': page,
+        'page': AdminSubPaging.backendPage(page, pageSize, _backendPageSize),
         'category': category,
         'status': status
       });
@@ -143,7 +146,7 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
                   ])));
     } catch (_) {
       if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
             content: Text('Could not load event lines. Refresh and retry.')));
     } finally {
       if (mounted) setState(() => opening = false);
@@ -163,10 +166,24 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
               padding: const EdgeInsets.all(12),
               child: TextField(
                   controller: search,
-                  decoration: const InputDecoration(
-                      prefixIcon: Icon(Icons.search),
-                      hintText: 'Search events, fighters or sources'),
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                      prefixIcon: const Icon(Icons.search),
+                      hintText: 'Search events, fighters or sources',
+                      suffixIcon: search.text.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: 'Clear search',
+                              icon: const Icon(Icons.close),
+                              onPressed: () {
+                                search.clear();
+                                refresh(reset: true);
+                              },
+                            )),
                   onChanged: (_) {
+                    setState(() {});
                     debounce?.cancel();
                     debounce = Timer(const Duration(milliseconds: 350),
                         () => refresh(reset: true));
@@ -221,26 +238,29 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
               child: FutureBuilder<Map<String, dynamic>>(
                   future: catalog,
                   builder: (context, snapshot) {
-                    if (snapshot.hasError)
-                      return Center(
-                          child: TextButton(
-                              onPressed: () => refresh(),
-                              child: const Text(
-                                  'Could not load Stream Hub combat events. Retry')));
+                    if (snapshot.hasError && !snapshot.hasData)
+                      return AdminErrorPanel(
+                        message:
+                            'Could not load combat events. Check your connection and retry.',
+                        onRetry: () => refresh(),
+                        retryLabel: 'Retry loading events',
+                      );
                     if (!snapshot.hasData)
                       return const Center(child: CircularProgressIndicator());
                     final data = snapshot.data!,
-                        rows = (data['entries'] as List)
+                        allRows = (data['entries'] as List)
                             .whereType<Map>()
                             .map((x) => Map<String, dynamic>.from(x))
                             .toList(),
                         total = (data['total'] as num?)?.toInt() ?? 0;
+                    final rows = AdminSubPaging.slice(
+                        allRows, page, pageSize, _backendPageSize);
                     return Column(children: [
                       if (snapshot.connectionState == ConnectionState.waiting ||
                           opening)
                         const LinearProgressIndicator(),
                       Text(
-                          'Stream Hub • ${(data['state'] as Map?)?['status'] ?? 'unknown'} • $total events'),
+                          'Connected sources • ${(data['state'] as Map?)?['status'] ?? 'unknown'} • $total events'),
                       Expanded(
                           child: RefreshIndicator(
                               onRefresh: () async {
@@ -256,7 +276,7 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
                                       return const Padding(
                                           padding: EdgeInsets.all(24),
                                           child: Text(
-                                              'No matching combat events are published by the current Stream Hub sources.'));
+                                              'No matching combat events are published by the connected sources. Clear search or filters to see more.'));
                                     final row = rows[index];
                                     return Card(
                                         margin: const EdgeInsets.symmetric(
@@ -285,7 +305,7 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
                                                     Text(
                                                         'Source clock (timezone unconfirmed): ${row['source_time']}',
                                                         style: const TextStyle(
-                                                            fontSize: 11)),
+                                                            fontSize: 12)),
                                                   Text((row['source_names']
                                                               as List? ??
                                                           [])
@@ -300,31 +320,34 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
                                                             : () =>
                                                                 details(row),
                                                         child: const Text(
-                                                            'VIEW LINES'))
+                                                            'View lines'))
                                                   ]),
                                                 ])));
                                   }))),
-                      Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            IconButton(
-                                onPressed: page == 0
-                                    ? null
-                                    : () {
-                                        page--;
-                                        refresh();
-                                      },
-                                icon: const Icon(Icons.chevron_left)),
-                            Text('Page ${page + 1}'),
-                            IconButton(
-                                onPressed: (page + 1) * 50 >= total
-                                    ? null
-                                    : () {
-                                        page++;
-                                        refresh();
-                                      },
-                                icon: const Icon(Icons.chevron_right))
-                          ]),
+                      AdminPagination(
+                        page: page,
+                        pageSize: pageSize,
+                        total: total,
+                        shown: rows.length,
+                        pageSizeChoices: const [10, 25, 50],
+                        onPage: (value) {
+                          final backendChanged = AdminSubPaging.backendPage(
+                                  value, pageSize, _backendPageSize) !=
+                              AdminSubPaging.backendPage(
+                                  page, pageSize, _backendPageSize);
+                          page = value;
+                          if (backendChanged) {
+                            refresh();
+                          } else {
+                            setState(() {});
+                          }
+                        },
+                        onPageSize: (value) {
+                          page = 0;
+                          pageSize = value;
+                          refresh();
+                        },
+                      ),
                     ]);
                   })),
         ]),

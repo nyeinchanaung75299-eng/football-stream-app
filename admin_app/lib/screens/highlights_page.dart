@@ -1,4 +1,5 @@
 import 'highlight_matches_page.dart';
+import '../widgets/admin_feedback.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -134,7 +135,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
 
   void _notice(String message) {
     if (mounted)
-      ScaffoldMessenger.of(context)
+      (ScaffoldMessenger.of(context)..hideCurrentSnackBar())
           .showSnackBar(SnackBar(content: Text(message)));
   }
 
@@ -197,10 +198,10 @@ class _HighlightsPageState extends State<HighlightsPage> {
               Text(entry['title']?.toString() ?? 'Highlights',
                   style: Theme.of(sheet).textTheme.titleLarge),
               const SizedBox(height: 8),
-              const Text('Normal HL · publisher page'),
+              const Text('Normal highlights · publisher page'),
               const SizedBox(height: 8),
               const Text(
-                  'No verified direct video link. Watch on the original source page. Extended HL is not imported.'),
+                  'No verified direct video link. Watch on the original source page. Extended highlights are not imported.'),
               const SizedBox(height: 8),
               SelectableText(sourcePage),
               const SizedBox(height: 12),
@@ -282,7 +283,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
                                                   SelectableText(
                                                       '$field: ${line[field]}',
                                                       style: const TextStyle(
-                                                          fontSize: 10.5),
+                                                          fontSize: 12),
                                                       maxLines: 1),
                                               const SizedBox(height: 8),
                                               Text(
@@ -291,7 +292,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
                                                           ? 'Link reachable • HTTP ${(line['link_check'] as Map)['http']}'
                                                           : 'Link not checked'),
                                                   style: const TextStyle(
-                                                      fontSize: 10.5)),
+                                                      fontSize: 12)),
                                             ])),
                                         IconButton(
                                             tooltip: 'Copy URL',
@@ -614,6 +615,7 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
   final items = <Map<String, dynamic>>[];
   String? deleting, error;
   bool loading = false, hasMore = true;
+  int pageSize = 50;
   @override
   void initState() {
     super.initState();
@@ -627,15 +629,17 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
       error = null;
     });
     try {
-      final next = await widget.service.saved(offset: more ? items.length : 0);
+      final next = await widget.service
+          .saved(offset: more ? items.length : 0, limit: pageSize);
       if (!mounted) return;
       setState(() {
         if (!more) items.clear();
         final ids = items.map((r) => r['id']).toSet();
         items.addAll(next.where((r) => ids.add(r['id'])));
-        hasMore = next.length == 50;
+        hasMore = next.length == pageSize;
       });
-    } catch (_) {
+    } catch (loadError) {
+      debugPrint('[highlights] load highlights failed: $loadError');
       if (mounted) setState(() => error = 'Could not load. Retry');
     } finally {
       if (mounted) setState(() => loading = false);
@@ -654,16 +658,40 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
                       child: const Text('Cancel')),
                   FilledButton(
                       onPressed: () => Navigator.pop(dialog, true),
+                      style: destructiveFilledStyle(dialog),
                       child: const Text('Delete'))
                 ]));
     if (yes != true || !mounted) return;
     setState(() => deleting = row['id'].toString());
     try {
+      // Snapshot first so Undo can restore the exact row (Admin-28).
+      final saved = await widget.service.snapshot(row['id'].toString());
       await widget.service.remove(row['id'].toString());
-      if (mounted) reload();
+      if (mounted) {
+        reload();
+        showAdminMessage(
+          context,
+          'Highlight deleted.',
+          actionLabel: saved == null ? null : 'Undo',
+          onAction: () async {
+            try {
+              await widget.service.restore(saved!);
+              if (mounted) {
+                showAdminMessage(context, 'Restored.');
+                reload();
+              }
+            } catch (error) {
+              if (mounted) {
+                showAdminError(
+                    context, 'Could not restore. Add it again manually.', error);
+              }
+            }
+          },
+        );
+      }
     } catch (_) {
       if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
             const SnackBar(content: Text('Delete failed. Refresh and retry.')));
     } finally {
       if (mounted) setState(() => deleting = null);
@@ -674,6 +702,7 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
   Widget build(BuildContext context) => Scaffold(
       appBar: AppBar(title: const Text('Saved highlights'), actions: [
         IconButton(
+            tooltip: 'Refresh saved highlights',
             onPressed: loading ? null : reload, icon: const Icon(Icons.refresh))
       ]),
       body: RefreshIndicator(
@@ -682,11 +711,53 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
               physics: const AlwaysScrollableScrollPhysics(),
               children: [
                 if (loading) const LinearProgressIndicator(),
-                if (error != null)
-                  TextButton(
-                      onPressed:
-                          loading ? null : () => reload(more: items.isNotEmpty),
-                      child: Text(error!)),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: Row(children: [
+                    Expanded(
+                        child: Semantics(
+                            liveRegion: true,
+                            child: Text('${items.length} saved highlights',
+                                style: const TextStyle(fontSize: 12)))),
+                    const Text('Load', style: TextStyle(fontSize: 12)),
+                    const SizedBox(width: 6),
+                    DropdownButton<int>(
+                      value: pageSize,
+                      underline: const SizedBox.shrink(),
+                      isDense: true,
+                      items: const [
+                        DropdownMenuItem(value: 25, child: Text('25/page')),
+                        DropdownMenuItem(value: 50, child: Text('50/page')),
+                        DropdownMenuItem(value: 100, child: Text('100/page')),
+                      ],
+                      onChanged: loading
+                          ? null
+                          : (value) {
+                              if (value == null) return;
+                              setState(() => pageSize = value);
+                              reload();
+                            },
+                    ),
+                  ]),
+                ),
+                if (error != null && items.isEmpty)
+                  AdminErrorPanel(
+                      message:
+                          'Could not load saved highlights. Check your connection and retry.',
+                      onRetry: () => reload(),
+                      retryLabel: 'Retry loading highlights')
+                else if (error != null)
+                  ListTile(
+                    leading: Icon(Icons.cloud_off_outlined,
+                        color: Theme.of(context).colorScheme.error),
+                    title: const Text(
+                        'Refresh failed. Showing the highlights already loaded.'),
+                    trailing: TextButton(
+                        onPressed: loading
+                            ? null
+                            : () => reload(more: items.isNotEmpty),
+                        child: const Text('Retry')),
+                  ),
                 if (!loading && items.isEmpty && error == null)
                   const Padding(
                       padding: EdgeInsets.all(24),

@@ -9,7 +9,7 @@ const embedded = readFileSync('user_app/assets/embedded_player.html','utf8');
 test('Android portrait player is top-aligned and landscape header overlays picture', () => {
   assert.match(native, /height = if \(landscape\) root.height else portraitHeight/);
   assert.match(native, /videoHost\.addView\(\s*serverRailScroll/);
-  assert.match(native, /bottomMargin = dp\(36\)/);
+  assert.match(native, /bottomMargin = dp\(48\)/);
   assert.match(native, /topMargin = 0/);
   assert.doesNotMatch(native, /\(root\.height - headerHeight - portraitHeight - railHeight\) \/ 2/);
   assert.match(native, /val portraitHeight = \(root\.width \* 9f \/ 16f\)/);
@@ -84,7 +84,7 @@ test('native lines use no TV icon, separate 1080p/HLS/DASH/FLV tags and a slim p
   for(const type of ['HLS','DASH','FLV','MP4']) assert.ok(native.includes('"'+type+'"'));
   assert.match(native, /textSize = 10f/);
 
-  assert.match(native, /setSingleChoiceItems\(labels/);
+  assert.match(native, /setSingleChoiceItems\(adapter,/);
   assert.match(native, /Change line/);
   assert.match(native, /setLayerHeight\(layer, dp\(3\)\)/);
   assert.doesNotMatch(native, /📺/);
@@ -111,4 +111,23 @@ test('Viewer and Admin release version codes are above older installed build 327
   assert.equal(matches.length,2);
   assert.ok(40000+1>32748);
   assert.match(workflow,/verify_android_update_signing\.py/);
+});
+
+test('Backend-3 ClearKey license URL is used by Android and Web players', () => {
+  // Android: legacy inline pair still local, otherwise the session
+  // license URL is the Media3 ClearKey license server.
+  for (const text of ['LocalMediaDrmCallback', 'HttpMediaDrmCallback(',
+    'clearkeyLicenseUrl', 'routeLicenseOverrides',
+    'routeFallbackLicenseUrl']) {
+    assert.ok(native.includes(text), 'Missing in Android player: ' + text);
+  }
+  // Web: license JWK fetched lazily and cached, and the same URL is
+  // configured as Shaka's ClearKey license server.
+  for (const html of [web, embedded]) {
+    for (const text of ['function fetchClearKeyLicense',
+      "drmConfig.servers={'org.w3.clearkey':licenseUrl}",
+      'routeLicenseOverrides', 'hasClearKey']) {
+      assert.ok(html.includes(text), 'Missing in Web player: ' + text);
+    }
+  }
 });

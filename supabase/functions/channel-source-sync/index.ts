@@ -2,6 +2,9 @@ import { usesFirebaseAdminIdentity, lookupFirebaseAdmin } from "../_shared/admin
 import {githubMapping,githubRepository,inspectGithubSource} from '../_shared/github_source_mapping.mjs';
 import {confirmedRepositoryRemovals,unobservedRepositoryEntries,repositoryFixtureScope} from '../_shared/repository_snapshot_removals.mjs';
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+
+// Provided by the Supabase Edge Runtime; not in the JSR type package.
+declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
 import {createClient} from "jsr:@supabase/supabase-js@2";
 import {sourceHash} from "../_shared/darkbyte_catalog.mjs";
 import {fetchConnectedGithubCatalog,githubCatalogEntries} from '../_shared/connected_github_catalog.mjs';
@@ -11,6 +14,7 @@ import {fetchLiveTvSports,sportsNeedsDrm} from "../_shared/livetv_sports.mjs";
 import {preserveRepositoryMatchLines} from '../_shared/repository_matches.mjs';
 import {repositoryChannelUpdates,publicRepositoryUpdate} from '../_shared/repository_updates.mjs';
 import {collectLive2Mpds} from '../_shared/repository_mpd_sync.mjs';
+import {readLimitedText} from '../_shared/limited_body.mjs';
 
 const cors={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization,apikey,content-type,x-client-info"};
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{...cors,"Cache-Control":"no-store"}});
@@ -76,7 +80,7 @@ async function synchronize(client:any,force:boolean,source:string){
    return {ok:true,...result,...merged,probed:snapshot.probed,repaired:snapshot.repaired,
     complete:snapshot.complete,unavailable_repositories:snapshot.missingRepositories};
   }
-  const channels=source==='livetv'?await check(client.from('channels').select('id,name,epg_id,epg_source,is_active').eq('is_active',true).limit(1000)):[];
+  const channels:any[]=source==='livetv'?await check(client.from('channels').select('id,name,epg_id,epg_source,is_active').eq('is_active',true).limit(1000)):[];
   stage='saved-catalog';
   const githubSettings=['darkbyte','repository'].includes(source)
    ?await check(client.from('github_source_settings').select('repository,format,enabled,mapping,priority').order('repository')):null;
@@ -177,7 +181,13 @@ export async function channelSourceRequest(req:Request,client:any){
  let role;
  try{role=await access(req,client);}catch{return json({error:"Could not verify Admin access"},503);}
  if(!role)return json({error:"Admin authorization required"},403);
- const body=await req.json().catch(()=>({}));
+ let body;
+ try {
+  body=JSON.parse(await readLimitedText(req,{limit:512*1024})||'{}');
+  if(!body||typeof body!=='object'||Array.isArray(body))throw new SyntaxError();
+ } catch (error) {
+  return json({error:"Invalid channel-source request"},error instanceof RangeError ? 413 : 400);
+ }
  const action=String(body.action||"catalog");
  const source=['livetv','repository','repository-imports'].includes(body.source)?body.source:'darkbyte';
  if(role==="scheduler"&&action!=="sync")return json({error:"Scheduler can only sync"},403);
@@ -254,15 +264,15 @@ export async function channelSourceRequest(req:Request,client:any){
      const [football,combat]=await Promise.all([
       repositoryMatchesFromHub(entries,{repositories:[found.repository]}),combatEventsFromHub(entries),
      ]);
-     return json({ok:true,repository:found.repository,format:found.format,mapping:found.mapping,files:found.docs.map(doc=>doc.path),
+     return json({ok:true,repository:found.repository,format:found.format,mapping:found.mapping,files:found.docs.map((doc:any)=>doc.path),
       count:entries.length,football:football.entries.length,combat:combat.length,
       sample:entries.slice(0,5).map(row=>({
        name:row.name,category:row.category,
        home:row.event_meta.home_team,away:row.event_meta.away_team,
        home_logo:row.event_meta.home_logo_url,away_logo:row.event_meta.away_logo_url,
        kickoff_at:row.event_meta.kickoff_at,source_date:row.event_meta.source_civil_date,source_time:row.event_meta.source_time,
-       lines:row.streams.filter(line=>line.configuration_status!=='requires_drm').length,
-       unavailable_lines:row.streams.filter(line=>line.configuration_status==='requires_drm').length+(row.unsupported_count??0),
+       lines:row.streams.filter((line:any)=>line.configuration_status!=='requires_drm').length,
+       unavailable_lines:row.streams.filter((line:any)=>line.configuration_status==='requires_drm').length+(row.unsupported_count??0),
        source_file:row.source_file,
       }))});
     }

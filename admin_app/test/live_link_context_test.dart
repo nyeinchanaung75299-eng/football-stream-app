@@ -75,11 +75,11 @@ void main() {
   testWidgets('review draft isolation between two match destinations',
       (tester) async {
     await open(tester);
-    await tester.enterText(find.widgetWithText(TextField, 'Link'),
+    await tester.enterText(find.widgetWithText(TextField, 'Stream URL *'),
         'https://cdn.example/match-a.m3u8');
     await changeMatch(tester);
     final after = tester
-        .widget<TextField>(find.widgetWithText(TextField, 'Link'))
+        .widget<TextField>(find.widgetWithText(TextField, 'Stream URL *'))
         .controller!
         .text;
     expect(after, isEmpty);
@@ -89,17 +89,17 @@ void main() {
       (tester) async {
     pending = Completer<http.Response>();
     await open(tester);
-    await tester.enterText(find.widgetWithText(TextField, 'Link'),
+    await tester.enterText(find.widgetWithText(TextField, 'Stream URL *'),
         'https://cdn.example/match-a.m3u8');
     FocusManager.instance.primaryFocus?.unfocus();
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('SAVE LINK'));
+    await tester.ensureVisible(find.text('Save line'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('SAVE LINK'));
+    await tester.tap(find.text('Save line'));
     await tester.pump();
     expect(posted?['match_id'], 'match-a');
     await changeMatch(tester);
-    await tester.enterText(find.widgetWithText(TextField, 'Link'),
+    await tester.enterText(find.widgetWithText(TextField, 'Stream URL *'),
         'https://cdn.example/new-match-b.m3u8');
     pending!.complete(http.Response('[]', 201,
         headers: {'content-type': 'application/json'}));
@@ -107,10 +107,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle();
     final after = tester
-        .widget<TextField>(find.widgetWithText(TextField, 'Link'))
+        .widget<TextField>(find.widgetWithText(TextField, 'Stream URL *'))
         .controller!
         .text;
     expect(after, 'https://cdn.example/new-match-b.m3u8');
-    expect(find.text('Server added.'), findsNothing);
+    expect(find.text('Line added.'), findsNothing);
   });
 }

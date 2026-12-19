@@ -31,7 +31,7 @@ class FunctionGateway {
   static const _rememberFor = Duration(minutes: 5);
   static const _publicApiBase = String.fromEnvironment(
     'PUBLIC_API_BASE',
-    defaultValue: 'https://football-api.nyeinchanaung.us.ci',
+    defaultValue: cloudflarePublicBase,
   );
   // Prefer Cloudflare for Admin traffic; the operator backup remains available.
   static List<String> get _gatewayBases =>

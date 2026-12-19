@@ -97,7 +97,7 @@ class RepositoryMatchCard extends StatelessWidget {
                               : '${DateFormat('dd MMM', 'en_US').format(kickoff)} · MMT',
                           textAlign: TextAlign.center,
                           style: TextStyle(
-                            fontSize: 10,
+                            fontSize: 12,
                             color: colors.onSurfaceVariant,
                           ),
                         ),
@@ -129,14 +129,14 @@ class RepositoryMatchCard extends StatelessWidget {
                       style: TextStyle(
                         color: colors.primary,
                         fontWeight: FontWeight.w900,
-                        fontSize: 11,
+                        fontSize: 12,
                       ),
                     ),
                   ),
                   TextButton.icon(
                     onPressed: onViewLines,
                     icon: const Icon(Icons.playlist_play_rounded, size: 20),
-                    label: const Text('VIEW LINES'),
+                    label: const Text('View lines'),
                   ),
                 ],
               ),

@@ -1,11 +1,23 @@
 import 'dart:async';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
 const vercelBackupBase = 'https://nca25-live-relay.vercel.app';
 const legacyVercelBase = 'https://nca-network-backup-test.vercel.app';
 const cloudflarePublicBase = 'https://football-api.nyeinchanaung.us.ci';
 const independentPublicBase =
     'https://woggzixprvyjnfjzsglz.supabase.co/functions/v1/viewer-network-api';
 const viewerPublicApiKey = 'sb_publishable_ka-rZxHdJUMYng6WJDDQUg_ZcWZJl3O';
+
+/// Quality-35: every production endpoint literal belongs in this file.
+/// Other files must reference these constants (ratchet-enforced by
+/// scripts/check_quality_ratchets.py).
+const cloudflarePublicBaseAlt = 'https://football-api.nyeinchanaung.ccwu.cc';
+const supabaseDirectBase = 'https://woggzixprvyjnfjzsglz.supabase.co';
+const githubPagesBase =
+    'https://nyeinchanaung75299-eng.github.io/football-stream-app';
+const rawFeedBase =
+    'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public';
 
 Map<String, String> publicApiHeaders(
   String base, {
@@ -30,9 +42,14 @@ String independentImageUrl(String path, {String? version}) =>
 // The disabled workers.dev alias is not a useful automatic hedge.
 String? _lastVerifiedPublicBase;
 DateTime? _lastVerifiedAt;
-const _publicRouteTtl = Duration(minutes: 5);
+const _publicRouteTtl = Duration(minutes: 30);
+const _persistedRouteTtl = Duration(hours: 12);
+const _routeBaseKey = 'nca_public_route_base_v1';
+const _routeAtKey = 'nca_public_route_at_v1';
 
-const _publicRouteCooldown = Duration(minutes: 2);
+// S1: longer negative cache so a blocked Cloudflare route is not re-probed
+// (and does not delay the gated Vercel fallback) on every read.
+const _publicRouteCooldown = Duration(minutes: 10);
 final _unavailableUntil = <String, DateTime>{};
 
 void rememberPublicApiFailure(String base, int status) {
@@ -51,26 +68,56 @@ void rememberVerifiedPublicApiBase(String base) {
     _unavailableUntil.remove(base);
     _lastVerifiedPublicBase = base;
     _lastVerifiedAt = DateTime.now();
+    // S1: persist the last working route across restarts (allow-listed
+    // bases only; never an arbitrary/upstream URL).
+    unawaited(() async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_routeBaseKey, base);
+        await prefs.setInt(
+            _routeAtKey, _lastVerifiedAt!.millisecondsSinceEpoch);
+      } catch (_) {}
+    }());
   }
+}
+
+/// Restore the persisted last-working route (S1). Only allow-listed bases
+/// within [_persistedRouteTtl] are honoured; ordering still keeps every
+/// fallback, and Vercel remains last unless it was the verified route.
+Future<void> restorePersistedPublicApiBase() async {
+  if (_lastVerifiedPublicBase != null) return;
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final base = prefs.getString(_routeBaseKey);
+    final at = prefs.getInt(_routeAtKey);
+    if (base == null || at == null) return;
+    final when = DateTime.fromMillisecondsSinceEpoch(at);
+    if (!_knownPublicApiBases().contains(base) ||
+        DateTime.now().difference(when) > _persistedRouteTtl) return;
+    _lastVerifiedPublicBase = base;
+    // Treat a restored route as recently verified for ordering; a failed
+    // read still records a failure and reorders immediately.
+    _lastVerifiedAt = DateTime.now();
+  } catch (_) {}
 }
 
 List<String> _knownPublicApiBases({
   String? primary,
   bool preferVercel = false,
 }) {
-  final first = (primary ?? 'https://football-api.nyeinchanaung.us.ci')
+  final first = (primary ?? cloudflarePublicBase)
       .trim()
       .replaceAll(RegExp(r'/+$'), '');
   return <String>{
     if (preferVercel) vercelBackupBase,
     if (first.isNotEmpty) first,
     independentPublicBase,
-    'https://football-api.nyeinchanaung.ccwu.cc',
+    cloudflarePublicBaseAlt,
     if (!preferVercel) vercelBackupBase,
   }.toList();
 }
 
-/// Prefer the last verified public metadata route for five minutes. Keep
+/// Prefer the last verified public metadata route. Keep
 /// fallback hosts; never accept an arbitrary or upstream-returned URL.
 List<String> publicApiBases({String? primary, bool preferVercel = false}) {
   final known = _knownPublicApiBases(
@@ -138,7 +185,7 @@ String? recentCloudflareApiBase() {
           DateTime.now().difference(at) < _publicRouteTtl &&
           const {
             cloudflarePublicBase,
-            'https://football-api.nyeinchanaung.ccwu.cc',
+            cloudflarePublicBaseAlt,
           }.contains(base)
       ? base
       : null;

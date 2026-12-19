@@ -1,6 +1,7 @@
 String _words(Object? value) => (value ?? '').toString().toLowerCase()
     .replaceAllMapped(RegExp(r'([a-z])([0-9])'), (m) => '${m[1]} ${m[2]}')
-    .replaceAll(RegExp(r'[^a-z0-9]+'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+    .replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true), ' ')
+    .replaceAll(RegExp(r'\s+'), ' ').trim();
 
 String programmeSearchText(Map programme) =>
     '${programme['title'] ?? ''} ${programme['subtitle'] ?? ''} ${programme['description'] ?? ''}';
@@ -60,11 +61,40 @@ bool programmeCoversMatch(Map programme, Map match, {DateTime? now}) {
   return false;
 }
 
+/// Viewer-8: Burmese aliases for common teams (transliterations Myanmar
+/// users actually type). Keys are normalized with [_words] semantics.
+const burmeseTeamAliases = <String, String>{
+  'စပါး': 'tottenham',
+  'အာဆင်နယ်': 'arsenal',
+  'ချဲလ်ဆီး': 'chelsea',
+  'လီဗာပူး': 'liverpool',
+  'မန်စီးတီး': 'manchester city',
+  'မန်ယူ': 'manchester united',
+  'မန်ချက်စတာ': 'manchester',
+  'ရီးရဲလ်': 'real madrid',
+  'ဘာစီလိုနာ': 'barcelona',
+  'ဘိုင်ယန်': 'bayern',
+  'ပီအက်စ်ဂျီ': 'paris saint germain',
+  'အင်တာ': 'inter',
+  'မီလန်': 'milan',
+  'ဂျူဗင်တပ်': 'juventus',
+  'နယူးကာဆယ်': 'newcastle',
+  'မြန်မာ': 'myanmar',
+  'ရန်ကုန်': 'yangon',
+  'ပရီးမီးယားလိဂ်': 'premier league',
+  'ချန်ပီယံလိဂ်': 'champions league',
+};
+
 bool channelMatchesProgrammeQuery(Map channel, List<Map<String, dynamic>> programmes, String query) {
-  final expanded = query.toLowerCase().replaceAll(RegExp(r'\bspurs\b|စပါး'), 'tottenham');
-  final terms = _words(expanded).split(' ').where((s) => s.isNotEmpty).toList();
-  if (terms.isEmpty) return true;
+  final original = _words(query);
+  if (original.isEmpty) return true;
+  final terms = original.split(' ');
+  final expanded = terms.map((term) {
+    if (term == 'spurs') return 'tottenham';
+    return burmeseTeamAliases[term] ?? term;
+  }).toList();
   final metadata = _words('${channel['name'] ?? ''} ${channel['category'] ?? ''}');
-  bool matches(String text) => terms.every(text.contains);
+  bool matches(String text) =>
+      terms.every(text.contains) || expanded.every(text.contains);
   return matches(metadata) || programmes.any((p) => matches('$metadata ${_words(programmeSearchText(p))}'));
 }

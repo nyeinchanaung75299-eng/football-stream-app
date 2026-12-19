@@ -201,3 +201,32 @@ test('unavailable programme origin still refreshes saved channels without claimi
   assert.equal(unavailable.status, 502);
  });
 });
+
+test('S2 public metadata ETag revalidates as 304; fresh bypass has no ETag',async()=>{
+ await using(async()=>Response.json([{id,name:'Saved station'}]),async()=>{
+  const first=await worker.fetch(new Request('https://worker.example/channels'),env,{});
+  assert.equal(first.status,200);
+  const etag=first.headers.get('ETag');assert.ok(/^W\/"[0-9a-f]{32}"$/ .test(etag));
+  await first.json();
+  const revalidated=await worker.fetch(new Request('https://worker.example/channels',
+   {headers:{'If-None-Match':etag}}),env,{});
+  assert.equal(revalidated.status,304);
+  assert.equal(revalidated.headers.get('ETag'),etag);
+  assert.equal(await revalidated.text(),'');
+  const fresh=await worker.fetch(new Request('https://worker.example/channels?fresh=1',
+   {headers:{'If-None-Match':etag}}),env,{});
+  assert.equal(fresh.status,200);assert.equal(fresh.headers.get('ETag'),null);
+  await fresh.json();
+ });
+});
+
+test('S4 team logo ETag revalidates as 304',async()=>{
+ await using(async()=>new Response(new Uint8Array([137,80,78,71,13,10,26,10]),
+  {headers:{'Content-Type':'image/png'}}),async()=>{
+  const first=await worker.fetch(new Request('https://worker.example/team-logos/123'),env,{});
+  const etag=first.headers.get('ETag');assert.ok(etag);await first.arrayBuffer();
+  const revalidated=await worker.fetch(new Request('https://worker.example/team-logos/123',
+   {headers:{'If-None-Match':etag}}),env,{});
+  assert.equal(revalidated.status,304);
+ });
+});

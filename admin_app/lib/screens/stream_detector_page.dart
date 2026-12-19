@@ -281,11 +281,12 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                           keyboardType: TextInputType.url,
                           textInputAction: TextInputAction.go,
                           onSubmitted: (_) => _openAddress(),
-                          decoration: const InputDecoration(
-                            labelText: 'Website URL',
+                          decoration: InputDecoration(
+                            labelText: 'Website URL *',
                             hintText: 'https://example.com/watch',
                             isDense: true,
-                            prefixIcon: Icon(Icons.public),
+                            prefixIcon: const Icon(Icons.public),
+                            errorText: _error,
                           ),
                         ),
                       ),
@@ -296,12 +297,6 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                       ),
                     ],
                   ),
-                  if (_error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child:
-                          Text(_error!, style: TextStyle(color: colors.error)),
-                    ),
                   const SizedBox(height: 7),
                   Row(
                     children: [

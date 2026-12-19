@@ -111,7 +111,7 @@ test('reminders require an explicit action and persist only identifiers and time
  const {calls,features}=featuresFixture();
  assert.equal(await features.handle('/start',42),null);assert.equal(calls.length,0);
  const reply=await features.handle('remind:'+id,42);
- const saved=calls.find(c=>c.method==='POST');
+ const saved=calls.find(c=>c.method==='POST'&&c.url.pathname.endsWith('/nca_viewer_reminders'));
  assert.deepEqual(Object.keys(saved.body).sort(),['chat_id','due_at','match_id']);
  assert.equal(saved.body.due_at,'2026-11-06T12:50:00.000Z');
  assert.match(reply.text,/Reminder set/);
@@ -129,7 +129,7 @@ test('broken line reports validate the active line/channel and do not store play
  const {calls,features}=featuresFixture();
  const reply=await features.handle('broken:'+lineId,42);
  assert.match(reply.text,/Report saved/);
- const body=calls.find(c=>c.method==='POST').body;
+ const body=calls.find(c=>c.method==='POST'&&c.url.pathname.endsWith('/nca_viewer_reports')).body;
  assert.deepEqual(body,{chat_id:42,channel_id:id,line_id:lineId});
 });
 test('scheduler rejects unauthorized requests before sending any reminder',async()=>{

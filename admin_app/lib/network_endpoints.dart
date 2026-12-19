@@ -5,6 +5,16 @@ const independentPublicBase =
     'https://woggzixprvyjnfjzsglz.supabase.co/functions/v1/viewer-network-api';
 const viewerPublicApiKey = 'sb_publishable_ka-rZxHdJUMYng6WJDDQUg_ZcWZJl3O';
 
+/// Quality-35: every production endpoint literal belongs in this file.
+/// Other files must reference these constants (ratchet-enforced by
+/// scripts/check_quality_ratchets.py).
+const cloudflarePublicBaseAlt = 'https://football-api.nyeinchanaung.ccwu.cc';
+const supabaseDirectBase = 'https://woggzixprvyjnfjzsglz.supabase.co';
+const githubPagesBase =
+    'https://nyeinchanaung75299-eng.github.io/football-stream-app';
+const rawFeedBase =
+    'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public';
+
 Map<String, String> publicApiHeaders(
   String base, {
   Map<String, String> extra = const {},
@@ -26,13 +36,13 @@ String independentImageUrl(String path, {String? version}) =>
 // Prefer the supported Cloudflare routes. Retain the operator-reachable
 // Vercel route as a last fallback for networks that cannot reach Cloudflare.
 List<String> publicApiBases({String? primary, bool preferVercel = false}) {
-  final first = (primary ?? 'https://football-api.nyeinchanaung.us.ci')
+  final first = (primary ?? cloudflarePublicBase)
       .trim()
       .replaceAll(RegExp(r'/+$'), '');
   return <String>{
     if (preferVercel) vercelBackupBase,
     if (first.isNotEmpty) first,
-    'https://football-api.nyeinchanaung.ccwu.cc',
+    cloudflarePublicBaseAlt,
     if (!preferVercel) vercelBackupBase,
   }.toList();
 }
@@ -50,7 +60,7 @@ DateTime? _verifiedCloudflareAt;
 void rememberVerifiedCloudflareBase(String base) {
   if (!const {
     cloudflarePublicBase,
-    'https://football-api.nyeinchanaung.ccwu.cc'
+    cloudflarePublicBaseAlt
   }.contains(base)) return;
   _verifiedCloudflareBase = base;
   _verifiedCloudflareAt = DateTime.now();

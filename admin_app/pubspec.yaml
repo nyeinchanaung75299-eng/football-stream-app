@@ -1,10 +1,11 @@
 name: football_admin
-description: Football streaming admin app starter.
+description: NCA Football Admin - manage live matches, channels, highlights and announcements.
 publish_to: "none"
-version: 2.5.50+50
+version: 2.5.52+52
 
 environment:
-  sdk: ">=3.4.0 <4.0.0"
+  sdk: ">=3.13.0 <4.0.0"
+  flutter: ">=3.47.0"
 
 dependencies:
   flutter:
@@ -22,9 +23,11 @@ dependencies:
   flutter_file_dialog: 3.0.3
   crypto: ^3.0.6
   posthog_flutter: ^5.40.0
-  url_launcher: ^6.3.2
+  url_launcher: 6.3.3
   web: ^1.1.1
-  flutter_inappwebview: ^6.2.0-beta.3
+  # Pinned exact: beta line (Quality-18). Move to stable when upstream
+  # publishes one compatible with Flutter 3.50.3; see docs/QUALITY_GATES.md.
+  flutter_inappwebview: 6.2.0-beta.3
   video_player: ^2.10.0
   share_plus: 12.0.2
   uuid: 4.5.3
@@ -36,3 +39,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/nca_icon.png

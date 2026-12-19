@@ -11,6 +11,10 @@ import re
 from verify_android_update_signing import RELEASE_BASE, RELEASES, apk_identity
 
 RELEASE_NOTES = {
+    ('Viewer', '9.8.32'): 'Faster startup and loading, clearer Myanmar text, better playback recovery with retry and line choice, and safer notifications.',
+    ('Admin', '2.5.52'): 'Safer publishing with test-send and undo, clearer dashboard counts, inline form errors, and easier search and pagination.',
+    ('Viewer', '9.8.31'): 'Clearer playback recovery and buffering, plus more accurate Myanmar channel searches.',
+    ('Admin', '2.5.51'): 'Review notification recipients and kickoff times before publishing, with safer match and line editing.',
     ('Viewer', '9.8.30'): 'Restored the NCA notification logo and line-picker text. Removed the test device code from Viewer settings.',
     ('Admin', '2.5.50'): 'Removed the test controls and moved sent reports into a collapsible Notification history section.',
     ('Viewer', '9.8.29'): 'System notifications with images and smaller text in the line picker.',

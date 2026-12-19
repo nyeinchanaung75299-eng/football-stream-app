@@ -44,6 +44,33 @@ void main() {
             autoRefreshToken: false,
             detectSessionInUri: false));
   });
+  testWidgets('advanced line controls add, label and remove a draft line', (tester) async {
+    tester.view.physicalSize = const Size(800, 1460);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const MaterialApp(home: ChannelsPage()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('TV'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manage lines'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add line'));
+    await tester.pumpAndSettle();
+    Finder lineLabel(String value) => find.byWidgetPredicate(
+      (widget) => widget is TextField && widget.decoration?.labelText == 'Line label *' &&
+          widget.controller?.text == value,
+    );
+    expect(lineLabel('Server 1'), findsOneWidget);
+    expect(lineLabel('Server 2'), findsOneWidget);
+    final newLine = find.ancestor(of: lineLabel('Server 2'), matching: find.byType(ListTile));
+    await tester.ensureVisible(newLine);
+    await tester.tap(find.descendant(of: newLine, matching: find.byTooltip('Remove line')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove line'));
+    await tester.pumpAndSettle();
+    expect(lineLabel('Server 2'), findsNothing);
+  });
   tearDownAll(() async => Supabase.instance.dispose());
   setUp(channelUpdates.clear);
   testWidgets(
@@ -54,10 +81,10 @@ void main() {
     await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
     expect(find.text('Edit Channel'), findsOneWidget);
-    expect(find.text('Server name'), findsNothing);
+    expect(find.text('Line label *'), findsNothing);
     expect(find.text('ADD LINE'), findsNothing);
     expect(find.text('Line 1'), findsNothing);
-    expect(find.widgetWithText(TextField, 'Stream URL (M3U8 / MPD / MP4)'),
+    expect(find.widgetWithText(TextField, 'Stream URL (M3U8 / MPD / MP4) *'),
         findsOneWidget);
   });
   for (final changeLogo in [false, true]) {
@@ -74,17 +101,17 @@ void main() {
             'https://example.org/verified-logo.png');
       }
       final form = find.ancestor(
-          of: find.widgetWithText(TextField, 'Channel name'),
+          of: find.widgetWithText(TextField, 'Channel name *'),
           matching: find.byType(ListView));
-      await tester.scrollUntilVisible(find.text('SAVE CHANNEL'), 400,
+      await tester.scrollUntilVisible(find.text('Save channel'), 400,
           scrollable: find
               .descendant(of: form, matching: find.byType(Scrollable))
               .first);
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('SAVE CHANNEL'));
+      await tester.ensureVisible(find.text('Save channel'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('SAVE CHANNEL'));
+      await tester.tap(find.text('Save channel'));
       await tester.pumpAndSettle();
       expect(channelUpdates, hasLength(1));
       if (changeLogo) {

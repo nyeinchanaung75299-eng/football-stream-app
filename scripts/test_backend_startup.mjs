@@ -16,6 +16,26 @@ const env = {
 const matchId = '00000000-0000-4000-8000-000000000001';
 const originalFetch = globalThis.fetch;
 const realTimeout = globalThis.setTimeout;
+test('Admin gateway forwards in-budget input with an upstream deadline', async () => {
+  globalThis.fetch = async (url, options) => {
+    assert.equal(new URL(url).pathname, '/functions/v1/football-fixtures');
+    assert.ok(options.signal instanceof AbortSignal);
+    assert.deepEqual(JSON.parse(options.body), { mode: 'today' });
+    return Response.json({ fixtures: [] });
+  };
+  try {
+    const result = await worker.fetch(new Request('https://api.example/admin/functions/football-fixtures', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fixture-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'today' }),
+    }), env);
+    assert.equal(result.status, 200);
+    assert.deepEqual(await result.json(), { fixtures: [] });
+    assert.equal(result.headers.get('Cache-Control'), 'no-store');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 test('retired Totalsportek playback never contacts a provider or exposes lines', async () => {
   const previous = globalThis.fetch;
   const choices=[{label:'Alternative player',url:'https://player.example.org/event/12345'}];
@@ -243,10 +263,11 @@ test('manual and scheduled checks persist a stalled first byte as failed without
 test('all four source providers skip Viewer probes without claiming healthy; default extraction probes', async () => {
   const originalDeno = globalThis.Deno;
   let handler;
-  globalThis.Deno = { serve(fn) { handler = fn; } };
+  globalThis.Deno = { serve(fn) { handler = fn; }, env: { get: () => 'fixture' } };
   const sourceUrl = new URL('../supabase/functions/soco-links/index.ts', import.meta.url);
   const sharedUrl = new URL('../supabase/functions/_shared/stream_probe.mjs', import.meta.url);
   let ts = readFileSync(sourceUrl, 'utf8').replace(/^import .*jsr:.*;\n/gm, '');
+  ts = `const createClient = () => ({ rpc: () => ({ abortSignal: async () => ({ data: { match_valid: false } }) }) });\n${ts}`;
   ts = ts.replace('"../_shared/stream_probe.mjs"', JSON.stringify(sharedUrl.href))
     .replace('"../_shared/website_sources.mjs"', JSON.stringify(new URL('../supabase/functions/_shared/website_sources.mjs', import.meta.url).href))
     .replace('"../_shared/source_match_rows.mjs"', JSON.stringify(new URL('../supabase/functions/_shared/source_match_rows.mjs', import.meta.url).href))
@@ -273,7 +294,7 @@ test('all four source providers skip Viewer probes without claiming healthy; def
       const body = { source: provider, action: 'streams', viewer_public: true,
         room_num: 'room1', page_url: 'http://www.fawanews.sc/game.html', skip_probe: true };
       const response = await handler(new Request('https://backend.example/soco-links', {
-        method: 'POST', body: JSON.stringify(body),
+        method: 'POST', headers: { 'X-NCA-Playback-Gateway': 'fixture-gateway' }, body: JSON.stringify(body),
       }));
       assert.equal(response.status, 200, provider);
       const payload = await response.json();
@@ -283,7 +304,7 @@ test('all four source providers skip Viewer probes without claiming healthy; def
       assert.equal(payload.lines[0].checked_at, null);
       delete body.skip_probe;
       const checked = await handler(new Request('https://backend.example/soco-links', {
-        method: 'POST', body: JSON.stringify(body),
+        method: 'POST', headers: { 'X-NCA-Playback-Gateway': 'fixture-gateway' }, body: JSON.stringify(body),
       }));
       assert.equal((await checked.json()).lines[0].health_status, 'healthy', provider);
       assert.ok(probeCalls > 0);

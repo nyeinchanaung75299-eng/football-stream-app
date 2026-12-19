@@ -4,7 +4,7 @@ const PUBLIC_ORIGIN = 'https://football-api.nyeinchanaung.us.ci';
 const CORS = {'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET,HEAD,POST,OPTIONS',
  'Access-Control-Allow-Headers':'apikey,content-type,cache-control','X-Content-Type-Options':'nosniff'};
 const UUID='[0-9a-fA-F-]{36}';
-const SOURCE='(?:soco|yyzb|cola|fawa|repository)';
+const SOURCE='(?:soco|yyzb|cola|fawa|arena|repository)';
 function route(path, method) {
  if (['GET','HEAD'].includes(method)) {
   if (['/matches','/channels','/tv-schedule'].includes(path))return {ttl:path==='/tv-schedule'?30:15,image:false};
@@ -24,16 +24,21 @@ async function readBounded(body, limit) {
  const bytes=new Uint8Array(size);let offset=0;
  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}return bytes;
 }
+/** @param {{ apiKey?: string, fetcher?: typeof fetch, now?: () => number }} [options] */
 export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date.now}={}) {
- const cache=new Map(),limits=new Map();let cachedBytes=0;
+ const cache=new Map(),limits=new Map(),inflight=new Map();let cachedBytes=0;
  const json=(body,status)=>Response.json(body,{status,headers:{...CORS,'Cache-Control':'no-store'}});
  return async function handle(request) {
   const incoming=new URL(request.url);
   if(request.method==='OPTIONS')return new Response(null,{status:204,headers:CORS});
-  // The key is the existing public publishable key, never a user/service JWT.
-  if(!apiKey||(request.headers.get('apikey')||incoming.searchParams.get('apikey'))!==apiKey)
-   return json({error:'Public API key required.'},401);
   const path=incoming.pathname.replace(/^\/(?:functions\/v1\/)?viewer-network-api(?=\/|$)/,'')||'/';
+  // The key is the existing public publishable key, never a user/service
+  // JWT. Header-only, except image routes where <img> cannot set headers.
+  const imageRoute=/^\/(?:team-logos\/\d{1,12}|channel-logos\/[0-9a-fA-F-]{36})$/.test(path);
+  const presentedKey=request.headers.get('apikey')||
+    (imageRoute?incoming.searchParams.get('apikey'):null);
+  if(!apiKey||presentedKey!==apiKey)
+   return json({error:'Public API key required.'},401);
   if(path==='/health'&&request.method==='GET')return json({ok:true,service:'viewer-network-api'},200);
   const spec=route(path,request.method);if(!spec)return json({error:'Route not available.'},404);
   const upstream=new URL(path,PUBLIC_ORIGIN);
@@ -46,12 +51,25 @@ export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date
    'Cache-Control':spec.ttl&&!fresh?`public, max-age=${spec.ttl}`:'no-store'}});
   const hit=cache.get(cacheKey);
   if(!fresh&&spec.ttl&&hit&&hit.until>now())return reply(hit);
-  const ip=(request.headers.get('x-forwarded-for')||'anonymous').split(',')[0].slice(0,100);
+  // Single-flight: concurrent misses/fresh requests for one catalogue share
+  // a single upstream fill instead of stampeding the Worker/Supabase.
+  const pending=inflight.get(cacheKey);
+  if(pending&&spec.ttl){try{return reply(await pending);}catch(_){/* fall through to own fill */}}
+  const ip=(request.headers.get('cf-connecting-ip')||request.headers.get('x-real-ip')||
+    (request.headers.get('x-forwarded-for')||'anonymous').split(',')[0]).trim().slice(0,100);
   let budget=limits.get(ip);if(!budget||budget.until<=now())budget={count:0,until:now()+60000};
   limits.set(ip,budget);if(++budget.count>180)return json({error:'Please retry shortly.'},429);
+  // fresh=1 bypasses caches, so it gets its own much smaller budget.
+  if(fresh){
+   const freshKey='fresh:'+ip;let freshBudget=limits.get(freshKey);
+   if(!freshBudget||freshBudget.until<=now())freshBudget={count:0,until:now()+60000};
+   limits.set(freshKey,freshBudget);
+   if(++freshBudget.count>12)return json({error:'Please retry shortly.'},429);
+  }
   if(limits.size>1000)for(const [key,value] of limits)if(value.until<=now())limits.delete(key);
   if(limits.size>1000)limits.delete(limits.keys().next().value);
   const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),spec.image?8000:15000);
+  const fill=(async()=>{
   try {
    const headers={Accept:spec.image?'image/png,image/jpeg,image/webp':'application/json'};
    let body;
@@ -96,7 +114,7 @@ export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date
       response=Response.json(publicData);
     }
    }
-   if(!response.ok){await response.body?.cancel();return json({error:'Public source temporarily unavailable.'},response.status>=400&&response.status<600?response.status:502);}
+   if(!response.ok){await response.body?.cancel();const failure=new Error('Upstream unavailable');failure.status=response.status>=400&&response.status<600?response.status:502;throw failure;}
    const type=response.headers.get('Content-Type')||'';
    if(spec.image?!/^image\/(?:png|jpe?g|webp)(?:;|$)/i.test(type):!/application\/json/i.test(type)){
     await response.body?.cancel();throw Error('Invalid public response');
@@ -108,8 +126,15 @@ export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date
     cache.delete(cacheKey);cache.set(cacheKey,entry);cachedBytes+=bytes.byteLength;
     while(cache.size>128||cachedBytes>8388608){const key=cache.keys().next().value;cachedBytes-=cache.get(key).bytes.byteLength;cache.delete(key);}
    }
-   return reply(entry);
-  }catch(_){return json({error:'Public source temporarily unavailable. Retry shortly.'},502);}
-  finally {clearTimeout(timer);}
+   return entry;
+  }finally {clearTimeout(timer);}
+  })();
+  if(spec.ttl){
+   inflight.set(cacheKey,fill);
+   fill.finally(()=>{if(inflight.get(cacheKey)===fill)inflight.delete(cacheKey);}).catch(()=>{});
+  }
+  try{return reply(await fill);}
+  catch(error){return error?.status?json({error:'Public source temporarily unavailable.'},error.status)
+   :json({error:'Public source temporarily unavailable. Retry shortly.'},502);}
  };
 }

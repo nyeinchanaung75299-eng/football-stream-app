@@ -1,3 +1,4 @@
+import { sameSecretDigest, secretAttemptAllowed, noteSecretFailure } from './secret_compare.mjs';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const clean = value => String(value||'').replace(/[\u0000-\u001f]/g,' ').slice(0,90);
 
@@ -42,11 +43,23 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
       const kickoff=new Date(fixture?.kickoff_at).valueOf();
       if (!fixture || !Number.isFinite(kickoff) || kickoff<=clock().valueOf())
         return {text:'This match has started or is no longer available.'};
-      const count=await db('nca_viewer_reminders?select=match_id&chat_id=eq.'+chatId+'&delivered_at=is.null&limit=50');
-      if (count.length>=50 && !count.some(r=>r.match_id===id)) return {text:'You have 50 reminders. Cancel an old reminder in /reminders first.'};
-      await db('nca_viewer_reminders?on_conflict=chat_id,match_id','POST',{
-        chat_id:chatId,match_id:id,due_at:new Date(Math.max(clock().valueOf(),kickoff-10*60000)).toISOString(),
-      },'resolution=ignore-duplicates,return=representation');
+      const dueAt=new Date(Math.max(clock().valueOf(),kickoff-10*60000)).toISOString();
+      // Atomic cap via RPC (Backend-16); falls back to check-then-insert
+      // only before the migration is applied.
+      let outcome=null;
+      try {
+        outcome=await db('rpc/add_viewer_reminder','POST',{
+          p_chat_id:chatId,p_match_id:id,p_due_at:dueAt});
+      } catch (_) { outcome=null; }
+      if (!['ok','exists','cap'].includes(outcome)) outcome=null;
+      if (outcome==='cap') return {text:'You have 50 reminders. Cancel an old reminder in /reminders first.'};
+      if (outcome===null) {
+        const count=await db('nca_viewer_reminders?select=match_id&chat_id=eq.'+chatId+'&delivered_at=is.null&limit=50');
+        if (count.length>=50 && !count.some(r=>r.match_id===id)) return {text:'You have 50 reminders. Cancel an old reminder in /reminders first.'};
+        await db('nca_viewer_reminders?on_conflict=chat_id,match_id','POST',{
+          chat_id:chatId,match_id:id,due_at:dueAt,
+        },'resolution=ignore-duplicates,return=representation');
+      }
       return {text:'🔔 Reminder set for '+clean(fixture.home_team)+' vs '+clean(fixture.away_team)+
         '. We will send it about 10 minutes before kickoff.\n/reminders to manage; /unsubscribe to stop all.',
         keyboard:{inline_keyboard:[[{text:'Open match',url:site+'?match='+id},{text:'Cancel reminder',callback_data:'cancel:'+id}]]}};
@@ -63,21 +76,32 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
     if (!line) return {text:'This line is no longer available.'};
     const channels=await db('channels?select=id,name&id=eq.'+line.channel_id+'&is_active=eq.true&limit=1');
     if (!channels.length) return {text:'This channel is no longer available.'};
-    const recent=await db('nca_viewer_reports?select=id&chat_id=eq.'+chatId+'&created_at=gte.'+
-      new Date(clock().valueOf()-3600000).toISOString()+'&limit=10');
-    if (recent.length>=10) return {text:'You have sent 10 reports this hour. Please try again later.'};
-    await db('nca_viewer_reports?on_conflict=chat_id,line_id,report_day','POST',{
-      chat_id:chatId,channel_id:line.channel_id,line_id:id,
-    },'resolution=ignore-duplicates,return=representation');
+    let outcome=null;
+    try {
+      outcome=await db('rpc/add_viewer_report','POST',{
+        p_chat_id:chatId,p_channel_id:line.channel_id,p_line_id:id});
+    } catch (_) { outcome=null; }
+    if (!['ok','duplicate','cap'].includes(outcome)) outcome=null;
+    if (outcome==='cap') return {text:'You have sent 10 reports this hour. Please try again later.'};
+    if (outcome===null) {
+      const recent=await db('nca_viewer_reports?select=id&chat_id=eq.'+chatId+'&created_at=gte.'+
+        new Date(clock().valueOf()-3600000).toISOString()+'&limit=10');
+      if (recent.length>=10) return {text:'You have sent 10 reports this hour. Please try again later.'};
+      await db('nca_viewer_reports?on_conflict=chat_id,line_id,report_day','POST',{
+        chat_id:chatId,channel_id:line.channel_id,line_id:id,
+      },'resolution=ignore-duplicates,return=representation');
+    }
     return {text:'Report saved: '+clean(channels[0].name)+' • '+clean(line.label)+'. Thank you.'};
   }
   async function pulse(req) {
     const key=req.headers.get('x-nca-viewer-pulse-key')||'';
     if (!/^[a-f0-9]{64}$/.test(key)) return Response.json({error:'Unauthorized'}, {status:401});
+    if (!secretAttemptAllowed('viewer-pulse', req)) return Response.json({error:'Too many attempts'}, {status:429});
     const stored=await db('nca_viewer_scheduler?select=secret_sha256&id=eq.1');
-    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key));
-    const digest=Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
-    if (!stored[0] || stored[0].secret_sha256!==digest) return Response.json({error:'Unauthorized'}, {status:401});
+    if (!stored[0] || !(await sameSecretDigest(key, stored[0].secret_sha256))) {
+      noteSecretFailure('viewer-pulse', req);
+      return Response.json({error:'Unauthorized'}, {status:401});
+    }
     if (!env.TG_VIEWER_BOT_TOKEN) return Response.json({error:'Bot not configured'}, {status:503});
     const now=clock();
     const rows=await db('nca_viewer_reminders?select=chat_id,match_id&delivered_at=is.null&due_at=lte.'+

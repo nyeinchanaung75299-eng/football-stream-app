@@ -21,10 +21,43 @@ class ViewerNotifications {
   static const _system = MethodChannel('football_stream/viewer_notifications');
   static const _imageLimit = 1024 * 1024;
   final destination = ValueNotifier<String?>(null);
+  /// Admin-1: the installation code shown in Settings (copyable) so
+  /// the operator can send a test notification to this device. This
+  /// is the installation id only; the Backend-2 secret is never
+  /// displayed or shared.
+  final installationCode = ValueNotifier<String?>(null);
+  /// True when a pre-permission rationale should be shown (Viewer-34).
+  final rationalePending = ValueNotifier<bool>(false);
+
+  Future<void> requestPermissionFromRationale() async {
+    rationalePending.value = false;
+    try {
+      await _preferences.setBool('nca_push_permission_requested', true);
+      await FirebaseMessaging.instance.requestPermission();
+      await _syncRegistration();
+    } catch (_) {}
+  }
+
+  Future<void> dismissRationale() async {
+    rationalePending.value = false;
+    try {
+      await _preferences.setBool('nca_push_permission_requested', true);
+    } catch (_) {}
+  }
+
+  /// Recovery path after denial: Android notification settings.
+  Future<void> openNotificationSettings() async {
+    try {
+      await _system.invokeMethod<void>('openNotificationSettings');
+    } catch (_) {}
+  }
   late SharedPreferences _preferences;
   late Future<void> _backend;
   String? _installationId;
+  String? _installationSecret;
   String? _registeredToken;
+  Future<void>? _identityRegistration;
+  DateTime? _lastRegistrationAttempt;
   late final Future<String?> _appVersion;
   bool _configured = false;
   bool _registrationPending = false;
@@ -40,9 +73,19 @@ class ViewerNotifications {
           return version.isEmpty ? null : version;
         })
         .catchError((Object _) => null);
-    _installationId =
-        _preferences.getString('nca_install_id') ?? const Uuid().v4();
-    await _preferences.setString('nca_install_id', _installationId!);
+    _installationId = _preferences.getString('nca_install_id');
+    _installationSecret = _preferences.getString('nca_install_secret');
+    if (_installationId == null) {
+      // Provisional legacy identity. Backend-2 registration (below,
+      // via recordActivity) replaces it with a server-issued id +
+      // secret when the backend supports it; on an old backend or
+      // offline this UUID keeps working exactly as before.
+      _installationId = const Uuid().v4();
+      _installationSecret = null;
+      await _preferences.setString('nca_install_id', _installationId!);
+      await _preferences.remove('nca_install_secret');
+    }
+    installationCode.value = _installationId;
     unawaited(recordActivity());
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
 
@@ -63,11 +106,15 @@ class ViewerNotifications {
     if (initial != null) _open(initial.data);
     await _consumeLocalTap();
 
+    // Viewer-34: never request permission cold. Flag a rationale for the
+    // UI to show at a relevant moment; the system prompt only follows an
+    // explicit Allow tap there (or in Settings).
     if (!_preferences.containsKey('nca_push_permission_requested')) {
-      await _preferences.setBool('nca_push_permission_requested', true);
       final settings = await messaging.getNotificationSettings();
       if (settings.authorizationStatus != AuthorizationStatus.authorized) {
-        await messaging.requestPermission();
+        rationalePending.value = true;
+      } else {
+        await _preferences.setBool('nca_push_permission_requested', true);
       }
     }
     await _syncRegistration();
@@ -149,10 +196,99 @@ class ViewerNotifications {
     };
   }
 
+  /// Backend-2: adopt a server-issued installation id + secret.
+  ///
+  /// `register_viewer_installation` creates a new installation and
+  /// returns its one-time secret (only a hash is stored server-side);
+  /// token changes for that installation then require the secret.
+  /// Existing installs without a secret register once and switch id
+  /// (the FCM token is re-recorded under the new id, which clears it
+  /// from the legacy row). On an old backend the RPC does not exist,
+  /// so this quietly keeps the legacy UUID-only identity and retries
+  /// on a later launch/resume, at most once every five minutes.
+  Future<void> _ensureRegisteredIdentity() async {
+    if (_installationId == null || _installationSecret != null) return;
+    final pending = _identityRegistration;
+    if (pending != null) return pending;
+    final lastAttempt = _lastRegistrationAttempt;
+    if (lastAttempt != null &&
+        DateTime.now().difference(lastAttempt) <
+            const Duration(minutes: 5)) {
+      return;
+    }
+    _lastRegistrationAttempt = DateTime.now();
+    final registration = _registerIdentity();
+    _identityRegistration = registration;
+    try {
+      await registration;
+    } finally {
+      if (identical(_identityRegistration, registration)) {
+        _identityRegistration = null;
+      }
+    }
+  }
+
+  Future<void> _registerIdentity() async {
+    try {
+      await _backend;
+      final result = await Supabase.instance.client
+          .rpc('register_viewer_installation')
+          .timeout(const Duration(seconds: 8));
+      if (result is! Map) return;
+      final id = result['installation_id']?.toString().trim() ?? '';
+      final secret = result['secret']?.toString().trim() ?? '';
+      final uuidPattern = RegExp(
+        r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
+        r'[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+      );
+      if (!uuidPattern.hasMatch(id) || secret.length < 32) return;
+      final previousId = _installationId;
+      // Store the id first: if the app dies between the two writes,
+      // the next launch simply registers again instead of holding a
+      // secret that does not match the stored id. SharedPreferences
+      // is app-private storage, the existing pattern for the
+      // installation id; the secret is never logged or displayed.
+      await _preferences.setString('nca_install_id', id);
+      await _preferences.setString('nca_install_secret', secret);
+      _installationId = id;
+      _installationSecret = secret;
+      installationCode.value = id;
+      if (previousId != id) {
+        // Move push registration to the new installation.
+        _registeredToken = null;
+        if (_configured) unawaited(_syncRegistration());
+      }
+    } catch (error) {
+      // Old backend (RPC missing), offline or rate-limited: keep the
+      // legacy identity. Registration is retried later. Not logged:
+      // a partial response could contain the issued secret.
+      if (error is PostgrestException &&
+          (error.code == 'PGRST202' || error.code == '42883')) {
+        // The RPC does not exist yet; do not retry on every resume.
+        _lastRegistrationAttempt =
+            DateTime.now().add(const Duration(hours: 6));
+      }
+    }
+  }
+
+  Map<String, dynamic> _installationParams([
+    Map<String, dynamic> extra = const {},
+  ]) => {
+    'p_installation_id': _installationId,
+    // Only send the secret once registered: old backend signatures
+    // have no such parameter and PostgREST would reject the call.
+    if (_installationSecret != null)
+      'p_installation_secret': _installationSecret,
+    ...extra,
+  };
+
   Future<void> recordActivity() async {
     if (_recordingActivity || _installationId == null) return;
     _recordingActivity = true;
     try {
+      // Before the recency throttle, so a legacy install adopts its
+      // server-issued identity promptly after upgrading.
+      await _ensureRegisteredIdentity();
       final version = await _appVersion;
       final now = DateTime.now().toUtc();
       final lastRecordedMs = _preferences.getInt('nca_activity_recency_ms');
@@ -175,19 +311,13 @@ class ViewerNotifications {
         await client
             .rpc(
               'note_viewer_activity',
-              params: {
-                'p_installation_id': _installationId,
-                'p_app_version': version,
-              },
+              params: _installationParams({'p_app_version': version}),
             )
             .timeout(const Duration(seconds: 8));
       } on PostgrestException catch (error) {
         if (error.code != 'PGRST202' && error.code != '42883') rethrow;
         await client
-            .rpc(
-              'note_viewer_installation',
-              params: {'p_installation_id': _installationId},
-            )
+            .rpc('note_viewer_installation', params: _installationParams())
             .timeout(const Duration(seconds: 8));
         return;
       }
@@ -206,17 +336,30 @@ class ViewerNotifications {
   }
 
   Future<void> _recordToken(String? token) async {
+    await _ensureRegisteredIdentity();
     await _backend;
-    await Supabase.instance.client
+    Future<void> record() => Supabase.instance.client
         .rpc(
           'note_viewer_installation',
-          params: {
-            'p_installation_id': _installationId,
+          params: _installationParams({
             'p_token': token,
             'p_update_token': true,
-          },
+          }),
         )
         .timeout(const Duration(seconds: 8));
+    try {
+      await record();
+    } on PostgrestException catch (error) {
+      // 42501 = the stored secret no longer matches this installation
+      // (corrupt/rotated credential). Self-heal once by registering a
+      // fresh installation instead of failing every token sync.
+      if (error.code != '42501' || _installationSecret == null) rethrow;
+      _installationSecret = null;
+      _lastRegistrationAttempt = null;
+      await _preferences.remove('nca_install_secret');
+      await _ensureRegisteredIdentity();
+      await record();
+    }
   }
 
   Future<void> _syncRegistration() async {
@@ -277,7 +420,10 @@ class ViewerNotifications {
       await Supabase.instance.client
           .rpc(
             'note_viewer_notification_open',
-            params: {'p_campaign_id': id, 'p_installation_id': _installationId},
+            // Backend-2: registered installations must prove possession
+            // of their secret to record an open; legacy installs omit it
+            // (old backend signatures have no such parameter).
+            params: {'p_campaign_id': id, ..._installationParams()},
           )
           .timeout(const Duration(seconds: 8));
     } catch (_) {}

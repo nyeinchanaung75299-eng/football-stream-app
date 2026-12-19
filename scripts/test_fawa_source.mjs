@@ -10,9 +10,21 @@ globalThis.Deno = { serve(fn) { handler = fn; } };
 let code = readFileSync(entry, 'utf8').replace(/^import .*jsr:.*;\n/gm, '')
   .replace(/(['"])(\.\.\/_shared\/[^'"]+)\1/g, (_, quote, path) => JSON.stringify(new URL(path, entry).href));
 code += '\nexport { extractFawaMediaUrls };';
+code = `const createClient = () => ({ rpc: () => ({ abortSignal: async () => ({ data: { match_valid: false } }) }) });\n${code}`;
 const { extractFawaMediaUrls } = await import('data:text/javascript;base64,' +
   Buffer.from(stripTypeScriptTypes(code)).toString('base64'));
 globalThis.Deno = priorDeno;
+
+const invokeViewer = async (request) => {
+  const oldDeno = globalThis.Deno;
+  globalThis.Deno = { env: { get: () => 'fixture' } };
+  request.headers.set('X-NCA-Playback-Gateway', 'fixture-gateway');
+  try {
+    return await handler(request);
+  } finally {
+    globalThis.Deno = oldDeno;
+  }
+};
 
 const page = 'http://www.fawanews.sc/Home%20vs%20Away.html';
 const rotation = `<script>
@@ -87,7 +99,7 @@ test('Viewer and Admin Fawa extraction use the same assembled URLs and probe sem
   };
   try {
     for (const skip of [true, false]) {
-      const response = await handler(new Request('https://backend.example/soco-links', {
+      const response = await invokeViewer(new Request('https://backend.example/soco-links', {
         method: 'POST', body: JSON.stringify({ viewer_public: true, source: 'fawa', action: 'streams', page_url: page, skip_probe: skip }),
       }));
       const body = await response.json();
@@ -112,7 +124,7 @@ test('Fawa alternate origin is tried after a failed primary without waiting for 
     return new Response('<video src="/live.m3u8"></video>');
   };
   try {
-    const response = await handler(new Request('https://backend.example/soco-links', {
+    const response = await invokeViewer(new Request('https://backend.example/soco-links', {
       method: 'POST',
       body: JSON.stringify({
         viewer_public: true, source: 'fawa', action: 'streams',
@@ -145,7 +157,7 @@ test('Fawa request budget bounds retries and returns sanitized errors and logs',
     throw new Error('Timeout secret-stream-url=https://private.invalid/token=SECRET');
   };
   try {
-    const response = await handler(new Request('https://backend.example/soco-links', {
+    const response = await invokeViewer(new Request('https://backend.example/soco-links', {
       method: 'POST',
       body: JSON.stringify({
         viewer_public: true, source: 'fawa', action: 'streams',

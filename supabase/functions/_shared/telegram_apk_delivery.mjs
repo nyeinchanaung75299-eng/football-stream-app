@@ -30,10 +30,22 @@ export class ReleaseDeliveryError extends Error {
   }
 }
 
-export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fetch }) {
+// Per-isolate abuse controls (Backend-15): one upload per release is
+// reused via Telegram file_id, repeat requests cool down per chat, and
+// concurrent 45MB downloads/uploads are capped.
+const apkFileIds = new Map(); // kind:sha256 -> file_id
+const apkLastSent = new Map(); // kind:chatId -> timestamp
+let apkUploadsInFlight = 0;
+const APK_CHAT_COOLDOWN_MS = 2 * 60 * 1000;
+const APK_MAX_CONCURRENT_UPLOADS = 2;
+
+export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fetch, now = Date.now }) {
   const release = RELEASES[kind];
   if (!release || !Number.isSafeInteger(chatId) || !token)
     throw new ReleaseDeliveryError("invalid_request");
+  const chatKey = kind + ":" + chatId;
+  if (now() - (apkLastSent.get(chatKey) || 0) < APK_CHAT_COOLDOWN_MS)
+    throw new ReleaseDeliveryError("cooldown");
 
   const manifestResponse = await fetcher(RELEASE_BASE + release.manifest, {
     headers: { Accept: "application/json" },
@@ -54,6 +66,31 @@ export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fe
     throw new ReleaseDeliveryError("invalid_release");
   }
 
+  const caption = "📦 " + release.label + " v" + manifest.version_name +
+    "\nARM64 • Build " + manifest.build_number +
+    "\nVerified SHA-256 from NCA release feed.\n" +
+    "Install over an existing app only when its signing certificate matches.";
+  // Reuse Telegram's stored copy for this exact verified release instead
+  // of downloading and re-uploading up to 45MB per request.
+  const cachedFileId = apkFileIds.get(kind + ":" + manifest.sha256.toLowerCase());
+  if (cachedFileId) {
+    const resent = await fetcher("https://api.telegram.org/bot" + token + "/sendDocument", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, caption, document: cachedFileId }),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!resent.ok || (await resent.json().catch(() => null))?.ok !== true) {
+      apkFileIds.delete(kind + ":" + manifest.sha256.toLowerCase());
+      throw new ReleaseDeliveryError("telegram_upload_failed");
+    }
+    apkLastSent.set(chatKey, now());
+    return { version: manifest.version_name, build: manifest.build_number, reused: true };
+  }
+  if (apkUploadsInFlight >= APK_MAX_CONCURRENT_UPLOADS)
+    throw new ReleaseDeliveryError("busy");
+  apkUploadsInFlight += 1;
+  try {
   // Never post an unverified/mismatched binary to Telegram.
   const apkResponse = await fetcher(apkUrl, {
     headers: { Accept: "application/octet-stream" },
@@ -72,10 +109,7 @@ export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fe
 
   const form = new FormData();
   form.set("chat_id", String(chatId));
-  form.set("caption", "📦 " + release.label + " v" + manifest.version_name +
-    "\nARM64 • Build " + manifest.build_number +
-    "\nVerified SHA-256 from NCA release feed.\n" +
-    "Install over an existing app only when its signing certificate matches.");
+  form.set("caption", caption);
   form.set("document", new Blob([bytes], {
     type: "application/vnd.android.package-archive",
   }), release.filename);
@@ -87,7 +121,15 @@ export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fe
     body: form,
     signal: AbortSignal.timeout(75000),
   });
-  if (!sent.ok || (await sent.json().catch(() => null))?.ok !== true)
+  const sentBody = await sent.json().catch(() => null);
+  if (!sent.ok || sentBody?.ok !== true)
     throw new ReleaseDeliveryError("telegram_upload_failed");
-  return { version: manifest.version_name, build: manifest.build_number };
+  const fileId = sentBody?.result?.document?.file_id;
+  if (typeof fileId === "string" && fileId)
+    apkFileIds.set(kind + ":" + manifest.sha256.toLowerCase(), fileId);
+  apkLastSent.set(chatKey, now());
+  return { version: manifest.version_name, build: manifest.build_number, reused: false };
+  } finally {
+    apkUploadsInFlight -= 1;
+  }
 }

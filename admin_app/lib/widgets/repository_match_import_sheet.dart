@@ -107,7 +107,7 @@ class _RepositoryMatchImportSheetState
                     label: const Text('ADD MATCH + LINES'))),
             TextButton(
                 onPressed: () => Navigator.pop(context),
-                child: const Text('CANCEL')),
+                child: const Text('Cancel')),
           ]),
         ),
       ));

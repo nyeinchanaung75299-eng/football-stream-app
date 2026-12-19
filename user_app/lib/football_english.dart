@@ -1,3 +1,8 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 // Canonical Chinese aliases mirror the verified football_names.mjs source names.
 // Display text never changes source IDs, room URLs, match time or import identity.
 const _footballAliases = <String, String>{
@@ -493,11 +498,74 @@ const _footballAliases = <String, String>{
 final _nonLatin = RegExp(
   r'[^\x20-\x7e\u00a0-\u024f\u0300-\u036f\u1e00-\u1eff\u2000-\u206f]',
 );
+// Team and league names may use Myanmar script. Keep streamer redaction
+// on the stricter matcher above.
+final _unsupportedMatchScript = RegExp(
+  r'[^\x20-\x7e\u00a0-\u024f\u0300-\u036f\u1000-\u109f\u1e00-\u1eff\u2000-\u206f\uaa60-\uaa7f\ua9e0-\ua9ff]',
+);
 final _aliasPattern = RegExp(
   (_footballAliases.keys.toList()..sort((a, b) => b.length.compareTo(a.length)))
       .map(RegExp.escape)
       .join('|'),
 );
+
+/// Viewer-7: unknown-alias curation log. Names that still contain an
+/// unsupported script after known-alias translation are recorded locally
+/// (deduped, capped, persisted) so they can be curated into aliases later.
+/// Local only: nothing is uploaded; the list is surfaced in the diagnostics
+/// copy-report. Streamer nicknames are never recorded (privacy).
+class UnknownFootballNames {
+  static const _key = 'unknown_football_names_v1';
+  static const _cap = 50;
+  static final _seen = <String>{};
+  static final _entries = <String>[];
+
+  static List<String> get entries => List.unmodifiable(_entries);
+
+  static void record(String kind, String original) {
+    final name = original.trim();
+    if (name.isEmpty || name.length > 80) return;
+    final entry = '$kind: $name';
+    if (!_seen.add(entry)) return;
+    _entries.add(entry);
+    while (_entries.length > _cap) {
+      _seen.remove(_entries.removeAt(0));
+    }
+    debugPrint('[unknown-football-name] $entry');
+    unawaited(_persist());
+  }
+
+  static Future<void> _persist() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_key, _entries);
+    } catch (error) {
+      debugPrint('[unknown-football-name] persist failed: $error');
+    }
+  }
+
+  /// Merge previously persisted entries (for the diagnostics report).
+  static Future<List<String>> loadPersisted() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      for (final entry in prefs.getStringList(_key) ?? const <String>[]) {
+        if (_seen.add(entry)) _entries.add(entry);
+      }
+      while (_entries.length > _cap) {
+        _seen.remove(_entries.removeAt(0));
+      }
+    } catch (error) {
+      debugPrint('[unknown-football-name] load failed: $error');
+    }
+    return entries;
+  }
+
+  @visibleForTesting
+  static void resetForTest() {
+    _seen.clear();
+    _entries.clear();
+  }
+}
 
 /// Applies known translations only. Unknown manual names remain untouched.
 String englishFootballName(Object? value, {String kind = 'team'}) {
@@ -510,7 +578,18 @@ String englishFootballName(Object? value, {String kind = 'team'}) {
       .replaceAll(RegExp(r'\s+'), ' ')
       .replaceAllMapped(RegExp(r'([a-z0-9])(?=U\d{1,2}\b)'), (m) => '${m[1]} ')
       .trim();
-  return _nonLatin.hasMatch(translated) ? original : translated;
+  // Viewer-7: keep partially translated text (known parts in English,
+  // unknown fragments/original script retained) instead of discarding the
+  // translation; Myanmar-script names display as-is.
+  if (!_unsupportedMatchScript.hasMatch(translated)) return translated;
+  UnknownFootballNames.record(kind, original);
+  // Generic suffix words alone do not identify an unknown manual name;
+  // keep such names untouched instead of half-translating them.
+  const genericAliases = {'足球', '女足', '后备队', '中亚女'};
+  final aliasApplied = _aliasPattern
+      .allMatches(original)
+      .any((m) => !genericAliases.contains(m[0]));
+  return aliasApplied ? translated : original;
 }
 
 String englishKnownFootballName(String raw, {String kind = 'team'}) =>
@@ -550,7 +629,8 @@ String _englishCandidate(
       final translated = translateFootball
           ? englishFootballName(candidate, kind: kind)
           : candidate.replaceAll(RegExp(r'\s+'), ' ').trim();
-      if (translated.isNotEmpty && !_nonLatin.hasMatch(translated)) {
+      if (translated.isNotEmpty && !(translateFootball ? _unsupportedMatchScript : _nonLatin)
+              .hasMatch(translated)) {
         return translated;
       }
       originalName ??= translated.isNotEmpty ? translated : null;

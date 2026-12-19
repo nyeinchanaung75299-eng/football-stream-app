@@ -144,7 +144,7 @@ class DiagnosticsService {
       }),
       _check('cloudflare', 'Cloudflare · Direct API', () async {
         final health =
-            await _getJson('https://football-api.nyeinchanaung.us.ci/health');
+            await _getJson('$cloudflarePublicBase/health');
         if (health is! Map || health['ok'] != true) {
           throw const FormatException('Invalid health response');
         }
@@ -152,7 +152,7 @@ class DiagnosticsService {
       }, failureStatus: CheckStatus.warning),
       _check('github', 'GitHub · Match mirror', () async {
         final feed = await _getJson(
-            'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public/matches.json');
+            '$rawFeedBase/matches.json');
         if (feed is! List && (feed is! Map || feed['matches'] is! List)) {
           throw const FormatException('Invalid mirror');
         }
@@ -179,7 +179,7 @@ class DiagnosticsService {
       String id, String title, String file) async {
     try {
       final report = await _getJson(
-          'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public/ci/$file.json');
+          '$rawFeedBase/ci/$file.json');
       if (report is! Map ||
           !const {'success', 'failure'}.contains(report['overall'])) {
         throw const FormatException('No build report');

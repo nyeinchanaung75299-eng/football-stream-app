@@ -8,6 +8,7 @@ import '../services/myanmar_time.dart';
 import '../widgets/unsaved_changes_guard.dart';
 import '../services/repository_logo.dart';
 import '../widgets/resilient_logo.dart';
+import '../widgets/admin_feedback.dart';
 import 'admin_activity_page.dart';
 import 'live_links_page.dart';
 
@@ -26,14 +27,24 @@ class EditLivePage extends StatefulWidget {
 }
 
 class _EditLivePageState extends State<EditLivePage> {
-  late Future<List<Map<String, dynamic>>> _matchesFuture;
+  List<Map<String, dynamic>>? _allRows;
+  bool _loading = true;
+  bool _refreshing = false;
+  Object? _loadError;
+  final _search = TextEditingController();
   String _query = '';
   _MatchFilter _filter = _MatchFilter.all;
 
   @override
   void initState() {
     super.initState();
-    _matchesFuture = _load();
+    _reload();
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
   }
 
   Future<List<Map<String, dynamic>>> _load() async {
@@ -58,37 +69,62 @@ class _EditLivePageState extends State<EditLivePage> {
     return rows;
   }
 
-  void _reload() {
-    if (mounted) setState(() => _matchesFuture = _load());
+  /// Keep the stale list visible while refreshing (Admin-21).
+  Future<void> _reload() async {
+    if (!mounted) return;
+    setState(() {
+      _refreshing = _allRows != null;
+      _loading = _allRows == null;
+    });
+    try {
+      final rows = await _load();
+      if (mounted) {
+        setState(() {
+          _allRows = rows;
+          _loadError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _loadError = error);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _refreshing = false;
+        });
+      }
+    }
   }
 
   void _message(String value) {
-    if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(value)));
-    }
+    if (mounted) showAdminMessage(context, value);
   }
 
   final _deletingMatches = <String>{};
 
-  Future<void> _deleteMatch(String id) async {
+  Future<void> _deleteMatch(Map<String, dynamic> match) async {
+    final id = match['id'].toString();
     if (!_deletingMatches.add(id)) return;
     try {
       final copyToHighlights = await showDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
           title: const Text('Remove match from Live?'),
-          content: const Text(
+          content: Text(
+            '${_matchSummary(match)}\n\n'
             'Move to Highlights keeps the match details, logos and score. '
             'Both actions remove its live links.',
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('CANCEL'),
+              child: const Text('Cancel'),
             ),
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, false),
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(dialogContext).colorScheme.error,
+              ),
               child: const Text('Delete match'),
             ),
             FilledButton(
@@ -123,29 +159,43 @@ class _EditLivePageState extends State<EditLivePage> {
     }
   }
 
-  Future<void> _deleteLinks(String id) async {
+  Future<void> _deleteLinks(Map<String, dynamic> match) async {
+    final id = match['id'].toString();
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Delete live links?'),
-        content: const Text(
-          'All live links for this match will be permanently deleted. The match itself stays.',
+        content: Text(
+          '${_matchSummary(match)}\n\n'
+          'All live links for this match will be permanently deleted. '
+          'The match itself stays.',
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('CANCEL'),
+            child: const Text('Cancel'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('DELETE LINKS'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogContext).colorScheme.error,
+              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+            ),
+            child: const Text('Delete links'),
           ),
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
 
     try {
+      // Snapshot first so Undo can restore the exact rows (Admin-6/28).
+      final snapshot = await Supabase.instance.client
+          .from('stream_links')
+          .select()
+          .eq('match_id', id)
+          .timeout(const Duration(seconds: 12));
+      final savedRows = List<Map<String, dynamic>>.from(snapshot);
       await Supabase.instance.client
           .from('stream_links')
           .delete()
@@ -154,10 +204,35 @@ class _EditLivePageState extends State<EditLivePage> {
         'match live links deleted',
         properties: {'match_id': id},
       );
-      _message('Live links deleted.');
+      if (mounted) {
+        showAdminMessage(
+          context,
+          'Live links deleted.',
+          actionLabel: savedRows.isEmpty ? null : 'Undo',
+          onAction: () async {
+            try {
+              await Supabase.instance.client
+                  .from('stream_links')
+                  .insert(savedRows)
+                  .timeout(const Duration(seconds: 12));
+              _message('Live links restored.');
+            } catch (error) {
+              if (mounted) {
+                showAdminError(context,
+                    'Could not restore the links. Add them again manually.',
+                    error);
+              }
+            }
+            _reload();
+          },
+        );
+      }
       _reload();
     } catch (error) {
-      _message('Could not delete live links: $error');
+      if (mounted) {
+        showAdminError(context,
+            'Could not delete live links. Refresh and try again.', error);
+      }
     }
   }
 
@@ -202,89 +277,126 @@ class _EditLivePageState extends State<EditLivePage> {
             ),
           ],
         ),
-        body: FutureBuilder<List<Map<String, dynamic>>>(
-          future: _matchesFuture,
-          builder: (context, snapshot) {
-            if (snapshot.hasError) {
-              return Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text(
-                        'Could not load matches. Check your connection and retry.',
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 12),
-                      FilledButton.icon(
-                        onPressed: _reload,
-                        icon: const Icon(Icons.refresh_rounded),
-                        label: const Text('RETRY'),
-                      ),
-                    ],
-                  ),
+        body: AdminMaxWidth(child: Builder(builder: (context) {
+          if (_allRows == null && _loading) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (_allRows == null && _loadError != null) {
+            return AdminErrorPanel(
+              message:
+                  'Could not load matches. Check your connection and retry.',
+              onRetry: _reload,
+              retryLabel: 'Retry loading matches',
+            );
+          }
+          final all = _allRows ?? const <Map<String, dynamic>>[];
+          int countFor(_MatchFilter filter) => filter == _MatchFilter.all
+              ? all.length
+              : all.where((m) => _matchFilter(m) == filter).length;
+          final rows = all.where((match) {
+            if (_filter != _MatchFilter.all &&
+                _matchFilter(match) != _filter) return false;
+            final text =
+                "${match['home_team']} ${match['away_team']} ${match['league']}"
+                    .toLowerCase();
+            return _query.split(RegExp(r'\s+')).every(text.contains);
+          }).toList();
+          return Column(children: [
+            if (_refreshing) const LinearProgressIndicator(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              child: TextField(
+                controller: _search,
+                autocorrect: false,
+                enableSuggestions: false,
+                textInputAction: TextInputAction.search,
+                onChanged: (value) =>
+                    setState(() => _query = value.trim().toLowerCase()),
+                decoration: InputDecoration(
+                  hintText: 'Search teams or leagues',
+                  prefixIcon: const Icon(Icons.search),
+                  suffixIcon: _search.text.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Clear search',
+                          onPressed: () => setState(() {
+                            _search.clear();
+                            _query = '';
+                          }),
+                          icon: const Icon(Icons.close),
+                        ),
                 ),
-              );
-            }
-            if (!snapshot.hasData) {
-              return const Center(child: CircularProgressIndicator());
-            }
-            final rows = snapshot.data!.where((match) {
-              if (_filter != _MatchFilter.all && _matchFilter(match) != _filter) return false;
-              final text =
-                  "${match['home_team']} ${match['away_team']} ${match['league']}"
-                      .toLowerCase();
-              return _query.split(RegExp(r'\s+')).every(text.contains);
-            }).toList();
-            return Column(children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-                child: TextField(
-                  onChanged: (value) =>
-                      setState(() => _query = value.trim().toLowerCase()),
-                  decoration: const InputDecoration(
-                    hintText: 'Search teams or leagues',
-                    prefixIcon: Icon(Icons.search),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(spacing: 8, children: [
+              for (final filter in _MatchFilter.values)
+                ChoiceChip(
+                  label: Text('${switch (filter) {
+                    _MatchFilter.all => 'All',
+                    _MatchFilter.upcoming => 'Upcoming',
+                    _MatchFilter.live => 'Live',
+                    _MatchFilter.finished => 'Finished',
+                  }} (${countFor(filter)})'),
+                  selected: _filter == filter,
+                  onSelected: (_) => setState(() => _filter = filter),
+                ),
+            ]),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    '${rows.length} ${rows.length == 1 ? 'result' : 'results'}',
+                    style: const TextStyle(fontSize: 12),
                   ),
                 ),
               ),
-              Wrap(spacing: 8, children: [
-                for (final filter in _MatchFilter.values)
-                  ChoiceChip(
-                    label: Text(switch (filter) {
-                      _MatchFilter.all => 'All',
-                      _MatchFilter.upcoming => 'Upcoming',
-                      _MatchFilter.live => 'Live',
-                      _MatchFilter.finished => 'Finished',
-                    }),
-                    selected: _filter == filter,
-                    onSelected: (_) => setState(() => _filter = filter),
-                  ),
-              ]),
-              Expanded(
-                  child: rows.isEmpty
-                      ? const Center(child: Text('No matching matches.'))
-                      : ListView.separated(
-                          padding: const EdgeInsets.fromLTRB(12, 10, 12, 28),
-                          itemCount: rows.length,
-                          separatorBuilder: (_, __) =>
-                              const SizedBox(height: 8),
-                          itemBuilder: (context, index) {
-                            final match = rows[index];
-                            final id = match['id'].toString();
-                            return _LiveEditCard(
-                              match: match,
-                              onEditMatch: () => _editMatch(match),
-                              onDeleteMatch: () => _deleteMatch(id),
-                              onEditLinks: () => _openLinks(id),
-                              onDeleteLinks: () => _deleteLinks(id),
-                            );
-                          },
-                        )),
-            ]);
-          },
-        ),
+            ),
+            Expanded(
+              child: RefreshIndicator(
+                onRefresh: _reload,
+                child: rows.isEmpty
+                    ? ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        children: [
+                          const SizedBox(height: 80),
+                          const Center(child: Text('No matching matches.')),
+                          Center(
+                            child: TextButton(
+                              onPressed: () => setState(() {
+                                _search.clear();
+                                _query = '';
+                                _filter = _MatchFilter.all;
+                              }),
+                              child: const Text('Clear search and filters'),
+                            ),
+                          ),
+                        ],
+                      )
+                    : ListView.separated(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 28),
+                        itemCount: rows.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 8),
+                        itemBuilder: (context, index) {
+                          final match = rows[index];
+                          final id = match['id'].toString();
+                          return _LiveEditCard(
+                            match: match,
+                            onEditMatch: () => _editMatch(match),
+                            onDeleteMatch: () => _deleteMatch(match),
+                            onEditLinks: () => _openLinks(id),
+                            onDeleteLinks: () => _deleteLinks(match),
+                          );
+                        },
+                      ),
+              ),
+            ),
+          ]);
+        })),
       );
 }
 
@@ -379,7 +491,7 @@ class _LiveEditCard extends StatelessWidget {
                       Text(
                         DateFormat('dd MMM', 'en_US').format(kickoff),
                         style: TextStyle(
-                          fontSize: 10,
+                          fontSize: 12,
                           color: colors.onSurfaceVariant,
                         ),
                       ),
@@ -490,7 +602,9 @@ class _StatusPill extends StatelessWidget {
     final live = label == 'LIVE';
     final colors = Theme.of(context).colorScheme;
     final color = live ? colors.error : colors.primary;
-    return Container(
+    return Semantics(
+      label: 'Match status: $label',
+      child: Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
       decoration: BoxDecoration(
         color: color.withValues(alpha: .12),
@@ -500,10 +614,11 @@ class _StatusPill extends StatelessWidget {
         label,
         style: TextStyle(
           color: color,
-          fontSize: 9,
+          fontSize: 12,
           fontWeight: FontWeight.w900,
           letterSpacing: .5,
         ),
+      ),
       ),
     );
   }
@@ -541,6 +656,7 @@ class _EditMatchPageState extends State<_EditMatchPage> {
   late bool published =
       (widget.match['publish_state'] ?? 'published') == 'published';
   bool saving = false;
+  final _form = GlobalKey<FormState>();
 
   @override
   void dispose() {
@@ -591,14 +707,7 @@ class _EditMatchPageState extends State<_EditMatchPage> {
 
   Future<void> _save() async {
     if (saving) return;
-    if (league.text.trim().isEmpty ||
-        home.text.trim().isEmpty ||
-        away.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('League and team names cannot be empty.')),
-      );
-      return;
-    }
+    if (_form.currentState?.validate() != true) return;
     setState(() => saving = true);
     try {
       await Supabase.instance.client
@@ -614,7 +723,7 @@ class _EditMatchPageState extends State<_EditMatchPage> {
                 ? null
                 : originalRepositoryLogoUrl(awayLogo.text.trim()),
             'kickoff_at': myanmarWallToUtc(kickoff).toIso8601String(),
-            'sort_order': int.tryParse(order.text) ?? 0,
+            'sort_order': int.parse(order.text.trim()),
             'is_featured': featured,
             'publish_state': published ? 'published' : 'draft',
             'is_live': live,
@@ -637,9 +746,8 @@ class _EditMatchPageState extends State<_EditMatchPage> {
       if (mounted) _formExit.savedPop(context, true);
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Match update failed: $error')),
-        );
+        showAdminError(context,
+            'Match update failed. Refresh and try again.', error);
       }
     } finally {
       if (mounted) setState(() => saving = false);
@@ -678,37 +786,85 @@ class _EditMatchPageState extends State<_EditMatchPage> {
               ((widget.match['publish_state'] ?? 'published') == 'published'),
       child: Scaffold(
         appBar: AppBar(title: const Text('Live Edit')),
-        body: SafeArea(
-          child: SingleChildScrollView(
+        body: AdminMaxWidth(child: SafeArea(
+          child: Form(key: _form, child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
             child: Column(
               children: [
-                TextField(
+                TextFormField(
                   controller: league,
-                  decoration: const InputDecoration(labelText: 'League'),
+                  enabled: !saving,
+                  validator: (v) =>
+                      (v ?? '').trim().isEmpty ? 'Enter the league.' : null,
+                  decoration: const InputDecoration(labelText: 'League *'),
                 ),
                 const SizedBox(height: 10),
                 _twoColumns(
-                  TextField(
+                  TextFormField(
                     controller: home,
-                    decoration: const InputDecoration(labelText: 'Home team'),
+                    enabled: !saving,
+                    validator: (v) => (v ?? '').trim().isEmpty
+                        ? 'Enter the home team.'
+                        : null,
+                    decoration:
+                        const InputDecoration(labelText: 'Home team *'),
                   ),
-                  TextField(
+                  TextFormField(
                     controller: away,
-                    decoration: const InputDecoration(labelText: 'Away team'),
+                    enabled: !saving,
+                    validator: (v) {
+                      final text = (v ?? '').trim();
+                      if (text.isEmpty) return 'Enter the away team.';
+                      return text.toLowerCase() ==
+                              home.text.trim().toLowerCase()
+                          ? 'Choose a different team.'
+                          : null;
+                    },
+                    decoration:
+                        const InputDecoration(labelText: 'Away team *'),
                   ),
                 ),
                 const SizedBox(height: 10),
                 _twoColumns(
-                  TextField(
+                  TextFormField(
                     controller: homeLogo,
+                    enabled: !saving,
                     keyboardType: TextInputType.url,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    validator: (v) {
+                      final text = (v ?? '').trim();
+                      if (text.isEmpty) return null;
+                      final uri = Uri.tryParse(text);
+                      return uri != null &&
+                              (uri.scheme == 'https' || uri.scheme == 'http') &&
+                              uri.host.isNotEmpty &&
+                              uri.userInfo.isEmpty &&
+                              !text.contains(RegExp(r'\s'))
+                          ? null
+                          : 'Enter an HTTP(S) logo URL.';
+                    },
                     decoration:
                         const InputDecoration(labelText: 'Home logo URL'),
                   ),
-                  TextField(
+                  TextFormField(
                     controller: awayLogo,
+                    enabled: !saving,
                     keyboardType: TextInputType.url,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    validator: (v) {
+                      final text = (v ?? '').trim();
+                      if (text.isEmpty) return null;
+                      final uri = Uri.tryParse(text);
+                      return uri != null &&
+                              (uri.scheme == 'https' || uri.scheme == 'http') &&
+                              uri.host.isNotEmpty &&
+                              uri.userInfo.isEmpty &&
+                              !text.contains(RegExp(r'\s'))
+                          ? null
+                          : 'Enter an HTTP(S) logo URL.';
+                    },
                     decoration:
                         const InputDecoration(labelText: 'Away logo URL'),
                   ),
@@ -716,21 +872,39 @@ class _EditMatchPageState extends State<_EditMatchPage> {
                 const SizedBox(height: 10),
                 _twoColumns(
                   OutlinedButton.icon(
-                    onPressed: _pickDate,
+                    onPressed: saving ? null : _pickDate,
                     icon: const Icon(Icons.calendar_month_rounded),
                     label: Text(DateFormat('dd MMM yyyy').format(kickoff)),
                   ),
                   OutlinedButton.icon(
-                    onPressed: _pickTime,
+                    onPressed: saving ? null : _pickTime,
                     icon: const Icon(Icons.schedule_rounded),
                     label: Text(DateFormat('h:mm a', 'en_US').format(kickoff)),
                   ),
                 ),
                 const SizedBox(height: 10),
-                TextField(
+                const SizedBox(height: 10),
+                _twoColumns(
+                  AdminLogoPreview(
+                      controller: homeLogo, label: 'Home logo preview'),
+                  AdminLogoPreview(
+                      controller: awayLogo, label: 'Away logo preview'),
+                ),
+                const SizedBox(height: 10),
+                TextFormField(
                   controller: order,
+                  enabled: !saving,
                   keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'Display order'),
+                  validator: (v) {
+                    final value = int.tryParse((v ?? '').trim());
+                    return value == null ||
+                            value < -2147483648 ||
+                            value > 2147483647
+                        ? 'Enter a valid whole number.'
+                        : null;
+                  },
+                  decoration:
+                      const InputDecoration(labelText: 'Display order *'),
                 ),
                 const SizedBox(height: 8),
                 _twoColumns(
@@ -738,13 +912,17 @@ class _EditMatchPageState extends State<_EditMatchPage> {
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Featured'),
                     value: featured,
-                    onChanged: (value) => setState(() => featured = value),
+                    onChanged: saving
+                          ? null
+                          : (value) => setState(() => featured = value),
                   ),
                   SwitchListTile.adaptive(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Published'),
                     value: published,
-                    onChanged: (value) => setState(() => published = value),
+                    onChanged: saving
+                          ? null
+                          : (value) => setState(() => published = value),
                   ),
                 ),
                 _twoColumns(
@@ -752,13 +930,17 @@ class _EditMatchPageState extends State<_EditMatchPage> {
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Live'),
                     value: live,
-                    onChanged: (value) => setState(() => live = value),
+                    onChanged: saving
+                          ? null
+                          : (value) => setState(() => live = value),
                   ),
                   SwitchListTile.adaptive(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Active'),
                     value: active,
-                    onChanged: (value) => setState(() => active = value),
+                    onChanged: saving
+                          ? null
+                          : (value) => setState(() => active = value),
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -773,16 +955,32 @@ class _EditMatchPageState extends State<_EditMatchPage> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.save_rounded),
-                    label: Text(saving ? 'SAVING…' : 'SAVE MATCH'),
+                    label: Text(saving ? 'Saving…' : 'Save match'),
                   ),
                 ),
               ],
             ),
-          ),
-        ),
+          )),
+        )),
       ));
 }
 
 DateTime _kickoffOf(Map<String, dynamic> match) =>
     DateTime.tryParse(match['kickoff_at']?.toString() ?? '')?.toLocal() ??
     DateTime.now();
+
+String _matchSummary(Map<String, dynamic> match) {
+  final kickoff = DateTime.tryParse('${match['kickoff_at'] ?? ''}');
+  final league = '${match['league'] ?? ''}'.trim();
+  final countRows = match['stream_links'];
+  final count = countRows is List && countRows.isNotEmpty && countRows.first is Map
+      ? (countRows.first as Map)['count']
+      : null;
+  return [
+    '${match['home_team'] ?? 'Home'} vs ${match['away_team'] ?? 'Away'}',
+    if (league.isNotEmpty) league,
+    if (kickoff != null)
+      '${DateFormat('dd MMM yyyy, h:mm a', 'en_US').format(myanmarTime(kickoff))} MMT',
+    if (count != null) '$count live links',
+  ].join('\n');
+}

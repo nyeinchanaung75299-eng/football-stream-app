@@ -1,0 +1,8 @@
+{
+  "_comment": "Quality ratchets: counts may only shrink. Lower a ceiling when you fix instances; never raise one without documenting why in the PR. 2026-12-19 integration: ceilings set to integrated fix/combined-audit counts (viewer/admin/backend/quality branches merged; new best-effort catch sites in route/language/notification persistence are intentional).",
+  "silent_catch_admin": 106,
+  "silent_catch_viewer": 57,
+  "source_text_asserts": 172,
+  "https_literals_outside_endpoints": 56,
+  "giant_dart_files_over_800_lines": 10
+}

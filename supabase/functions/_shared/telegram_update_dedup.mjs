@@ -1,13 +1,16 @@
 // Lease Telegram update IDs durably across independent Edge Function instances.
+import { readLimitedJson } from './limited_body.mjs';
+import { sameSecret } from './secret_compare.mjs';
 export function withTelegramUpdateDedup(handler, {mode, env, fetcher = fetch}) {
   return async (req) => {
     const prefix = mode === 'viewer' ? 'TG_VIEWER' : 'TG_ADMIN';
     if (req.method !== 'POST' || !env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY ||
         !env[prefix+'_BOT_TOKEN'] || !env[prefix+'_WEBHOOK_SECRET'] ||
-        req.headers.get('X-Telegram-Bot-Api-Secret-Token') !== env[prefix+'_WEBHOOK_SECRET']) {
+        !(await sameSecret(req.headers.get('X-Telegram-Bot-Api-Secret-Token'),
+          env[prefix+'_WEBHOOK_SECRET']))) {
       return handler(req);
     }
-    const update = await req.clone().json().catch(() => null);
+    const update = await readLimitedJson(req.clone(), { limit: 262144, fallback: null });
     if (!Number.isSafeInteger(update?.update_id) || update.update_id < 0) return handler(req);
     const message = update.callback_query?.message || update.message;
     const from = update.callback_query?.from || update.message?.from;

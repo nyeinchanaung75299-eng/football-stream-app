@@ -1,5 +1,25 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { sameSecret, secretAttemptAllowed, noteSecretFailure } from "../_shared/secret_compare.mjs";
+
+// In-isolate cache + soft limit: the scheduled feed sync runs every few
+// minutes, so repeat calls must not re-query the database or re-publish
+// raw lines at attacker-chosen rates.
+let cachedFeed: { at: number; body: string } | null = null;
+const feedLimits = new Map<string, { count: number; until: number }>();
+function allowFeed(req: Request): boolean {
+  const ip = (req.headers.get("cf-connecting-ip") ||
+    req.headers.get("x-real-ip") ||
+    (req.headers.get("x-forwarded-for") || "").split(",")[0] || "unknown")
+    .trim().slice(0, 64);
+  const now = Date.now();
+  const entry = feedLimits.get(ip);
+  if (!entry || entry.until <= now) {
+    feedLimits.set(ip, { count: 1, until: now + 60000 });
+    return true;
+  }
+  return ++entry.count <= 30;
+}
 
 type MatchRow = {
   id: string;
@@ -28,6 +48,25 @@ Deno.serve(async (req) => {
   try {
     if (req.method !== "GET" && req.method !== "POST") {
       return json({ error: "Method not allowed." }, 405);
+    }
+
+    // When FEED_SYNC_SECRET is configured (function secret + the sync
+    // workflow secret), only the scheduled publisher may call this.
+    const feedSecret = Deno.env.get("FEED_SYNC_SECRET");
+    if (feedSecret) {
+      if (!secretAttemptAllowed("public-feed-lines", req) ||
+          !(await sameSecret(req.headers.get("x-feed-sync-secret"), feedSecret))) {
+        noteSecretFailure("public-feed-lines", req);
+        return json({ error: "Unauthorized." }, 401);
+      }
+    }
+    if (!allowFeed(req)) return json({ error: "Too many requests." }, 429);
+    if (cachedFeed && Date.now() - cachedFeed.at < 60000) {
+      return new Response(cachedFeed.body, {
+        headers: { "Content-Type": "application/json",
+          "Cache-Control": "no-store, max-age=0",
+          "Access-Control-Allow-Origin": "*" },
+      });
     }
 
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
@@ -134,21 +173,21 @@ Deno.serve(async (req) => {
         };
       });
 
-    return json({
+    const body = JSON.stringify({
       ok: true,
       count: lines.length,
       generated_at: new Date().toISOString(),
       lines,
     });
+    cachedFeed = { at: Date.now(), body };
+    return new Response(body, {
+      headers: { "Content-Type": "application/json",
+        "Cache-Control": "no-store, max-age=0",
+        "Access-Control-Allow-Origin": "*" },
+    });
   } catch (error) {
-    console.error(error);
-    return json(
-      {
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      },
-      500,
-    );
+    console.error("public-feed-lines failed");
+    return json({ ok: false, error: "Public feed is temporarily unavailable." }, 500);
   }
 });
 

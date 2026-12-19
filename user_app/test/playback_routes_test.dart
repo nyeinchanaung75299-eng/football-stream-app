@@ -137,6 +137,100 @@ void main() {
       );
     }
   });
+  test('Backend-3 license URL follows the stream route and its fallback', () {
+    final result = playbackSources([
+      {
+        'id': 'licensed',
+        'label': 'Sports',
+        'url': '$cloudflarePublicBase/p/session-token',
+        'keyId': '00112233445566778899aabbccddeeff',
+        'keyData': '',
+        'hasClearKey': true,
+        'clearkeyLicenseUrl': '$cloudflarePublicBase/p/session-token/clearkey',
+      },
+    ], fallbackForDrmOnly: true);
+    final row = result.single;
+    expect(row['hasClearKey'], true);
+    expect(
+      row['clearkeyLicenseUrl'],
+      '$cloudflarePublicBase/p/session-token/clearkey',
+    );
+    expect(row['routeFallbackUrl'], '$vercelBackupBase/p/session-token');
+    expect(
+      row['routeFallbackLicenseUrl'],
+      '$vercelBackupBase/p/session-token/clearkey',
+    );
+    // Idempotent: re-running normalization changes nothing.
+    expect(playbackSources(result, fallbackForDrmOnly: true), result);
+  });
+  test('Backend-3 snake_case fields normalize and license host is rewritten', () {
+    final row = playbackSources([
+      {
+        'id': 'licensed',
+        'stream_url': '$vercelBackupBase/p/session-token',
+        'key_id': '00112233445566778899aabbccddeeff',
+        'key_data': null,
+        'has_clearkey': true,
+        'clearkey_license_url': '$vercelBackupBase/p/session-token/clearkey',
+      },
+    ]).single;
+    expect(row['url'] ?? row['stream_url'], '$cloudflarePublicBase/p/session-token');
+    expect(
+      row['clearkeyLicenseUrl'],
+      '$cloudflarePublicBase/p/session-token/clearkey',
+    );
+    expect(row.containsKey('clearkey_license_url'), false);
+    expect(row.containsKey('key_data'), false);
+  });
+  test('Backend-3 derives the license URL from the session token when flagged', () {
+    final row = playbackSources([
+      {
+        'id': 'licensed',
+        'url': '$cloudflarePublicBase/p/session-token/manifest.mpd',
+        'has_clearkey': true,
+      },
+    ]).single;
+    expect(row['hasClearKey'], true);
+    expect(
+      row['clearkeyLicenseUrl'],
+      '$cloudflarePublicBase/p/session-token/clearkey',
+    );
+  });
+  test('untrusted license URLs are dropped and never become a fallback', () {
+    for (final license in [
+      'https://attacker.example/p/session-token/clearkey',
+      'http://football-api.nyeinchanaung.us.ci/p/session-token/clearkey',
+      '$cloudflarePublicBase/p/session-token/license',
+      '$cloudflarePublicBase/clearkey',
+    ]) {
+      final row = playbackSources([
+        {
+          'id': 'licensed',
+          'url': '$cloudflarePublicBase/p/session-token',
+          'clearkeyLicenseUrl': license,
+          'routeFallbackLicenseUrl': license,
+        },
+      ], fallbackForDrmOnly: true).single;
+      expect(row['hasClearKey'], false, reason: license);
+      expect(row['clearkeyLicenseUrl'], '', reason: license);
+      expect(row.containsKey('routeFallbackUrl'), false, reason: license);
+      expect(row.containsKey('routeFallbackLicenseUrl'), false, reason: license);
+    }
+  });
+  test('legacy inline ClearKey pair still counts as DRM for channel fallback', () {
+    final row = playbackSources([
+      {
+        'id': 'legacy',
+        'url': '$cloudflarePublicBase/p/session-token',
+        'keyId': '00112233445566778899aabbccddeeff',
+        'keyData': 'ffeeddccbbaa99887766554433221100',
+      },
+    ], fallbackForDrmOnly: true).single;
+    expect(row['hasClearKey'], true);
+    expect(row['clearkeyLicenseUrl'], '');
+    expect(row['routeFallbackUrl'], '$vercelBackupBase/p/session-token');
+    expect(row.containsKey('routeFallbackLicenseUrl'), false);
+  });
   test(
     'display labels retain real choices without duplicate provider names',
     () {

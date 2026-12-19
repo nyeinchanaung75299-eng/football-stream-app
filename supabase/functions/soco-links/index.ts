@@ -8,6 +8,8 @@ import { sourceLogo } from "../_shared/source_team_logos.mjs";
 import { loadYyzbFootballCatalogue } from '../_shared/yyzb_schedule.mjs';
 import {parseFawaCatalog} from '../_shared/fawa_catalog.mjs';
 import { probeStreamFirstChunk } from "../_shared/stream_probe.mjs";
+import { publicSourceUrl } from "../_shared/darkbyte_catalog.mjs";
+import { readLimitedText } from "../_shared/limited_body.mjs";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -25,6 +27,24 @@ const FAWA_BASE = "http://www.fawanews.sc";
 const FAWA_HOME = FAWA_BASE + "/";
 const COLA_HOME = "https://colatv66.live/";
 const COLA_API = "https://api.cltvlv.com/api/matches";
+let verifiedGateway: { fingerprint: string; expiresAt: number } | undefined;
+
+async function viewerGatewayVerified(request: Request): Promise<boolean> {
+  const value = request.headers.get("X-NCA-Playback-Gateway") ?? "";
+  if (!value || value.length > 512) return false;
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  const fingerprint = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+  if (verifiedGateway?.fingerprint === fingerprint && verifiedGateway.expiresAt > Date.now()) return true;
+  const client = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!);
+  // A null match requests no stream rows. The RPC validates the Worker
+  // credential before checking whether the match exists.
+  const { data, error } = await client.rpc("get_stream_metadata_for_gateway", {
+    p_match_id: null, p_secret: value,
+  }).abortSignal(AbortSignal.timeout(3000));
+  if (error || data?.match_valid !== false) return false;
+  verifiedGateway = { fingerprint, expiresAt: Date.now() + 60_000 };
+  return true;
+}
 
 Deno.serve(async (req) => {
   let failureSource = "unknown";
@@ -39,9 +59,15 @@ Deno.serve(async (req) => {
 
   try {
     const requestUrl = new URL(req.url);
-    const body: Record<string, any> = req.method === "GET"
-      ? Object.fromEntries(requestUrl.searchParams.entries())
-      : await req.json().catch(() => ({}));
+    let body: Record<string, any>;
+    try {
+      body = req.method === "GET"
+        ? Object.fromEntries(requestUrl.searchParams.entries())
+        : JSON.parse(await readLimitedText(req, { limit: 32768 }) || "{}");
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw new SyntaxError();
+    } catch (error) {
+      return json({ error: "Invalid source request." }, error instanceof RangeError ? 413 : 400);
+    }
     let trustedRefresh=false;
     if(body.refresh_link_id){
       const backend=createClient(Deno.env.get('SUPABASE_URL')!,Deno.env.get('SUPABASE_ANON_KEY')!);
@@ -65,6 +91,9 @@ Deno.serve(async (req) => {
     const action = body.action === "streams" ? "streams" : "matches";
     failureSource = source;
     failureAction = action;
+    if (viewerPublic && action === "streams" && !await viewerGatewayVerified(req)) {
+      return json({ error: "Use the Viewer playback gateway." }, 403);
+    }
     // Admin continues to require a verified admin session. The Viewer may use
     // this function only in explicit read-only source-browser mode; this
     // function fetches public provider match/stream metadata and never writes
@@ -114,7 +143,7 @@ Deno.serve(async (req) => {
       // the room READY simply because a string ended in .m3u8 or .mpd.
       const statusOnly = body.status_only === true || body.status_only === "true" ||
         body.status_only === "1";
-      const resolved = await experimentalStreams(source, { ...body, status_only: false });
+      const resolved:any = await experimentalStreams(source, { ...body, status_only: false });
       // CricHD and Roxie can expose public, unverified candidates. Avoid
       // slow first-byte probes when the operator explicitly selects a link.
       // Background status-only checks remain strict and unchanged.
@@ -248,7 +277,7 @@ Deno.serve(async (req) => {
   }
 });
 
-function normalizeSource(value: unknown): "soco" | "yyzb" | "fawa" | "cola" | "arena" | null {
+function normalizeSource(value: unknown): string | null {
   const source = String(value ?? "").trim().toLowerCase();
   if (!source) return "soco";
   if (isExperimentalFootballSource(source)) return source as any;
@@ -985,12 +1014,21 @@ function skipProbeRequested(body: any) {
 }
 
 async function probeLines(lines: any[], skipProbe = false, strictManifest = false) {
+  const candidates = lines.slice(0, 30);
   if (skipProbe) {
-    return lines.map((line) => ({
+    return candidates.map((line) => ({
       ...line, health_status: "unknown", health_http: null, checked_at: null,
     }));
   }
-  return await Promise.all(lines.map((line) => probeLine(line, strictManifest)));
+  const results = new Array(candidates.length);
+  let next = 0;
+  await Promise.all(Array.from({length: Math.min(5, candidates.length)}, async () => {
+    while (next < candidates.length) {
+      const index = next++;
+      results[index] = await probeLine(candidates[index], strictManifest);
+    }
+  }));
+  return results;
 }
 
 async function probeLine(line: any, strictManifest = false) {
@@ -1010,7 +1048,7 @@ async function probeLine(line: any, strictManifest = false) {
 
   const type = String(line.stream_type ?? "").toLowerCase();
   const result = await probeStreamFirstChunk(value, {
-    headers, timeoutMs: 5500,
+    headers, timeoutMs: 5500, validateUrl: publicSourceUrl,
     validateFirstChunk: type === "hls"
       ? (chunk: Uint8Array, status: number) =>
         new TextDecoder().decode(chunk).includes("#EXTM3U") || (!strictManifest && status === 206)
@@ -1173,24 +1211,36 @@ async function fetchText(url: string, timeoutMs = 10000) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(url, {
-      headers: {
-        Accept: "application/javascript,application/json,text/html,text/plain,*/*",
-        "User-Agent":
-          "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36 NCA-Admin/9.8",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Cache-Control": "no-cache",
-        Pragma: "no-cache",
-      },
-      redirect: "follow",
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      throw new Error(`Source returned HTTP ${response.status}.`);
+    // Manual redirects, re-validated per hop: a provider feed must not be
+    // able to bounce this function to private/internal targets.
+    let target = publicSourceUrl(url);
+    if (!target) throw new Error("Source address is unavailable.");
+    for (let hop = 0; hop <= 4; hop++) {
+      const response: Response = await fetch(target.href, {
+        headers: {
+          Accept: "application/javascript,application/json,text/html,text/plain,*/*",
+          "User-Agent":
+            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36 NCA-Admin/9.8",
+          "Accept-Language": "en-US,en;q=0.9",
+          "Cache-Control": "no-cache",
+          Pragma: "no-cache",
+        },
+        redirect: "manual",
+        signal: controller.signal,
+      });
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location: string | null = response.headers.get("Location");
+        await response.body?.cancel();
+        target = location ? publicSourceUrl(new URL(location, target).href) : null;
+        if (!target || hop === 4) throw new Error("Source redirect is unavailable.");
+        continue;
+      }
+      if (!response.ok) {
+        throw new Error(`Source returned HTTP ${response.status}.`);
+      }
+      return await readLimitedText(response, { limit: 6 * 1024 * 1024, signal: controller.signal });
     }
-
-    return await response.text();
+    throw new Error("Source redirect is unavailable.");
   } finally {
     clearTimeout(timer);
   }

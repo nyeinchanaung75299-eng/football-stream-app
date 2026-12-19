@@ -50,11 +50,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('events.json'), findsOneWidget);
       final url =
-          find.widgetWithText(TextField, 'Public GitHub repository URL');
+          find.widgetWithText(TextField, 'Public GitHub repository URL *');
       expect(tester.widget<TextField>(url).enabled, isFalse);
       expect(find.text('Save mapping'), findsNothing);
       await tester.enterText(
-        find.widgetWithText(TextField, 'JSON file path'),
+        find.widgetWithText(TextField, 'JSON file path *'),
         'fixtures.json',
       );
       await tester.tap(find.text('Preview'));

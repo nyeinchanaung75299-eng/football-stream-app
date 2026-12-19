@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../playback_routes.dart';
+import '../viewer_language.dart';
 
 String playerServerLabel(Map<String, dynamic> source, int index) {
   final fallback = 'Line ${index + 1}';
@@ -84,11 +85,28 @@ class PlayerServerRail extends StatelessWidget {
           '';
     }
 
+    String statusText(int index) => failedIndices.contains(index)
+        ? viewerText(context, 'Failed', 'မအောင်မြင်')
+        : loadingIndex == index
+            ? viewerText(context, 'Loading', 'ဖွင့်နေသည်')
+            : index == current
+                ? viewerText(context, 'Current', 'လက်ရှိ')
+                : '';
+    String detail(int index) {
+      final resolution =
+          (sources[index]['resolution'] ?? '').toString().trim();
+      return [
+        if (format(index).isNotEmpty) format(index),
+        if (resolution.isNotEmpty && resolution.length <= 16) resolution,
+        if (statusText(index).isNotEmpty) statusText(index),
+      ].join(' · ');
+    }
+
     return Material(
       key: const ValueKey('player-server-rail'),
       color: Colors.black,
       child: ListTile(
-        dense: true,
+        minTileHeight: 52,
         leading: Icon(
           Icons.check_rounded,
           key: ValueKey('player-line-check-$current'),
@@ -99,7 +117,7 @@ class PlayerServerRail extends StatelessWidget {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
-        subtitle: format(current).isEmpty ? null : Text(format(current)),
+        subtitle: detail(current).isEmpty ? null : Text(detail(current)),
         trailing: loadingIndex == current
             ? SizedBox(
                 key: ValueKey('player-line-loading-$current'),
@@ -115,13 +133,25 @@ class PlayerServerRail extends StatelessWidget {
           context: context,
           isScrollControlled: true,
           builder: (sheetContext) => SafeArea(
-            child: SizedBox(
-              height: MediaQuery.sizeOf(sheetContext).height * .6,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(sheetContext).height * .6),
               child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  const ListTile(title: Text('Choose line')),
-                  Expanded(
+                  ListTile(
+                    title: Text(viewerText(
+                        sheetContext, 'Choose line', 'လိုင်း ရွေးပါ')),
+                    trailing: IconButton(
+                      tooltip:
+                          viewerText(sheetContext, 'Close', 'ပိတ်မယ်'),
+                      icon: const Icon(Icons.close_rounded),
+                      onPressed: () => Navigator.pop(sheetContext),
+                    ),
+                  ),
+                  Flexible(
                     child: ListView.builder(
+                      shrinkWrap: true,
                       itemCount: visible.length,
                       itemBuilder: (_, position) {
                         final index = visible[position];
@@ -136,9 +166,9 @@ class PlayerServerRail extends StatelessWidget {
                                 : Icons.play_arrow,
                           ),
                           title: Text(playerServerLabel(sources[index], index)),
-                          subtitle: format(index).isEmpty
+                          subtitle: detail(index).isEmpty
                               ? null
-                              : Text(format(index)),
+                              : Text(detail(index)),
                           onTap: () {
                             Navigator.pop(sheetContext);
                             if (index != current) onSelected(index);

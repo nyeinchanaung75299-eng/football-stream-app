@@ -53,13 +53,13 @@ class _StreamPreviewPageState extends State<StreamPreviewPage> {
         webOnlyWindowName: '_blank',
       );
       if (!opened && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('Could not open source website.')),
         );
       }
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('Could not open source website.')),
         );
       }

@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../widgets/admin_feedback.dart';
+import '../widgets/unsaved_changes_guard.dart';
+
 SupabaseClient get _client => Supabase.instance.client;
 
 String _title(Map row) => "${row['home_team']} vs ${row['away_team']}";
@@ -39,29 +42,67 @@ class HighlightMatchesPage extends StatefulWidget {
 }
 
 class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
-  static const pageSize = 30;
+  int pageSize = 30;
   int offset = 0;
-  late Future<PostgrestList> matches = _load();
+  int _total = 0;
+  PostgrestList? _rows;
+  bool _loading = true;
+  bool _refreshing = false;
+  Object? _error;
 
-  Future<PostgrestList> _load() async => await _client
-      .from('highlight_matches')
-      .select('*,highlights(id,title,video_url,stream_type)')
-      .order('kickoff_at', ascending: false)
-      .order('id')
-      .range(offset, offset + pageSize - 1);
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
 
-  void _refresh() => setState(() => matches = _load());
+  Future<PostgrestList> _load() async {
+    final response = await _client
+        .from('highlight_matches')
+        .select('*,highlights(id,title,video_url,stream_type)')
+        .order('kickoff_at', ascending: false)
+        .order('id')
+        .range(offset, offset + pageSize - 1)
+        .count(CountOption.exact);
+    _total = response.count;
+    return response.data;
+  }
+
+  /// Keep the stale page visible while refreshing (Admin-21).
+  Future<void> _refresh() async {
+    if (!mounted) return;
+    setState(() {
+      _refreshing = _rows != null;
+      _loading = _rows == null;
+    });
+    try {
+      final rows = await _load();
+      if (mounted) {
+        setState(() {
+          _rows = rows;
+          _error = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = error);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _refreshing = false;
+        });
+      }
+    }
+  }
 
   Future<void> _write(Future<void> Function() write) async {
     try {
       await write();
       if (mounted) _refresh();
-    } catch (_) {
-      if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-              content: Text('Unable to save changes. Please retry.')),
-        );
+    } catch (error) {
+      if (mounted) {
+        showAdminError(context, 'Unable to save changes. Please retry.', error);
+      }
     }
   }
 
@@ -103,20 +144,69 @@ class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
       context: context,
       builder: (dialog) => AlertDialog(
         title: Text(title),
+        content: const Text(
+            'You can undo for a few seconds after deleting.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(dialog),
               child: const Text('Cancel')),
           FilledButton(
               onPressed: () => Navigator.pop(dialog, true),
+              style: destructiveFilledStyle(dialog),
               child: const Text('Delete')),
         ],
       ),
     );
     if (!mounted || confirmed != true) return;
-    await _write(() async {
+    try {
+      // Snapshot (and child lines for a match) so Undo restores exactly.
+      final snapshot = await _client
+          .from(table)
+          .select()
+          .eq('id', id)
+          .timeout(const Duration(seconds: 12));
+      final saved = List<Map<String, dynamic>>.from(snapshot);
+      var savedLines = <Map<String, dynamic>>[];
+      if (table == 'highlight_matches') {
+        final lines = await _client
+            .from('highlights')
+            .select()
+            .eq('match_id', id)
+            .timeout(const Duration(seconds: 12));
+        savedLines = List<Map<String, dynamic>>.from(lines);
+      }
       await _client.from(table).delete().eq('id', id);
-    });
+      if (!mounted) return;
+      _refresh();
+      showAdminMessage(
+        context,
+        table == 'highlight_matches'
+            ? 'Highlight match deleted.'
+            : 'Highlight line deleted.',
+        actionLabel: saved.isEmpty ? null : 'Undo',
+        onAction: () async {
+          try {
+            await _client.from(table).insert(saved);
+            if (savedLines.isNotEmpty) {
+              await _client.from('highlights').insert(savedLines);
+            }
+            if (mounted) {
+              showAdminMessage(context, 'Restored.');
+              _refresh();
+            }
+          } catch (error) {
+            if (mounted) {
+              showAdminError(
+                  context, 'Could not restore. Add it again manually.', error);
+            }
+          }
+        },
+      );
+    } catch (error) {
+      if (mounted) {
+        showAdminError(context, 'Delete failed. Refresh and retry.', error);
+      }
+    }
   }
 
   Widget _logo(dynamic url) => SizedBox(
@@ -131,20 +221,30 @@ class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('HL Edit & Delete')),
-        body: FutureBuilder<PostgrestList>(
-          future: matches,
-          builder: (context, snapshot) {
-            if (snapshot.hasError)
-              return Center(
-                child: TextButton(
-                    onPressed: _refresh,
-                    child: const Text('Could not load highlights. Retry')),
-              );
-            if (!snapshot.hasData)
+        appBar: AppBar(
+          title: const Text('Highlights edit & delete'),
+          actions: [
+            IconButton(
+              tooltip: 'Refresh highlights',
+              onPressed: _refresh,
+              icon: const Icon(Icons.refresh_rounded),
+            ),
+          ],
+        ),
+        body: Builder(builder: (context) {
+            if (_rows == null && _loading)
               return const Center(child: CircularProgressIndicator());
-            final rows = snapshot.data!;
-            return ListView(
+            if (_rows == null && _error != null)
+              return AdminErrorPanel(
+                message: 'Could not load highlights. Check your connection and retry.',
+                onRetry: _refresh,
+                retryLabel: 'Retry loading highlights',
+              );
+            final rows = _rows!;
+            return AdminMaxWidth(child: RefreshIndicator(
+              onRefresh: _refresh,
+              child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.all(12),
               children: [
                 if (rows.isEmpty) const Text('No matches on this page.'),
@@ -168,7 +268,7 @@ class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
                             onPressed: () => _delete(
                                 'highlight_matches',
                                 row['id'].toString(),
-                                'Delete this HL match and its highlight lines?'),
+                                'Delete this highlight match and its highlight lines?'),
                             icon: const Icon(Icons.delete_outline),
                             label: const Text('Delete match')),
                       ]),
@@ -196,35 +296,29 @@ class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
                       TextButton.icon(
                           onPressed: () => _line(row),
                           icon: const Icon(Icons.add),
-                          label: const Text('Add Highlight Line')),
+                          label: const Text('Add highlight line')),
                     ],
                   )),
-                Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      TextButton(
-                        onPressed: offset == 0
-                            ? null
-                            : () {
-                                offset -= pageSize;
-                                _refresh();
-                              },
-                        child: const Text('Previous'),
-                      ),
-                      TextButton(
-                        onPressed: rows.length < pageSize
-                            ? null
-                            : () {
-                                offset += pageSize;
-                                _refresh();
-                              },
-                        child: const Text('Next'),
-                      ),
-                    ]),
+                if (_refreshing) const LinearProgressIndicator(),
+                AdminPagination(
+                  page: offset ~/ pageSize,
+                  pageSize: pageSize,
+                  total: _total,
+                  shown: rows.length,
+                  pageSizeChoices: const [10, 30, 50],
+                  onPage: (value) {
+                    offset = value * pageSize;
+                    _refresh();
+                  },
+                  onPageSize: (value) {
+                    pageSize = value;
+                    offset = 0;
+                    _refresh();
+                  },
+                ),
               ],
-            );
-          },
-        ),
+            )));
+          }),
       );
 }
 
@@ -239,9 +333,9 @@ class _EditHighlightMatch extends StatefulWidget {
 class _EditHighlightMatchState extends State<_EditHighlightMatch> {
   final form = GlobalKey<FormState>();
   static const labels = {
-    'league': 'League',
-    'home_team': 'Home team',
-    'away_team': 'Away team',
+    'league': 'League *',
+    'home_team': 'Home team *',
+    'away_team': 'Away team *',
     'home_logo_url': 'Home logo URL',
     'away_logo_url': 'Away logo URL',
     'home_score': 'Home score',
@@ -275,9 +369,22 @@ class _EditHighlightMatchState extends State<_EditHighlightMatch> {
     return value.isEmpty ? 'Required' : null;
   }
 
+  bool get _dirty =>
+      fields.entries.any(
+          (e) => e.value.text != (widget.row[e.key]?.toString() ?? '')) ||
+      finished != (widget.row['is_finished'] == true);
+
   @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: const Text('Edit HL match'),
+  Widget build(BuildContext context) => PopScope(
+        canPop: !_dirty,
+        onPopInvokedWithResult: (didPop, result) async {
+          if (didPop) return;
+          if (await confirmDiscard(context) && context.mounted) {
+            Navigator.pop(context, result);
+          }
+        },
+        child: AlertDialog(
+        title: const Text('Edit highlight match'),
         content: SingleChildScrollView(
             child: Form(
           key: form,
@@ -285,13 +392,24 @@ class _EditHighlightMatchState extends State<_EditHighlightMatch> {
             for (final field in labels.entries)
               TextFormField(
                 controller: fields[field.key],
+                onChanged: (_) => setState(() {}),
                 keyboardType: field.key.endsWith('_score')
                     ? TextInputType.number
-                    : TextInputType.text,
+                    : field.key.endsWith('_url')
+                        ? TextInputType.url
+                        : TextInputType.text,
+                autocorrect: !field.key.endsWith('_url'),
+                enableSuggestions: !field.key.endsWith('_url'),
                 decoration: InputDecoration(labelText: field.value),
                 validator: (value) =>
                     _validate(field.key, (value ?? '').trim()),
               ),
+            AdminLogoPreview(
+                controller: fields['home_logo_url']!,
+                label: 'Home logo preview'),
+            AdminLogoPreview(
+                controller: fields['away_logo_url']!,
+                label: 'Away logo preview'),
             CheckboxListTile(
                 title: const Text('Full time (FT)'),
                 value: finished,
@@ -317,6 +435,7 @@ class _EditHighlightMatchState extends State<_EditHighlightMatch> {
               },
               child: const Text('Save')),
         ],
+        ),
       );
 }
 
@@ -350,23 +469,40 @@ class _EditHighlightLineState extends State<_EditHighlightLine> {
     super.dispose();
   }
 
+  bool get _dirty =>
+      title.text != (widget.row?['title']?.toString() ?? 'Highlights') ||
+      url.text != (widget.row?['video_url']?.toString() ?? '') ||
+      type != (widget.row?['stream_type']?.toString() ?? 'auto');
+
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => PopScope(
+        canPop: !_dirty,
+        onPopInvokedWithResult: (didPop, result) async {
+          if (didPop) return;
+          if (await confirmDiscard(context) && context.mounted) {
+            Navigator.pop(context, result);
+          }
+        },
+        child: AlertDialog(
         title: Text(
-            widget.row == null ? 'Add Highlight Line' : 'Edit Highlight Line'),
+            widget.row == null ? 'Add highlight line' : 'Edit highlight line'),
         content: SingleChildScrollView(
             child: Form(
           key: form,
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             TextFormField(
                 controller: title,
-                decoration: const InputDecoration(labelText: 'Label'),
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(labelText: 'Label *'),
                 validator: (value) =>
                     (value ?? '').trim().isEmpty ? 'Required' : null),
             TextFormField(
                 controller: url,
-                decoration: const InputDecoration(labelText: 'Video URL'),
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(labelText: 'Video URL *'),
                 keyboardType: TextInputType.url,
+                autocorrect: false,
+                enableSuggestions: false,
                 validator: (value) => _validUrl((value ?? '').trim())
                     ? null
                     : 'Enter an HTTP(S) URL'),
@@ -378,7 +514,7 @@ class _EditHighlightLineState extends State<_EditHighlightLine> {
                       value: value, child: Text(value.toUpperCase()))
               ],
               onChanged: (value) {
-                if (value != null) type = value;
+                if (value != null) setState(() => type = value);
               },
             ),
           ]),
@@ -398,5 +534,6 @@ class _EditHighlightLineState extends State<_EditHighlightLine> {
               },
               child: const Text('Save')),
         ],
+        ),
       );
 }

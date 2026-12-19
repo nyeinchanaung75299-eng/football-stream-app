@@ -18,6 +18,8 @@ interface Account {
   private_key: string;
 }
 
+const googleTokens = new Map<string, { token: string; reuseUntil: number }>();
+
 function accountFromEnvironment(): Account | null {
   try {
     const raw = Deno.env.get("NCA_FCM_SERVICE_ACCOUNT_JSON");
@@ -32,6 +34,9 @@ function accountFromEnvironment(): Account | null {
 }
 
 async function accessToken(account: Account, scope: string): Promise<string> {
+  const cacheKey = `${account.client_email}:${scope}`;
+  const cached = googleTokens.get(cacheKey);
+  if (cached && Date.now() < cached.reuseUntil) return cached.token;
   const url = "https://oauth2.googleapis.com/token";
   const key = await importPKCS8(account.private_key, "RS256");
   const assertion = await new SignJWT({ scope }).setProtectedHeader({ alg: "RS256" })
@@ -47,6 +52,12 @@ async function accessToken(account: Account, scope: string): Promise<string> {
   if (!response.ok) throw new Error("Google authentication failed");
   const result = await response.json();
   if (typeof result.access_token !== "string") throw new Error("Google authentication failed");
+  if (typeof result.expires_in === "number" && result.expires_in > 60) {
+    googleTokens.set(cacheKey, {
+      token: result.access_token,
+      reuseUntil: Date.now() + (Math.min(result.expires_in, 3600) - 60) * 1000,
+    });
+  }
   return result.access_token;
 }
 
@@ -70,7 +81,14 @@ async function readBody(req: Request): Promise<Record<string, unknown>> {
   return body;
 }
 
+let lastDeliveryRefreshAt = 0;
+const DELIVERY_REFRESH_COOLDOWN_MS = 15 * 60 * 1000;
 async function refreshDelivery(admin: SupabaseClient, account: Account) {
+  if (Date.now() - lastDeliveryRefreshAt < DELIVERY_REFRESH_COOLDOWN_MS) {
+    return json({ error: "Delivery data was refreshed recently. Try again later.",
+      retry_after_seconds: Math.ceil(
+        (DELIVERY_REFRESH_COOLDOWN_MS - (Date.now() - lastDeliveryRefreshAt)) / 1000) }, 429);
+  }
   const table = Deno.env.get("NCA_FCM_BIGQUERY_TABLE") ?? "";
   if (!/^nca-admin\.[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+$/.test(table)) {
     return json({ error: "Firebase delivery export is not configured. Open counts remain available." }, 503);
@@ -86,19 +104,30 @@ async function refreshDelivery(admin: SupabaseClient, account: Account) {
         " AND STARTS_WITH(analytics_label, 'nca_') GROUP BY analytics_label LIMIT 500",
       useLegacySql: false,
       timeoutMs: 8000,
+      maximumBytesBilled: "524288000",
     }),
     signal: AbortSignal.timeout(10000),
   });
   if (!response.ok) return json({ error: "Could not read Firebase delivery data." }, 502);
   const rows = await response.json();
   if (!rows.jobComplete) return json({ error: "Delivery data is still loading. Refresh later." }, 503);
-  let refreshed = 0;
+  lastDeliveryRefreshAt = Date.now();
+  const counts: { id: string; delivered: number }[] = [];
   for (const row of rows.rows ?? []) {
     const id = String(row?.f?.[0]?.v ?? "").slice(4);
     const delivered = Number(row?.f?.[1]?.v);
     if (!uuid.test(id) || !Number.isSafeInteger(delivered) || delivered < 1) continue;
+    counts.push({ id, delivered });
+  }
+  // One bulk, monotonic update (delivered never moves backwards). Falls
+  // back to guarded per-row updates before the migration is applied.
+  const bulk = await admin.rpc("apply_viewer_delivery_counts", { p_counts: counts });
+  if (!bulk.error) return json({ refreshed: Number(bulk.data) || 0 });
+  let refreshed = 0;
+  for (const { id, delivered } of counts) {
     const outcome = await admin.from("viewer_notification_campaigns")
-      .update({ delivered }).eq("id", id).eq("state", "accepted");
+      .update({ delivered }).eq("id", id).eq("state", "accepted")
+      .or(`delivered.is.null,delivered.lt.${delivered}`);
     if (outcome.error) return json({ error: "Delivery report could not be saved." }, 502);
     refreshed++;
   }
@@ -121,9 +150,6 @@ Deno.serve(async (req) => {
   if (authError || typeof actor !== "string" || !uuid.test(actor)) {
     return json({ error: "Admin access required" }, 403);
   }
-  const account = accountFromEnvironment();
-  if (!account) return json({ error: "Firebase push sender is not configured." }, 503);
-
   let input;
   try {
     input = await readBody(req);
@@ -131,6 +157,17 @@ Deno.serve(async (req) => {
     return json({ error: "Invalid notification request" }, 400);
   }
   const admin = createClient(base, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+  if (input.action === "preview_audience") {
+    const { data, error } = await admin.rpc("viewer_push_audience")
+      .abortSignal(AbortSignal.timeout(8000));
+    const count = Number(data?.count);
+    if (error || !Number.isSafeInteger(count) || count < 0) {
+      return json({ error: "Could not read notification audience." }, 502);
+    }
+    return json({ count });
+  }
+  const account = accountFromEnvironment();
+  if (!account) return json({ error: "Firebase push sender is not configured." }, 503);
   if (input.action === "refresh_delivery") {
     try {
       return await refreshDelivery(admin, account);
@@ -161,10 +198,38 @@ Deno.serve(async (req) => {
       return json({ error: "Enter a direct HTTPS image URL." }, 400);
     }
   }
-  const { data: previous, error: lookupError } = await admin.from("viewer_notification_campaigns")
-    .select("state").eq("id", id).eq("actor_id", actor).maybeSingle();
-  if (lookupError) return json({ error: "Could not verify the previous request." }, 502);
-  if (previous) return json({ state: previous.state, duplicate: true });
+  const payloadHash = Array.from(new Uint8Array(await crypto.subtle.digest(
+    "SHA-256", new TextEncoder().encode(
+      [title, body, destination, image, testInstallation ?? ""].join("\n")))),
+    (byte) => byte.toString(16).padStart(2, "0")).join("");
+  let previous: any = null;
+  let lookup = await admin.from("viewer_notification_campaigns")
+    .select("state,actor_id,payload_hash,created_at").eq("id", id).maybeSingle();
+  if (lookup.error) {
+    // Pre-migration schema fallback.
+    lookup = await admin.from("viewer_notification_campaigns")
+      .select("state,actor_id,created_at").eq("id", id).maybeSingle();
+  }
+  if (lookup.error) return json({ error: "Could not verify the previous request." }, 502);
+  previous = lookup.data;
+  if (previous) {
+    if (previous.actor_id !== actor) {
+      return json({ error: "This notification ID was already used." }, 409);
+    }
+    if (previous.payload_hash && previous.payload_hash !== payloadHash) {
+      return json({ error: "This notification ID was used for a different message." }, 409);
+    }
+    // A campaign stuck in 'sending' past its lease is terminal 'unknown':
+    // it may or may not have been delivered, so it is never auto-retried
+    // under the same ID (create a new campaign to send again).
+    if (previous.state === "sending" &&
+        Date.now() - Date.parse(previous.created_at) > 10 * 60 * 1000) {
+      await admin.from("viewer_notification_campaigns")
+        .update({ state: "unknown" }).eq("id", id).eq("state", "sending");
+      return json({ state: "unknown", duplicate: true });
+    }
+    return json({ state: previous.state, duplicate: true });
+  }
 
   const audience = await admin.rpc("viewer_push_audience", {
     p_test_installation: testInstallation ?? null,
@@ -182,9 +247,19 @@ Deno.serve(async (req) => {
   } catch {
     return json({ error: "Firebase credentials could not be verified." }, 502);
   }
-  const saved = await admin.from("viewer_notification_campaigns").insert({
-    id, actor_id: actor, title, body, destination, test_installation_id: testInstallation ?? null, targeted,
+  let saved = await admin.from("viewer_notification_campaigns").insert({
+    id, actor_id: actor, title, body, destination,
+    test_installation_id: testInstallation ?? null, targeted,
+    payload_hash: payloadHash,
+    lease_expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
   });
+  if (saved.error && saved.error.code !== "23505") {
+    // Pre-migration schema fallback.
+    saved = await admin.from("viewer_notification_campaigns").insert({
+      id, actor_id: actor, title, body, destination,
+      test_installation_id: testInstallation ?? null, targeted,
+    });
+  }
   if (saved.error?.code === "23505") return json({ state: "sending", duplicate: true });
   if (saved.error) return json({ error: "Could not record the notification." }, 502);
   const recipient = isTest ? { token: audience.data.test_token } : { topic: "nca_viewers" };
@@ -212,7 +287,12 @@ Deno.serve(async (req) => {
     if (finished.error) return json({ error: "Send status is pending. Check the report before retrying." }, 502);
     return result.ok ? json({ state, targeted }) : json({ error: "Firebase rejected this notification." }, 502);
   } catch {
-    // Preserve the campaign ID after an ambiguous timeout to prevent another send.
-    return json({ error: "Send status is pending. Check the report before retrying." }, 502);
+    // Ambiguous FCM outcome: terminal 'unknown' (never auto-retried under
+    // this ID) instead of sticking in 'sending' forever.
+    await admin.from("viewer_notification_campaigns")
+      .update({ state: "unknown" }).eq("id", id).eq("state", "sending")
+      .then(() => {}, () => {});
+    return json({ error: "Send status is pending. Check the report before retrying.",
+      state: "unknown" }, 502);
   }
 });

@@ -1,20 +1,17 @@
-# GitHub APK Build
+# GitHub APK builds
 
-This repository includes `.github/workflows/build-apks.yml`.
+Pull requests run Admin and Viewer tests and compile debug APKs through **Verify Apps**. The Viewer job copies the production Kotlin player and notification sources into the generated Android project.
 
-When files are pushed to `main` or `master`, GitHub Actions will:
-1. Install Flutter.
-2. Generate Android platform files.
-3. Build the Admin app.
-4. Build the User app.
-5. Upload both APK files as GitHub Actions artifacts.
+**Build Android APKs** creates signed ARM64 Admin and Viewer APKs using the NCA release signing secrets in GitHub Actions. The artifact names are `NCA-Admin-Release-APKs` and `NCA-Viewer-Release-APKs` (version-free names; the version lives in pubspec.yaml and the release manifest). Open a successful run in GitHub Actions to download them. The artifacts expire after 14 days.
 
-## Download APKs
-Open the GitHub repository:
-- Actions
-- Open the latest `Build Android APKs` run
-- Scroll to `Artifacts`
-- Download `Football-Admin-APK`
-- Download `Football-User-APK`
+To publish a verified update from `main`, run **Build Android APKs** with `publish_update=true`. The workflow checks the package identity, signing certificate, and monotonic version code, then publishes the APKs and SHA-256 manifests together to the `feed` branch. See [Android update signing](docs/android-update-signing.md) for release checks and recovery.
 
-These are debug APKs intended for testing. Release/store publishing needs a signing key and release configuration.
+### Release source hygiene
+
+Keep generated Flutter `android/` and `ios/` trees out of the Admin and
+Viewer checkout; the build generates them from the Flutter project and the
+tracked patch inputs. Run `python3 scripts/check_release_source_hygiene.py`
+after staging changes. The pull request check rejects tracked signing files,
+private environment files, customer private profiles, and PEM private keys.
+It reports filenames only. This guard does not replace credential scanning
+or revocation procedures.

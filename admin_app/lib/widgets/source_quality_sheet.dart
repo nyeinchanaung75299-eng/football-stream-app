@@ -191,7 +191,7 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: const TextStyle(
-                                                  fontSize: 11)),
+                                                  fontSize: 12)),
                                           for (final field in [
                                             'resolution',
                                             'referer',
@@ -204,7 +204,7 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
                                                   overflow:
                                                       TextOverflow.ellipsis,
                                                   style: const TextStyle(
-                                                      fontSize: 11)),
+                                                      fontSize: 12)),
                                           if (_requiresDrm(line))
                                             const Text(
                                                 'Not tested · DRM player required'),
@@ -213,7 +213,7 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
                                                   ? 'ADDED ✓'
                                                   : '${line['health_status'] ?? 'unknown'} • Video not verified',
                                               style: const TextStyle(
-                                                  fontSize: 11)),
+                                                  fontSize: 12)),
                                         ])),
                                   ]),
                                   Wrap(

@@ -4,7 +4,7 @@ import {publicSourceUrl} from './darkbyte_catalog.mjs';
 const decode=x=>String(x||'').replace(/&amp;/g,'&').replace(/&quot;/g,'"');
 export async function probeChannelMedia(line,{fetcher=fetch,timeoutMs=12000,includeKids=false}={}){
  const started=Date.now(),controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeoutMs);
- const result={health_status:'unknown',http_status:0,manifest_status:'not_tested',segment_status:'not_tested',drm_status:'unknown',detail:'Not checked'};
+ const result={health_status:'unknown',http_status:0,latency_ms:0,manifest_status:'not_tested',segment_status:'not_tested',drm_status:'unknown',detail:'Not checked'};
  const headers={Accept:'*/*',Range:'bytes=0-262143','User-Agent':'NCA-Channel-Health/2.0',
   ...(line.referer?{Referer:line.referer}:{}),...(line.origin?{Origin:line.origin}:{})};
  async function prefix(raw,{segment=false}={}){

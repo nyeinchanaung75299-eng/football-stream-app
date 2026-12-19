@@ -59,7 +59,7 @@ void main() {
     await tester.tap(find.text('UFC').last);
     await tester.pumpAndSettle();
     expect(source.calls.last['category'], 'ufc');
-    await tester.tap(find.text('VIEW LINES'));
+    await tester.tap(find.text('View lines'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('Video playback has not been verified'),

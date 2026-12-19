@@ -1,13 +1,16 @@
 name: football_viewer
-description: Football streaming viewer app starter.
+description: NCA Football Viewer - live match schedules, channels and stream playback.
 publish_to: "none"
-version: 9.8.30+19
+version: 9.8.32+21
 
 environment:
-  sdk: ">=3.10.0 <4.0.0"
+  sdk: ">=3.13.0 <4.0.0"
+  flutter: ">=3.44.0"
 
 dependencies:
   flutter:
+    sdk: flutter
+  flutter_localizations:
     sdk: flutter
   supabase_flutter: ^2.8.0
   media_kit: ^1.2.6
@@ -40,3 +43,15 @@ flutter:
   assets:
     - assets/nca_icon.png
     - assets/embedded_player.html
+  # Viewer-3: Myanmar rendering uses the system Noto Sans Myanmar/Padauk
+  # fallback chain in app_theme.dart. A bundled subset font exists locally
+  # (assets/fonts/, OFL) but binary assets cannot be pushed through the
+  # current GitHub connector; re-add the fonts: declaration below once the
+  # .ttf files land in the repo:
+  # fonts:
+  #   - family: Noto Sans Myanmar
+  #     fonts:
+  #       - asset: assets/fonts/NotoSansMyanmar-Regular.ttf
+  #         weight: 400
+  #       - asset: assets/fonts/NotoSansMyanmar-Bold.ttf
+  #         weight: 700

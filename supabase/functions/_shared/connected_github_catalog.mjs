@@ -66,6 +66,7 @@ export async function githubCatalogEntries(source,documents,revision){
 }
 // Reuse each unchanged repository's persisted rows. A rotating sports feed must
 // not cause hundreds of unchanged DudeTV channel JSONs to be fetched again.
+/** @param {{ fetcher?: typeof fetch, revision?: any, previous?: any[], settings?: any, githubToken?: string }} [options] @returns {Promise<any>} */
 export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,previous=[],settings=null,githubToken}={}){
  // Highlights are intentionally outside the Stream Hub scope. Exclude old
  // highlight rows even when the associated source is temporarily unavailable.

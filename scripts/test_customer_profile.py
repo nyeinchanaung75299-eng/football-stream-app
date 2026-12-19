@@ -10,7 +10,16 @@ class ProfileTests(unittest.TestCase):
     for app in ('admin_app','user_app'):
      text=(Path(tmp)/name/app/'lib/main.dart').read_text()
      self.assertNotIn('woggzixprvyjnfjzsglz',text);self.assertIn(f'sb_publishable_placeholder_{name}',text)
+    home=(Path(tmp)/name/'user_app/lib/screens/home_page.dart').read_text()
+    self.assertNotIn('NyeinCHANAUNG7',home);self.assertIn(f'Demo{name.upper()}TVSupport',home)
+    identity=(Path(tmp)/name/'admin_app/lib/services/admin_identity.dart').read_text()
+    self.assertNotIn('nca-admin',identity);self.assertNotIn('218156804573',identity)
+    self.assertIn('CUSTOMER_FIREBASE_WEB_API_KEY',identity)
     self.assertFalse((Path(tmp)/name/'.github').exists())
+    for app in ('admin_app','user_app'):
+     pubspec=(Path(tmp)/name/app/'pubspec.yaml').read_text()
+     if 'assets/customer_icon.png' in pubspec:
+      self.assertTrue((Path(tmp)/name/app/'assets/customer_icon.png').is_file(),f'{app} pubspec asset missing from export')
     with self.assertRaises(ValueError):prepare(ROOT/f'customer_profiles/demo-{name}.json',Path(tmp)/name)
    self.assertNotEqual((Path(tmp)/'a/user_app/lib/main.dart').read_text(),(Path(tmp)/'b/user_app/lib/main.dart').read_text())
    for name,color in (('a','2878D0'),('b','C04080')):
@@ -24,6 +33,8 @@ class ProfileTests(unittest.TestCase):
    path=Path(tmp)/'profile.json';p['supabase_ref']='woggzixprvyjnfjzsglz';path.write_text(json.dumps(p))
    with self.assertRaises(ValueError):load_profile(path)
    p['supabase_ref']='aaaaaaaaaaaaaaaaaaaa';p['service_role_key']='must-not-export';path.write_text(json.dumps(p))
+   with self.assertRaises(ValueError):load_profile(path)
+   del p['service_role_key'];p['telegram_handle']='NyeinCHANAUNG7';path.write_text(json.dumps(p))
    with self.assertRaises(ValueError):load_profile(path)
  def test_logo_path_cannot_escape_export_or_overwrite_checkout(self):
   p=json.loads((ROOT/'customer_profiles/demo-a.json').read_text())

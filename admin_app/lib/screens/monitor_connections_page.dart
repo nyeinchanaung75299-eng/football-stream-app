@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/system_monitor_service.dart';
+import '../widgets/admin_feedback.dart';
+import '../widgets/unsaved_changes_guard.dart';
 
 class MonitorConnectionsPage extends StatefulWidget {
   const MonitorConnectionsPage({super.key});
@@ -124,9 +126,13 @@ class _MonitorConnectionsPageState extends State<MonitorConnectionsPage> {
           'The ChatGPT Google Drive connection is separate. Reports can be copied '
           'as JSON/CSV and saved to your folder.',
     };
-    return Scaffold(
+    return UnsavedChangesGuard(
+      controllers: const [],
+      dirty: () => _secret.text.isNotEmpty,
+      busy: _saving,
+      child: Scaffold(
       appBar: AppBar(title: const Text('Connect monitoring services')),
-      body: Form(
+      body: AdminMaxWidth(child: Form(
           key: _form,
           child: ListView(padding: const EdgeInsets.all(16), children: [
             const Text(
@@ -136,7 +142,7 @@ class _MonitorConnectionsPageState extends State<MonitorConnectionsPage> {
             const SizedBox(height: 16),
             DropdownButtonFormField<String>(
                 initialValue: _provider,
-                decoration: const InputDecoration(labelText: 'Service'),
+                decoration: const InputDecoration(labelText: 'Service *'),
                 items: const [
                   DropdownMenuItem(value: 'posthog', child: Text('PostHog')),
                   DropdownMenuItem(
@@ -209,7 +215,7 @@ class _MonitorConnectionsPageState extends State<MonitorConnectionsPage> {
                 decoration: InputDecoration(
                     labelText: _provider == 'google-drive'
                         ? 'OAuth credential JSON'
-                        : 'Read API key',
+                        : 'Read API key *',
                     helperText:
                         'Not saved on this device. Cleared after submission.'),
                 validator: (v) =>
@@ -232,7 +238,8 @@ class _MonitorConnectionsPageState extends State<MonitorConnectionsPage> {
                           color: _success
                               ? Colors.green
                               : Theme.of(context).colorScheme.error))),
-          ])),
+          ]))),
+      ),
     );
   }
 }

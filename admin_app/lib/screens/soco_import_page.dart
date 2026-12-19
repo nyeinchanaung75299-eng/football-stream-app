@@ -1,4 +1,5 @@
 import '../services/admin_identity.dart';
+import '../widgets/admin_feedback.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -267,6 +268,8 @@ class _SocoImportPageState extends State<SocoImportPage> {
   String? _deletingLibraryId;
   late final StreamLibraryService _streamLibrary;
   Future<List<StreamLibraryEntry>>? _libraryFuture;
+  final _manualForm = GlobalKey<FormState>();
+  final _playzUrlFocus = FocusNode();
   final _playzServerName = TextEditingController(text: 'Server 1');
   final _playzUrl = TextEditingController();
   final _playzReferer = TextEditingController();
@@ -350,6 +353,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
     _anchorViewportTimer?.cancel();
     _sourceScroll.dispose();
     _sourceSearch.dispose();
+    _playzUrlFocus.dispose();
     _playzServerName.dispose();
     _playzUrl.dispose();
     _playzReferer.dispose();
@@ -377,7 +381,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
 
   void message(String text) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(SnackBar(content: Text(text)));
   }
 
   Future<List<Map<String, dynamic>>> _loadTargetMatches() async {
@@ -576,13 +580,13 @@ class _SocoImportPageState extends State<SocoImportPage> {
       );
       if (!current()) return;
       if (!silent) {
-        final detail = e.toString().replaceFirst('Exception: ', '');
         setState(() {
           if (sourceMatches.isEmpty) {
             sourceMatches = const [];
           }
           errorText =
-              'Could not refresh ${_sourceLabel(provider)} sources. $detail';
+              'Could not refresh ${_sourceLabel(provider)} sources. '
+              'Check your connection and try again.';
         });
       }
     } finally {
@@ -1102,14 +1106,14 @@ class _SocoImportPageState extends State<SocoImportPage> {
             .trim();
         final safeNote =
             note.length > 180 ? '${note.substring(0, 180)}…' : note;
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(SnackBar(
           content: Text(safeNote.isNotEmpty
               ? safeNote
               : 'No native video line was resolved.'),
           action: (_isExperimentalSource &&
                   (anchor['page_url'] ?? match['page_url']) != null)
               ? SnackBarAction(
-                  label: 'DETECT',
+                  label: 'Detect',
                   onPressed: () => _openSourceDetector(match, anchor, provider))
               : null,
         ));
@@ -1145,17 +1149,21 @@ class _SocoImportPageState extends State<SocoImportPage> {
         ),
       );
       if (!current()) return;
-      final detail = e.toString().replaceFirst('Exception: ', '');
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(
-            'Could not load ${_sourceLabel(provider)} stream links. $detail'),
-        action: (_isExperimentalSource &&
-                (anchor['page_url'] ?? match['page_url']) != null)
-            ? SnackBarAction(
-                label: 'DETECT',
-                onPressed: () => _openSourceDetector(match, anchor, provider))
-            : null,
-      ));
+      if ((_isExperimentalSource &&
+          (anchor['page_url'] ?? match['page_url']) != null)) {
+        showAdminMessage(
+          context,
+          'Could not load ${_sourceLabel(provider)} stream links.',
+          actionLabel: 'Detect',
+          onAction: () => _openSourceDetector(match, anchor, provider),
+        );
+      } else {
+        showAdminError(
+            context,
+            'Could not load ${_sourceLabel(provider)} stream links. '
+            'Refresh and try again.',
+            e);
+      }
     } finally {
       if (current() && _extractingAnchorKey == extractingKey) {
         setState(() => _extractingAnchorKey = null);
@@ -1271,6 +1279,10 @@ class _SocoImportPageState extends State<SocoImportPage> {
 
   Future<void> _saveHlsToLibrary() async {
     if (_savingLibrary) return;
+    if (_manualForm.currentState?.validate() != true) {
+      _playzUrlFocus.requestFocus();
+      return;
+    }
     final url = _playzUrl.text.trim();
     final inferred = detectManualStreamType(url);
     final type = _playzType == 'auto' ? inferred : _playzType;
@@ -1357,11 +1369,12 @@ class _SocoImportPageState extends State<SocoImportPage> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('CANCEL'),
+            child: const Text('Cancel'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('DELETE'),
+            style: destructiveFilledStyle(dialogContext),
+            child: const Text('Delete'),
           ),
         ],
       ),
@@ -1372,7 +1385,26 @@ class _SocoImportPageState extends State<SocoImportPage> {
     try {
       await _streamLibrary.delete(entry.id);
       _refreshLibrary();
-      message('${entry.label} removed from the Library.');
+      // Undo re-saves the same entry (Admin-28); values stay in memory.
+      showAdminMessage(
+        context,
+        '${entry.label} removed from the Library.',
+        actionLabel: 'Undo',
+        onAction: () async {
+          try {
+            await _streamLibrary.save(
+              label: entry.label,
+              streamUrl: entry.streamUrl,
+              referer: entry.referer ?? '',
+              origin: entry.origin ?? '',
+            );
+            _refreshLibrary();
+            if (mounted) message('${entry.label} restored to the Library.');
+          } catch (_) {
+            if (mounted) message('Could not restore this Library entry.');
+          }
+        },
+      );
     } catch (_) {
       message('Could not delete this Library entry.');
     } finally {
@@ -1381,6 +1413,10 @@ class _SocoImportPageState extends State<SocoImportPage> {
   }
 
   Future<void> _addManualLine() async {
+    if (_manualForm.currentState?.validate() != true) {
+      _playzUrlFocus.requestFocus();
+      return;
+    }
     final url = _playzUrl.text.trim();
     final inferred = detectManualStreamType(url);
     final type = _playzType == 'auto' ? inferred : _playzType;
@@ -1465,7 +1501,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
         FutureBuilder<List<StreamLibraryEntry>>(
           future: _libraryFuture,
           builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting) {
+            if (!snapshot.hasData && !snapshot.hasError) {
               return const Center(
                 child: Padding(
                   padding: EdgeInsets.all(16),
@@ -1473,25 +1509,27 @@ class _SocoImportPageState extends State<SocoImportPage> {
                 ),
               );
             }
-            if (snapshot.hasError) {
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Text(
-                  'Could not load the private Library. Tap refresh to retry.',
-                  style: TextStyle(color: colors.error),
-                ),
+            if (snapshot.hasError && !snapshot.hasData) {
+              return AdminErrorPanel(
+                message: 'Could not load the private Library. Check your connection and retry.',
+                onRetry: _refreshLibrary,
+                retryLabel: 'Retry loading Library',
               );
             }
             final entries = snapshot.data ?? const <StreamLibraryEntry>[];
             if (entries.isEmpty) {
               return Text(
-                'No saved HLS yet. Enter an authorized M3U8 URL above and tap SAVE HLS.',
+                'No saved HLS yet. Enter an authorized M3U8 URL above and tap Save HLS.',
                 style: TextStyle(color: colors.onSurfaceVariant),
               );
             }
 
             return Column(
-              children: entries.map((entry) {
+              children: [
+                if (snapshot.connectionState == ConnectionState.waiting ||
+                    snapshot.hasError)
+                  const LinearProgressIndicator(),
+                ...entries.map((entry) {
                 final deleting = _deletingLibraryId == entry.id;
                 return Card.outlined(
                   margin: const EdgeInsets.only(bottom: 8),
@@ -1520,7 +1558,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
                             const Text(
                               'HLS',
                               style: TextStyle(
-                                fontSize: 11,
+                                fontSize: 12,
                                 fontWeight: FontWeight.w900,
                               ),
                             ),
@@ -1550,7 +1588,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
                                 Icons.edit_outlined,
                                 size: 18,
                               ),
-                              label: const Text('USE'),
+                              label: const Text('Use'),
                             ),
                             FilledButton.icon(
                               onPressed: deleting || _addingLine
@@ -1560,7 +1598,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
                                 Icons.add_link_rounded,
                                 size: 18,
                               ),
-                              label: const Text('ADD TO MATCH'),
+                              label: const Text('Add to match'),
                             ),
                             IconButton(
                               tooltip: 'Delete saved HLS',
@@ -1585,7 +1623,8 @@ class _SocoImportPageState extends State<SocoImportPage> {
                     ),
                   ),
                 );
-              }).toList(growable: false),
+                }),
+              ],
             );
           },
         ),
@@ -1597,7 +1636,9 @@ class _SocoImportPageState extends State<SocoImportPage> {
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: Column(
+        child: Form(
+          key: _manualForm,
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
@@ -1612,8 +1653,11 @@ class _SocoImportPageState extends State<SocoImportPage> {
               style: TextStyle(color: colors.onSurfaceVariant),
             ),
             const SizedBox(height: 14),
-            TextField(
+            TextFormField(
               controller: _playzServerName,
+              validator: (value) => (value ?? '').trim().length > 120
+                  ? 'Use a server name of 120 characters or fewer.'
+                  : null,
               decoration: const InputDecoration(
                 labelText: 'Server name',
                 hintText: 'Server 1',
@@ -1621,14 +1665,28 @@ class _SocoImportPageState extends State<SocoImportPage> {
               ),
             ),
             const SizedBox(height: 12),
-            TextField(
+            TextFormField(
               controller: _playzUrl,
+              focusNode: _playzUrlFocus,
               minLines: 2,
               maxLines: 4,
               keyboardType: TextInputType.url,
               autocorrect: false,
+              enableSuggestions: false,
+              validator: (value) {
+                final url = (value ?? '').trim();
+                final type = _playzType == 'auto'
+                    ? detectManualStreamType(url)
+                    : _playzType;
+                return type == null ||
+                        !isValidManualStreamUrl(url, streamType: type)
+                    ? 'Enter an authorized direct HTTP(S) media URL '
+                        '(M3U8, MPD, FLV or MP4). For extensionless URLs, '
+                        'select the stream type.'
+                    : null;
+              },
               decoration: const InputDecoration(
-                labelText: 'Direct stream URL',
+                labelText: 'Direct stream URL *',
                 hintText: 'https://example.com/live/stream.m3u8',
                 prefixIcon: Icon(Icons.link_rounded),
               ),
@@ -1659,15 +1717,43 @@ class _SocoImportPageState extends State<SocoImportPage> {
               tilePadding: EdgeInsets.zero,
               title: const Text('Optional stream headers'),
               children: [
-                TextField(
+                TextFormField(
                   controller: _playzReferer,
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  validator: (value) {
+                    final text = (value ?? '').trim();
+                    if (text.isEmpty) return null;
+                    final uri = Uri.tryParse(text);
+                    return uri == null ||
+                            !const {'http', 'https'}.contains(uri.scheme) ||
+                            uri.host.isEmpty ||
+                            uri.userInfo.isNotEmpty
+                        ? 'Enter a valid HTTP(S) URL or leave it empty.'
+                        : null;
+                  },
                   decoration: const InputDecoration(
                     labelText: 'Referer (if authorized)',
                   ),
                 ),
                 const SizedBox(height: 10),
-                TextField(
+                TextFormField(
                   controller: _playzOrigin,
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  validator: (value) {
+                    final text = (value ?? '').trim();
+                    if (text.isEmpty) return null;
+                    final uri = Uri.tryParse(text);
+                    return uri == null ||
+                            !const {'http', 'https'}.contains(uri.scheme) ||
+                            uri.host.isEmpty ||
+                            uri.userInfo.isNotEmpty
+                        ? 'Enter a valid HTTP(S) URL or leave it empty.'
+                        : null;
+                  },
                   decoration: const InputDecoration(
                     labelText: 'Origin (if authorized)',
                   ),
@@ -1684,20 +1770,30 @@ class _SocoImportPageState extends State<SocoImportPage> {
                   'Use only keys you are authorized to use.',
                 ),
                 children: [
-                  TextField(
+                  TextFormField(
                     controller: _playzKeyId,
                     autocorrect: false,
                     enableSuggestions: false,
+                    validator: (value) => manualClearKeyError(
+                      streamType: _playzType,
+                      keyId: _playzKeyId.text.trim(),
+                      keyData: _playzKeyData.text.trim(),
+                    ),
                     decoration: const InputDecoration(
                       labelText: 'Key ID (KID)',
                       hintText: '00112233445566778899aabbccddeeff',
                     ),
                   ),
                   const SizedBox(height: 10),
-                  TextField(
+                  TextFormField(
                     controller: _playzKeyData,
                     autocorrect: false,
                     enableSuggestions: false,
+                    validator: (value) => manualClearKeyError(
+                      streamType: _playzType,
+                      keyId: _playzKeyId.text.trim(),
+                      keyData: _playzKeyData.text.trim(),
+                    ),
                     decoration: const InputDecoration(
                       labelText: 'Key Data',
                       hintText: 'ffeeddccbbaa99887766554433221100',
@@ -1730,7 +1826,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.bookmark_add_outlined),
-                  label: const Text('SAVE HLS'),
+                  label: const Text('Save HLS'),
                 ),
                 FilledButton.icon(
                   onPressed: _addingLine ? null : _addManualLine,
@@ -1741,7 +1837,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.add_link_rounded),
-                  label: const Text('ADD TO NCA MATCH'),
+                  label: const Text('Add to NCA match'),
                 ),
               ],
             ),
@@ -1753,6 +1849,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
             ),
             _streamLibrarySection(colors),
           ],
+          ),
         ),
       ),
     );
@@ -2035,7 +2132,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
                                 'HOT',
                                 style: TextStyle(
                                   color: Colors.redAccent,
-                                  fontSize: 10,
+                                  fontSize: 12,
                                   fontWeight: FontWeight.w900,
                                 ),
                               ),
@@ -2074,7 +2171,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
                           padding: EdgeInsets.only(top: 4),
                           child: Text(
                               'Source page only • schedule not verified',
-                              style: TextStyle(fontSize: 11)),
+                              style: TextStyle(fontSize: 12)),
                         ),
                       const SizedBox(height: 12),
                       if (_extractingAnchorKey != null)

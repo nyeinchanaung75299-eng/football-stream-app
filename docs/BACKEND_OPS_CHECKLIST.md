@@ -1,0 +1,156 @@
+# Backend ops checklist (deploy-time secrets & rotation)
+
+Code for Backend-2/3/5/7/9/13/14/18/19/22/30 is in the repo; the items
+below are the operational steps that cannot be committed. **Never commit
+secret values.** Generate each secret with a password manager / CSPRNG
+(at least 32 random bytes, hex or base64) and store it only in the named
+secret store. Order matters where stated.
+
+## 1. Database migrations (first)
+
+Apply in filename order, before or with the function/Worker deploys
+(code has pre-migration fallbacks where relevant):
+
+1. `20261219040000_backend_hardening.sql` (if not already applied)
+2. `20261219050000_partial_backend_followup.sql`
+   (Backend-14 read RPCs, Backend-30 maintenance lease, Backend-22 FCM
+   token hash/encryption, Backend-2 open/token-clear secret checks)
+
+Verify with the database CI replay (`check-database.yml`) before
+applying to production.
+
+## 2. Gateway read/write secrets (Backend-14)
+
+The legacy `cloudflare_playback` row is dual-accepted by both scopes
+until deleted, so this rotation has no downtime window:
+
+1. Generate two different secrets: `<READ>` and `<WRITE>`.
+2. Seed hashes only (SQL editor / service role, not git):
+   ```sql
+   insert into private.gateway_secrets(name, secret_hash, scope, key_id)
+   values
+     ('cloudflare_playback_read',
+      encode(extensions.digest('<READ>', 'sha256'), 'hex'), 'read', '2026-12'),
+     ('cloudflare_playback_write',
+      encode(extensions.digest('<WRITE>', 'sha256'), 'hex'), 'write', '2026-12')
+   on conflict (name) do update
+     set secret_hash = excluded.secret_hash, scope = excluded.scope,
+         key_id = excluded.key_id, expires_at = null;
+   ```
+3. Worker secrets: set `PLAYBACK_BACKEND_WRITE_SECRET=<WRITE>` first,
+   deploy, verify imported-source refresh still works.
+4. Worker secrets: set `PLAYBACK_BACKEND_SECRET=<READ>` (this is the
+   read secret everywhere: stream/channel/repository/combat metadata
+   RPCs and the soco-links gateway header), deploy, verify match,
+   channel, Live 2 and combat stream lists load.
+5. Only after step 4 verifies, end dual-accept:
+   ```sql
+   delete from private.gateway_secrets where name = 'cloudflare_playback';
+   ```
+   Do not delete it before step 4: pre-rotation Workers still present
+   the legacy secret.
+6. Rotate later by seeding a new `key_id` row, switching the Worker
+   secret, then deleting the old row (or setting its `expires_at`).
+
+## 3. Relay signing (Backend-9)
+
+Same value in both places; set Vercel first is safe either way because
+unsigned relay traffic keeps the shared bucket until the Worker secret
+exists, and signed traffic is only trusted once both sides match.
+
+- Vercel project env: `RELAY_SIGNING_SECRET=<generated>`
+- Cloudflare Worker secret: `RELAY_SIGNING_SECRET=<same value>`
+
+After both are set, unsigned "relay" claims get the direct per-IP limit
+(spoofing the relay UA gains nothing) and real relayed users get
+per-client-IP buckets instead of the shared-egress bucket. Global
+(non-per-isolate) limiting still needs Cloudflare WAF / Rate Limiting
+rules or a Durable Object — an account/spend decision, not code.
+
+## 4. Edge Function secrets
+
+Set with `supabase secrets set` (or dashboard). `SUPABASE_URL`,
+`SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` are provided by the
+platform; do not copy the service-role key anywhere else (never in apps).
+
+| Secret | Function(s) | Caller to update | Order |
+|---|---|---|---|
+| `FEED_SYNC_SECRET` | `public-feed-lines` | GitHub Actions secret `FEED_SYNC_SECRET` (sync-public-feed workflow sends `x-feed-sync-secret`) | Set the GitHub secret **first** (script sends the header, function ignores it while unset), then the function secret. Until both are set the endpoint is throttled/cached but unauthenticated. |
+| `SCORE_SYNC_CRON_SECRET` | `football-score-sync` | Wherever the cron is scheduled (pg_cron/dashboard): header `x-cron-secret` | Set function secret, then switch the cron header value. |
+| `STREAM_HEALTH_CRON_SECRET` | `stream-health` | Same cron scheduler: header `x-cron-secret` | Set function secret, then switch the cron header value. |
+| `MONITOR_ENCRYPTION_KEY` | `system-monitor` | — | Set before reconnecting providers; new writes become v2, v1 rows re-encrypt on read. |
+| `MONITOR_ENCRYPTION_KEY_OLD` | `system-monitor` | — | Only during a `MONITOR_ENCRYPTION_KEY` rotation: old value here, new value in `MONITOR_ENCRYPTION_KEY`, remove `_OLD` after all providers reconnect/read once. |
+
+After both per-function cron secrets are live and verified, remove the
+shared `CRON_SECRET` function secret so one leak no longer authorizes
+both maintenance functions (Backend-13). Secret-guessing now emits a
+structured `secret_failure_threshold` error log (scope + count only);
+point a log alert at that event name.
+
+## 5. FCM token encryption key (Backend-22)
+
+1. Seed a generated key in Supabase Vault (SQL editor, not git):
+   ```sql
+   select vault.create_secret('<generated>', 'nca_fcm_token_key',
+                              'FCM token encryption at rest');
+   ```
+2. Encrypt existing rows once (service role):
+   ```sql
+   select public.encrypt_viewer_fcm_tokens();
+   ```
+   Returns the number of rows encrypted (0 while no key is seeded).
+3. New token writes encrypt automatically; audience counts use the
+   token hash, and only the admin test-device token is decrypted
+   (service-role RPC). Broadcasts use the FCM topic and never decrypt.
+4. Key rotation: there is no dual-key decrypt for tokens. To rotate,
+   first null `token_ciphertext` is **not** safe (tokens would be lost
+   until devices re-register, which they do on next app open/token
+   sync). Prefer keeping the Vault key stable; if it must rotate,
+   accept test-send unavailability until devices re-sync, or decrypt
+   with the old key and re-encrypt in one maintenance transaction
+   before replacing the Vault secret.
+
+## 6. ClearKey legacy rollout (Backend-3)
+
+- Default (no env): stream lists carry `has_clearkey` +
+  `clearkey_license_url`, never inline `key_data`. New APKs play
+  ClearKey lines via the session license endpoint; old APKs cannot
+  play ClearKey lines (non-ClearKey lines unaffected).
+- Rollback only if old-APK ClearKey playback must keep working
+  immediately: Worker var `LEGACY_CLEARKEY_INLINE=1`. This re-exposes
+  `key_data` in public stream lists — remove it as soon as the new APK
+  is the minimum supported version.
+- Rotate ClearKey pairs that were previously exposed inline; treat
+  them as compromised. True DRM (Widevine/FairPlay) is not implemented.
+
+## 7. Vercel (Backend-18)
+
+- No new routes or invocations; `maxDuration` stays 180s on the single
+  `api/proxy.js` function because continuous FLV through the fallback
+  needs it, and per-route durations would require extra functions.
+- Optional account-level step: Vercel WAF / rate-limit rules on
+  `/auth/v1/*` and `/rest/v1/*` (plan-dependent). In-code per-IP caps
+  (auth 48/min, admin 120/min, backend write 600/min, read 1800/min)
+  already bound abuse without affecting the gated fallback routing.
+
+## 8. Playback token TTL (Backend-5, design note)
+
+Sessions stay at a 2h cap with per-token concurrency/IP/byte budgets.
+A 10–15 minute TTL needs player refresh support: HLS/DASH players
+refetch the manifest from the original `/p/<token>` URL and segment
+URLs are rewritten under the same token, so expiring the token
+mid-match breaks playback on current Android (Media3), iOS (mpv) and
+web (Shaka) players unless each player can swap to a refreshed
+manifest URL without restarting. A refresh endpoint alone does not
+help (any holder of a leaked token could refresh it), so it was not
+added as dead code. Revisit when all three players support
+manifest-URL refresh; then mint short-TTL sessions with an absolute
+cap inside the encrypted session and refresh only up to that cap.
+
+## 9. Remaining account-level decisions (not code)
+
+- Cloudflare Rate Limiting/WAF rules or a Durable Object limiter for
+  global (not per-isolate) limits (Backend-9); Vercel WAF (Backend-18).
+- Per-IP installation-registration limiting / app attestation
+  (Backend-2): PostgREST anon RPCs have no client IP in the DB; the
+  10k/hour creation cap and registered-secret requirement are in code.

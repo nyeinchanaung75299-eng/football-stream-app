@@ -1,0 +1,13 @@
+# Quality-7 gitleaks config. Extends the default rules; only public,
+# publishable client keys are allowlisted. Service-role keys, signing
+# material and tokens must always fail this scan.
+title = "football-stream-app gitleaks"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Supabase publishable (anon) keys are public client keys, not secrets"
+regexes = [
+    '''sb_publishable_[A-Za-z0-9_-]+''',
+]

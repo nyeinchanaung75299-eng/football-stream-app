@@ -140,7 +140,7 @@ class MatchStreamCard extends StatelessWidget {
                     visualDensity: VisualDensity.compact,
                     textStyle: const TextStyle(
                       fontWeight: FontWeight.w900,
-                      fontSize: 11,
+                      fontSize: 12,
                     ),
                   ),
                 ),
@@ -171,7 +171,7 @@ class _StatusPill extends StatelessWidget {
         isLive ? 'LIVE' : 'UPCOMING',
         style: TextStyle(
           color: isLive ? colors.error : colors.primary,
-          fontSize: 9,
+          fontSize: 12,
           fontWeight: FontWeight.w900,
           letterSpacing: .45,
         ),

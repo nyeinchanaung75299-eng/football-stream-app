@@ -37,3 +37,23 @@ verify_jwt = false
 
 [functions.viewer-notify]
 verify_jwt = false
+
+# Source listings and the published feed use public reads. Protected source
+# resolution, Admin calls, and scheduled writes verify credentials in code.
+[functions.soco-links]
+verify_jwt = false
+
+[functions.public-feed-lines]
+verify_jwt = false
+
+[functions.source-match-list]
+verify_jwt = false
+
+[functions.football-fixtures]
+verify_jwt = false
+
+[functions.channel-source-sync]
+verify_jwt = false
+
+[functions.auto-match-channels]
+verify_jwt = false

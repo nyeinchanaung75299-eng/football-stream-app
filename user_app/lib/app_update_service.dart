@@ -8,6 +8,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import 'analytics_service.dart';
 import 'app_update_installer.dart';
+import 'viewer_language.dart';
 
 const _vpnFreeViewerOrigin = 'https://nca.nyeinchanaung.us.ci';
 
@@ -184,8 +185,8 @@ class AppUpdateService {
         );
         if (force && context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Could not check for updates right now.'),
+            SnackBar(
+              content: Text(viewerText(context, 'Could not check for updates right now.', 'အခု update စစ်မရပါ။')),
             ),
           );
         }
@@ -202,6 +203,7 @@ class AppUpdateService {
       final apkUrl = vpnFreeUpdateUrl(data['apk_url']?.toString().trim() ?? '');
       final apkSha256 = data['sha256']?.toString().trim().toLowerCase() ?? '';
       final notes = data['notes']?.toString().trim() ?? '';
+      final sizeBytes = int.tryParse(data['size_bytes']?.toString() ?? '') ?? 0;
       final mandatory = data['mandatory'] == true;
       final validHash = RegExp(r'^[0-9a-f]{64}$').hasMatch(apkSha256);
 
@@ -217,8 +219,8 @@ class AppUpdateService {
         );
         if (force && context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('The update package could not be verified.'),
+            SnackBar(
+              content: Text(viewerText(context, 'The update package could not be verified.', 'Update package ကို အတည်ပြုမရပါ။')),
             ),
           );
         }
@@ -240,37 +242,59 @@ class AppUpdateService {
       await showDialog<void>(
         context: context,
         barrierDismissible: !mandatory,
-        builder: (dialogContext) => AlertDialog(
+        builder: (dialogContext) => PopScope(
+          // Viewer-10: mandatory updates cannot be backed out of, and
+          // the dialog explains why; optional ones dismiss normally.
+          canPop: !mandatory,
+          child: AlertDialog(
           icon: const Icon(Icons.system_update_alt_rounded),
           title: Text(
             'NCA $version${latestBuild > currentBuild ? ' available' : ''}',
           ),
-          content: Text(
+          content: Text([
+            if (sizeBytes > 0)
+              viewerText(dialogContext,
+                  'Download size · ${(sizeBytes / 1048576).toStringAsFixed(1)} MB',
+                  'ဒေါင်းလုဒ် အရွယ်အစား · ${(sizeBytes / 1048576).toStringAsFixed(1)} MB'),
+            if (mandatory)
+              viewerText(dialogContext,
+                  'This update is required to keep using NCA.',
+                  'NCA ဆက်သုံးရန် ဒီ update လိုအပ်သည်။'),
             latestBuild <= currentBuild
-                ? 'This is the current published release. Save or share its verified APK.'
+                ? viewerText(dialogContext,
+                    'This is the current published release.',
+                    'ဒါက လက်ရှိ ထုတ်ပြီးသော version ဖြစ်သည်။')
                 : notes.isEmpty
-                ? 'A newer version of NCA is ready. Update now?'
+                ? viewerText(dialogContext,
+                    'A newer version of NCA is ready. Update now?',
+                    'NCA version အသစ် ရပါပြီ။ အခု update လုပ်မလား။')
                 : notes,
-          ),
+          ].join('\n\n')),
           actions: [
             if (!mandatory)
               TextButton(
                 onPressed: () => Navigator.pop(dialogContext),
-                child: const Text('Later'),
+                child: Text(viewerText(dialogContext, 'Later', 'နောက်မှ')),
               ),
-            TextButton(
-              onPressed: () {
+            // Save/Share are secondary: one overflow menu, plain labels.
+            PopupMenuButton<ApkAction>(
+              tooltip: viewerText(dialogContext, 'More options', 'နောက်ထပ်'),
+              onSelected: (action) {
                 Navigator.pop(dialogContext);
-                _download(context, apkUrl, apkSha256, action: ApkAction.save);
+                _download(context, apkUrl, apkSha256, action: action);
               },
-              child: const Text('Save APK'),
-            ),
-            TextButton(
-              onPressed: () {
-                Navigator.pop(dialogContext);
-                _download(context, apkUrl, apkSha256, action: ApkAction.share);
-              },
-              child: const Text('Share APK'),
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: ApkAction.save,
+                  child: Text(viewerText(dialogContext,
+                      'Download for later', 'နောက်မှ သုံးရန် ဒေါင်းလုဒ်')),
+                ),
+                PopupMenuItem(
+                  value: ApkAction.share,
+                  child: Text(viewerText(
+                      dialogContext, 'Share update file', 'update ဖိုင် မျှဝေမယ်')),
+                ),
+              ],
             ),
             if (latestBuild > currentBuild)
               FilledButton.icon(
@@ -286,9 +310,10 @@ class AppUpdateService {
                   _download(context, apkUrl, apkSha256);
                 },
                 icon: const Icon(Icons.download_rounded),
-                label: const Text('Update now'),
+                label: Text(viewerText(dialogContext, 'Update now', 'အခု update လုပ်မယ်')),
               ),
           ],
+          ),
         ),
       );
     } catch (_) {
@@ -298,8 +323,8 @@ class AppUpdateService {
       );
       if (force && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not check for updates right now.'),
+          SnackBar(
+            content: Text(viewerText(context, 'Could not check for updates right now.', 'အခု update စစ်မရပါ။')),
           ),
         );
       }
@@ -315,6 +340,7 @@ class AppUpdateService {
     if (_downloading || !context.mounted) return;
     _downloading = true;
     final progress = ValueNotifier<double>(0);
+    final cancellation = ApkDownloadCancellation();
     final navigator = Navigator.of(context, rootNavigator: true);
     final route = DialogRoute<void>(
       context: context,
@@ -324,7 +350,7 @@ class AppUpdateService {
         child: ValueListenableBuilder<double>(
           valueListenable: progress,
           builder: (context, value, _) => AlertDialog(
-            title: const Text('Downloading verified NCA APK'),
+            title: Text(viewerText(context, 'Downloading verified NCA APK', 'NCA APK ဒေါင်းလုဒ်လုပ်နေသည်')),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -335,10 +361,16 @@ class AppUpdateService {
                 Text(
                   value > 0
                       ? '${(value * 100).clamp(0, 100).toStringAsFixed(0)}%'
-                      : 'Starting download…',
+                      : viewerText(context, 'Starting download…', 'ဒေါင်းလုဒ် စတင်နေသည်…'),
                 ),
               ],
             ),
+            actions: [
+              TextButton(
+                onPressed: value >= 1 ? null : cancellation.cancel,
+                child: Text(viewerText(context, 'Cancel download', 'ဒေါင်းလုဒ် ရပ်မယ်')),
+              ),
+            ],
           ),
         ),
       ),
@@ -351,6 +383,7 @@ class AppUpdateService {
         apkUrl,
         expectedSha256: apkSha256,
         action: action,
+        cancellation: cancellation,
         sharePositionOrigin: const Rect.fromLTWH(0, 0, 1, 1),
         onProgress: (value) => progress.value = value,
       );
@@ -358,6 +391,8 @@ class AppUpdateService {
         'update download completed',
         properties: {'sha256_verified': true},
       );
+    } on ApkDownloadCancelled {
+      await AnalyticsService.capture('update download cancelled');
     } catch (error) {
       final cause = error.toString().toLowerCase();
       final (reason, message) = switch (cause) {
@@ -381,7 +416,7 @@ class AppUpdateService {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(message),
-          action: SnackBarAction(label: 'Retry', onPressed: () => check(context, force: true)),
+          action: SnackBarAction(label: viewerText(context, 'Retry', 'ပြန်စမ်းမယ်'), onPressed: () => check(context, force: true)),
         ));
       }
     } finally {

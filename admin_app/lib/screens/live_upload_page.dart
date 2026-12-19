@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../analytics_service.dart';
 import '../widgets/unsaved_changes_guard.dart';
+import '../widgets/admin_feedback.dart';
 import '../services/myanmar_time.dart';
 import 'package:uuid/uuid.dart';
 import '../services/repository_logo.dart';
@@ -18,6 +19,7 @@ class LiveUploadPage extends StatefulWidget {
 }
 
 class _LiveUploadPageState extends State<LiveUploadPage> {
+  final _form = GlobalKey<FormState>();
   final league = TextEditingController();
   final homeTeam = TextEditingController();
   final awayTeam = TextEditingController();
@@ -125,34 +127,70 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
     ]);
   }
 
-  Future<void> save() async {
-    if (loading) return;
-    if (league.text.trim().isEmpty ||
-        homeTeam.text.trim().isEmpty ||
-        awayTeam.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('League and team names are required.')),
-      );
-      return;
-    }
+  String? _requiredName(String? value) => (value ?? '').trim().isEmpty
+      ? 'Enter a name.'
+      : null;
 
+  String? _validateLogo(String? value) {
+    final text = (value ?? '').trim();
+    if (text.isEmpty) return null;
+    final uri = Uri.tryParse(text);
+    return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty &&
+            uri.userInfo.isEmpty && !text.contains(RegExp(r'\s'))
+        ? null
+        : 'Enter an HTTPS logo URL.';
+  }
+
+  Future<bool> _confirmPublish(String home, String away, DateTime startsAt) async {
+    final rows = await Supabase.instance.client.from('matches')
+        .select('home_team,away_team').eq('kickoff_at', startsAt.toIso8601String())
+        .isFilter('deleted_at', null).neq('id', _matchId)
+        .timeout(const Duration(seconds: 8));
+    final duplicate = rows.any((row) =>
+        row['home_team'].toString().trim().toLowerCase() == home.toLowerCase() &&
+        row['away_team'].toString().trim().toLowerCase() == away.toLowerCase());
+    final futureLive = isLive && startsAt.isAfter(DateTime.now());
+    if (!mounted) return false;
+    if (!duplicate && !futureLive) return true;
+    return await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text('$home vs $away'),
+        content: Text([
+          if (duplicate) 'A match with the same teams and kickoff already exists.',
+          if (futureLive) 'This match is marked LIVE, but its kickoff is in the future.',
+        ].join('\n\n')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Keep editing')),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Publish anyway')),
+        ],
+      ),
+    ) == true;
+  }
+
+  Future<void> save() async {
+    if (loading || _form.currentState?.validate() != true) return;
+    final home = homeTeam.text.trim();
+    final away = awayTeam.text.trim();
+    final startsAt = myanmarWallToUtc(kickoff);
     setState(() => loading = true);
     try {
+      if (!await _confirmPublish(home, away, startsAt) || !mounted) return;
       await Supabase.instance.client
           .from('matches')
           .upsert({
             'id': _matchId,
             'league': league.text.trim(),
-            'home_team': homeTeam.text.trim(),
-            'away_team': awayTeam.text.trim(),
+            'home_team': home,
+            'away_team': away,
             'home_logo_url': homeLogo.text.trim().isEmpty
                 ? null
                 : originalRepositoryLogoUrl(homeLogo.text.trim()),
             'away_logo_url': awayLogo.text.trim().isEmpty
                 ? null
                 : originalRepositoryLogoUrl(awayLogo.text.trim()),
-            'kickoff_at': myanmarWallToUtc(kickoff).toIso8601String(),
-            'sort_order': int.tryParse(order.text) ?? 0,
+            'kickoff_at': startsAt.toIso8601String(),
+            'sort_order': int.parse(order.text.trim()),
             'is_live': isLive,
             'is_active': true,
             'is_featured': true,
@@ -173,31 +211,32 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
         },
       ));
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
         const SnackBar(content: Text('Live match uploaded.')),
       );
       if (isLive && notifyViewers) {
         await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) =>
           ViewerNotificationsPage(
             initialTitle: 'Live now',
-            initialBody: homeTeam.text.trim() + ' vs ' + awayTeam.text.trim(),
+            initialBody: '$home vs $away',
           ),
         ));
       }
       if (mounted) _formExit.savedPop(context);
     } on TimeoutException {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
           content: Text(
               'Could not confirm the save. Check Matches before trying again.')));
-    } catch (e) {
+    } catch (_) {
       unawaited(AnalyticsService.capture(
         'manual match create failed',
         properties: {'is_live': isLive},
       ));
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.toString())));
+      (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
+        content: Text('Could not publish the match. Refresh and try again.'),
+      ));
     } finally {
       if (mounted) setState(() => loading = false);
     }
@@ -214,7 +253,17 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
         dirty: () => isLive || notifyViewers || kickoff != initialKickoff,
         child: Scaffold(
           appBar: AppBar(title: const Text('Upload Live Match')),
-          body: ListView(
+          bottomNavigationBar: SafeArea(
+            minimum: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+            child: FilledButton.icon(
+              onPressed: loading ? null : save,
+              icon: loading
+                  ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.cloud_upload_rounded),
+              label: Text(loading ? 'Uploading…' : 'Upload live match'),
+            ),
+          ),
+          body: AdminMaxWidth(child: Form(key: _form, child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
             children: [
               _Section(
@@ -222,38 +271,42 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                 title: 'Match details',
                 child: Column(
                   children: [
-                    TextField(
+                    TextFormField(
                       controller: league,
+                      enabled: !loading,
+                      validator: _requiredName,
                       decoration: const InputDecoration(
-                        labelText: 'League',
+                        labelText: 'League *',
                         hintText: 'Premier League',
                         prefixIcon: Icon(Icons.emoji_events_outlined),
                       ),
                     ),
                     const SizedBox(height: 14),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
+                    LayoutBuilder(builder: (context, constraints) {
+                      final home = TextFormField(
                             controller: homeTeam,
+                            enabled: !loading,
+                            validator: _requiredName,
                             decoration: const InputDecoration(
-                              labelText: 'Home team',
+                              labelText: 'Home team *',
                               prefixIcon: Icon(Icons.home_filled),
                             ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: TextField(
+                      );
+                      final away = TextFormField(
                             controller: awayTeam,
+                            enabled: !loading,
+                            validator: (value) => _requiredName(value) ??
+                                (value!.trim().toLowerCase() == homeTeam.text.trim().toLowerCase()
+                                    ? 'Choose a different team.' : null),
                             decoration: const InputDecoration(
-                              labelText: 'Away team',
+                              labelText: 'Away team *',
                               prefixIcon: Icon(Icons.flight_takeoff_rounded),
                             ),
-                          ),
-                        ),
-                      ],
-                    ),
+                      );
+                      return constraints.maxWidth < 380
+                          ? Column(children: [home, const SizedBox(height: 14), away])
+                          : Row(children: [Expanded(child: home), const SizedBox(width: 10), Expanded(child: away)]);
+                    }),
                   ],
                 ),
               ),
@@ -262,28 +315,43 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                 icon: Icons.image_outlined,
                 title: 'Team logos',
                 subtitle: 'Paste direct .png/.jpg links — no gallery upload.',
-                child: Column(
-                  children: [
-                    TextField(
-                      controller: homeLogo,
-                      keyboardType: TextInputType.url,
-                      decoration: const InputDecoration(
-                        labelText: 'Home logo URL',
-                        hintText: 'https://.../home.png',
-                        prefixIcon: Icon(Icons.link_rounded),
-                      ),
+                child: AdminTwoColumn(
+                  first: Column(children: [
+                  TextFormField(
+                    controller: homeLogo,
+                    enabled: !loading,
+                    validator: _validateLogo,
+                    keyboardType: TextInputType.url,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Home logo URL',
+                      hintText: 'https://.../home.png',
+                      prefixIcon: Icon(Icons.link_rounded),
                     ),
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: awayLogo,
-                      keyboardType: TextInputType.url,
-                      decoration: const InputDecoration(
-                        labelText: 'Away logo URL',
-                        hintText: 'https://.../away.png',
-                        prefixIcon: Icon(Icons.link_rounded),
-                      ),
+                  ),
+                  const SizedBox(height: 8),
+                  AdminLogoPreview(
+                      controller: homeLogo, label: 'Home logo preview'),
+                  ]),
+                  second: Column(children: [
+                  TextFormField(
+                    controller: awayLogo,
+                    enabled: !loading,
+                    validator: _validateLogo,
+                    keyboardType: TextInputType.url,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Away logo URL',
+                      hintText: 'https://.../away.png',
+                      prefixIcon: Icon(Icons.link_rounded),
                     ),
-                  ],
+                  ),
+                  const SizedBox(height: 8),
+                  AdminLogoPreview(
+                      controller: awayLogo, label: 'Away logo preview'),
+                  ]),
                 ),
               ),
               const SizedBox(height: 12),
@@ -296,7 +364,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                       children: [
                         Expanded(
                           child: OutlinedButton.icon(
-                            onPressed: pickDate,
+                            onPressed: loading ? null : pickDate,
                             icon: const Icon(Icons.calendar_month_rounded),
                             label: Text(
                               DateFormat('dd MMM yyyy').format(kickoff),
@@ -307,7 +375,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: OutlinedButton.icon(
-                            onPressed: pickTime,
+                            onPressed: loading ? null : pickTime,
                             icon: const Icon(Icons.schedule_rounded),
                             label: Text(
                                 DateFormat('h:mm a', 'en_US').format(kickoff)),
@@ -316,11 +384,17 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                       ],
                     ),
                     const SizedBox(height: 14),
-                    TextField(
+                    TextFormField(
                       controller: order,
+                      enabled: !loading,
+                      validator: (value) {
+                        final position = int.tryParse((value ?? '').trim());
+                        return position == null || position < -2147483648 || position > 2147483647
+                            ? 'Enter a valid whole number.' : null;
+                      },
                       keyboardType: TextInputType.number,
                       decoration: const InputDecoration(
-                        labelText: 'Display order',
+                        labelText: 'Display order *',
                         prefixIcon: Icon(Icons.format_list_numbered_rounded),
                       ),
                     ),
@@ -338,7 +412,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                         style: TextStyle(color: colors.onSurfaceVariant),
                       ),
                       value: isLive,
-                      onChanged: (v) => setState(() => isLive = v),
+                      onChanged: loading ? null : (v) => setState(() => isLive = v),
                     ),
                   ],
                 ),
@@ -354,20 +428,8 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                 icon: const Icon(Icons.visibility_outlined),
                 label: const Text('Preview as Viewer'),
               ),
-              const SizedBox(height: 18),
-              FilledButton.icon(
-                onPressed: loading ? null : save,
-                icon: loading
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.cloud_upload_rounded),
-                label: Text(loading ? 'UPLOADING...' : 'UPLOAD LIVE MATCH'),
-              ),
             ],
-          ),
+          ))),
         ));
   }
 }

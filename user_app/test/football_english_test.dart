@@ -96,6 +96,24 @@ void main() {
     },
   );
 
+  test('Myanmar YYZB team names survive stale cache placeholders', () {
+    final row = englishSourceMatch({
+      'source_id': 'legacy-42',
+      'home_team': 'Home team (legacy-42)',
+      'original_home_team': 'ရန်ကုန် ယူနိုက်တက်',
+      'homeName': 'Yangon reserve feed label',
+      'away_team_en': 'Shan United',
+      'original_away_team': 'ရှမ်း ယူနိုက်တက်',
+      'league': 'မြန်မာ နေရှင်နယ်လိဂ်',
+    }, 'yyzb');
+
+    expect(row['home_team'], 'ရန်ကုန် ယူနိုက်တက်');
+    expect(row['away_team'], 'Shan United');
+    expect(row['league'], 'မြန်မာ နေရှင်နယ်လိဂ်');
+    expect(row['source_id'], 'legacy-42');
+    expect(englishSourceAnchorName({'nick_name': 'စမ်းသပ်သူ'}, 0), 'Streamer 1');
+  });
+
   test('English search finds canonical names from legacy mirror rows', () {
     final translated = englishSourceMatch({
       'source_id': 'mirror-42',
@@ -158,4 +176,13 @@ void main() {
       );
     },
   );
+
+  test('Viewer-7 unknown names are logged once for curation; Myanmar is not', () {
+    UnknownFootballNames.resetForTest();
+    expect(englishKnownFootballName('未知球队'), '未知球队');
+    expect(englishKnownFootballName('未知球队'), '未知球队');
+    expect(englishKnownFootballName('ရန်ကုန်'), 'ရန်ကုန်');
+    expect(UnknownFootballNames.entries, ['team: 未知球队']);
+    UnknownFootballNames.resetForTest();
+  });
 }

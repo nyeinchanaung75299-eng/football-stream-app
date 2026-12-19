@@ -5,6 +5,7 @@ import '../analytics_service.dart';
 import '../highlight_source_service.dart';
 import '../native_player.dart';
 import '../viewer_navigation.dart';
+import '../viewer_language.dart';
 import '../widgets/premium_bottom_nav.dart';
 import '../widgets/premium_match_card.dart';
 import '../widgets/source_match_filters.dart';
@@ -31,6 +32,12 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
   String? _league;
   bool _todayOnly = false;
   bool _loading = false, _hasMore = true, _opening = false;
+  bool _retryMore = false;
+  // Viewer-32: true when the server applied search/filter (complete
+  // results); false only on the pre-migration local-filter fallback.
+  bool _serverFiltered = true;
+  final _knownLeagues = <String>{};
+  Timer? _filterDebounce;
   int _offset = 0, _epoch = 0;
   String? _error;
   @override
@@ -42,6 +49,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
 
   @override
   void dispose() {
+    _filterDebounce?.cancel();
     _scroll.dispose();
     _searchController.dispose();
     super.dispose();
@@ -65,9 +73,14 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
       _error = null;
     });
     try {
-      final rows = await widget.service.list(offset);
+      final page = await widget.service.search(offset,
+          query: _query, league: _league, todayOnly: _todayOnly);
+      final rows = page.rows;
       if (!mounted || epoch != _epoch) return;
       setState(() {
+        _serverFiltered = page.serverFiltered;
+        _knownLeagues.addAll(
+            rows.map((row) => (row['league'] ?? 'Highlights').toString()));
         final map = <String, Map<String, dynamic>>{
           if (more)
             for (final row in _items) row['id'].toString(): row,
@@ -80,8 +93,12 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
         _hasMore = rows.length == PublicHighlightsService.pageSize;
       });
     } catch (_) {
-      if (mounted && epoch == _epoch)
-        setState(() => _error = 'Could not load highlights. Retry.');
+      if (mounted && epoch == _epoch) {
+        setState(() {
+          _retryMore = more;
+          _error = more ? 'Retry loading more highlights' : 'Retry loading highlights';
+        });
+      }
     } finally {
       if (mounted && epoch == _epoch) {
         setState(() => _loading = false);
@@ -90,6 +107,15 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
         });
       }
     }
+  }
+
+  // Viewer-32: re-query the server (debounced) instead of only filtering
+  // loaded pages.
+  void _scheduleFilterReload() {
+    _filterDebounce?.cancel();
+    _filterDebounce = Timer(const Duration(milliseconds: 350), () {
+      if (mounted) _load();
+    });
   }
 
   Future<void> _play(Map<String, dynamic> row) async {
@@ -110,6 +136,11 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
               'referer': line['referer'] ?? '',
               'origin': line['origin'] ?? '',
               'userAgent': line['user_agent'] ?? '',
+              'keyId': (line['key_id'] ?? '').toString(),
+              'keyData': (line['key_data'] ?? '').toString(),
+              'hasClearKey': line['has_clearkey'] == true,
+              'clearkeyLicenseUrl':
+                  (line['clearkey_license_url'] ?? '').toString(),
               'viewerTab': 'hl',
             },
       ];
@@ -210,7 +241,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
   @override
   Widget build(BuildContext context) {
     final visible = _visibleHighlights();
-    final leagues = _items.map((row) => (row['league'] ?? 'Highlights').toString()).toSet().toList()..sort();
+    final leagues = _knownLeagues.toList()..sort();
     return Scaffold(
     body: SafeArea(
       bottom: false,
@@ -223,15 +254,50 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
             league: _league,
             visibleCount: visible.length,
             onRefresh: () => _load(),
-            onQueryChanged: (value) => setState(() => _query = value),
-            onTodayChanged: (value) => setState(() => _todayOnly = value),
-            onLeagueChanged: (value) => setState(() => _league = value),
+            onQueryChanged: (value) {
+              setState(() => _query = value);
+              _scheduleFilterReload();
+            },
+            onTodayChanged: (value) {
+              setState(() => _todayOnly = value);
+              _scheduleFilterReload();
+            },
+            onLeagueChanged: (value) {
+              setState(() => _league = value);
+              _scheduleFilterReload();
+            },
           ),
           if (_loading || _opening) const LinearProgressIndicator(),
+          if (!_serverFiltered && _hasMore && (_query.trim().isNotEmpty || _league != null || _todayOnly))
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(_loading
+                    ? viewerText(context, 'Searching more highlights…',
+                        'အနှစ်ချုပ်များ ဆက်ရှာနေသည်…')
+                    : viewerText(context,
+                        'Search covers loaded highlights. Load more to search more results.',
+                        'ဖွင့်ပြီးသော အနှစ်ချုပ်များတွင်သာ ရှာသည်။ ဆက်ဖွင့်ပါ။')),
+              ),
+            ),
           if (_error != null)
-            TextButton(
-              onPressed: () => _load(),
-              child: Text(_error!),
+            Semantics(
+              liveRegion: true,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.error_outline_rounded, size: 18),
+                  const SizedBox(width: 6),
+                  Flexible(child: Text(viewerText(context,
+                      'Highlights could not load.',
+                      'အနှစ်ချုပ်များ ဖွင့်မရပါ။'))),
+                  TextButton(
+                    onPressed: () => _load(more: _retryMore),
+                    child: Text(viewerText(context, 'Retry', 'ပြန်စမ်းမယ်')),
+                  ),
+                ],
+              ),
             ),
           Expanded(
             child: RefreshIndicator(
@@ -240,19 +306,38 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
                 controller: _scroll,
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.all(12),
-                itemCount: visible.isEmpty
-                    ? 1
-                    : visible.length + (_hasMore ? 1 : 0),
+                itemCount: (visible.isEmpty ? 1 : visible.length) +
+                    (_hasMore && _error == null ? 1 : 0),
                 itemBuilder: (context, index) {
                   if (_items.isEmpty && _error != null)
                     return const SizedBox.shrink();
-                  if (visible.isEmpty)
+                  if (visible.isEmpty && index == 0)
                     return Padding(
                       padding: const EdgeInsets.all(24),
-                      child: Text(
-                        _loading
-                            ? 'Loading highlights…'
-                            : _items.isEmpty ? 'No highlights found.' : 'No highlights for these filters.',
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          _loading
+                              ? viewerText(context, 'Loading highlights…',
+                                  'အနှစ်ချုပ်များ ဖွင့်နေပါတယ်…')
+                              : _serverFiltered &&
+                                      (_query.trim().isNotEmpty ||
+                                          _league != null ||
+                                          _todayOnly)
+                                  ? viewerText(context,
+                                      'No highlights for these filters.',
+                                      'ဒီ filter နှင့် ကိုက်ညီတာ မတွေ့ပါ။')
+                                  : _items.isEmpty
+                                  ? viewerText(context, 'No highlights found.',
+                                      'အနှစ်ချုပ် မတွေ့ပါ။')
+                                  : _hasMore
+                                      ? viewerText(context,
+                                          'No loaded highlights match. Load more to keep searching.',
+                                          'ဖွင့်ပြီးသားတွင် မတွေ့ပါ။ ဆက်ဖွင့်ပြီး ရှာပါ။')
+                                      : viewerText(context,
+                                          'No highlights for these filters.',
+                                          'ဒီ filter နှင့် ကိုက်ညီတာ မတွေ့ပါ။'),
+                        ),
                       ),
                     );
                   if (index >= visible.length)
@@ -281,6 +366,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
                       homeLogo: (row['home_logo_url'] ?? row['thumbnail_url'])?.toString(),
                       awayLogo: row['away_logo_url']?.toString(),
                       kickoff: date,
+                      timeZoneLabel: 'MMT',
                       isLive: false,
                       canWatch: hasLines && !_opening,
                       actionLabel: hasLines ? 'WATCH HIGHLIGHTS' : 'HIGHLIGHTS NOT READY',

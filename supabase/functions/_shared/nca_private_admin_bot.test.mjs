@@ -147,7 +147,7 @@ test("cron keeps monitoring even if all stored subscribers are unauthorized",asy
   const now=new Date().toISOString();
   const mock=createMock({
     key,prefs:[{chat_id:111,alert_enabled:true,monitor_enabled:true,football_enabled:false}],
-    lines:[{id:"line-a",channel_id:"channel-a",stream_url:"https://stream.test/master.m3u8",health_status:"healthy",last_checked_at:now}],
+    lines:[{id:"line-a",channel_id:"channel-a",stream_url:"https://stream.example.com/master.m3u8",health_status:"healthy",last_checked_at:now}],
     channels:[{id:"channel-a",name:"Sports",is_active:true}],
   });
   const oldFetch=globalThis.fetch;
@@ -176,7 +176,7 @@ test("failed Telegram delivery releases alert dedupe claim for a later retry",as
   const key="a".repeat(64);
   const mock=createMock({
     key,prefs:[{chat_id:111,alert_enabled:true,monitor_enabled:true,football_enabled:false}],
-    lines:[{id:"line-a",channel_id:"channel-a",stream_url:"https://stream.test/master.m3u8",
+    lines:[{id:"line-a",channel_id:"channel-a",stream_url:"https://stream.example.com/master.m3u8",
       telegram_probe_status:"failed",telegram_probe_failure_streak:1,
       telegram_probe_checked_at:new Date().toISOString()}],
     channels:[{id:"channel-a",name:"Sports",is_active:true}],
@@ -195,7 +195,7 @@ test("failed Telegram delivery releases alert dedupe claim for a later retry",as
     assert.equal(audit?.body.outcome,"failed");
     assert.equal(audit?.body.error_code,"telegram_http_429");
     assert.equal(audit?.body.kind,"health");
-    assert.doesNotMatch(JSON.stringify(audit.body),/stream\.test|test-admin-token|test-service-key/);
+    assert.doesNotMatch(JSON.stringify(audit.body),/stream\.example\.com|test-admin-token|test-service-key/);
   } finally{globalThis.fetch=oldFetch;}
 });
 
@@ -293,7 +293,7 @@ test("same-day failed/recovered/failed transitions generate distinct dedupe keys
       const mock=createMock({
         key,prefs:[{chat_id:111,alert_enabled:true,monitor_enabled:true,football_enabled:false}],
         lines:[{id:"line-x",channel_id:"channel-x",
-          stream_url:"https://stream.test/master.m3u8",
+          stream_url:"https://stream.example.com/master.m3u8",
           telegram_probe_status:entry.before===2?"failed":"healthy",
           telegram_probe_failure_streak:entry.before,
           telegram_probe_checked_at:entry.now}],
@@ -348,7 +348,7 @@ test("server timeout or inaccessible network is inconclusive, not a video FAIL",
   const key="c".repeat(64);
   const mock=createMock({
     key,prefs:[{chat_id:111,alert_enabled:true,monitor_enabled:true,football_enabled:false}],
-    lines:[{id:"line-v",channel_id:"channel-v",stream_url:"https://stream.test/master.m3u8",
+    lines:[{id:"line-v",channel_id:"channel-v",stream_url:"https://stream.example.com/master.m3u8",
       health_status:"healthy",playback_status:"verified",
       telegram_probe_failure_streak:0,telegram_probe_status:"unknown"}],
     channels:[{id:"channel-v",name:"Verified device stream",is_active:true}],
@@ -373,7 +373,7 @@ test("one HTTP 500 does not send a video failure alert; next consecutive failure
   const key="c".repeat(64);
   const mock=createMock({
     key,prefs:[{chat_id:111,alert_enabled:true,monitor_enabled:true,football_enabled:false}],
-    lines:[{id:"line-v",channel_id:"channel-v",stream_url:"https://stream.test/master.m3u8",
+    lines:[{id:"line-v",channel_id:"channel-v",stream_url:"https://stream.example.com/master.m3u8",
       health_status:"healthy",playback_status:"verified",
       telegram_probe_failure_streak:0,telegram_probe_status:"healthy"}],
     channels:[{id:"channel-v",name:"Verified device stream",is_active:true}],

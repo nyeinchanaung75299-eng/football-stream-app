@@ -88,11 +88,11 @@ void main() {
     };
     await tester.pumpWidget(const MaterialApp(home: LiveLinksPage()));
     await tester.pumpAndSettle();
-    expect(find.text('Could not load matches.'), findsOneWidget);
+    expect(find.textContaining('Could not load matches.'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
     await tester.tap(find.text('Retry'));
     await tester.pumpAndSettle();
-    expect(find.text('Could not load matches.'), findsNothing);
+    expect(find.textContaining('Could not load matches.'), findsNothing);
     expect(find.text('No published matches yet.'), findsOneWidget);
     expect(attempts, 2);
     expect(tester.takeException(), isNull);
@@ -129,8 +129,8 @@ void main() {
     await tester.pumpWidget(
         const MaterialApp(home: LiveLinksPage(initialMatchId: 'match-1')));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Could not load servers.'));
-    expect(find.text('Could not load servers.'), findsOneWidget);
+    await tester.ensureVisible(find.textContaining('Could not load lines.'));
+    expect(find.textContaining('Could not load lines.'), findsOneWidget);
     await tester.tap(find.text('Retry'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Fixture server'));
@@ -143,7 +143,7 @@ void main() {
     expect(writes, 1);
     update.complete(http.Response('{"message":"update rejected"}', 400));
     await tester.pumpAndSettle();
-    expect(find.text('Could not update the server. Please retry.'),
+    expect(find.text('Could not update the line. Please retry.'),
         findsOneWidget);
     expect(tester.widget<Switch>(toggle).onChanged, isNotNull);
     expect(tester.takeException(), isNull);

@@ -71,7 +71,13 @@ assert.match(
   /^https:\/\/football-api\.example\/p\//,
 );
 assert.equal(keyedProtectedRows[0].key_id, 'secret-id');
-assert.equal(keyedProtectedRows[0].key_data, 'secret-key');
+// Backend-3: raw ClearKey value is never emitted in list responses; it is
+// served only by the encrypted session's license endpoint.
+assert.equal(keyedProtectedRows[0].key_data, null);
+assert.equal(keyedProtectedRows[0].has_clearkey, true);
+assert.match(keyedProtectedRows[0].clearkey_license_url,
+  /^https:\/\/football-api\.example\/p\/[A-Za-z0-9_-]+\/clearkey$/);
+assert.ok(!JSON.stringify(keyedProtectedRows).includes('secret-key'));
 
 const protectedRows = await protectedClientLinks(
   [dashRow],
@@ -307,4 +313,21 @@ console.log('PASS existing HLS rewrite remains protected');
 console.log('PASS Fawa raw IP origins are routed through DNS aliases');
 console.log('PASS normal upstream hostnames are not rewritten');
 console.log('PASS Fawa sessions use a browser-compatible upstream profile');
-console.log('13 protected playback regression checks passed.');
+const realFetch = globalThis.fetch;
+try {
+  const seen = [];
+  globalThis.fetch = async (url, options) => {
+    seen.push(String(url));
+    assert.equal(options.redirect, 'manual');
+    if (seen.length === 1) return Response.redirect('https://cdn.example/sports/live.mpd', 302);
+    return new Response(simpleMpd, { headers: { 'Content-Type': 'application/dash+xml' } });
+  };
+  const playback = await mod.default.fetch(new Request(protectedRows[0].stream_url), env);
+  assert.equal(playback.status, 200);
+  assert.deepEqual(seen, [dashRow.stream_url, 'https://cdn.example/sports/live.mpd']);
+  assert.doesNotMatch(await playback.text(), /cdn\.example/);
+} finally {
+  globalThis.fetch = realFetch;
+}
+console.log('PASS validated CDN redirect retains protected manifest rewriting');
+console.log('14 protected playback regression checks passed.');

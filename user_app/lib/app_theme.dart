@@ -3,13 +3,16 @@ import 'package:flutter/material.dart';
 class AppTheme {
   static const _green = Color(0xFF22D67B);
 
+  static Color liveStatusText(Brightness brightness) =>
+      brightness == Brightness.dark ? Colors.redAccent : const Color(0xFF941B1B);
+
   static ThemeData light() {
     final scheme = ColorScheme.fromSeed(
       seedColor: _green,
       brightness: Brightness.light,
       surface: const Color(0xFFF9FBFA),
     ).copyWith(
-      primary: const Color(0xFF0F9D58),
+      primary: const Color(0xFF075A31),
       secondary: const Color(0xFF27C77D),
     );
 
@@ -52,6 +55,20 @@ class AppTheme {
       useMaterial3: true,
       colorScheme: scheme,
       fontFamily: 'Roboto',
+      // Viewer-3: Myanmar glyphs must not rely on inconsistent device
+      // fallback or clip at tight line-heights.
+      fontFamilyFallback: const ['Noto Sans Myanmar', 'Padauk', 'Roboto'],
+      textTheme: const TextTheme(
+        bodyLarge: TextStyle(height: 1.4),
+        bodyMedium: TextStyle(height: 1.4),
+        bodySmall: TextStyle(height: 1.4),
+        labelLarge: TextStyle(height: 1.35),
+        labelMedium: TextStyle(height: 1.35),
+        labelSmall: TextStyle(height: 1.35),
+        titleLarge: TextStyle(height: 1.3),
+        titleMedium: TextStyle(height: 1.35),
+        titleSmall: TextStyle(height: 1.35),
+      ),
       visualDensity: VisualDensity.standard,
       splashFactory: InkSparkle.splashFactory,
       appBarTheme: AppBarTheme(

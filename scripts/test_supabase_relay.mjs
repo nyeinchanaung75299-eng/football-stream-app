@@ -109,6 +109,7 @@ try {
         headers: {
           'Content-Type': 'application/json',
           apikey: 'client-key',
+          'CF-Connecting-IP': '203.0.113.4',
         },
         body: JSON.stringify({email:'test@example.com',password:'secret'}),
       },
@@ -121,6 +122,7 @@ try {
     'https://project.supabase.co/auth/v1/token?grant_type=password',
   );
   assert.equal(calls.at(-1).method, 'POST');
+  assert.equal(calls.at(-1).headers['x-forwarded-for'], '203.0.113.4');
   assert.match(calls.at(-1).body, /test@example\.com/);
 
   const preflight = await handleSupabaseRelay(

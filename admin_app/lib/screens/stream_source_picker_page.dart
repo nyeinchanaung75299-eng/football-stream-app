@@ -94,7 +94,7 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
                                       name: '/admin/stream-detector'),
                                   builder: (_) => const StreamDetectorPage())),
                           icon: const Icon(Icons.link_rounded),
-                          label: const Text('PLAYER URL')),
+                          label: const Text('Player URL')),
                     ]))),
             if (AdminWebSourceCache.recentSources.isNotEmpty ||
                 AdminWebSourceCache.recentMatchId != null)

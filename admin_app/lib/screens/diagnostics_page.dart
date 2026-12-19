@@ -61,12 +61,12 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
       await Clipboard.setData(ClipboardData(
           text: const JsonEncoder.withIndent('  ').convert(report)));
       if (mounted) {
-        ScaffoldMessenger.of(context)
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar())
             .showSnackBar(const SnackBar(content: Text('Results copied.')));
       }
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
             const SnackBar(content: Text('Could not copy results.')));
       }
     }

@@ -25,7 +25,7 @@ void main() {
     ))));
     expect(find.text('ADD MATCH TO LIVE'), findsNothing);
     expect(find.text('PICK IN BIG MATCHES'), findsNothing);
-    await tester.tap(find.text('VIEW LINES'));
+    await tester.tap(find.text('View lines'));
     await tester.pump();
     expect(viewedLines, 1);
     expect(tester.takeException(), isNull);

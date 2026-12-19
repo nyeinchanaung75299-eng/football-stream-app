@@ -7,6 +7,15 @@ void main() {
     'title': text, 'start': now.add(Duration(minutes: minutes)).millisecondsSinceEpoch,
     'end': now.add(Duration(minutes: minutes + 120)).millisecondsSinceEpoch,
   };
+  test('Myanmar search matches real names and preserves the Spurs alias', () {
+    final channel = {'name': 'မြန်မာ အားကစား'};
+    expect(channelMatchesProgrammeQuery(channel, [], 'မြန်မာ'), isTrue);
+    expect(channelMatchesProgrammeQuery(channel, [], 'ဂျပန်'), isFalse);
+    expect(channelMatchesProgrammeQuery({'name': 'Sport 1'},
+        [programme('ရန်ကုန် vs မန္တလေး')], 'မန္တလေး'), isTrue);
+    expect(channelMatchesProgrammeQuery({'name': 'TNT'},
+        [programme('Tottenham vs Arsenal')], 'စပါး'), isTrue);
+  });
   test('Napoli team search finds a programme even when the channel has a different name', () {
     final rows = [programme('Napoli vs Inter Milan')];
     expect(channelMatchesProgrammeQuery({'name':'TNT Sports 1'}, rows, 'Napoli'), isTrue);

@@ -22,7 +22,6 @@ on:
       - "scripts/diagnose_public_football_sources.mjs"
       - "supabase/functions/_shared/experimental_football_sources.mjs"
       - "supabase/functions/_shared/public_source_media.mjs"
-      - "supabase/functions/_shared/public_football_feeds.mjs"
       - "admin_app/lib/screens/soco_import_page.dart"
       - ".github/workflows/verify-performance-pr.yml"
 
@@ -36,9 +35,10 @@ permissions:
 jobs:
   performance-safety:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout PR files
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Verify source clocks and safe imported-line renewal
         run: node --test scripts/test_imported_source_refresh.mjs scripts/test_fawa_catalog.mjs
@@ -70,9 +70,10 @@ jobs:
         run: node --test scripts/test_football_names.mjs
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: stable
+          flutter-version: "3.50.3"
           cache: true
 
       - name: Analyze and test Viewer

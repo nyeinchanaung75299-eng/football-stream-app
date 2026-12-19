@@ -338,7 +338,7 @@ void main() {
     },
   );
 
-  testWidgets('four channels wrap into two rows at phone and desktop widths', (
+  testWidgets('four channels wrap at phone width and fit one row on desktop', (
     tester,
   ) async {
     for (final width in [390.0, 1100.0]) {
@@ -356,9 +356,15 @@ void main() {
           final d = tester.getRect(find.text('Channel 4'));
           expect(a.top, b.top);
           expect(c.top, d.top);
-          expect(c.top, greaterThan(a.top));
+          if (width < 600) {
+            expect(c.top, greaterThan(a.top));
+            expect(c.left, a.left);
+          } else {
+            // Viewer-18: desktop grid fits all four in one row.
+            expect(c.top, a.top);
+            expect(c.left, greaterThan(b.left));
+          }
           expect(b.left, greaterThan(a.left));
-          expect(c.left, a.left);
           expect(tester.takeException(), isNull);
         },
         () => MockClient(
