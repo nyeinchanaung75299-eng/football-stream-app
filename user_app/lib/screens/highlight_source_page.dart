@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../analytics_service.dart';
 import '../highlight_source_service.dart';
 import '../native_player.dart';
@@ -38,18 +40,22 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
   bool _serverFiltered = true;
   final _knownLeagues = <String>{};
   Timer? _filterDebounce;
+  Timer? _retryTimer;
+  int _autoRetriesUsed = 0;
   int _offset = 0, _epoch = 0;
   String? _error;
   @override
   void initState() {
     super.initState();
     _scroll.addListener(_nearEnd);
+    unawaited(_restoreLastGood());
     _load();
   }
 
   @override
   void dispose() {
     _filterDebounce?.cancel();
+    _retryTimer?.cancel();
     _scroll.dispose();
     _searchController.dispose();
     super.dispose();
@@ -62,6 +68,58 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
         !_loading &&
         _error == null)
       _load(more: true);
+  }
+
+  static const _cacheKey = 'viewer_highlights_cache_v1';
+
+  /// Last-good fallback: paint the saved first page during an outage;
+  /// the live request still replaces it when it succeeds.
+  Future<void> _restoreLastGood() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_cacheKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map || decoded['rows'] is! List) return;
+      final saved = DateTime.tryParse(decoded['saved_at']?.toString() ?? '');
+      if (saved == null ||
+          DateTime.now().toUtc().difference(saved.toUtc()) >
+              const Duration(hours: 24)) {
+        return;
+      }
+      final rows = (decoded['rows'] as List)
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList();
+      if (!mounted || _items.isNotEmpty || rows.isEmpty) return;
+      setState(() {
+        _items.addAll(rows);
+        _offset = rows.length;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _saveLastGood(List<Map<String, dynamic>> rows) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _cacheKey,
+        jsonEncode({
+          'saved_at': DateTime.now().toUtc().toIso8601String(),
+          'rows': rows,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  void _scheduleAutoRetry({required bool more}) {
+    const delays = [Duration(seconds: 10), Duration(seconds: 25), Duration(seconds: 60)];
+    if (_autoRetriesUsed >= delays.length) return;
+    final delay = delays[_autoRetriesUsed++];
+    _retryTimer?.cancel();
+    _retryTimer = Timer(delay, () {
+      if (mounted) _load(more: more);
+    });
   }
 
   Future<void> _load({bool more = false}) async {
@@ -77,6 +135,11 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
           query: _query, league: _league, todayOnly: _todayOnly);
       final rows = page.rows;
       if (!mounted || epoch != _epoch) return;
+      _autoRetriesUsed = 0;
+      _retryTimer?.cancel();
+      if (!more && _query.isEmpty && _league == null && !_todayOnly) {
+        unawaited(_saveLastGood(rows));
+      }
       setState(() {
         _serverFiltered = page.serverFiltered;
         _knownLeagues.addAll(
@@ -98,6 +161,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
           _retryMore = more;
           _error = more ? 'Retry loading more highlights' : 'Retry loading highlights';
         });
+        _scheduleAutoRetry(more: more);
       }
     } finally {
       if (mounted && epoch == _epoch) {

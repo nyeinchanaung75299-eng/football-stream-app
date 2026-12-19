@@ -57,6 +57,44 @@ void main() {
     },
   );
 
+  test('failed load auto-retries with bounded backoff then recovers', () async {
+    var calls = 0;
+    final feed = LiveFeedController<List<int>>(
+      () async {
+        calls++;
+        if (calls < 3) throw StateError('timeout');
+        return [7];
+      },
+      autoRetryDelays: const [
+        Duration(milliseconds: 10),
+        Duration(milliseconds: 10),
+        Duration(milliseconds: 10),
+      ],
+    );
+    await feed.refresh();
+    expect(feed.error, isA<StateError>());
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(calls, 3);
+    expect(feed.data, [7]);
+    expect(feed.error, isNull);
+    feed.dispose();
+  });
+
+  test('auto-retry stops after the bounded budget', () async {
+    var calls = 0;
+    final feed = LiveFeedController<List<int>>(
+      () async {
+        calls++;
+        throw StateError('offline');
+      },
+      autoRetryDelays: const [Duration(milliseconds: 10)],
+    );
+    await feed.refresh();
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(calls, 2);
+    feed.dispose();
+  });
+
   test(
     'leaving a page during loading prevents notifications after disposal',
     () async {

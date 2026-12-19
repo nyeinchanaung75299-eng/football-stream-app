@@ -79,14 +79,26 @@ class SourceScheduleCache {
       );
       if (fetched == null ||
           DateTime.now().toUtc().difference(fetched.toUtc()) >
-              const Duration(minutes: 20)) {
+              const Duration(hours: 12)) {
         return null;
       }
       _savedAt.putIfAbsent(requested, () => fetched.toUtc());
+      // Last-good fallback (owner-approved 2026-12-19): keep the snapshot
+      // for up to 12 hours so an outage shows saved matches instead of an
+      // unavailable screen, but drop rows whose kickoff is long past.
+      final cutoff = DateTime.now().toUtc().subtract(
+        const Duration(hours: 4),
+      );
       return (decoded['matches'] as List)
           .whereType<Map>()
           .map((row) => Map<String, dynamic>.from(row))
           .map((row) => englishSourceMatch(row, requested))
+          .where((row) {
+            final kickoff = DateTime.tryParse(
+              row['match_time']?.toString() ?? '',
+            )?.toUtc();
+            return kickoff == null || kickoff.isAfter(cutoff);
+          })
           .toList();
     } catch (_) {
       return null;
