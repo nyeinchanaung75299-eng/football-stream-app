@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../widgets/admin_feedback.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 /// A deleted imported line is suppressed until an admin explicitly allows it.
@@ -73,11 +74,38 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
           .eq('source_line_id', sourceLine)
           .select('source_line_id');
       if (!mounted) return;
-      (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(SnackBar(
-        content: Text(deleted.isEmpty
-            ? 'No permission or line already allowed. Refresh and check.'
-            : 'Allowed again. The next source sync can restore this line.'),
-      ));
+      if (deleted.isEmpty) {
+        showAdminMessage(
+            context, 'No permission or line already allowed. Refresh and check.');
+      } else {
+        showAdminMessage(
+          context,
+          'Allowed again. The next source sync can restore this line.',
+          actionLabel: 'Undo',
+          onAction: () async {
+            try {
+              await Supabase.instance.client
+                  .from('channel_source_line_suppressions')
+                  .insert({
+                'entry_id': entry,
+                'channel_id': channel,
+                'source_line_id': sourceLine,
+                if (line['deleted_at'] != null)
+                  'deleted_at': line['deleted_at'],
+              });
+              if (mounted) {
+                showAdminMessage(context, 'Deletion block restored.');
+                _refresh();
+              }
+            } catch (_) {
+              if (mounted) {
+                showAdminMessage(context,
+                    'Could not restore the deletion block. Refresh and check.');
+              }
+            }
+          },
+        );
+      }
       _refresh();
     } catch (_) {
       if (mounted) {
@@ -108,12 +136,12 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
         if (!snapshot.hasData && !snapshot.hasError) {
           return const Center(child: CircularProgressIndicator());
         }
-        if (snapshot.hasError) {
-          return Center(child: TextButton.icon(
-            onPressed: _refresh,
-            icon: const Icon(Icons.refresh),
-            label: const Text('Could not load deleted lines. Retry'),
-          ));
+        if (snapshot.hasError && !snapshot.hasData) {
+          return AdminErrorPanel(
+            message: 'Could not load deleted lines. Check your connection and retry.',
+            onRetry: _refresh,
+            retryLabel: 'Retry loading deleted lines',
+          );
         }
         final lines = snapshot.data!;
         return RefreshIndicator(
@@ -121,6 +149,9 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
           child: ListView(
             padding: const EdgeInsets.all(14),
             children: [
+              if (snapshot.connectionState == ConnectionState.waiting ||
+                  snapshot.hasError)
+                const LinearProgressIndicator(),
               const Text(
                 'Synced lines you deleted stay blocked by default. '
                 'Allow again only if the deletion was a mistake. '

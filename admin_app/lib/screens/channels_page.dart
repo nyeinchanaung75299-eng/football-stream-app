@@ -295,6 +295,9 @@ class _ChannelsPageState extends State<ChannelsPage> {
               });
               return Column(
                 children: [
+                  if (snapshot.connectionState == ConnectionState.waiting ||
+                      snapshot.hasError)
+                    const LinearProgressIndicator(),
                   SizedBox(
                     height: 48,
                     child: ListView(
@@ -812,7 +815,8 @@ class _ChannelEditorState extends State<_ChannelEditor> {
             : AdminMaxWidth(child: Form(key: _form, child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
                 children: [
-                  TextFormField(
+                  AdminTwoColumn(
+                    first: TextFormField(
                     controller: name,
                     focusNode: _nameFocus,
                     enabled: !saving,
@@ -821,9 +825,8 @@ class _ChannelEditorState extends State<_ChannelEditor> {
                         : null,
                     decoration:
                         const InputDecoration(labelText: 'Channel name *'),
-                  ),
-                  const SizedBox(height: 12),
-                  TextFormField(
+                    ),
+                    second: TextFormField(
                     controller: category,
                     focusNode: _categoryFocus,
                     enabled: !saving,
@@ -842,6 +845,7 @@ class _ChannelEditorState extends State<_ChannelEditor> {
                             PopupMenuItem(value: group, child: Text(group)),
                         ],
                       ),
+                    ),
                     ),
                   ),
                   const SizedBox(height: 12),

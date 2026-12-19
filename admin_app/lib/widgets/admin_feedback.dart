@@ -130,6 +130,41 @@ class AdminMaxWidth extends StatelessWidget {
       );
 }
 
+/// Two form sections side by side on wide screens, stacked on narrow
+/// ones (Admin-23). [breakpoint] is the content width, not the screen.
+class AdminTwoColumn extends StatelessWidget {
+  const AdminTwoColumn({
+    super.key,
+    required this.first,
+    required this.second,
+    this.breakpoint = 720,
+    this.spacing = 16,
+  });
+
+  final Widget first;
+  final Widget second;
+  final double breakpoint;
+  final double spacing;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) =>
+            constraints.maxWidth >= breakpoint
+                ? Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: first),
+                      SizedBox(width: spacing),
+                      Expanded(child: second),
+                    ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [first, SizedBox(height: spacing), second],
+                  ),
+      );
+}
+
 /// Live logo preview bound to a URL controller (Admin-8/17). Only HTTPS
 /// URLs are fetched; anything else shows the placeholder and a hint.
 class AdminLogoPreview extends StatelessWidget {
@@ -210,6 +245,25 @@ class AdminLogoPreview extends StatelessWidget {
       );
 }
 
+/// Client-side sub-paging over a fixed-size backend page (Admin-29).
+/// Choosing a smaller page size slices the already-fetched backend page,
+/// so it never adds requests. [pageSize] must divide [backendPageSize].
+class AdminSubPaging {
+  const AdminSubPaging._();
+
+  static int backendPage(int page, int pageSize, int backendPageSize) =>
+      (page * pageSize) ~/ backendPageSize;
+
+  static List<T> slice<T>(
+      List<T> backendRows, int page, int pageSize, int backendPageSize) {
+    final start = (page * pageSize) % backendPageSize;
+    if (start >= backendRows.length) return const [];
+    final end = start + pageSize;
+    return backendRows.sublist(
+        start, end > backendRows.length ? backendRows.length : end);
+  }
+}
+
 /// Pagination with first/last/jump and tooltips (Admin-29/31). [page] is
 /// zero-based; [total] is the full result count for the active filters.
 class AdminPagination extends StatelessWidget {
@@ -220,6 +274,8 @@ class AdminPagination extends StatelessWidget {
     required this.total,
     required this.shown,
     required this.onPage,
+    this.onPageSize,
+    this.pageSizeChoices = const [25, 50, 100],
   });
 
   final int page;
@@ -228,23 +284,42 @@ class AdminPagination extends StatelessWidget {
   final int shown;
   final ValueChanged<int> onPage;
 
+  /// When set, a page-size choice is shown (Admin-29).
+  final ValueChanged<int>? onPageSize;
+  final List<int> pageSizeChoices;
+
   int get _lastPage => total <= 0 ? 0 : (total - 1) ~/ pageSize;
 
   Future<void> _jump(BuildContext context) async {
     final controller = TextEditingController(text: '${page + 1}');
+    final form = GlobalKey<FormState>();
+    void submit(BuildContext dialog) {
+      if (form.currentState?.validate() == true) {
+        Navigator.pop(dialog, int.tryParse(controller.text.trim()));
+      }
+    }
+
     final chosen = await showDialog<int>(
       context: context,
       builder: (dialog) => AlertDialog(
         title: const Text('Go to page'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          keyboardType: TextInputType.number,
-          decoration: InputDecoration(
-            labelText: 'Page (1–${_lastPage + 1})',
+        content: Form(
+          key: form,
+          child: TextFormField(
+            controller: controller,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            validator: (value) {
+              final target = int.tryParse((value ?? '').trim());
+              return target == null || target < 1 || target > _lastPage + 1
+                  ? 'Enter a page between 1 and ${_lastPage + 1}.'
+                  : null;
+            },
+            decoration: InputDecoration(
+              labelText: 'Page (1–${_lastPage + 1}) *',
+            ),
+            onFieldSubmitted: (_) => submit(dialog),
           ),
-          onSubmitted: (value) =>
-              Navigator.pop(dialog, int.tryParse(value.trim())),
         ),
         actions: [
           TextButton(
@@ -252,8 +327,7 @@ class AdminPagination extends StatelessWidget {
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () =>
-                Navigator.pop(dialog, int.tryParse(controller.text.trim())),
+            onPressed: () => submit(dialog),
             child: const Text('Go'),
           ),
         ],
@@ -306,6 +380,22 @@ class AdminPagination extends StatelessWidget {
             onPressed: page < _lastPage ? () => onPage(_lastPage) : null,
             icon: const Icon(Icons.last_page),
           ),
+          if (onPageSize != null)
+            DropdownButton<int>(
+              value: pageSizeChoices.contains(pageSize)
+                  ? pageSize
+                  : pageSizeChoices.first,
+              underline: const SizedBox.shrink(),
+              isDense: true,
+              style: Theme.of(context).textTheme.bodySmall,
+              items: [
+                for (final choice in pageSizeChoices)
+                  DropdownMenuItem(value: choice, child: Text('$choice/page')),
+              ],
+              onChanged: (value) {
+                if (value != null && value != pageSize) onPageSize!(value);
+              },
+            ),
         ],
       ),
     );

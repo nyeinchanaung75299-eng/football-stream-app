@@ -42,8 +42,9 @@ class HighlightMatchesPage extends StatefulWidget {
 }
 
 class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
-  static const pageSize = 30;
+  int pageSize = 30;
   int offset = 0;
+  int _total = 0;
   PostgrestList? _rows;
   bool _loading = true;
   bool _refreshing = false;
@@ -55,12 +56,17 @@ class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
     _refresh();
   }
 
-  Future<PostgrestList> _load() async => await _client
-      .from('highlight_matches')
-      .select('*,highlights(id,title,video_url,stream_type)')
-      .order('kickoff_at', ascending: false)
-      .order('id')
-      .range(offset, offset + pageSize - 1);
+  Future<PostgrestList> _load() async {
+    final response = await _client
+        .from('highlight_matches')
+        .select('*,highlights(id,title,video_url,stream_type)')
+        .order('kickoff_at', ascending: false)
+        .order('id')
+        .range(offset, offset + pageSize - 1)
+        .count(CountOption.exact);
+    _total = response.count;
+    return response.data;
+  }
 
   /// Keep the stale page visible while refreshing (Admin-21).
   Future<void> _refresh() async {
@@ -294,45 +300,22 @@ class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
                     ],
                   )),
                 if (_refreshing) const LinearProgressIndicator(),
-                Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      IconButton(
-                        tooltip: 'First page',
-                        onPressed: offset == 0
-                            ? null
-                            : () {
-                                offset = 0;
-                                _refresh();
-                              },
-                        icon: const Icon(Icons.first_page),
-                      ),
-                      IconButton(
-                        tooltip: 'Previous page',
-                        onPressed: offset == 0
-                            ? null
-                            : () {
-                                offset -= pageSize;
-                                _refresh();
-                              },
-                        icon: const Icon(Icons.chevron_left),
-                      ),
-                      Semantics(
-                        liveRegion: true,
-                        child: Text(
-                            'Page ${offset ~/ pageSize + 1} · ${rows.length} matches'),
-                      ),
-                      IconButton(
-                        tooltip: 'Next page',
-                        onPressed: rows.length < pageSize
-                            ? null
-                            : () {
-                                offset += pageSize;
-                                _refresh();
-                              },
-                        icon: const Icon(Icons.chevron_right),
-                      ),
-                    ]),
+                AdminPagination(
+                  page: offset ~/ pageSize,
+                  pageSize: pageSize,
+                  total: _total,
+                  shown: rows.length,
+                  pageSizeChoices: const [10, 30, 50],
+                  onPage: (value) {
+                    offset = value * pageSize;
+                    _refresh();
+                  },
+                  onPageSize: (value) {
+                    pageSize = value;
+                    offset = 0;
+                    _refresh();
+                  },
+                ),
               ],
             )));
           }),

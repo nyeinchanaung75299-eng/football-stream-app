@@ -64,6 +64,9 @@ class _ActiveViewersPageState extends State<ActiveViewersPage> {
               child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
+                  if (snapshot.connectionState == ConnectionState.waiting ||
+                      snapshot.hasError)
+                    const LinearProgressIndicator(),
                   Container(
                     padding: const EdgeInsets.all(18),
                     decoration: BoxDecoration(

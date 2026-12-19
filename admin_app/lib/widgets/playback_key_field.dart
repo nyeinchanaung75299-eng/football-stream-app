@@ -7,12 +7,14 @@ class PlaybackKeyField extends StatefulWidget {
     required this.label,
     this.enabled = true,
     this.validator,
+    this.errorText,
   });
 
   final TextEditingController controller;
   final String label;
   final bool enabled;
   final String? Function(String?)? validator;
+  final String? errorText;
 
   @override
   State<PlaybackKeyField> createState() => _PlaybackKeyFieldState();
@@ -31,6 +33,7 @@ class _PlaybackKeyFieldState extends State<PlaybackKeyField> {
         enableSuggestions: false,
         decoration: InputDecoration(
           labelText: widget.label,
+          errorText: widget.errorText,
           suffixIcon: IconButton(
             tooltip: _visible ? 'Hide ${widget.label}' : 'Show ${widget.label}',
             icon: Icon(_visible ? Icons.visibility_off : Icons.visibility),

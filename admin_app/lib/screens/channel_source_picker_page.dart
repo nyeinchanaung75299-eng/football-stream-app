@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/channel_source_service.dart';
 import '../widgets/channel_search_field.dart';
+import '../widgets/admin_feedback.dart';
 
 class ChannelSourcePickerPage extends StatefulWidget {
   const ChannelSourcePickerPage({super.key});
@@ -29,12 +30,33 @@ class _ChannelSourcePickerPageState extends State<ChannelSourcePickerPage> {
   Widget _channelResults(List<Map<String, dynamic>> rows) {
     if (rows.isEmpty) {
       return Center(
-        child: Text(search.text.trim().isEmpty
-            ? 'No channels yet.'
-            : 'No matching channels or verified TV schedule.'),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(search.text.trim().isEmpty
+              ? 'No channels yet.'
+              : 'No matching channels or verified TV schedule.'),
+          if (search.text.trim().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            OutlinedButton(
+              onPressed: () => setState(() => search.clear()),
+              child: const Text('Clear search'),
+            ),
+          ],
+        ]),
       );
     }
-    return ListView.builder(
+    return Column(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Semantics(
+            liveRegion: true,
+            child: Text('${rows.length} ${rows.length == 1 ? 'channel' : 'channels'}',
+                style: const TextStyle(fontSize: 12)),
+          ),
+        ),
+      ),
+      Expanded(child: ListView.builder(
       padding: const EdgeInsets.all(12),
       itemCount: rows.length,
       itemBuilder: (context, index) {
@@ -65,7 +87,8 @@ class _ChannelSourcePickerPageState extends State<ChannelSourcePickerPage> {
           ),
         );
       },
-    );
+    )),
+    ]);
   }
 
   @override
@@ -114,13 +137,11 @@ class _ChannelSourcePickerPageState extends State<ChannelSourcePickerPage> {
         body: FutureBuilder<List<Map<String, dynamic>>>(
           future: catalog,
           builder: (context, snapshot) {
-            if (snapshot.hasError) {
-              return Center(
-                child: TextButton.icon(
-                  onPressed: () => setState(() => catalog = service.list()),
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('Could not load channels. Retry'),
-                ),
+            if (snapshot.hasError && !snapshot.hasData) {
+              return AdminErrorPanel(
+                message: 'Could not load channels. Check your connection and retry.',
+                onRetry: () => setState(() => catalog = service.list()),
+                retryLabel: 'Retry loading channels',
               );
             }
             if (!snapshot.hasData) {

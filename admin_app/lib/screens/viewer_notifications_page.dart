@@ -28,6 +28,12 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
   final _testCode = TextEditingController();
   late Future<dynamic> _report = _load();
   final _requests = <(String, String, String, String), String>{};
+  final _form = GlobalKey<FormState>();
+  final _titleFocus = FocusNode();
+  final _bodyFocus = FocusNode();
+  final _imageFocus = FocusNode();
+  final _testCodeFocus = FocusNode();
+  bool _requireTestCode = false;
   String _destination = 'home';
   bool _busy = false;
   bool _previewing = false;
@@ -43,6 +49,10 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
     _body.dispose();
     _image.dispose();
     _testCode.dispose();
+    _titleFocus.dispose();
+    _bodyFocus.dispose();
+    _imageFocus.dispose();
+    _testCodeFocus.dispose();
     super.dispose();
   }
 
@@ -90,27 +100,41 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
     }
   }
 
+  String? _validateImage(String? value) {
+    final imageUrl = (value ?? '').trim();
+    if (imageUrl.isEmpty) return null;
+    final uri = Uri.tryParse(imageUrl);
+    return uri == null ||
+            uri.scheme != 'https' ||
+            uri.host.isEmpty ||
+            uri.userInfo.isNotEmpty ||
+            imageUrl.contains(RegExp(r'\s'))
+        ? 'Enter a direct HTTPS image URL.'
+        : null;
+  }
+
+  /// Per-field validation with focus on the first error (Admin-9).
+  bool _validate({required bool testSend}) {
+    _requireTestCode = testSend;
+    if (_form.currentState?.validate() == true) return true;
+    final focus = _title.text.trim().isEmpty
+        ? _titleFocus
+        : _body.text.trim().isEmpty
+            ? _bodyFocus
+            : _validateImage(_image.text) != null
+                ? _imageFocus
+                : _testCodeFocus;
+    focus.requestFocus();
+    return false;
+  }
+
   Future<void> _confirm() async {
     if (_busy || _previewing) return;
+    if (!_validate(testSend: false)) return;
     final title = _title.text.trim();
     final body = _body.text.trim();
     final destination = _destination;
     final imageUrl = _image.text.trim();
-    if (imageUrl.isNotEmpty) {
-      final uri = Uri.tryParse(imageUrl);
-      if (uri == null ||
-          uri.scheme != 'https' ||
-          uri.host.isEmpty ||
-          uri.userInfo.isNotEmpty ||
-          imageUrl.contains(RegExp(r'\s'))) {
-        setState(() => _status = 'Enter a direct HTTPS image URL.');
-        return;
-      }
-    }
-    if (title.isEmpty || body.isEmpty) {
-      setState(() => _status = 'Enter a title and message.');
-      return;
-    }
 
     setState(() => _previewing = true);
     final int? count;
@@ -220,27 +244,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
     final body = _body.text.trim();
     final imageUrl = _image.text.trim();
     final code = _testCode.text.trim();
-    final uuid = RegExp(
-      r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
-      caseSensitive: false,
-    );
-    if (title.isEmpty || body.isEmpty) {
-      setState(() => _status = 'Enter a title and message first.');
-      return;
-    }
-    if (!uuid.hasMatch(code)) {
-      setState(() => _status =
-          'Paste the test device code (a UUID) from the Viewer device first.');
-      return;
-    }
-    if (imageUrl.isNotEmpty) {
-      final uri = Uri.tryParse(imageUrl);
-      if (uri == null || uri.scheme != 'https' || uri.host.isEmpty ||
-          uri.userInfo.isNotEmpty || imageUrl.contains(RegExp(r'\s'))) {
-        setState(() => _status = 'Enter a direct HTTPS image URL.');
-        return;
-      }
-    }
+    if (!_validate(testSend: true)) return;
     final accepted = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
@@ -298,29 +302,41 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
             ),
           ],
         ),
-        body: AdminMaxWidth(child: ListView(
+        body: AdminMaxWidth(child: Form(key: _form, child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            TextField(
+            TextFormField(
               controller: _title,
+              focusNode: _titleFocus,
               enabled: !blocked,
               maxLength: 80,
+              validator: (value) => (value ?? '').trim().isEmpty
+                  ? 'Enter a notification title.'
+                  : null,
               decoration: const InputDecoration(labelText: 'Title *'),
             ),
-            TextField(
+            TextFormField(
               controller: _body,
+              focusNode: _bodyFocus,
               enabled: !blocked,
               maxLength: 240,
               maxLines: 3,
+              validator: (value) => (value ?? '').trim().isEmpty
+                  ? 'Enter the notification message.'
+                  : null,
               decoration: const InputDecoration(labelText: 'Message *'),
             ),
-            TextField(
+            TextFormField(
               controller: _image,
+              focusNode: _imageFocus,
               enabled: !blocked,
               maxLength: 1024,
               keyboardType: TextInputType.url,
+              autocorrect: false,
+              enableSuggestions: false,
+              validator: _validateImage,
               decoration: const InputDecoration(
-                labelText: 'Image URL (Optional)',
+                labelText: 'Image URL (optional)',
               ),
             ),
             AdminLogoPreview(controller: _image, label: 'Notification image preview'),
@@ -342,11 +358,22 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
               title: const Text('Send a test first'),
               subtitle: const Text('Send only to your own Viewer device before broadcasting.'),
               children: [
-                TextField(
+                TextFormField(
                   controller: _testCode,
+                  focusNode: _testCodeFocus,
                   enabled: !blocked,
                   autocorrect: false,
                   enableSuggestions: false,
+                  validator: (value) {
+                    if (!_requireTestCode) return null;
+                    final code = (value ?? '').trim();
+                    return RegExp(
+                      r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+                      caseSensitive: false,
+                    ).hasMatch(code)
+                        ? null
+                        : 'Paste the test device code (a UUID) from the Viewer device.';
+                  },
                   decoration: const InputDecoration(
                     labelText: 'Test device code *',
                     helperText: 'The installation code from the Viewer device. Announcements must be enabled there.',
@@ -401,10 +428,20 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
                   builder: (context, snapshot) {
                     if (snapshot.connectionState != ConnectionState.done)
                       return const LinearProgressIndicator();
-                    if (snapshot.hasError)
-                      return const Text('Report unavailable. Tap Refresh.');
+                    if (snapshot.hasError || snapshot.data is! Map)
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.cloud_off_outlined,
+                            color: Theme.of(context).colorScheme.error),
+                        title: const Text('Delivery report unavailable.'),
+                        trailing: TextButton.icon(
+                          onPressed: () =>
+                              setState(() => _report = _load()),
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Retry'),
+                        ),
+                      );
                     final data = snapshot.data;
-                    if (data is! Map) return const Text('Report unavailable.');
                     final campaigns = (data['campaigns'] as List? ?? const [])
                         .whereType<Map>();
                     if (campaigns.isEmpty) {
@@ -438,7 +475,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
               ],
             ),
           ],
-        )),
+        ))),
       ),
     );
   }

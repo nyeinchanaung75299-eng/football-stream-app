@@ -62,6 +62,24 @@ class HighlightsService {
       throw StateError('Highlight was not deleted. Refresh and retry.');
   }
 
+  /// Full-row snapshot so a saved-highlight delete can be undone
+  /// (Admin-28). Held in memory only; never displayed.
+  Future<Map<String, dynamic>?> snapshot(String id) async {
+    final rows = await Supabase.instance.client
+        .from('highlights')
+        .select()
+        .eq('id', id)
+        .timeout(const Duration(seconds: 15));
+    return rows.isEmpty ? null : Map<String, dynamic>.from(rows.first);
+  }
+
+  Future<void> restore(Map<String, dynamic> row) async {
+    await Supabase.instance.client
+        .from('highlights')
+        .insert(row)
+        .timeout(const Duration(seconds: 15));
+  }
+
   static const provider = 'dasfootball';
 
   Future<Map<String, dynamic>> request(String action,

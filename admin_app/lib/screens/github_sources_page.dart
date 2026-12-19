@@ -34,6 +34,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
   Future<void> _change(
     String action, [
     Map<String, dynamic> fields = const {},
+    void Function()? onSuccess,
   ]) async {
     setState(() => _busy = true);
     try {
@@ -50,6 +51,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
         ),
       );
       await _reload();
+      onSuccess?.call();
     } catch (error) {
       if (mounted) {
         final message = error is StateError
@@ -132,7 +134,33 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
       ),
     );
     if (!mounted || confirmed != true) return;
-    await _change('github_remove', {'url': 'https://github.com/$repository'});
+    // Snapshot the mapping first so Undo can re-add the source exactly
+    // (Admin-28). If the snapshot fails, removal still works without Undo.
+    Map? mapping;
+    try {
+      final source = await _service.request(
+        'github_mapping',
+        {'url': 'https://github.com/$repository'},
+      );
+      mapping = source['mapping'] as Map?;
+    } catch (_) {}
+    if (!mounted) return;
+    await _change(
+      'github_remove',
+      {'url': 'https://github.com/$repository'},
+      () {
+        if (!mounted) return;
+        showAdminMessage(
+          context,
+          'Source removed.',
+          actionLabel: 'Undo',
+          onAction: () => _change('github_add', {
+            'url': 'https://github.com/$repository',
+            if (mapping != null) 'mapping': mapping,
+          }),
+        );
+      },
+    );
   }
 
   Future<void> _editMapping(String repository) async {
@@ -337,15 +365,14 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
         body: FutureBuilder<Map<String, dynamic>>(
           future: _listing,
           builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting) {
+            if (!snapshot.hasData && !snapshot.hasError) {
               return const Center(child: CircularProgressIndicator());
             }
-            if (snapshot.hasError || !snapshot.hasData) {
-              return Center(
-                child: FilledButton(
-                  onPressed: _reload,
-                  child: const Text('Retry loading sources'),
-                ),
+            if (snapshot.hasError && !snapshot.hasData) {
+              return AdminErrorPanel(
+                message: 'Could not load GitHub sources. Check your connection and retry.',
+                onRetry: _reload,
+                retryLabel: 'Retry loading sources',
               );
             }
             final data = snapshot.requireData;
@@ -361,6 +388,9 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.all(16),
                 children: [
+                  if (snapshot.connectionState == ConnectionState.waiting ||
+                      snapshot.hasError)
+                    const LinearProgressIndicator(),
                   FilledButton.icon(
                     onPressed: _busy ? null : _add,
                     icon: const Icon(Icons.add),
@@ -542,12 +572,15 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
   };
   late bool _custom = _editing;
   bool _busy = false;
+  final _form = GlobalKey<FormState>();
+  final _urlFocus = FocusNode();
   Map<String, dynamic>? _preview;
   String? _error;
 
   @override
   void dispose() {
     _url.dispose();
+    _urlFocus.dispose();
     for (final controller in _fields.values) {
       controller.dispose();
     }
@@ -620,7 +653,24 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
     }
   }
 
+  String? _validateUrl(String? value) {
+    final text = (value ?? '').trim();
+    final uri = Uri.tryParse(text);
+    final parts = uri?.pathSegments.where((part) => part.isNotEmpty).toList();
+    return uri == null ||
+            uri.scheme != 'https' ||
+            uri.host.toLowerCase() != 'github.com' ||
+            parts == null ||
+            parts.length != 2
+        ? 'Enter a public GitHub repository URL (https://github.com/owner/repo).'
+        : null;
+  }
+
   Future<void> _submit({required bool add}) async {
+    if (_form.currentState?.validate() != true) {
+      if (_validateUrl(_url.text) != null) _urlFocus.requestFocus();
+      return;
+    }
     final mapping = _custom
         ? {
             for (final field in _fields.entries)
@@ -690,16 +740,22 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
           scrollable: true,
           content: SizedBox(
             width: 440,
-            child: Column(
+            child: Form(
+              key: _form,
+              child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextField(
+                TextFormField(
                   controller: _url,
+                  focusNode: _urlFocus,
                   enabled: !_busy && !_editing,
                   keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  validator: _validateUrl,
                   decoration: const InputDecoration(
-                    labelText: 'Public GitHub repository URL',
+                    labelText: 'Public GitHub repository URL *',
                     hintText: 'https://github.com/owner/repo',
                   ),
                   onChanged: (_) => _invalidate(),
@@ -721,11 +777,28 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
                   ),
                 if (_custom)
                   for (final field in _fields.entries)
-                    TextField(
+                    TextFormField(
                       controller: field.value,
                       enabled: !_busy,
-                      decoration:
-                          InputDecoration(labelText: _labels[field.key]),
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      validator: (value) {
+                        final text = (value ?? '').trim();
+                        if (field.key == 'path' && text.isEmpty) {
+                          return 'Enter the fixture JSON file path.';
+                        }
+                        if (field.key == 'title' &&
+                            text.isEmpty &&
+                            (_fields['home']!.text.trim().isEmpty ||
+                                _fields['away']!.text.trim().isEmpty)) {
+                          return 'Map an event title or both team fields.';
+                        }
+                        return null;
+                      },
+                      decoration: InputDecoration(
+                          labelText: field.key == 'path'
+                              ? '${_labels[field.key]} *'
+                              : _labels[field.key]),
                       onChanged: (_) => _invalidate(),
                     ),
                 if (_busy) const LinearProgressIndicator(),
@@ -749,6 +822,7 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
                     _previewMatch(item),
                 ],
               ],
+              ),
             ),
           ),
           actions: [

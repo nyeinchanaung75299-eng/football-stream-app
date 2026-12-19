@@ -2,6 +2,7 @@ import 'epg_discrepancies_page.dart';
 import '../services/match_paging.dart';
 import '../widgets/guide_clock.dart';
 import 'package:flutter/material.dart';
+import '../widgets/admin_feedback.dart';
 import 'my_channels_guide_page.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -48,6 +49,13 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
   _GuideResult? _lastGuide;
   String _view = 'upcoming';
   String _query = '';
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
   int? _day;
 
   bool _includes(String text) =>
@@ -297,11 +305,25 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                   _epgReportsButton(),
                   TextField(
                     key: const ValueKey('tv-schedule-search'),
+                    controller: _search,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    textInputAction: TextInputAction.search,
                     onChanged: (value) =>
                         setState(() => _query = value.trim().toLowerCase()),
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       hintText: 'Search teams, leagues or channels',
-                      prefixIcon: Icon(Icons.search),
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: _query.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: 'Clear search',
+                              icon: const Icon(Icons.close),
+                              onPressed: () => setState(() {
+                                _search.clear();
+                                _query = '';
+                              }),
+                            ),
                     ),
                   ),
                   Wrap(spacing: 8, children: [
@@ -672,23 +694,9 @@ class _RetryState extends StatelessWidget {
   final VoidCallback onRetry;
 
   @override
-  Widget build(BuildContext context) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.cloud_off_rounded, size: 36),
-              const SizedBox(height: 12),
-              Text(message, textAlign: TextAlign.center),
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: onRetry,
-                icon: const Icon(Icons.refresh_rounded),
-                label: const Text('Retry'),
-              ),
-            ],
-          ),
-        ),
+  Widget build(BuildContext context) => AdminErrorPanel(
+        message: message,
+        onRetry: onRetry,
+        retryLabel: 'Retry loading schedule',
       );
 }

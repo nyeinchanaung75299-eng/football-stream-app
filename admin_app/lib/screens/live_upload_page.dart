@@ -315,42 +315,43 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                 icon: Icons.image_outlined,
                 title: 'Team logos',
                 subtitle: 'Paste direct .png/.jpg links — no gallery upload.',
-                child: Column(
-                  children: [
-                    TextFormField(
-                      controller: homeLogo,
-                      enabled: !loading,
-                      validator: _validateLogo,
-                      keyboardType: TextInputType.url,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      decoration: const InputDecoration(
-                        labelText: 'Home logo URL',
-                        hintText: 'https://.../home.png',
-                        prefixIcon: Icon(Icons.link_rounded),
-                      ),
+                child: AdminTwoColumn(
+                  first: Column(children: [
+                  TextFormField(
+                    controller: homeLogo,
+                    enabled: !loading,
+                    validator: _validateLogo,
+                    keyboardType: TextInputType.url,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Home logo URL',
+                      hintText: 'https://.../home.png',
+                      prefixIcon: Icon(Icons.link_rounded),
                     ),
-                    const SizedBox(height: 8),
-                    AdminLogoPreview(
-                        controller: homeLogo, label: 'Home logo preview'),
-                    const SizedBox(height: 14),
-                    TextFormField(
-                      controller: awayLogo,
-                      enabled: !loading,
-                      validator: _validateLogo,
-                      keyboardType: TextInputType.url,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      decoration: const InputDecoration(
-                        labelText: 'Away logo URL',
-                        hintText: 'https://.../away.png',
-                        prefixIcon: Icon(Icons.link_rounded),
-                      ),
+                  ),
+                  const SizedBox(height: 8),
+                  AdminLogoPreview(
+                      controller: homeLogo, label: 'Home logo preview'),
+                  ]),
+                  second: Column(children: [
+                  TextFormField(
+                    controller: awayLogo,
+                    enabled: !loading,
+                    validator: _validateLogo,
+                    keyboardType: TextInputType.url,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Away logo URL',
+                      hintText: 'https://.../away.png',
+                      prefixIcon: Icon(Icons.link_rounded),
                     ),
-                    const SizedBox(height: 8),
-                    AdminLogoPreview(
-                        controller: awayLogo, label: 'Away logo preview'),
-                  ],
+                  ),
+                  const SizedBox(height: 8),
+                  AdminLogoPreview(
+                      controller: awayLogo, label: 'Away logo preview'),
+                  ]),
                 ),
               ),
               const SizedBox(height: 12),

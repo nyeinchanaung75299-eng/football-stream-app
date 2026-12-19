@@ -116,6 +116,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
   @override
   void dispose() {
     _loadEpoch += 1;
+    _repositorySearch.dispose();
     super.dispose();
   }
 
@@ -512,6 +513,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
   int _repositoryPage = 0;
   bool _repositoryHasMore = false;
   String _repositoryQuery = '';
+  final _repositorySearch = TextEditingController();
 
   Future<void> loadFixtures({bool nextPage = false}) async {
     if (importing) return;
@@ -1138,19 +1140,46 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
           const SizedBox(height: 10),
           if (fixtureSource == 'repository') ...[
             TextFormField(
-              initialValue: _repositoryQuery,
+              controller: _repositorySearch,
               enabled: !importing,
               textInputAction: TextInputAction.search,
+              autocorrect: false,
+              enableSuggestions: false,
               maxLength: 120,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Search repository matches',
-                prefixIcon: Icon(Icons.search),
+                prefixIcon: const Icon(Icons.search),
                 counterText: '',
+                suffixIcon: _repositorySearch.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear search',
+                        icon: const Icon(Icons.close),
+                        onPressed: importing
+                            ? null
+                            : () {
+                                _repositorySearch.clear();
+                                _repositoryQuery = '';
+                                loadFixtures();
+                              },
+                      ),
               ),
+              onChanged: (_) => setState(() {}),
               onFieldSubmitted: (value) {
                 _repositoryQuery = value.trim();
                 loadFixtures();
               },
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Semantics(
+                liveRegion: true,
+                child: Text(
+                  '${fixtures.length} ${fixtures.length == 1 ? 'match' : 'matches'} shown'
+                  '${_repositoryQuery.isEmpty ? '' : ' for “$_repositoryQuery”'}',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
             ),
             if (_repositoryHasMore && !loading && mode != 'live')
               OutlinedButton(

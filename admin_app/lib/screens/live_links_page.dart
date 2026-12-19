@@ -90,6 +90,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
 
   String streamType = 'auto';
   String? _formError;
+  Map<String, String> _fieldErrors = const {};
   final _matchSearch = TextEditingController();
   String _matchQuery = '';
   String? matchId;
@@ -405,6 +406,33 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
         : manualClearKeyError(streamType: type, keyId: kid, keyData: key);
   }
 
+  /// Per-field errors for the line form (Admin-9), keyed by field name.
+  Map<String, String> _inputFieldErrors(
+      String value, String type, String ref, String org, String kid, String key,
+      {bool web = false}) {
+    final errors = <String, String>{};
+    final urlError = _validateInput(value, type, '', '', '', '', web: web);
+    if (urlError != null) errors['url'] = urlError;
+    for (final (field, header) in [('referer', ref), ('origin', org)]) {
+      if (header.trim().isEmpty) continue;
+      final parsed = Uri.tryParse(header.trim());
+      if (parsed == null ||
+          !const {'http', 'https'}.contains(parsed.scheme) ||
+          parsed.host.isEmpty ||
+          parsed.userInfo.isNotEmpty ||
+          header.contains('\n') ||
+          header.contains('\r')) {
+        errors[field] = 'Enter a valid HTTP(S) URL or leave it empty.';
+      }
+    }
+    if (!web) {
+      final keyError =
+          manualClearKeyError(streamType: type, keyId: kid, keyData: key);
+      if (keyError != null) errors['key'] = keyError;
+    }
+    return errors;
+  }
+
   Future<void> addLink() async {
     if (loading) return;
     if (matchId == null) {
@@ -412,27 +440,27 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
       return;
     }
 
-    if (!useWebView && link.text.trim().isEmpty) {
-      setState(() => _formError = 'Paste a stream URL.');
-      return;
-    }
-
-    if (useWebView && webViewUrl.text.trim().isEmpty) {
-      setState(() => _formError = 'Paste a WebView URL.');
-      return;
-    }
-
     final effectiveInput =
         useWebView ? webViewUrl.text.trim() : link.text.trim();
     final type = detectStreamType(link.text, fallback: streamType);
-    final inputError = _validateInput(effectiveInput, type, referer.text,
+    final fieldErrors = _inputFieldErrors(effectiveInput, type, referer.text,
         origin.text, keyId.text, keyData.text,
         web: useWebView);
-    if (inputError != null) {
-      setState(() => _formError = inputError);
+    if (effectiveInput.isEmpty) {
+      fieldErrors['url'] =
+          useWebView ? 'Paste a WebView URL.' : 'Paste a stream URL.';
+    }
+    if (fieldErrors.isNotEmpty) {
+      setState(() {
+        _fieldErrors = fieldErrors;
+        _formError = fieldErrors.values.first;
+      });
       return;
     }
-    setState(() => _formError = null);
+    setState(() {
+      _formError = null;
+      _fieldErrors = const {};
+    });
     final savedMatchId = matchId!;
     final sentDraft = _draft;
     setState(() => loading = true);
@@ -748,6 +776,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
     final sheetExit = FormExitHandle();
     bool sheetSaving = false;
     String? sheetError;
+    Map<String, String> sheetFieldErrors = const {};
     try {
       String type = (row['stream_type'] ?? 'auto').toString();
       if (!streamTypes.containsKey(type)) type = 'auto';
@@ -836,8 +865,9 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                 setSheetState(() => type = detected);
                               }
                             },
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                               labelText: 'Stream URL *',
+                              errorText: sheetFieldErrors['url'],
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -861,9 +891,10 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                 keyboardType: TextInputType.url,
                                 autocorrect: false,
                                 enableSuggestions: false,
-                                decoration: const InputDecoration(
+                                decoration: InputDecoration(
                                   labelText: 'Referer header',
                                   hintText: 'Optional',
+                                  errorText: sheetFieldErrors['referer'],
                                 ),
                               ),
                               const SizedBox(height: 12),
@@ -873,9 +904,10 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                 keyboardType: TextInputType.url,
                                 autocorrect: false,
                                 enableSuggestions: false,
-                                decoration: const InputDecoration(
+                                decoration: InputDecoration(
                                   labelText: 'Origin header',
                                   hintText: 'Optional',
+                                  errorText: sheetFieldErrors['origin'],
                                 ),
                               ),
                               const SizedBox(height: 12),
@@ -884,12 +916,14 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                   enabled: !sheetSaving,
                                   controller: kid,
                                   label: 'ClearKey ID',
+                                  errorText: sheetFieldErrors['key'],
                                 ),
                                 const SizedBox(height: 12),
                                 PlaybackKeyField(
                                   enabled: !sheetSaving,
                                   controller: key,
                                   label: 'ClearKey value',
+                                  errorText: sheetFieldErrors['key'],
                                 ),
                               ],
                               const SizedBox(height: 4),
@@ -907,8 +941,9 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                   keyboardType: TextInputType.url,
                                   autocorrect: false,
                                   enableSuggestions: false,
-                                  decoration: const InputDecoration(
+                                  decoration: InputDecoration(
                                     labelText: 'WebView URL *',
+                                    errorText: sheetFieldErrors['url'],
                                   ),
                                 ),
                               ],
@@ -934,7 +969,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                           ? 'auto'
                                           : detectStreamType(url.text,
                                               fallback: type);
-                                      final validation = _validateInput(
+                                      final fieldErrors = _inputFieldErrors(
                                           web ? webUrl.text : url.text,
                                           effectiveType,
                                           ref.text,
@@ -942,14 +977,17 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                           kid.text,
                                           key.text,
                                           web: web);
-                                      if (validation != null) {
-                                        setSheetState(
-                                            () => sheetError = validation);
+                                      if (fieldErrors.isNotEmpty) {
+                                        setSheetState(() {
+                                          sheetFieldErrors = fieldErrors;
+                                          sheetError = fieldErrors.values.first;
+                                        });
                                         return;
                                       }
                                       setSheetState(() {
                                         sheetSaving = true;
                                         sheetError = null;
+                                        sheetFieldErrors = const {};
                                       });
                                       try {
                                         final changedPlayback =
@@ -1296,7 +1334,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
   }
 
   Widget _input(String label, TextEditingController controller,
-          {bool enabled = true}) =>
+          {bool enabled = true, String? errorText}) =>
       Padding(
         padding: const EdgeInsets.only(bottom: 14),
         child: TextField(
@@ -1316,6 +1354,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
               : null,
           decoration: InputDecoration(
               labelText: label,
+              errorText: errorText,
               border: const OutlineInputBorder(),
               suffixIcon: IconButton(
                   tooltip: 'Clear $label',
@@ -1489,19 +1528,25 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                         ),
                         const SizedBox(height: 14),
                         _input('Line label *', serverName, enabled: true),
-                        _input('Stream URL *', link, enabled: !useWebView),
-                        _input('Referer (optional)', referer, enabled: true),
-                        _input('Origin (optional)', origin, enabled: true),
+                        _input('Stream URL *', link,
+                            enabled: !useWebView,
+                            errorText: _fieldErrors['url']),
+                        _input('Referer (optional)', referer,
+                            enabled: true, errorText: _fieldErrors['referer']),
+                        _input('Origin (optional)', origin,
+                            enabled: true, errorText: _fieldErrors['origin']),
                         PlaybackKeyField(
                           label: 'ClearKey ID (optional)',
                           controller: keyId,
                           enabled: !useWebView && !loading,
+                          errorText: _fieldErrors['key'],
                         ),
                         const SizedBox(height: 14),
                         PlaybackKeyField(
                           label: 'ClearKey value (optional)',
                           controller: keyData,
                           enabled: !useWebView && !loading,
+                          errorText: _fieldErrors['key'],
                         ),
                         if (_formError case final error?) ...[
                           const SizedBox(height: 12),

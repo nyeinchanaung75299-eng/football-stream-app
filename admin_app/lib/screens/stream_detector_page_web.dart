@@ -362,7 +362,7 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                         maxLines: 2,
                         minLines: 1,
                         decoration: const InputDecoration(
-                          labelText: 'Website / Video page URL',
+                          labelText: 'Website / Video page URL *',
                           hintText: 'https://example.com/watch/video',
                           prefixIcon: Icon(Icons.public),
                         ),
@@ -607,7 +607,7 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                       maxLines: 3,
                       onChanged: (_) => setState(() => _manualResult = null),
                       decoration: const InputDecoration(
-                        labelText: 'Direct media URL',
+                        labelText: 'Direct media URL *',
                         hintText: 'https://example.com/master.m3u8',
                       ),
                     ),

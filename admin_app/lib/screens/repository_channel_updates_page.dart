@@ -12,8 +12,9 @@ class RepositoryChannelUpdatesPage extends StatefulWidget {
 class _RepositoryChannelUpdatesPageState extends State<RepositoryChannelUpdatesPage>{
   final source=ConnectedChannelSource(source:'repository-imports');
   late Future<Map<String,dynamic>> data=load();
-  int page=0;bool working=false;
-  Future<Map<String,dynamic>> load()=>source.request('updates',{'page':page});
+  int page=0;int pageSize=100;bool working=false;
+  static const _backendPageSize=100;
+  Future<Map<String,dynamic>> load()=>source.request('updates',{'page':AdminSubPaging.backendPage(page,pageSize,_backendPageSize)});
   void refresh(){if(mounted)setState(()=>data=load());}
   String time(Object? value){final t=DateTime.tryParse(value?.toString()??'');return t==null?'Not checked':DateFormat('dd MMM, h:mm a').format(t.toLocal());}
   Future<void> sync()async{
@@ -31,10 +32,11 @@ class _RepositoryChannelUpdatesPageState extends State<RepositoryChannelUpdatesP
   ]),body:FutureBuilder<Map<String,dynamic>>(future:data,builder:(context,snapshot){
     if(snapshot.hasError&&!snapshot.hasData)return AdminErrorPanel(message:'Could not load channel source updates. Check your connection and retry.',onRetry:refresh,retryLabel:'Retry source updates');
     if(!snapshot.hasData)return const Center(child:CircularProgressIndicator());
-    final rows=(snapshot.data!['entries'] as List).whereType<Map>().toList();
+    final allRows=(snapshot.data!['entries'] as List).whereType<Map>().toList();
+    final rows=AdminSubPaging.slice(allRows,page,pageSize,_backendPageSize);
     return Column(children:[
       const Padding(padding:EdgeInsets.all(12),child:Text('Imported channels are checked hourly. Only configurations verified against published media are updated.')),
-      if(working)const LinearProgressIndicator(),
+      if(working||snapshot.connectionState==ConnectionState.waiting||snapshot.hasError)const LinearProgressIndicator(),
       Expanded(child:RefreshIndicator(onRefresh:()async{refresh();await data;},child:ListView.builder(itemCount:rows.length,itemBuilder:(_,i){
         final row=rows[i];final pending=row['configuration_pending']==true||row['configuration_status']=='requires_drm';
         final missing=row['source_missing']==true;
@@ -46,7 +48,9 @@ class _RepositoryChannelUpdatesPageState extends State<RepositoryChannelUpdatesP
             await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>ChannelsPage(initialQuery:row['name']?.toString()??'')));refresh();
           }));
       }))),
-      AdminPagination(page:page,pageSize:100,total:(snapshot.data!['total'] as num?)?.toInt()??0,shown:rows.length,onPage:(value){page=value;refresh();}),
+      AdminPagination(page:page,pageSize:pageSize,total:(snapshot.data!['total'] as num?)?.toInt()??0,shown:rows.length,
+        onPage:(value){final backendChanged=AdminSubPaging.backendPage(value,pageSize,_backendPageSize)!=AdminSubPaging.backendPage(page,pageSize,_backendPageSize);page=value;if(backendChanged){refresh();}else{setState((){});}},
+        onPageSize:(value){page=0;pageSize=value;refresh();}),
     ]);
   }));
 }

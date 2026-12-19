@@ -24,6 +24,7 @@ import 'live_links_page.dart';
 import 'live_upload_page.dart';
 import 'my_channels_guide_page.dart';
 import '../services/tv_schedule_service.dart';
+import '../services/channel_reachability.dart';
 import '../services/admin_web_source_cache.dart';
 import 'stream_source_picker_page.dart';
 import 'tv_schedules_page.dart';
@@ -46,12 +47,12 @@ class _DashboardPageState extends State<DashboardPage> {
   // re-entry. This dashboard is keyed to the verified Admin user/session.
   final Set<int> _visitedTabs = {0};
   int _guideRevision = 0;
-  late Future<({int live, int noLines, int hiddenChannels})> _counts =
+  late Future<({int live, int noLines, int hiddenChannels, int failedChannels})> _counts =
       _loadCounts();
 
   /// One lightweight counts fetch when Controls opens and after returning
   /// from a tool. No polling; failures only hide the summary numbers.
-  Future<({int live, int noLines, int hiddenChannels})> _loadCounts() async {
+  Future<({int live, int noLines, int hiddenChannels, int failedChannels})> _loadCounts() async {
     // Yield first so any synchronous setup failure (e.g. Supabase not yet
     // initialized) is delivered through the future to the FutureBuilder
     // instead of surfacing as an unhandled error on refresh.
@@ -69,9 +70,13 @@ class _DashboardPageState extends State<DashboardPage> {
         .order('kickoff_at')
         .limit(500)
         .timeout(const Duration(seconds: 8));
+    // One query also carries each channel's line health, so the summary
+    // can count failed channels with the same rule as Channel Health
+    // (Admin-13). Still one fetch on entry/return/manual refresh only.
     final channels = await db
         .from('channels')
-        .select('is_active')
+        .select(
+            'is_active,channel_lines(is_active,health_status,last_checked_at,health_latency_ms)')
         .limit(1000)
         .timeout(const Duration(seconds: 8));
     var live = 0, noLines = 0;
@@ -85,16 +90,27 @@ class _DashboardPageState extends State<DashboardPage> {
         noLines++;
       }
     }
+    var failedChannels = 0;
+    for (final row in channels) {
+      if (row['is_active'] != true) continue;
+      final lines = (row['channel_lines'] as List? ?? const [])
+          .whereType<Map>()
+          .map((line) => Map<String, dynamic>.from(line));
+      if (assessChannelReachability(lines).status == 'failed') {
+        failedChannels++;
+      }
+    }
     return (
       live: live,
       noLines: noLines,
       hiddenChannels:
           channels.where((row) => row['is_active'] != true).length,
+      failedChannels: failedChannels,
     );
     } catch (_) {
       // Sentinel: counts unavailable. Never let this future complete with
       // an error; refresh can happen while the summary is offstage.
-      return (live: -1, noLines: 0, hiddenChannels: 0);
+      return (live: -1, noLines: 0, hiddenChannels: 0, failedChannels: 0);
     }
   }
 
@@ -361,7 +377,7 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   Widget _summaryCard(ColorScheme colors) => FutureBuilder<
-          ({int live, int noLines, int hiddenChannels})>(
+          ({int live, int noLines, int hiddenChannels, int failedChannels})>(
         future: _counts,
         builder: (context, snapshot) {
           final data = snapshot.data;
@@ -370,6 +386,7 @@ class _DashboardPageState extends State<DashboardPage> {
               : data == null
                   ? 'Loading live counts…'
                   : '${data.live} live now · ${data.noLines} matches without lines · '
+                      '${data.failedChannels} failed channels · '
                       '${data.hiddenChannels} hidden channels';
           return Card(
             child: ListTile(

@@ -54,7 +54,11 @@ class _AdminActivityPageState extends State<AdminActivityPage> {
               return const Center(
                   child: Text('No Admin activity recorded yet.'));
             }
-            return RefreshIndicator(
+            return Column(children: [
+              if (snapshot.connectionState == ConnectionState.waiting ||
+                  snapshot.hasError)
+                const LinearProgressIndicator(),
+              Expanded(child: RefreshIndicator(
               onRefresh: () async { _refresh(); await _items; },
               child: ListView.builder(
               physics: const AlwaysScrollableScrollPhysics(),
@@ -75,7 +79,8 @@ class _AdminActivityPageState extends State<AdminActivityPage> {
                   isThreeLine: true,
                 );
               },
-            ));
+            ))),
+            ]);
           },
         ),
       );

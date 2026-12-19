@@ -19,12 +19,14 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
   final search = TextEditingController();
   Timer? debounce;
   int page = 0;
+  int pageSize = 50;
+  static const _backendPageSize = 50;
   String category = 'all', status = 'all';
   bool opening = false;
   late Future<Map<String, dynamic>> catalog = load();
   Future<Map<String, dynamic>> load() => service.request('combat_catalog', {
         'query': search.text.trim(),
-        'page': page,
+        'page': AdminSubPaging.backendPage(page, pageSize, _backendPageSize),
         'category': category,
         'status': status
       });
@@ -246,11 +248,13 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
                     if (!snapshot.hasData)
                       return const Center(child: CircularProgressIndicator());
                     final data = snapshot.data!,
-                        rows = (data['entries'] as List)
+                        allRows = (data['entries'] as List)
                             .whereType<Map>()
                             .map((x) => Map<String, dynamic>.from(x))
                             .toList(),
                         total = (data['total'] as num?)?.toInt() ?? 0;
+                    final rows = AdminSubPaging.slice(
+                        allRows, page, pageSize, _backendPageSize);
                     return Column(children: [
                       if (snapshot.connectionState == ConnectionState.waiting ||
                           opening)
@@ -322,11 +326,25 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
                                   }))),
                       AdminPagination(
                         page: page,
-                        pageSize: 50,
+                        pageSize: pageSize,
                         total: total,
                         shown: rows.length,
+                        pageSizeChoices: const [10, 25, 50],
                         onPage: (value) {
+                          final backendChanged = AdminSubPaging.backendPage(
+                                  value, pageSize, _backendPageSize) !=
+                              AdminSubPaging.backendPage(
+                                  page, pageSize, _backendPageSize);
                           page = value;
+                          if (backendChanged) {
+                            refresh();
+                          } else {
+                            setState(() {});
+                          }
+                        },
+                        onPageSize: (value) {
+                          page = 0;
+                          pageSize = value;
                           refresh();
                         },
                       ),

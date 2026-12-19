@@ -177,7 +177,7 @@ class _LoginPageState extends State<LoginPage> {
                               if (emailError != null) setState(() => emailError = null);
                             },
                             decoration: InputDecoration(
-                              labelText: 'Admin email',
+                              labelText: 'Admin email *',
                               errorText: emailError,
                               prefixIcon: const Icon(Icons.alternate_email_rounded),
                             ),
@@ -196,7 +196,7 @@ class _LoginPageState extends State<LoginPage> {
                             },
                             onSubmitted: (_) => loading ? null : login(),
                             decoration: InputDecoration(
-                              labelText: 'Password',
+                              labelText: 'Password *',
                               errorText: passwordError,
                               prefixIcon: const Icon(
                                 Icons.lock_outline_rounded,

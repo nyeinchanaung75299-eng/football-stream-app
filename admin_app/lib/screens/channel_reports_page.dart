@@ -31,7 +31,10 @@ class _ChannelReportsPageState extends State<ChannelReportsPage> {
       if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
       final rows = snapshot.data!;
       if (rows.isEmpty) return const Center(child: Text('No line reports yet.'));
-      return RefreshIndicator(
+      return Column(children: [
+        if (snapshot.connectionState == ConnectionState.waiting || snapshot.hasError)
+          const LinearProgressIndicator(),
+        Expanded(child: RefreshIndicator(
         onRefresh: () async { setState(() => reports = _load()); await reports; },
         child: ListView.builder(
           physics: const AlwaysScrollableScrollPhysics(),
@@ -43,7 +46,8 @@ class _ChannelReportsPageState extends State<ChannelReportsPage> {
         return ListTile(leading: const Icon(Icons.flag_outlined),
           title: Text(channel?['name']?.toString() ?? 'Channel'),
           subtitle: Text('${line?['label'] ?? 'Line'} • ${at == null ? '' : DateFormat('dd MMM, h:mm a').format(at.toLocal())}'));
-      }));
+      }))),
+      ]);
     }),
   );
 }

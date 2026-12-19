@@ -16,7 +16,9 @@ class EpgDiscrepanciesPage extends StatefulWidget {
 }
 
 class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
+  final _form = GlobalKey<FormState>();
   final _observed = TextEditingController();
+  final _observedFocus = FocusNode();
   final _notes = TextEditingController();
   late Future<List<Map<String, dynamic>>> _channels;
   late Future<List<Map<String, dynamic>>> _reports;
@@ -66,6 +68,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
   @override
   void dispose() {
     _observed.dispose();
+    _observedFocus.dispose();
     _notes.dispose();
     super.dispose();
   }
@@ -92,12 +95,12 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
 
   Future<void> _saveReport() async {
     final programme = _observed.text.trim();
-    if (_saving || _channelId == null || programme.isEmpty) {
-      if (mounted) (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
-        content: Text('Select a channel and enter the programme you see.'),
-      ));
+    if (_saving) return;
+    if (_form.currentState?.validate() != true) {
+      if (programme.isEmpty) _observedFocus.requestFocus();
       return;
     }
+    if (_channelId == null) return;
     Map<String, dynamic>? channel;
     for (final row in _availableChannels) {
       if (row['id'] == _channelId) { channel = row; break; }
@@ -238,7 +241,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
         ),
       ],
     ),
-    body: AdminMaxWidth(child: ListView(
+    body: AdminMaxWidth(child: Form(key: _form, child: ListView(
       padding: const EdgeInsets.all(14),
       children: [
         const Text(
@@ -266,6 +269,8 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
             return DropdownButtonFormField<String>(
               initialValue: selected,
               isExpanded: true,
+              validator: (value) =>
+                  value == null ? 'Select the NCA channel.' : null,
               decoration: const InputDecoration(
                 labelText: 'NCA channel *',
                 border: OutlineInputBorder(),
@@ -286,10 +291,14 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
           },
         ),
         const SizedBox(height: 10),
-        TextField(
+        TextFormField(
           controller: _observed,
+          focusNode: _observedFocus,
           enabled: !_saving,
           maxLength: 240,
+          validator: (value) => (value ?? '').trim().isEmpty
+              ? 'Enter the programme actually showing.'
+              : null,
           decoration: const InputDecoration(
             labelText: 'Actually showing (match / programme) *',
             hintText: 'Fiorentina vs Juventus',
@@ -302,7 +311,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
           label: Text('Observed (device time): ${_localTime(_observedAt)}'),
         ),
         const SizedBox(height: 8),
-        TextField(
+        TextFormField(
           controller: _notes,
           enabled: !_saving,
           maxLength: 500,
@@ -390,7 +399,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
           },
         ),
       ],
-    )),
+    ))),
     ),
   );
 }

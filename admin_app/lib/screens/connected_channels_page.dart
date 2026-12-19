@@ -23,6 +23,8 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
   final search = TextEditingController();
   Timer? _debounce;
   int page = 0;
+  int pageSize = 100;
+  static const _backendPageSize = 100;
   String sourceFilter = '0';
   late final githubSources = _loadGithubSources();
 
@@ -48,7 +50,8 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
       'github_repository': sourceFilter.substring(5)
     else
       'provider': int.parse(sourceFilter),
-    'kind': kind, 'query': search.text.trim(), 'page': page,
+    'kind': kind, 'query': search.text.trim(),
+    'page': AdminSubPaging.backendPage(page, pageSize, _backendPageSize),
   });
   void refresh({bool resetPage = false}) {
     if (resetPage) page = 0;
@@ -77,6 +80,7 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
       final channels = await ChannelSourceService(Supabase.instance.client).list();
       if (!mounted) return;
       var query = '';
+      final sheetSearch = TextEditingController();
       final selected = await showModalBottomSheet<String>(context: context,
         isScrollControlled: true, showDragHandle: true, useSafeArea: true,
         builder: (sheet) => StatefulBuilder(builder: (_, update) => SizedBox(
@@ -84,18 +88,45 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
           child: Column(children: [
             const Padding(padding: EdgeInsets.all(12), child: Text('Add line to existing channel')),
             Padding(padding: const EdgeInsets.symmetric(horizontal: 14), child: TextField(
-              decoration: const InputDecoration(hintText: 'Search channels', prefixIcon: Icon(Icons.search)),
+              controller: sheetSearch,
+              autocorrect: false, enableSuggestions: false,
+              textInputAction: TextInputAction.search,
+              decoration: InputDecoration(hintText: 'Search channels', prefixIcon: const Icon(Icons.search),
+                suffixIcon: query.isEmpty ? null : IconButton(tooltip: 'Clear search', icon: const Icon(Icons.close),
+                  onPressed: () => update(() { sheetSearch.clear(); query = ''; }))),
               onChanged: (value) => update(() => query = value),
             )),
-            Expanded(child: ListView(children: [
-              for (final channel in channels.where((item) => channelMatchesSearch(item, query)))
+            Builder(builder: (_) {
+              final shown = channels.where((item) => channelMatchesSearch(item, query)).toList();
+              return Padding(padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+                child: Align(alignment: Alignment.centerLeft,
+                  child: Semantics(liveRegion: true,
+                    child: Text('${shown.length} of ${channels.length} channels', style: const TextStyle(fontSize: 12)))));
+            }),
+            Expanded(child: Builder(builder: (_) {
+              final shown = channels.where((item) => channelMatchesSearch(item, query)).toList();
+              if (shown.isEmpty) {
+                return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const Text('No matching channels.'),
+                  if (query.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    OutlinedButton(
+                      onPressed: () => update(() { sheetSearch.clear(); query = ''; }),
+                      child: const Text('Clear search')),
+                  ],
+                ]));
+              }
+              return ListView(children: [
+              for (final channel in shown)
                 ListTile(title: Text(channel['name']?.toString() ?? 'Channel'),
                   subtitle: Text(channel['category']?.toString() ?? ''),
                   onTap: () => Navigator.pop(sheet, channel['id'].toString())),
-            ])),
+              ]);
+            })),
           ]),
         )),
       );
+      sheetSearch.dispose();
       if (selected != null && mounted) await add(row, channelId: selected);
     } catch (_) { notice('Could not load existing channels.'); }
   }
@@ -244,7 +275,8 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
       if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
       final data = snapshot.data!;
       final state = Map<String, dynamic>.from(data['state'] as Map);
-      final rows = (data['entries'] as List).whereType<Map>().map((row) => Map<String, dynamic>.from(row)).toList();
+      final allRows = (data['entries'] as List).whereType<Map>().map((row) => Map<String, dynamic>.from(row)).toList();
+      final rows = AdminSubPaging.slice(allRows, page, pageSize, _backendPageSize);
       final checked = DateTime.tryParse(state['last_checked_at']?.toString() ?? '')?.toLocal();
       final total = (data['total'] as num?)?.toInt() ?? 0;
       return Column(children: [
@@ -296,8 +328,14 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
           child: rows.isEmpty ? ListView(children: const [Padding(padding: EdgeInsets.all(20), child: Text('No source entries. Try Sync now or clear filters.'))])
             : ListView.separated(itemCount: rows.length, itemBuilder: (_, index) => entryTile(rows[index], sourceNames),
                 separatorBuilder: (_, __) => const Divider(height: 1)))),
-        AdminPagination(page: page, pageSize: 100, total: total, shown: rows.length,
-          onPage: (value) { page = value; refresh(); }),
+        AdminPagination(page: page, pageSize: pageSize, total: total, shown: rows.length,
+          onPage: (value) {
+            final backendChanged = AdminSubPaging.backendPage(value, pageSize, _backendPageSize) !=
+                AdminSubPaging.backendPage(page, pageSize, _backendPageSize);
+            page = value;
+            if (backendChanged) { refresh(); } else { setState(() {}); }
+          },
+          onPageSize: (value) { page = 0; pageSize = value; refresh(); }),
       ]);
     }),
   );

@@ -7,6 +7,7 @@ import '../services/channel_reachability.dart';
 import 'channel_reports_page.dart';
 import 'channel_playback_test_page.dart';
 import 'channels_page.dart';
+import '../widgets/admin_feedback.dart';
 
 /// Admin-only TV channel diagnostics. Loads reachability metadata without
 /// touching private URLs, playback tokens, referers, or DRM credentials.
@@ -152,12 +153,12 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
     body: FutureBuilder<List<Map<String, dynamic>>>(
       future: rows,
       builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return Center(child: FilledButton.icon(
-            onPressed: _refresh,
-            icon: const Icon(Icons.refresh_rounded),
-            label: const Text('Retry channel health'),
-          ));
+        if (snapshot.hasError && !snapshot.hasData) {
+          return AdminErrorPanel(
+            message: 'Could not load channel health. Check your connection and retry.',
+            onRetry: _refresh,
+            retryLabel: 'Retry channel health',
+          );
         }
         if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
         final data = snapshot.data!;
@@ -173,7 +174,10 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
                selectedStatus == 'drm' && (c['lines'] as List).any((line)=>line['configuration_status']=='requires_drm') ||
                selectedStatus == 'verified' && (c['lines'] as List).any((line)=>line['playback_status']=='verified'));
         }).toList();
-        return Column(children: [
+        return AdminMaxWidth(child: Column(children: [
+          if (snapshot.connectionState == ConnectionState.waiting ||
+              snapshot.hasError)
+            const LinearProgressIndicator(),
           if (widget.embedded) Padding(
             padding: const EdgeInsets.fromLTRB(14, 8, 6, 0),
             child: Row(children: [
@@ -232,11 +236,21 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
               Expanded(child: TextField(
                 controller: search,
                 onChanged: (_) => setState(() {}),
-                decoration: const InputDecoration(
+                autocorrect: false,
+                enableSuggestions: false,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
                   isDense: true,
-                  prefixIcon: Icon(Icons.search_rounded),
+                  prefixIcon: const Icon(Icons.search_rounded),
                   hintText: 'Search TV channels',
-                  border: OutlineInputBorder(),
+                  border: const OutlineInputBorder(),
+                  suffixIcon: search.text.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Clear search',
+                          icon: const Icon(Icons.close),
+                          onPressed: () => setState(() => search.clear()),
+                        ),
                 ),
               )),
               const SizedBox(width: 8),
@@ -261,6 +275,32 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
               ),
             ]),
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Semantics(
+                liveRegion: true,
+                child: Text(
+                  '${filtered.length} of ${data.length} channels shown',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ),
+          ),
+          if (filtered.isEmpty)
+            Expanded(child: Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Text('No channels match the current search or filter.'),
+              const SizedBox(height: 8),
+              OutlinedButton(
+                onPressed: () => setState(() {
+                  search.clear();
+                  selectedStatus = 'all';
+                }),
+                child: const Text('Clear search and filters'),
+              ),
+            ])))
+          else
           Expanded(child: RefreshIndicator(
             onRefresh: () async {
               final next = _load();
@@ -338,7 +378,7 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
               },
             ),
           )),
-        ]);
+        ]));
       },
     ),
   );

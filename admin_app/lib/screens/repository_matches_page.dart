@@ -23,10 +23,15 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
   final search = TextEditingController();
   Timer? debounce;
   int page = 0;
+  int pageSize = 100;
+  static const _backendPageSize = 100;
   bool working = false;
   late Future<Map<String, dynamic>> catalog = load();
   Future<Map<String, dynamic>> load() =>
-      source.request('catalog', {'query': search.text.trim(), 'page': page});
+      source.request('catalog', {
+        'query': search.text.trim(),
+        'page': AdminSubPaging.backendPage(page, pageSize, _backendPageSize),
+      });
   void refresh() {
     if (mounted) setState(() { catalog = load(); });
   }
@@ -234,14 +239,16 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
             if (!snapshot.hasData)
               return const Center(child: CircularProgressIndicator());
             final data = snapshot.data!, state = data['state'] as Map;
-            final rows = (data['entries'] as List).whereType<Map>().toList();
-            rows.sort(
+            final allRows = (data['entries'] as List).whereType<Map>().toList();
+            allRows.sort(
               (a, b) => ((a['event_meta'] as Map?)?['kickoff_at']?.toString() ??
                       '9999')
                   .compareTo(
                 (b['event_meta'] as Map?)?['kickoff_at']?.toString() ?? '9999',
               ),
             );
+            final rows =
+                AdminSubPaging.slice(allRows, page, pageSize, _backendPageSize);
             return Column(
               children: [
                 SwitchListTile.adaptive(
@@ -294,7 +301,10 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
                     },
                   ),
                 ),
-                if (working) const LinearProgressIndicator(),
+                if (working ||
+                    snapshot.connectionState == ConnectionState.waiting ||
+                    snapshot.hasError)
+                  const LinearProgressIndicator(),
                 Expanded(
                   child: RefreshIndicator(
                     onRefresh: () async {
@@ -322,11 +332,24 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
                 ),
                 AdminPagination(
                   page: page,
-                  pageSize: 100,
+                  pageSize: pageSize,
                   total: (data['total'] as num?)?.toInt() ?? 0,
                   shown: rows.length,
                   onPage: (value) {
+                    final backendChanged = AdminSubPaging.backendPage(
+                            value, pageSize, _backendPageSize) !=
+                        AdminSubPaging.backendPage(
+                            page, pageSize, _backendPageSize);
                     page = value;
+                    if (backendChanged) {
+                      refresh();
+                    } else {
+                      setState(() {});
+                    }
+                  },
+                  onPageSize: (value) {
+                    page = 0;
+                    pageSize = value;
                     refresh();
                   },
                 ),

@@ -7,6 +7,7 @@ import '../network_endpoints.dart';
 import '../services/function_gateway.dart';
 import '../services/channel_playback_document.dart';
 import '../widgets/channel_playback_frame.dart';
+import '../widgets/admin_feedback.dart';
 
 class ChannelPlaybackTestPage extends StatefulWidget {
   const ChannelPlaybackTestPage({super.key,required this.lineId,required this.channelId});
@@ -16,7 +17,7 @@ class ChannelPlaybackTestPage extends StatefulWidget {
 }
 class _ChannelPlaybackTestPageState extends State<ChannelPlaybackTestPage> {
   final nonce=List.generate(20,(_)=>Random.secure().nextInt(256)).join('-');
-  late final Future<Map<String,dynamic>> preview=load();
+  late Future<Map<String,dynamic>> preview=load();
   String? status;
   bool recorded=false;
   Future<Map<String,dynamic>> load()async{
@@ -46,7 +47,10 @@ class _ChannelPlaybackTestPageState extends State<ChannelPlaybackTestPage> {
   @override
   Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Test Video')),body:FutureBuilder<Map<String,dynamic>>(
     future:preview,builder:(context,snapshot){
-      if(snapshot.hasError)return const Center(child:Padding(padding:EdgeInsets.all(20),child:Text('No configured playback route. Check DRM configuration and channel visibility.')));
+      if(snapshot.hasError&&!snapshot.hasData)return AdminErrorPanel(
+        message:'No configured playback route. Check DRM configuration and channel visibility, then retry.',
+        onRetry:()=>setState((){recorded=false;status=null;preview=load();}),
+        retryLabel:'Retry video test');
       if(!snapshot.hasData)return const Center(child:CircularProgressIndicator());
       return Column(children:[if(status!=null)Padding(padding:const EdgeInsets.all(12),child:Text(status!)),
         Expanded(child:ChannelPlaybackFrame(html:channelPlaybackDocument(Map<String,dynamic>.from(snapshot.data!['line'] as Map),nonce),nonce:nonce,onResult:onResult))]);
