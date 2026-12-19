@@ -39,28 +39,38 @@ MAX_PAGES = 20
 
 
 def get_json(stage, url):
-    started = time.monotonic()
-    request = urllib.request.Request(url, headers=headers)
-    try:
-        with urllib.request.urlopen(request, timeout=20) as response:
-            raw = response.read(MAX_RESPONSE_BYTES + 1)
-            if len(raw) > MAX_RESPONSE_BYTES:
-                raise SystemExit(f"Public feed: {stage} exceeded the response size limit")
-            payload = json.loads(raw.decode("utf-8"))
-    except urllib.error.HTTPError as error:
-        reason = f"HTTP {error.code}"
-    except urllib.error.URLError as error:
-        reason = "timed out" if isinstance(error.reason, TimeoutError) else "connection failed"
-    except TimeoutError:
-        reason = "timed out"
-    except (UnicodeError, json.JSONDecodeError):
-        reason = "invalid JSON response"
-    else:
+    # Supabase reads occasionally time out transiently; retry with backoff
+    # instead of failing the whole feed sync (and leaving a stale snapshot).
+    last_reason = "connection failed"
+    for attempt in range(3):
+        started = time.monotonic()
+        request = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                raw = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    raise SystemExit(f"Public feed: {stage} exceeded the response size limit")
+                payload = json.loads(raw.decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            # 4xx will not fix itself; 5xx may be transient.
+            if error.code < 500:
+                raise SystemExit(f"Public feed: {stage} HTTP {error.code}")
+            last_reason = f"HTTP {error.code}"
+        except urllib.error.URLError as error:
+            last_reason = "timed out" if isinstance(error.reason, TimeoutError) else "connection failed"
+        except TimeoutError:
+            last_reason = "timed out"
+        except (UnicodeError, json.JSONDecodeError):
+            last_reason = "invalid JSON response"
+        else:
+            elapsed = time.monotonic() - started
+            print(f"Public feed: {stage} completed in {elapsed:.2f}s", file=sys.stderr)
+            return payload
         elapsed = time.monotonic() - started
-        print(f"Public feed: {stage} completed in {elapsed:.2f}s", file=sys.stderr)
-        return payload
-    elapsed = time.monotonic() - started
-    raise SystemExit(f"Public feed: {stage} {reason} after {elapsed:.2f}s")
+        print(f"Public feed: {stage} {last_reason} after {elapsed:.2f}s (attempt {attempt + 1}/3)", file=sys.stderr)
+        if attempt < 2:
+            time.sleep(5 * (attempt + 1))
+    raise SystemExit(f"Public feed: {stage} {last_reason} after 3 attempts")
 
 
 def get_rows(stage, url):
