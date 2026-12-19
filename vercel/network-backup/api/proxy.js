@@ -141,6 +141,21 @@ async function proxy(request) {
   if (checkedAuth && !allowRelay("relay-auth:" + ip, 48)) {
     return failure("Too many authentication requests.", 429);
   }
+  // Backend-18: bound the whole credentialed surface at the relay, not
+  // just auth. Backend/admin traffic goes direct to Supabase from here,
+  // bypassing the Worker's relay limits, so mirror generous per-IP caps
+  // (carrier NATs share IPs; media /p/ segment traffic is exempt as
+  // "public"). Per-isolate soft limits, no extra Vercel invocations.
+  if (kind === "admin" && !allowRelay("relay-admin:" + ip, 120)) {
+    return failure("Too many admin requests.", 429);
+  }
+  if (kind === "backend" && !checkedAuth) {
+    const write = !["GET", "HEAD"].includes(request.method);
+    if (!allowRelay("relay-backend-" + (write ? "write" : "read") + ":" + ip,
+        write ? 600 : 1800)) {
+      return failure("Too many backend requests.", 429);
+    }
+  }
   // Bound request bodies at the relay (storage uploads get a larger cap).
   const declaredLength = Number(request.headers.get("Content-Length") || 0);
   const bodyCap = path.startsWith("/storage/v1/") ? 25 * 1024 * 1024

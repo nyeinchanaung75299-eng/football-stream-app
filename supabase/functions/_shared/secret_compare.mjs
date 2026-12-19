@@ -51,9 +51,21 @@ export function noteSecretFailure(scope, request) {
   const key = scope + ':' + ip.slice(0, 64);
   const now = Date.now();
   const entry = failures.get(key);
+  let count;
   if (!entry || entry.until <= now) {
     failures.set(key, { count: 1, until: now + 60000 });
+    count = 1;
   } else {
     entry.count += 1;
+    count = entry.count;
   }
+  // Backend-13 alerting hook: structured log at throttle thresholds so
+  // log-based alerts can fire on secret guessing. Scope only -- never the
+  // provided/expected secret, and no client IP.
+  if (count === 10 || count === 30) {
+    console.error(JSON.stringify({
+      event: 'secret_failure_threshold', scope, failures_in_window: count,
+    }));
+  }
+  return count;
 }

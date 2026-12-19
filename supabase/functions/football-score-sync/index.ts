@@ -62,8 +62,27 @@ Deno.serve(async (req) => {
       return json({ ok: false, skipped: "already_running" }, 409);
     }
     maintenanceRunning = true;
-    try {
     const client = createClient(supabaseUrl, serviceRole);
+    // Cross-isolate overlap guard (Backend-30): claim the DB maintenance
+    // lease so concurrent Edge isolates cannot run maintenance twice.
+    // Pre-migration (RPC missing) this falls back to the per-isolate flag
+    // above; an expired lease is taken over by the RPC itself.
+    const leaseOwner = crypto.randomUUID();
+    let leaseClaimed = false;
+    try {
+      const { data: claimed, error: leaseError } = await client.rpc(
+        "claim_maintenance_lease",
+        { p_name: "football-score-sync", p_owner: leaseOwner, p_ttl_seconds: 240 },
+      );
+      if (!leaseError && claimed === false) {
+        maintenanceRunning = false;
+        return json({ ok: false, skipped: "already_running" }, 409);
+      }
+      leaseClaimed = !leaseError && claimed === true;
+    } catch (_) {
+      leaseClaimed = false;
+    }
+    try {
     const now = new Date();
 
     // These use different tables and can run concurrently. Wait for expired
@@ -90,6 +109,16 @@ Deno.serve(async (req) => {
     }, failures === 3 ? 502 : 200);
     } finally {
       maintenanceRunning = false;
+      if (leaseClaimed) {
+        try {
+          await client.rpc("release_maintenance_lease", {
+            p_name: "football-score-sync", p_owner: leaseOwner,
+          });
+        } catch (_) {
+          // Lease expires on its own; a failed release must not mask the
+          // maintenance result.
+        }
+      }
     }
   } catch (error) {
     console.error("football maintenance failed");

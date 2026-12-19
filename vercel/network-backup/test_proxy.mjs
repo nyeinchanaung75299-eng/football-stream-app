@@ -393,3 +393,20 @@ test('the relay uses its server identity instead of forwarding a rejected client
   assert.equal(r.status,200);await r.body.cancel();
  });
 });
+
+test('admin surface is per-IP capped at the relay (Backend-18)',async()=>{
+ let calls=0;
+ await withFetch(async()=>{calls++;return Response.json({ok:true});},async()=>{
+  let last;
+  for(let i=0;i<125;i++){
+   last=await proxy(new Request(origin+'/admin/functions/football-fixtures',{
+    method:'POST',body:'{}',
+    headers:{Authorization:'Bearer fixture','x-real-ip':'198.51.100.77'},
+   }));
+   await last.body.cancel();
+   if(i<120)assert.equal(last.status,200,`request ${i}`);
+  }
+  assert.equal(last.status,429);
+  assert.equal(calls,120);
+ });
+});

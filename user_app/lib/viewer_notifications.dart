@@ -420,7 +420,10 @@ class ViewerNotifications {
       await Supabase.instance.client
           .rpc(
             'note_viewer_notification_open',
-            params: {'p_campaign_id': id, 'p_installation_id': _installationId},
+            // Backend-2: registered installations must prove possession
+            // of their secret to record an open; legacy installs omit it
+            // (old backend signatures have no such parameter).
+            params: {'p_campaign_id': id, ..._installationParams()},
           )
           .timeout(const Duration(seconds: 8));
     } catch (_) {}

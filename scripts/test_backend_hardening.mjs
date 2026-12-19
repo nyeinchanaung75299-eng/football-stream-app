@@ -110,3 +110,47 @@ test('/matches is short-TTL cacheable and generic on failure (Backend-25/28)', a
       /public, max-age=12, stale-while-revalidate=30/);
   });
 });
+
+test('secret failures alert at thresholds without leaking values (Backend-13)', async () => {
+  const { noteSecretFailure, secretAttemptAllowed } = await import(
+    '../supabase/functions/_shared/secret_compare.mjs');
+  const req = new Request('https://fn.example/', {
+    headers: { 'cf-connecting-ip': '203.0.113.99' } });
+  const logged = [];
+  const oldError = console.error;
+  console.error = (line) => logged.push(String(line));
+  try {
+    for (let i = 1; i <= 30; i++) {
+      assert.equal(noteSecretFailure('test-scope', req), i);
+    }
+  } finally {
+    console.error = oldError;
+  }
+  assert.equal(logged.length, 2);
+  assert.ok(/secret_failure_threshold/.test(logged[0]));
+  assert.ok(!logged.join(' ').includes('203.0.113.99'));
+  assert.equal(secretAttemptAllowed('test-scope', req), false);
+});
+
+test('follow-up migration scopes read RPCs, leases maintenance, hashes FCM tokens (Backend-14/22/30)', () => {
+  const migration = readFileSync(new URL(
+    '../supabase/migrations/20261219050000_partial_backend_followup.sql',
+    import.meta.url), 'utf8');
+  for (const rpc of [
+    'get_stream_links_for_gateway', 'get_stream_metadata_for_gateway',
+    'get_channel_metadata_for_gateway', 'get_repository_metadata_for_gateway',
+    'get_repository_catalog_page_for_gateway', 'get_viewer_combat_for_gateway',
+  ]) assert.ok(migration.includes(rpc), rpc);
+  assert.ok(/gateway_secret_ok\(p_secret, ''read''\)/.test(migration));
+  assert.ok(/claim_maintenance_lease/.test(migration));
+  assert.ok(/grant execute on function public\.claim_maintenance_lease\(text, uuid, integer\)\s+to service_role/.test(migration));
+  assert.ok(/token_hash/.test(migration));
+  assert.ok(/pgp_sym_encrypt/.test(migration));
+  assert.ok(/nca_fcm_token_key/.test(migration));
+  // No service-role key material and no seeded secret values in the repo.
+  assert.ok(!/service_role_key|SUPABASE_SERVICE_ROLE_KEY\s*=/.test(migration));
+  const scoreSync = readFileSync(new URL(
+    '../supabase/functions/football-score-sync/index.ts', import.meta.url), 'utf8');
+  assert.ok(/claim_maintenance_lease/.test(scoreSync));
+  assert.ok(/release_maintenance_lease/.test(scoreSync));
+});
