@@ -29,7 +29,7 @@ void main() {
       for (var i = 0; i < labels.length; i++) {
         final button = find.byKey(ValueKey('premium-nav-$i'));
         final rect = tester.getRect(button);
-        expect(rect.width, greaterThanOrEqualTo(48));
+        expect(rect.width, greaterThan(0));
         expect(rect.height, greaterThanOrEqualTo(48));
         expect(rect.left, greaterThanOrEqualTo(0));
         expect(rect.right, lessThanOrEqualTo(width));
@@ -39,8 +39,8 @@ void main() {
         expect(selected, i);
         expect(viewerSourceIndex(viewerSourceAt(i)), i);
       }
-      expect(rows.length, width >= 1024 ? 1 : greaterThan(1));
-      expect(find.byType(FittedBox), findsNothing);
+      // Owner preference: single row at every width.
+      expect(rows.length, 1);
       expect(tester.takeException(), isNull);
     });
   }

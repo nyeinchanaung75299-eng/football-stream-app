@@ -15,6 +15,12 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Viewer 9.8.33 / Admin 2.5.53
+
+- Regression fix: single-row Viewer bottom navigation restored (owner
+  preference), Admin counts card removed, backend resilience hardening
+  after the 2026-12-19 database outage.
+
 ## Viewer 9.8.32 / Admin 2.5.52
 
 - Combined audit fix release: backend security hardening (ClearKey license
