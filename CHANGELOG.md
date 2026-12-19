@@ -15,6 +15,11 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Viewer 9.8.35 / Admin 2.5.53
+
+- Live tab back to previous layout: no search bar, no group headings,
+  match cards directly under the header, bottom nav HL label.
+
 ## Viewer 9.8.34 / Admin 2.5.53
 
 - Fallback: cached last-good data on all Viewer tabs (source snapshots
