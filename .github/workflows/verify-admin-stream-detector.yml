@@ -111,7 +111,19 @@ jobs:
         working-directory: admin_app
         run: |
           flutter analyze --no-fatal-infos
-          flutter test --coverage
+          set -o pipefail
+          test_log="$(mktemp)"
+          trap 'rm -f "$test_log"' EXIT
+          if timeout --kill-after=20s 7m flutter test --coverage --concurrency=1 --reporter expanded 2>&1 | tee "$test_log"; then
+            exit 0
+          else
+            test_status=$?
+          fi
+          if ! grep -Fq 'Shell subprocess crashed with segmentation fault.' "$test_log"; then
+            exit "$test_status"
+          fi
+          echo 'Flutter tester crashed. Retrying the full Admin suite once.'
+          timeout --kill-after=20s 7m flutter test --coverage --concurrency=1 --reporter expanded
       - name: Upload Admin coverage
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
