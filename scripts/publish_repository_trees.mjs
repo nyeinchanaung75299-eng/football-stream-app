@@ -1,8 +1,9 @@
 import {writeFile,rename} from 'node:fs/promises';
 import {REPOSITORY_TREE_SOURCES} from '../supabase/functions/_shared/repository_trees.mjs';
 const repositories={};
-// Include the active API1Event export so the edge rarely needs an anonymous tree lookup.
-const sources=[...new Set([...REPOSITORY_TREE_SOURCES,'jbuc50/api1event'])];
+// jbuc50/api1event moved its export to a private repo on 2026-12-15 and the
+// source is disabled; do not mirror its now-empty tree.
+const sources=[...new Set(REPOSITORY_TREE_SOURCES)];
 const transientStatuses=new Set([502,503,504]);
 async function fetchTree(repo){
  const url='https://api.github.com/repos/'+repo+'/git/trees/HEAD?recursive=1';

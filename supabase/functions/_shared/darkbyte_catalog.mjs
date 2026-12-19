@@ -55,8 +55,14 @@ function formats(row){
  return candidates.find(list=>Array.isArray(list)&&list.some(item=>item&&typeof item==='object'&&(item.link||item.url||item.stream_url)))||[];
 }
 export async function parseDarkbyteFile(path,payload){
- if(!/^provider_[1-6]\/(?:[a-zA-Z0-9_-]+\.json|categories\/[a-zA-Z0-9_-]+\.json)$/.test(path)||!Array.isArray(payload))
+ if(!/^provider_[1-6]\/(?:[a-zA-Z0-9_-]+\.json|categories\/[a-zA-Z0-9_-]+\.json)$/.test(path))
   throw new Error('Invalid published channel data.');
+ // The publisher encrypts some exports as {"data":"<ciphertext>"} (e.g.
+ // provider_6/live_events.json since 2026-12-19). That file is unreadable
+ // by design, not a sync failure: skip it so the rest of the catalog is
+ // not reported partial forever. Its stale entries are dropped.
+ if(payload&&!Array.isArray(payload)&&typeof payload==='object'&&typeof payload.data==='string')return [];
+ if(!Array.isArray(payload))throw new Error('Invalid published channel data.');
  const provider=Number(path.match(/^provider_(\d)/)[1]);
  const kind=/highlight/i.test(path)?'video':/live_events/i.test(path)?'event':'channel';
  const groups=new Map();
