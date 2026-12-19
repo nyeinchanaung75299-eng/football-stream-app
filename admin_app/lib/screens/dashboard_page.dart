@@ -12,7 +12,6 @@ import '../widgets/theme_mode_button.dart';
 import '../widgets/tab_swipe_region.dart';
 import '../widgets/admin_version_dialog.dart';
 import '../widgets/admin_feedback.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 import 'channels_page.dart';
 import 'connected_channels_page.dart';
 import 'github_sources_page.dart';
@@ -24,7 +23,6 @@ import 'live_links_page.dart';
 import 'live_upload_page.dart';
 import 'my_channels_guide_page.dart';
 import '../services/tv_schedule_service.dart';
-import '../services/channel_reachability.dart';
 import '../services/admin_web_source_cache.dart';
 import 'stream_source_picker_page.dart';
 import 'tv_schedules_page.dart';
@@ -47,80 +45,6 @@ class _DashboardPageState extends State<DashboardPage> {
   // re-entry. This dashboard is keyed to the verified Admin user/session.
   final Set<int> _visitedTabs = {0};
   int _guideRevision = 0;
-  late Future<({int live, int noLines, int hiddenChannels, int failedChannels})> _counts =
-      _loadCounts();
-
-  /// One lightweight counts fetch when Controls opens and after returning
-  /// from a tool. No polling; failures only hide the summary numbers.
-  Future<({int live, int noLines, int hiddenChannels, int failedChannels})> _loadCounts() async {
-    // Yield first so any synchronous setup failure (e.g. Supabase not yet
-    // initialized) is delivered through the future to the FutureBuilder
-    // instead of surfacing as an unhandled error on refresh.
-    try {
-    final db = Supabase.instance.client;
-    final since =
-        DateTime.now().toUtc().subtract(const Duration(hours: 12));
-    final matches = await db
-        .from('matches')
-        .select('is_live,is_finished,stream_links(count)')
-        .eq('is_active', true)
-        .eq('publish_state', 'published')
-        .isFilter('deleted_at', null)
-        .gte('kickoff_at', since.toIso8601String())
-        .order('kickoff_at')
-        .limit(500)
-        .timeout(const Duration(seconds: 8));
-    // One query also carries each channel's line health, so the summary
-    // can count failed channels with the same rule as Channel Health
-    // (Admin-13). Still one fetch on entry/return/manual refresh only.
-    final channels = await db
-        .from('channels')
-        .select(
-            'is_active,channel_lines(is_active,health_status,last_checked_at,health_latency_ms)')
-        .limit(1000)
-        .timeout(const Duration(seconds: 8));
-    var live = 0, noLines = 0;
-    for (final row in matches) {
-      if (row['is_live'] == true) live++;
-      final counts = row['stream_links'];
-      final count = counts is List && counts.isNotEmpty && counts.first is Map
-          ? (counts.first as Map)['count']
-          : null;
-      if (row['is_finished'] != true && (count == null || count == 0)) {
-        noLines++;
-      }
-    }
-    var failedChannels = 0;
-    for (final row in channels) {
-      if (row['is_active'] != true) continue;
-      final lines = (row['channel_lines'] as List? ?? const [])
-          .whereType<Map>()
-          .map((line) => Map<String, dynamic>.from(line));
-      if (assessChannelReachability(lines).status == 'failed') {
-        failedChannels++;
-      }
-    }
-    return (
-      live: live,
-      noLines: noLines,
-      hiddenChannels:
-          channels.where((row) => row['is_active'] != true).length,
-      failedChannels: failedChannels,
-    );
-    } catch (_) {
-      // Sentinel: counts unavailable. Never let this future complete with
-      // an error; refresh can happen while the summary is offstage.
-      return (live: -1, noLines: 0, hiddenChannels: 0, failedChannels: 0);
-    }
-  }
-
-  void _refreshCounts() {
-    if (!mounted) return;
-    final future = _loadCounts();
-    setState(() {
-      _counts = future;
-    });
-  }
   static const _mutatingSections = <String>{
     'manual-match',
     'stream-servers',
@@ -160,7 +84,6 @@ class _DashboardPageState extends State<DashboardPage> {
     )
         .then((_) {
       if (!mounted) return;
-      _refreshCounts();
       if (!_mutatingSections.contains(section)) return;
       // Web has explicit success callbacks for the source picker. Do not
       // evict guides simply because an Admin previewed a provider.
@@ -376,33 +299,6 @@ class _DashboardPageState extends State<DashboardPage> {
     );
   }
 
-  Widget _summaryCard(ColorScheme colors) => FutureBuilder<
-          ({int live, int noLines, int hiddenChannels, int failedChannels})>(
-        future: _counts,
-        builder: (context, snapshot) {
-          final data = snapshot.data;
-          final text = snapshot.hasError || (data != null && data.live < 0)
-              ? 'Counts unavailable. Tap refresh to retry.'
-              : data == null
-                  ? 'Loading live counts…'
-                  : '${data.live} live now · ${data.noLines} matches without lines · '
-                      '${data.failedChannels} failed channels · '
-                      '${data.hiddenChannels} hidden channels';
-          return Card(
-            child: ListTile(
-              leading: Icon(Icons.monitor_heart_outlined, color: colors.primary),
-              title: Semantics(liveRegion: true, child: Text(text)),
-              subtitle: const Text('Updated when you open Controls or return from a tool.'),
-              trailing: IconButton(
-                tooltip: 'Refresh counts',
-                onPressed: _refreshCounts,
-                icon: const Icon(Icons.refresh_rounded),
-              ),
-            ),
-          );
-        },
-      );
-
   Widget _controls(BuildContext context, ColorScheme colors) => AdminMaxWidth(
       child: ListView(
         key: const PageStorageKey('admin-controls'),
@@ -415,8 +311,6 @@ class _DashboardPageState extends State<DashboardPage> {
                 .headlineSmall
                 ?.copyWith(fontWeight: FontWeight.w900, letterSpacing: -.4),
           ),
-          const SizedBox(height: 12),
-          _summaryCard(colors),
           const SizedBox(height: 12),
           _ActionCard(
             icon: Icons.star_rounded,

@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
 import '../viewer_language.dart';
@@ -28,7 +26,8 @@ const _navItems = <_NavItem>[
   (icon: Icons.video_library_outlined, selected: Icons.video_library, label: 'Highlights', burmese: 'အနှစ်ချုပ်'),
 ];
 
-/// Keep every route directly available without shrinking labels or tap targets.
+/// All eight routes remain visible in one row at every supported width
+/// (owner preference, 2026-12-19: the two-row Wrap took too much space).
 class PremiumBottomNav extends StatelessWidget {
   const PremiumBottomNav({
     super.key,
@@ -47,94 +46,74 @@ class PremiumBottomNav extends StatelessWidget {
       return const SizedBox.shrink();
     }
     final colors = Theme.of(context).colorScheme;
-    const labelStyle = TextStyle(
-      fontSize: 11,
-      height: 1.35,
-      fontWeight: FontWeight.w800,
-    );
-    final measuredStyle = DefaultTextStyle.of(context).style.merge(labelStyle);
-    final painter = TextPainter(
-      textDirection: Directionality.of(context),
-      textScaler: MediaQuery.textScalerOf(context),
-    );
-    String labelOf(_NavItem item) =>
-        viewerText(context, item.label, item.burmese);
-    var minimumWidth = 48.0;
-    for (final item in _navItems) {
-      painter.text = TextSpan(text: labelOf(item), style: measuredStyle);
-      painter.layout();
-      minimumWidth = math.max(minimumWidth, painter.width.ceilToDouble() + 12);
-    }
-    painter.dispose();
     return Material(
       color: colors.surface,
-      child: Center(
-        heightFactor: 1,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1100),
-          child: SafeArea(
+      child: SafeArea(
         top: false,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final fitting = math.max(1, (constraints.maxWidth / minimumWidth).floor());
-            final rows = (_navItems.length / fitting).ceil();
-            final columns = (_navItems.length / rows).ceil();
-            final width = (constraints.maxWidth / columns).floorToDouble();
-            return Wrap(
-              alignment: WrapAlignment.center,
-              children: List.generate(_navItems.length, (index) {
-                final item = _navItems[index];
-                final selected = selectedIndex == index;
-                final color = selected ? colors.primary : colors.onSurfaceVariant;
-                void select() => onSelected(index);
-                return SizedBox(
-                  key: ValueKey('premium-nav-$index'),
-                  width: width,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 48),
-                    child: Semantics(
-                      button: true,
-                      selected: selected,
-                      label: labelOf(item),
-                      onTap: select,
-                      excludeSemantics: true,
-                      child: InkWell(
-                        onTap: select,
-                        borderRadius: BorderRadius.circular(12),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 180),
-                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: selected
-                                ? colors.primary.withValues(alpha: .13)
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(selected ? item.selected : item.icon, size: 21, color: color),
-                              const SizedBox(height: 4),
-                              Text(
-                                labelOf(item),
-                                textAlign: TextAlign.center,
-                                style: labelStyle.copyWith(
-                                  color: color,
-                                  fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+        child: SizedBox(
+          height: 64,
+          child: Row(
+            children: List.generate(_navItems.length, (index) {
+              final item = _navItems[index];
+              final selected = selectedIndex == index;
+              final color =
+                  selected ? colors.primary : colors.onSurfaceVariant;
+              final label = viewerText(context, item.label, item.burmese);
+              void select() => onSelected(index);
+              return Expanded(
+                key: ValueKey('premium-nav-$index'),
+                child: Semantics(
+                  button: true,
+                  selected: selected,
+                  label: label,
+                  onTap: select,
+                  excludeSemantics: true,
+                  child: InkWell(
+                    onTap: select,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 1, vertical: 4),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        decoration: BoxDecoration(
+                          color: selected
+                              ? colors.primary.withValues(alpha: .13)
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(selected ? item.selected : item.icon,
+                                size: 21, color: color),
+                            const SizedBox(height: 4),
+                            Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 2),
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  label,
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    height: 1.35,
+                                    color: color,
+                                    fontWeight: selected
+                                        ? FontWeight.w800
+                                        : FontWeight.w600,
+                                  ),
                                 ),
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
                   ),
-                );
-              }),
-            );
-          },
-        ),
+                ),
+              );
+            }),
           ),
         ),
       ),
