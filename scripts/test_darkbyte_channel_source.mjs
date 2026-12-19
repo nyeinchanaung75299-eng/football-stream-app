@@ -101,6 +101,15 @@ test('verified Admin adds one selected source line to a match using server-owned
 });
 
 
+test('publisher-encrypted exports are skipped, not reported as sync failures',async()=>{
+ assert.deepEqual(await parseDarkbyteFile('provider_6/live_events.json',{data:'ciphertext'}),[]);
+ await assert.rejects(()=>parseDarkbyteFile('provider_6/live_events.json',{events:[]}),/Invalid published/);
+ const tree={sha,truncated:false,tree:[{type:'blob',path:'provider_1/channels.json'},{type:'blob',path:'provider_6/live_events.json'}]};
+ const result=await fetchDarkbyteCatalog({tree,includeHighlights:false,fetcher:async target=>
+  target.includes('provider_6')?Response.json({data:'ciphertext'}):Response.json([base])});
+ assert.equal(result.complete,true);assert.equal(result.failed_files,0);assert.equal(result.entries.length,1);
+});
+
 test('Stream Hub scope omits unused highlight files without marking valid channel files partial',async()=>{
  const calls=[];
  const tree={sha,truncated:false,tree:[{type:'blob',path:'provider_1/channels.json'},{type:'blob',path:'provider_6/highlights.json'}]};
