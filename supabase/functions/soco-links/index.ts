@@ -171,7 +171,7 @@ Deno.serve(async (req) => {
       // slow first-byte probes when the operator explicitly selects a link.
       // Background status-only checks remain strict and unchanged.
       const quickPreview = !statusOnly &&
-        (source === "crichd" || source === "roxie") &&
+        (source === "crichd" || source === "roxie" || source === "tflix") &&
         (body.preview_only === true || body.preview_only === "true");
       if (quickPreview) {
         const candidates = (resolved.lines ?? []).map((line: any) => ({
