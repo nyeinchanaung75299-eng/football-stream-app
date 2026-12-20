@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../services/line_share_payload.dart';
+import 'line_share_sheet.dart';
+
 String sourceSaveSummary(Map<String, dynamic> result) {
   final rows = result['lines'];
   final saved = (result['saved_count'] as num?)?.toInt() ?? 0;
@@ -117,9 +120,49 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
                 'Video: not verified on this device',
               ].join('\n'))),
               actions: [
-                TextButton(
-                    onPressed: () => copy(line, details: true),
-                    child: const Text('Copy details')),
+                PopupMenuButton<String>(
+                    tooltip: 'Copy line',
+                    icon: const Icon(Icons.copy),
+                    onSelected: (field) async {
+                      final normalized = {...line, 'stream_url': line['url']};
+                      if (field == 'telegram') {
+                        await showLineShareSheet(
+                            dialog, LineSharePayload(widget.title, [normalized]));
+                        return;
+                      }
+                      final text = field == 'all'
+                          ? LineSharePayload.details(normalized)
+                          : '${normalized[field] ?? ''}';
+                      try {
+                        await Clipboard.setData(ClipboardData(text: text));
+                        if (mounted)
+                          setState(() => message = 'Copied ✓');
+                      } catch (_) {
+                        if (mounted)
+                          setState(() => message = 'Copy failed.');
+                      }
+                    },
+                    itemBuilder: (_) => [
+                          const PopupMenuItem(
+                              value: 'stream_url',
+                              child: Text('Copy stream URL')),
+                          const PopupMenuItem(
+                              value: 'all',
+                              child: Text('Copy all line details')),
+                          const PopupMenuItem(
+                              value: 'telegram',
+                              child: Text('Share to Telegram')),
+                          for (final pair in const {
+                            'referer': 'Referer',
+                            'origin': 'Origin',
+                            'key_id': 'Key ID',
+                            'key_data': 'Key Data',
+                          }.entries)
+                            if ('${line[pair.key] ?? ''}'.isNotEmpty)
+                              PopupMenuItem(
+                                  value: pair.key,
+                                  child: Text('Copy ${pair.value}')),
+                        ]),
                 TextButton(
                     onPressed: () => Navigator.pop(dialog),
                     child: const Text('Close'))

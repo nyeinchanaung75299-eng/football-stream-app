@@ -165,6 +165,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
   static const _experimentalSourceNames = <String, String>{
     'roxie': 'RoxieStreams',
     'crichd': 'CricHD',
+    'tflix': 'TFlix',
   };
   bool get _isExperimentalSource =>
       _experimentalSourceNames.containsKey(source);
@@ -975,7 +976,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
             'skip_probe': provider != 'cola' && !_isExperimentalSource,
             // These sources return unverified public candidates promptly;
             // don't wait for repeated server probes on an explicit tap.
-            if (provider == 'crichd' || provider == 'roxie')
+            if (provider == 'crichd' || provider == 'roxie' || provider == 'tflix')
               'preview_only': true,
           },
         );

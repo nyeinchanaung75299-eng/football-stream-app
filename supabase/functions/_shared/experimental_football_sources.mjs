@@ -1,7 +1,7 @@
 // Experimental, read-only discovery for public football pages. Do not bypass
 // authentication, DRM, CAPTCHA, or a publisher's access restrictions.
 // Only expose HTTP(S) HLS/DASH URLs explicitly published by public players.
-import {publicSourceUrl, readPublicSource, discoverPublicMedia, publishedPlayerPages} from './public_source_media.mjs';
+import {publicSourceUrl, readPublicSource, discoverPublicMedia, publishedPlayerPages, publishedMediaUrls} from './public_source_media.mjs';
 export const experimentalFootballSites = Object.freeze({
   roxie: {label: "RoxieStreams",
     home: "https://roxiestreams.su/soccer",
@@ -9,6 +9,9 @@ export const experimentalFootballSites = Object.freeze({
   crichd: {label: "CricHD",
     home: "https://crichd.pk/sports/soccer-streams",
     host: "crichd.pk"},
+  tflix: {label: "TFlix",
+    home: "https://tflix.su/",
+    host: "tflix.su"},
 });
 
 export const isExperimentalFootballSource = (source) =>
@@ -557,9 +560,107 @@ function publicFixtureJsonRows(html, site, source, clock) {
 // The display clock ("19:45 (Soccer)") lacks a timezone, so it must not
 // become a fabricated UTC kickoff.
 
+// TFlix publishes its fixture catalogue as a JSON bootstrap literal
+// (id="public-bootstrap"). Parse that DATA only; never evaluate page JS.
+// Football events carry explicit UTC starts_at and a same-host /watch page.
+export function tflixBootstrap(html) {
+  const hit = String(html).match(
+    /<script\b[^>]*\bid\s*=\s*["']public-bootstrap["'][^>]*>([\s\S]*?)<\/script>/i);
+  if (!hit || hit[1].length > 1200000) return null;
+  try {
+    const value = JSON.parse(hit[1]);
+    return value && typeof value === 'object' ? value : null;
+  } catch (_) { return null; }
+}
+
+async function tflixMatches(site, {fetcher, now}) {
+  const catalog = await publicHtml(site.home, fetcher, {withClock: true, now,
+    allowedHost: site.host, timeoutMs: 6500});
+  const bootstrap = tflixBootstrap(catalog.html);
+  const rows = new Map();
+  for (const event of (bootstrap?.events ?? []).slice(0, 400)) {
+    if (!event || typeof event !== 'object') continue;
+    if (!/^football$/i.test(String(event.sport ?? ''))) continue;
+    const home = String(event.home_name ?? '').trim();
+    const away = String(event.away_name ?? '').trim();
+    if (!home || !away || home.length > 80 || away.length > 80) continue;
+    const page = allowedPageUrl(String(event.watch_url ?? ''), site);
+    if (!page || !/^\/watch\/[a-z0-9-]+\/?$/i.test(new URL(page).pathname)) continue;
+    const kickoff = explicitKickoff(String(event.starts_at ?? ''));
+    const logo = value => {
+      const url = typeof value === 'string' && value ? publicSourceUrl(value, site.home) : null;
+      return url && new URL(url).hostname === site.host ? url : null;
+    };
+    const record = eventRecord('tflix', site, page, {home, away}, kickoff,
+      kickoff ? 'explicit' : 'none',
+      {home: logo(event.home_logo), away: logo(event.away_logo)});
+    const league = String(event.competition ?? '').trim();
+    if (league && league.length < 100) record.league = league;
+    if (/^live$/i.test(String(event.status ?? ''))) {
+      record.status = 'LIVE'; record.match_status = 'LIVE';
+    }
+    rows.set(page, record);
+  }
+  const matches = [...rows.values()].sort((a,b) =>
+    (a.match_time ?? '9999').localeCompare(b.match_time ?? '9999'));
+  const publishedDaysMMT = [...new Set(matches
+    .filter(row => row.match_time)
+    .map(row => new Date(Date.parse(row.match_time) + 390 * 60000)
+      .toISOString().slice(0, 10)))].sort();
+  return {ok: true, source: 'tflix', matches, results: matches.length,
+    diagnostics: {candidate_count: matches.length, extraction_mode: 'embedded-json',
+      embedded_json_documents: bootstrap ? 1 : 0, schedule_only_count: 0,
+      content_state: matches.length ? 'matches_found' : 'no_recognized_football_fixtures',
+      confirmed_kickoff_count: matches.filter(row => row.verified_kickoff).length,
+      estimated_kickoff_count: 0,
+      missing_kickoff_count: matches.filter(row => !row.match_time).length,
+      available_days_mmt: publishedDaysMMT},
+    generated_at: new Date().toISOString()};
+}
+
+// TFlix watch pages list channels in the same bootstrap JSON. Only enabled
+// embed channels are resolved: the embed player page publishes a plain HLS
+// URL. Disabled DRM (/player/...) channels are skipped -- their playback API
+// requires the site's own player authorization, which is not bypassed here.
+export async function tflixPublicMedia(html, page, {fetcher = fetch} = {}) {
+  const bootstrap = tflixBootstrap(html);
+  const channels = [];
+  for (const event of (bootstrap?.events ?? []).slice(0, 20)) {
+    for (const channel of (event?.channels ?? []).slice(0, 30)) {
+      if (!channel || channel.enabled !== 1) continue;
+      if (!/^embed$/i.test(String(channel.playbackType ?? ''))) continue;
+      const embed = publicSourceUrl(String(channel.embed_url ?? ''), page);
+      if (!embed || new URL(embed).protocol !== 'https:') continue;
+      channels.push({embed, name: String(channel.name ?? '').trim().slice(0, 80),
+        quality: String(channel.quality ?? '').trim().slice(0, 20)});
+      if (channels.length >= 6) break;
+    }
+    if (channels.length >= 6) break;
+  }
+  const lines = [];
+  for (const channel of channels) {
+    try {
+      const read = await readPublicSource(channel.embed, {fetcher,
+        allowedHosts: [new URL(channel.embed).hostname],
+        referer: page, timeoutMs: 2500});
+      for (const url of publishedMediaUrls(read.text, read.url)) {
+        if (!/\.m3u8$/i.test(new URL(url).pathname)) continue;
+        lines.push({url, stream_type: 'hls',
+          label: 'TFlix' + (channel.name ? ' • ' + channel.name : '') +
+            (channel.quality ? ' ' + channel.quality : ''),
+          referer: channel.embed, origin: new URL(channel.embed).origin});
+        break;
+      }
+    } catch (_) { /* One dead embed must not hide the others. */ }
+  }
+  return lines;
+}
+
+
 export async function experimentalMatches(source, {fetcher = fetch, now = Date.now} = {}) {
   let site = experimentalFootballSites[source];
   if (!site) throw Error("Unsupported source");
+  if (source === 'tflix') return tflixMatches(site, {fetcher, now});
   const deadline = Date.now() + 6500;
   const loadCatalog = () => publicHtml(site.home, fetcher, {withClock: true, now,
     allowedHost: site.host, timeoutMs: Math.max(50, deadline - Date.now())});
@@ -867,11 +968,16 @@ export async function experimentalStreams(source, body, {fetcher = fetch} = {}) 
     firstHtml = read.text;
     configured = await configuredRoxiePublicMedia(source,firstHtml,read.url,{fetcher});
   }
+  if (source === 'tflix') {
+    const read = await readPublicSource(page,{fetcher,allowedHosts:[site.host],timeoutMs:2500});
+    firstHtml = read.text;
+    configured = await tflixPublicMedia(firstHtml,read.url,{fetcher});
+  }
   // With a numbered link selected, inspect ONLY that published player.
   // Do not return media from Link 2 when Link 1 was pressed.
   const mediaPage = chosenWatchUrl || page;
   // Roxie already publishes configured media; skip redundant page crawling.
-  const result = source === 'roxie' && configured.length
+  const result = (source === 'roxie' || source === 'tflix') && configured.length
     ? {lines:configured, pagesChecked:1, failures:[]}
     : await discoverPublicMedia(mediaPage,{fetcher,deadline,
         firstHtml:chosenWatchUrl ? null : firstHtml,
@@ -896,7 +1002,7 @@ export async function experimentalStreams(source, body, {fetcher = fetch} = {}) 
       ? player.origin : null;
     return {...line,
       ...(playerOrigin ? {referer:playerOrigin+'/',origin:playerOrigin} : {}),
-      label: site.label + " • " + ({dash:"DASH / MPD",mp4:"MP4",hls:"HLS / M3U8"}[streamType] || "Media") + " " + (i+1),
+      label: line.label || site.label + " • " + ({dash:"DASH / MPD",mp4:"MP4",hls:"HLS / M3U8"}[streamType] || "Media") + " " + (i+1),
       stream_type: streamType, resolution:"Auto", health_status:"unknown",
     };
   });

@@ -7,7 +7,7 @@ void main() {
       'Admin source picker keeps RoxieStreams/CricHD but retires LiveXTV and Rojadirecta',
       (tester) async {
     await tester.pumpWidget(const MaterialApp(home: StreamSourcePickerPage()));
-    for (final name in ['Soco', 'YYZB', 'Fawa', 'ColaTV', 'Arena Koora'])
+    for (final name in ['Soco', 'YYZB', 'Fawa', 'ColaTV', 'TFlix'])
       expect(find.text(name), findsOneWidget);
     expect(find.text('Totalsportek'), findsNothing);
     await tester.scrollUntilVisible(find.text('RoxieStreams'), 180,
