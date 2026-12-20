@@ -32,7 +32,7 @@ OWNED_HOSTS = {
 # reproduced; deployment bindings/secrets are never included.
 ALLOWED = ('admin_app/lib/', 'admin_app/web/', 'user_app/lib/', 'user_app/web/',
            'user_app/assets/', 'user_app/android_patch/', 'scripts/', 'supabase/',
-           'cloudflare/', 'vercel/')
+           'cloudflare/', 'vercel/', 'packages/')  # packages/: nca_shared path dep
 BINARY_EXTENSIONS = {'.png', '.webp', '.jpg', '.jpeg', '.gif', '.ico', '.woff', '.woff2', '.ttf', '.otf'}  # .ttf: bundled Myanmar font (V30)
 PRODUCTION_MARKERS = (OLD_OWNER, OLD_PROJECT, OLD_TELEGRAM_HANDLE, OLD_FIREBASE_PROJECT,
                       'nyeinchanaung', '218156804573')

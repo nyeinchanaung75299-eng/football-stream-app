@@ -20,6 +20,9 @@ class ProfileTests(unittest.TestCase):
     self.assertNotIn('nca-admin',identity);self.assertNotIn('218156804573',identity)
     self.assertIn('CUSTOMER_FIREBASE_WEB_API_KEY',identity)
     self.assertFalse((Path(tmp)/name/'.github').exists())
+    # nca_shared is a path dependency of both apps; the export must carry it
+    # or flutter create/pub get fails in the customer tree.
+    self.assertTrue((Path(tmp)/name/'packages/nca_shared/pubspec.yaml').is_file())
     # B2-40: Cloudflare/Vercel backend templates ship transformed.
     self.assertEqual(report['backend_templates'],['cloudflare/','vercel/','supabase/'])
     for template in ('cloudflare/public-api/src/index.js',

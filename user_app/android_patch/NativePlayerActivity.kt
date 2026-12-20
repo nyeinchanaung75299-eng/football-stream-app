@@ -1094,11 +1094,16 @@ class NativePlayerActivity : Activity() {
 
             player = exo
             playerView.player = exo
-            if (pendingRestorePositionMs > 0L) {
-                itemBuilder.setStartPositionMs(pendingRestorePositionMs)
-                pendingRestorePositionMs = 0L
+            // Media3 1.4.1 has no MediaItem.Builder.setStartPositionMs;
+            // the setMediaItem(item, startPositionMs) overload is the
+            // supported restore-position route on the pinned version.
+            val restorePositionMs = pendingRestorePositionMs
+            pendingRestorePositionMs = 0L
+            if (restorePositionMs > 0L) {
+                exo.setMediaItem(itemBuilder.build(), restorePositionMs)
+            } else {
+                exo.setMediaItem(itemBuilder.build())
             }
-            exo.setMediaItem(itemBuilder.build())
             exo.prepare()
             exo.playWhenReady = true
             startProgressCheck(exo, generation)
