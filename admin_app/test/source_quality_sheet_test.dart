@@ -83,4 +83,39 @@ void main() {
     expect(find.text('Open match in Controls'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('line details copy menu includes Key ID and Key Data',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: SourceQualitySheet(
+                title: 'Home vs Away',
+                lines: const [
+                  {
+                    'label': 'Roxie DASH',
+                    'stream_type': 'dash',
+                    'url': 'https://cdn.example/live.mpd',
+                    'key_id': '0123456789abcdef0123456789abcdef',
+                    'key_data': 'fedcba9876543210fedcba9876543210',
+                  }
+                ],
+                onAdd: (_) async => null,
+                onRefresh: () {},
+                onTest: (_) async {},
+                onOpenMatch: (_) {}))));
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
+    expect(find.text('Line details'), findsOneWidget);
+    await tester.tap(find.byTooltip('Copy line'));
+    await tester.pumpAndSettle();
+    for (final label in [
+      'Copy stream URL',
+      'Copy all line details',
+      'Share to Telegram',
+      'Copy Key ID',
+      'Copy Key Data',
+    ]) {
+      expect(find.text(label), findsOneWidget);
+    }
+  });
 }
