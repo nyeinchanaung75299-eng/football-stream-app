@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Gate publish paths on coherent release identity (Q2-35/Q2-09).
+
+Asserts, before anything is published:
+- pubspec versions parse for both apps;
+- CHANGELOG.md has an entry heading naming each version being published;
+- release notes (when supplied via --notes-env) are non-empty.
+
+Usage: check_release_notes.py [--viewer] [--admin] [--notes-env VAR]
+With no app flag both apps are checked.
+"""
+import argparse
+import os
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+APPS = {"viewer": "user_app", "admin": "admin_app"}
+
+
+def pubspec_version(app_dir: str) -> str:
+    text = (ROOT / app_dir / "pubspec.yaml").read_text(encoding="utf-8")
+    match = re.search(r"^version:\s*(\d+\.\d+\.\d+)(?:\+\d+)?\s*$", text, re.M)
+    if not match:
+        raise SystemExit(f"{app_dir}/pubspec.yaml has no parseable version")
+    return match.group(1)
+
+
+def check(apps: list[str], notes_env: str | None) -> list[str]:
+    problems: list[str] = []
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    for app in apps:
+        version = pubspec_version(APPS[app])
+        if not re.search(rf"^## .*\b{re.escape(version)}\b", changelog, re.M):
+            problems.append(
+                f"CHANGELOG.md has no '## ... {version}' entry for {app}; "
+                "add the release entry in the same PR that bumps pubspec"
+            )
+        else:
+            print(f"OK: {app} {version} has a CHANGELOG entry")
+    if notes_env:
+        notes = os.environ.get(notes_env, "").strip()
+        if len(notes) < 10:
+            problems.append(f"release notes in ${notes_env} are empty/too short")
+    return problems
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--viewer", action="store_true")
+    parser.add_argument("--admin", action="store_true")
+    parser.add_argument("--notes-env")
+    args = parser.parse_args()
+    selected = [app for app in APPS if getattr(args, app)] or list(APPS)
+    found = check(selected, args.notes_env)
+    for problem in found:
+        print(f"FAIL: {problem}")
+    sys.exit(1 if found else 0)

@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import '../services/admin_identity.dart';
+import 'admin_feedback.dart';
 import 'package:flutter/material.dart';
 
 class FormExitHandle extends ValueNotifier<bool> {
@@ -23,6 +26,7 @@ Future<bool> confirmDiscard(BuildContext context) async =>
                       onPressed: () => Navigator.pop(dialog, false),
                       child: const Text('Keep editing')),
                   FilledButton(
+                      style: destructiveFilledStyle(dialog),
                       onPressed: () => Navigator.pop(dialog, true),
                       child: const Text('Discard'))
                 ])) ==
@@ -70,8 +74,19 @@ class _UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
     widget.handle?.addListener(changed);
   }
 
+  Timer? _debounce;
+  bool? _lastDirty;
   void changed() {
-    if (mounted) setState(() {});
+    // Debounce keystrokes; rebuild only when dirty state flips (A-64).
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted) return;
+      final now = dirty || (widget.handle?.value ?? false);
+      if (now != _lastDirty) {
+        _lastDirty = now;
+        setState(() {});
+      }
+    });
   }
 
   @override
@@ -97,6 +112,7 @@ class _UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
       widget.controllers.any((c) => c.text != original[c]);
   @override
   void dispose() {
+    _debounce?.cancel();
     for (final c in widget.controllers) c.removeListener(changed);
     widget.handle?.removeListener(changed);
     super.dispose();

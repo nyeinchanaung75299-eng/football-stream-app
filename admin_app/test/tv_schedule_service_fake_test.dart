@@ -7,6 +7,7 @@ import 'support/fakes.dart';
 // Quality-34: shared FakeHttpClient/jsonResponse instead of a hand-rolled
 // per-file fake. Also covers TvScheduleService's base fallback behaviour.
 void main() {
+  setUp(TvScheduleService.resetForTest);
   test('load parses the guide from the first reachable base', () async {
     final client = FakeHttpClient({
       '/tv-schedule': jsonResponse({

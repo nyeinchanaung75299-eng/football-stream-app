@@ -10,7 +10,7 @@ class FakeHighlights extends HighlightsService {
   bool noLinks = false;
   final savedLines = <Map<String, dynamic>>[];
   @override
-  Future<List<Map<String, dynamic>>> destinations() async => [];
+  Future<List<Map<String, dynamic>>> destinations({String query = ''}) async => [];
 
   @override
   Future<void> save(
@@ -109,7 +109,7 @@ void main() {
     expect(find.textContaining('Last refreshed'), findsOneWidget);
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
-    await tester.pump(const Duration(minutes: 5));
+    await tester.pump(const Duration(minutes: 15));
     await tester.pumpAndSettle();
     expect(service.requests, ['catalog', 'catalog']);
   });
@@ -164,13 +164,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(service.requests, ['catalog', 'details']);
     expect(find.text('Select Stream Quality'), findsOneWidget);
-    await tester.tap(find.text('ADD'));
+    await tester.tap(find.text('Add'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save as a standalone highlight'));
     await tester.pumpAndSettle();
     expect(service.savedLines.single['title'], 'Home vs Away');
     expect(service.savedLines.single['origin'], 'https://example.org');
-    expect(find.text('ADDED ✓'), findsOneWidget);
+    expect(find.text('Added ✓'), findsOneWidget);
     await tester.tap(find.text('Copy details'));
     await tester.pumpAndSettle();
     expect(

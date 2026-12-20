@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:football_admin/screens/soco_import_page.dart';
 import 'package:football_admin/screens/live_links_page.dart';
 import 'package:football_admin/services/admin_web_source_cache.dart';
+import 'package:football_admin/services/function_gateway.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -45,6 +46,10 @@ void main() {
   });
   setUp(AdminWebSourceCache.clear);
   tearDownAll(() async => Supabase.instance.dispose());
+  setUp(() {
+    AdminWebSourceCache.clear();
+    FunctionGateway.resetForTest();
+  });
 
   http.Response jsonResponse(Object? data) =>
       http.Response(jsonEncode(data), 200,

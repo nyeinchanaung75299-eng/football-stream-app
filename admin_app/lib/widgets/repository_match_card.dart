@@ -18,7 +18,8 @@ class RepositoryMatchCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final meta = Map<String, dynamic>.from(entry['event_meta'] as Map? ?? {});
+    final rawMeta = entry['event_meta'];
+    final meta = rawMeta is Map ? Map<String, dynamic>.from(rawMeta) : <String, dynamic>{};
     final kickoff = DateTime.tryParse(meta['kickoff_at']?.toString() ?? '')
         ?.toUtc()
         .add(const Duration(hours: 6, minutes: 30));
@@ -125,7 +126,7 @@ class RepositoryMatchCard extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      '$count UNIQUE ${count == 1 ? 'LINE' : 'LINES'}',
+                      '$count unique ${count == 1 ? 'line' : 'lines'}',
                       style: TextStyle(
                         color: colors.primary,
                         fontWeight: FontWeight.w900,
@@ -133,11 +134,11 @@ class RepositoryMatchCard extends StatelessWidget {
                       ),
                     ),
                   ),
-                  TextButton.icon(
-                    onPressed: onViewLines,
-                    icon: const Icon(Icons.playlist_play_rounded, size: 20),
-                    label: const Text('View lines'),
-                  ),
+                  const ExcludeSemantics(child: Row(children: [
+                    Icon(Icons.playlist_play_rounded, size: 18),
+                    SizedBox(width: 4),
+                    Text('View lines'),
+                  ])),
                 ],
               ),
             ],
@@ -155,12 +156,13 @@ class _RepositoryTeam extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     children: [
       SizedBox(
-        width: 48,
-        height: 48,
+        width: 40,
+        height: 40,
         child: logo.isEmpty
             ? const Icon(Icons.shield_outlined, size: 36)
             : Image.network(
                 repositoryLogoUrl(logo),
+                cacheWidth: 96,
                 fit: BoxFit.contain,
                 errorBuilder: (_, __, ___) =>
                     const Icon(Icons.shield_outlined, size: 36),

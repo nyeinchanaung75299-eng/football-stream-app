@@ -84,4 +84,63 @@ void main() {
       }
     });
   }
+
+  test('V14 hash mismatch retries once from zero and then succeeds', () async {
+    final dir = await Directory.systemTemp.createTemp('hash-retry-test');
+    addTearDown(() => dir.delete(recursive: true));
+    final bytes = [80, 75, 9, 9, 9];
+    var requested = 0;
+    var delivered = 0;
+    await downloadAndInstallApk(
+      'https://release.example/app.apk',
+      expectedSha256: sha256.convert(bytes).toString(),
+      temporaryDirectory: () async => dir,
+      clientFactory: () => MockClient((_) async {
+        requested++;
+        // First download is corrupt; the retry is intact.
+        return http.Response.bytes(
+          requested == 1 ? [1, 2, 3] : bytes,
+          200,
+          headers: {
+            'content-length': '${requested == 1 ? 3 : bytes.length}',
+          },
+        );
+      }),
+      deliverVerifiedFile: (_, __) async => delivered++,
+    );
+    expect(requested, 2);
+    expect(delivered, 1);
+  });
+
+  test('V14 interrupted partial resumes with Range in a later session',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('resume-apk-test');
+    addTearDown(() => dir.delete(recursive: true));
+    final bytes = List<int>.generate(10, (i) => i + 1);
+    final digest = sha256.convert(bytes).toString();
+    // Seed a partial file as a previous interrupted session left it.
+    await File('${dir.path}/NCA-update-${digest.substring(0, 16)}.apk')
+        .writeAsBytes(bytes.sublist(0, 4));
+    String? range;
+    var delivered = 0;
+    await downloadAndInstallApk(
+      'https://release.example/app.apk',
+      expectedSha256: digest,
+      temporaryDirectory: () async => dir,
+      clientFactory: () => MockClient((request) async {
+        range = request.headers['Range'];
+        return http.Response.bytes(
+          bytes.sublist(4),
+          206,
+          headers: {'content-range': 'bytes 4-9/10'},
+        );
+      }),
+      deliverVerifiedFile: (path, _) async {
+        delivered++;
+        expect(await File(path).readAsBytes(), bytes);
+      },
+    );
+    expect(range, 'bytes=4-');
+    expect(delivered, 1);
+  });
 }

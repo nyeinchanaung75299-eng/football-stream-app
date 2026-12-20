@@ -46,12 +46,7 @@ class DiagnosticsService {
     final uri = Uri.parse(url);
     // GitHub's raw-file endpoint does not allow a Cache-Control preflight.
     // Use a fresh URL and a CORS-safe request instead, including on iOS Web.
-    final target = uri.host == 'raw.githubusercontent.com'
-        ? uri.replace(queryParameters: {
-            ...uri.queryParameters,
-            '_check': DateTime.now().millisecondsSinceEpoch.toString(),
-          })
-        : uri;
+    final target = uri; // no cache-buster: let CDN caching work (A-06)
     final response = await _client.get(target, headers: const {
       'Accept': 'application/json',
     }).timeout(const Duration(seconds: 8));
@@ -90,12 +85,34 @@ class DiagnosticsService {
     }
   }
 
+  static List<DiagnosticResult>? _cached;
+  static DateTime? _cachedAt;
+
   Future<List<DiagnosticResult>> run({
     required void Function(DiagnosticResult) onResult,
+    bool force = false,
   }) async {
+    // A-06: reuse a run for 5 minutes instead of re-probing every host.
+    if (!force &&
+        _cached != null &&
+        _cachedAt != null &&
+        DateTime.now().difference(_cachedAt!) < const Duration(minutes: 5)) {
+      for (final result in _cached!) {
+        onResult(result);
+      }
+      return _cached!;
+    }
     // Optional services share one bounded request. No check runs until the
     // Admin presses Run checks, and none of these checks changes stored data.
-    final serviceHosts = _getJson('$vercelBackupBase/service-health');
+    // Cloudflare/independent first; Vercel service-health only as fallback.
+    final serviceHosts = () async {
+      for (final base in publicDataApiBases()) {
+        try {
+          return await _getJson('$base/service-health');
+        } catch (_) {}
+      }
+      throw StateError('service-health unavailable');
+    }();
     // Attach a listener immediately so a failed optional request is handled
     // even while the other checks are still running.
     final hosts = serviceHosts.then<dynamic>((value) => value,
@@ -125,7 +142,16 @@ class DiagnosticsService {
         return 'Backup API reachable on this connection.';
       }),
       _check('viewer-feed', 'Viewer · Matches & stream API', () async {
-        final feed = await _getJson('$vercelBackupBase/matches');
+        dynamic feed;
+        String? feedBase;
+        for (final base in publicDataApiBases()) {
+          try {
+            feed = await _getJson('$base/matches');
+            feedBase = base;
+            break;
+          } catch (_) {}
+        }
+        if (feedBase == null) throw StateError('matches unavailable');
         final rows =
             feed is List ? feed : (feed is Map ? feed['matches'] : null);
         if (rows is! List) throw const FormatException('Invalid match list');
@@ -133,14 +159,14 @@ class DiagnosticsService {
           final id = row['id']?.toString() ?? '';
           if (id.isEmpty || (row['stream_count'] as num? ?? 0) < 1) continue;
           final streams = await _getJson(
-              '$vercelBackupBase/matches/${Uri.encodeComponent(id)}/streams');
+              '$feedBase/matches/${Uri.encodeComponent(id)}/streams');
           if (streams is! Map || streams['streams'] is! List) {
             throw const FormatException('Invalid stream configuration');
           }
           final count = (streams['streams'] as List).length;
-          return '${rows.length} published match(es), $count playback line(s) loaded via Vercel. Continuous playback is not tested.';
+          return '${rows.length} published match(es), $count playback line(s) loaded. Continuous playback is not tested.';
         }
-        return '${rows.length} published match(es) loaded via Vercel. No match with stream lines is available to test.';
+        return '${rows.length} published match(es) loaded. No match with stream lines is available to test.';
       }),
       _check('cloudflare', 'Cloudflare · Direct API', () async {
         final health =
@@ -168,11 +194,14 @@ class DiagnosticsService {
       }.entries)
         _hostResult(entry.key, entry.value, hosts),
     ];
-    return Future.wait(jobs.map((job) async {
+    final results = await Future.wait(jobs.map((job) async {
       final result = await job;
       onResult(result);
       return result;
     }));
+    _cached = results;
+    _cachedAt = DateTime.now();
+    return results;
   }
 
   Future<DiagnosticResult> _buildStatus(

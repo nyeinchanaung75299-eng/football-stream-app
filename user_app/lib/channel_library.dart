@@ -10,23 +10,43 @@ class ChannelLibrary {
   Future<void> _saving = Future.value();
 
   Future<void> load() => _loading ??= _load();
+  // V35: bounded, deduped, null-safe ids.
+  static const _maxFavorites = 200;
+  static bool _validId(String id) => id.isNotEmpty && id != 'null';
+
   Future<void> _load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      favorites.addAll(prefs.getStringList('nca_channel_favorites_v1') ?? []);
-      recent.addAll((prefs.getStringList('nca_channel_recent_v1') ?? []).take(30));
+      favorites.addAll(
+        (prefs.getStringList('nca_channel_favorites_v1') ?? [])
+            .where(_validId)
+            .take(_maxFavorites),
+      );
+      final seen = <String>{};
+      recent.addAll(
+        (prefs.getStringList('nca_channel_recent_v1') ?? [])
+            .where((id) => _validId(id) && seen.add(id))
+            .take(30),
+      );
     } catch (_) {
+      // V35: allow a later load() to retry instead of caching the failure
+      // forever (duplicate-load-after-failure was the opposite bug: the
+      // in-flight future is shared while loading, cleared only on error).
       _loading = null;
     }
   }
 
   Future<void> toggleFavorite(String id) async {
+    if (!_validId(id)) return;
     await load();
-    if (!favorites.remove(id)) favorites.add(id);
+    if (!favorites.remove(id) && favorites.length < _maxFavorites) {
+      favorites.add(id);
+    }
     await _save();
   }
 
   Future<void> recordRecent(String id) async {
+    if (!_validId(id)) return;
     await load();
     recent.remove(id);
     recent.insert(0, id);

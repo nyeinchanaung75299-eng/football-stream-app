@@ -4,8 +4,7 @@ import '../network_endpoints.dart';
 
 List<String> channelPreviewRoutes(String url) {
   final uri = Uri.tryParse(url);
-  if (VpnRoute.active == null ||
-      uri == null ||
+  if (uri == null ||
       uri.scheme != 'https' ||
       uri.userInfo.isNotEmpty ||
       uri.port != 443 ||
@@ -17,9 +16,8 @@ List<String> channelPreviewRoutes(String url) {
       }.contains(uri.origin)) {
     return [url];
   }
-  final hosts = VpnRoute.preferRelay
-      ? [vercelBackupBase, cloudflarePublicBase]
-      : [cloudflarePublicBase, vercelBackupBase];
+  // A-45: Admin test playback never rides free-plan Vercel bandwidth.
+  final hosts = [cloudflarePublicBase, cloudflarePublicBaseAlt];
   return [
     for (final base in hosts)
       uri.replace(host: Uri.parse(base).host).toString(),
@@ -33,7 +31,9 @@ String channelPlaybackDocument(Map<String, dynamic> line, String nonce) {
     'keyId': line['key_id'],
     'keyData': line['key_data'],
     'nonce': nonce,
-  }).replaceAll('<', r'\u003c').replaceAll('>', r'\u003e');
+  }).replaceAll('&', r'\u0026').replaceAll('<', r'\u003c')
+      .replaceAll('>', r'\u003e').replaceAll('\u2028', r'\u2028')
+      .replaceAll('\u2029', r'\u2029');
   return '''<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><style>
   body{margin:0;background:#07100c;color:#e2f6e8;font:15px system-ui}video{width:100%;max-height:70vh;background:#000}button{padding:14px;margin:12px;border:0;border-radius:12px;background:#a5d7a7;font-size:16px}p{padding:0 12px}</style>
   <video id="v" playsinline muted controls></video><button id="start">Start video test</button><p id="state">This test verifies decoded video frames on this device.</p>

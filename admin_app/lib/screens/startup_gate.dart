@@ -19,6 +19,7 @@ class _StartupGateState extends State<StartupGate> {
 
   Future<void>? _initialization;
   bool _initializationFailed = false;
+  bool _timedOut = false;
   late Future<void> _ready;
 
   Future<void> _initializeOnce() async {
@@ -32,7 +33,13 @@ class _StartupGateState extends State<StartupGate> {
 
   Future<void> _start() {
     final operation = _initialization ??= _initializeOnce();
-    return operation.timeout(_startupTimeout);
+    // Timeout only changes the message; a late success still recovers
+    // automatically without a manual Retry tap (A-37). Retry is offered
+    // meanwhile and keeps waiting on the same operation (no overlap).
+    return operation.timeout(_startupTimeout, onTimeout: () {
+      if (mounted) setState(() => _timedOut = true);
+      return operation;
+    });
   }
 
   void _retry() {
@@ -44,6 +51,7 @@ class _StartupGateState extends State<StartupGate> {
       _initializationFailed = false;
     }
     setState(() {
+      _timedOut = false;
       _ready = _start();
     });
   }
@@ -65,7 +73,8 @@ class _StartupGateState extends State<StartupGate> {
           // Show the login screen before Dashboard data or Auth checks start.
           // The form is non-interactive until Supabase restores its session.
           // AuthGate still strictly verifies Admin role before mounting UI.
-          if (snapshot.connectionState != ConnectionState.done) {
+          if (snapshot.connectionState != ConnectionState.done &&
+              !_timedOut) {
             return const LoginPage(connecting: true);
           }
           return Scaffold(
@@ -76,16 +85,10 @@ class _StartupGateState extends State<StartupGate> {
               Text('NCA Admin',
                   style: Theme.of(context).textTheme.headlineSmall),
               const SizedBox(height: 20),
-              if (snapshot.connectionState != ConnectionState.done) ...[
-                const CircularProgressIndicator(),
-                const SizedBox(height: 16),
-                const Text('Connecting…'),
-              ] else ...[
-                const Text(
-                    'Could not connect. Check your connection and retry.'),
-                const SizedBox(height: 16),
-                FilledButton(onPressed: _retry, child: const Text('Retry')),
-              ],
+              const Text(
+                  'Could not connect. Check your connection and retry.'),
+              const SizedBox(height: 16),
+              FilledButton(onPressed: _retry, child: const Text('Retry')),
             ]),
           )));
         },

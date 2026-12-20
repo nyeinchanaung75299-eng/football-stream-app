@@ -9,6 +9,8 @@ import 'home_page.dart';
 import 'source_browser_page.dart';
 import 'channels_page.dart';
 import 'highlight_source_page.dart';
+import '../app_update_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Mount pages lazily and retain their filter, scroll and loading state.
 /// The native player and other pushed routes are outside this swipe region.
@@ -31,6 +33,9 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
     WidgetsBinding.instance.addObserver(this);
     _notifications.destination.addListener(_openNotification);
     WidgetsBinding.instance.addPostFrameCallback((_) => _openNotification());
+    // V31: restore the last tab across process death (not when a deep
+    // link or notification destination is taking the user somewhere).
+    if (widget.initialMatchId == null) unawaited(_restoreTab());
 
   }
 
@@ -38,12 +43,21 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
     final destination = _notifications.destination.value;
     if (!mounted || destination == null) return;
     _notifications.destination.value = null;
-    _select(destination == 'live2' ? viewerSourceIndex('repository') : 0);
+    _select(switch (destination) {
+      'live2' => viewerSourceIndex('repository'),
+      'channels' => 6,
+      'highlights' || 'hl' => 7,
+      _ => 0,
+    });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(_notifications.onResume());
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_notifications.onResume());
+      // V13: throttled (6h) update re-check on resume.
+      unawaited(AppUpdateService.check(context));
+    }
   }
 
   @override
@@ -51,6 +65,17 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
     WidgetsBinding.instance.removeObserver(this);
     _notifications.destination.removeListener(_openNotification);
     super.dispose();
+  }
+
+  Future<void> _restoreTab() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getInt('viewer_last_tab_v1');
+      if (!mounted || saved == null || _index != 0) return;
+      if (saved > 0 && saved < viewerSourceTabs.length) _select(saved);
+    } catch (error) {
+      debugPrint('[tabs] restore failed: $error');
+    }
   }
 
   void _select(int index) {
@@ -61,12 +86,17 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
       _visited.add(index);
       _index = index;
     });
+    unawaited(
+      SharedPreferences.getInstance()
+          .then((prefs) => prefs.setInt('viewer_last_tab_v1', index))
+          .catchError((Object _) => false),
+    );
   }
   Widget _page(int index) => switch (index) {
     0 => HomePage(backendReady: widget.backendReady, initialMatchId: widget.initialMatchId,
       active: _index == 0, onTabSelected: _select),
     6 => ChannelsPage(active: _index == 6, onTabSelected: _select),
-    7 => HighlightsSourcePage(onTabSelected: _select),
+    7 => HighlightsSourcePage(active: _index == 7, onTabSelected: _select),
     _ => SourceBrowserPage(source: viewerSourceAt(index), active: _index == index,
       onTabSelected: _select),
   };
@@ -78,6 +108,7 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
     },
     child: TabSwipeRegion(
     index: _index, count: viewerSourceTabs.length, onSelected: _select,
+    labels: viewerTabLabels(context),
     child: LayoutBuilder(builder: (context, constraints) {
       final pages = Stack(fit: StackFit.expand, children: [
         for (final index in (_visited.toList()..sort()))

@@ -7,7 +7,8 @@ Uri? _parseWebStreamUrl(String value) {
   if (uri == null ||
       (uri.scheme != 'https' && uri.scheme != 'http') ||
       uri.host.isEmpty ||
-      uri.userInfo.isNotEmpty) {
+      uri.userInfo.isNotEmpty ||
+      _privateHost(uri.host)) {
     return null;
   }
   return uri;
@@ -41,4 +42,23 @@ bool isValidManualStreamUrl(String value, {String streamType = 'auto'}) {
   final detected = detectManualStreamType(value);
   return detected != null ||
       (_directTypes.contains(streamType) && path.isNotEmpty && path != '/');
+}
+
+bool _privateHost(String host) {
+  final h = host.toLowerCase();
+  if (h == 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) {
+    return true;
+  }
+  final parts = h.split('.').map(int.tryParse).toList();
+  if (parts.length == 4 && parts.every((p) => p != null)) {
+    final a = parts[0]!, b = parts[1]!;
+    return a == 10 ||
+        a == 127 ||
+        a == 0 ||
+        (a == 172 && b >= 16 && b <= 31) ||
+        (a == 192 && b == 168) ||
+        (a == 169 && b == 254) ||
+        (a == 100 && b >= 64 && b <= 127);
+  }
+  return h == '::1' || h.startsWith('fe80:');
 }

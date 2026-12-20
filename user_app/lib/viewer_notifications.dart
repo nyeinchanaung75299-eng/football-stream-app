@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert' show utf8;
 import 'dart:typed_data' show BytesBuilder;
 import 'dart:ui';
 
@@ -12,6 +13,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
+import 'package:crypto/crypto.dart' show sha256;
 
 class ViewerNotifications {
   static final instance = ViewerNotifications._();
@@ -21,11 +23,10 @@ class ViewerNotifications {
   static const _system = MethodChannel('football_stream/viewer_notifications');
   static const _imageLimit = 1024 * 1024;
   final destination = ValueNotifier<String?>(null);
-  /// Admin-1: the installation code shown in Settings (copyable) so
-  /// the operator can send a test notification to this device. This
-  /// is the installation id only; the Backend-2 secret is never
-  /// displayed or shared.
-  final installationCode = ValueNotifier<String?>(null);
+  // V38: the Device-code Settings section was removed (user-dislikes 12);
+  // the dead installationCode notifier is gone. The installation id/secret
+  // stay in app-private SharedPreferences (no secure-storage dependency;
+  // adding one is an owner/size decision, V41).
   /// True when a pre-permission rationale should be shown (Viewer-34).
   final rationalePending = ValueNotifier<bool>(false);
 
@@ -58,16 +59,34 @@ class ViewerNotifications {
   String? _registeredToken;
   Future<void>? _identityRegistration;
   DateTime? _lastRegistrationAttempt;
-  late final Future<String?> _appVersion;
+  Future<String?>? _appVersion;
+  bool _initialized = false;
+  bool _crashReportingInstalled = false;
   bool _configured = false;
   bool _registrationPending = false;
   bool _recordingActivity = false;
   Future<void>? _registration;
 
-  Future<void> initialize(Future<void> backendReady) async {
+  Future<void>? _initializeFuture;
+
+  Future<void> initialize(Future<void> backendReady) {
+    // V15: idempotent. Re-entry must not add duplicate FCM listeners,
+    // method handlers, or crash handlers, or reassign late fields. A
+    // failed attempt clears the future so a later call can retry.
+    return _initializeFuture ??= _initialize(backendReady).catchError(
+      (Object error, StackTrace stack) {
+        _initializeFuture = null;
+        _initialized = false;
+        Error.throwWithStackTrace(error, stack);
+      },
+    );
+  }
+
+  Future<void> _initialize(Future<void> backendReady) async {
+    _initialized = true;
     _backend = backendReady;
     _preferences = await SharedPreferences.getInstance();
-    _appVersion = PackageInfo.fromPlatform()
+    _appVersion ??= PackageInfo.fromPlatform()
         .then<String?>((info) {
           final version = info.version.trim();
           return version.isEmpty ? null : version;
@@ -85,7 +104,6 @@ class ViewerNotifications {
       await _preferences.setString('nca_install_id', _installationId!);
       await _preferences.remove('nca_install_secret');
     }
-    installationCode.value = _installationId;
     unawaited(recordActivity());
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
 
@@ -111,7 +129,10 @@ class ViewerNotifications {
     // explicit Allow tap there (or in Settings).
     if (!_preferences.containsKey('nca_push_permission_requested')) {
       final settings = await messaging.getNotificationSettings();
-      if (settings.authorizationStatus != AuthorizationStatus.authorized) {
+      // V15: provisional authorization can still deliver quietly; do not
+      // treat it as denied (which used to unsubscribe the device).
+      if (settings.authorizationStatus != AuthorizationStatus.authorized &&
+          settings.authorizationStatus != AuthorizationStatus.provisional) {
         rationalePending.value = true;
       } else {
         await _preferences.setBool('nca_push_permission_requested', true);
@@ -121,6 +142,7 @@ class ViewerNotifications {
   }
 
   Future<void> onResume() async {
+    if (!_initialized) return;
     await Future.wait([recordActivity(), _syncRegistration()]);
   }
 
@@ -155,7 +177,8 @@ class ViewerNotifications {
     if (uri == null ||
         uri.scheme != 'https' ||
         uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty)
+        uri.userInfo.isNotEmpty ||
+        _isPrivateHost(uri.host))
       return null;
     final client = http.Client();
     try {
@@ -181,12 +204,48 @@ class ViewerNotifications {
     }
   }
 
+  /// V43: notification images come from the campaign payload; never fetch
+  /// loopback/private-network hosts from it. (A full host allowlist needs
+  /// the operator's image host list, which is not in the repo.)
+  static bool _isPrivateHost(String host) {
+    final h = host.toLowerCase();
+    if (h == 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) {
+      return true;
+    }
+    final parts = h.split('.').map(int.tryParse).toList();
+    if (parts.length == 4 && parts.every((part) => part != null)) {
+      final a = parts[0]!, b = parts[1]!;
+      return a == 10 ||
+          a == 127 ||
+          (a == 172 && b >= 16 && b <= 31) ||
+          (a == 192 && b == 168) ||
+          (a == 169 && b == 254) ||
+          a == 0;
+    }
+    return h == '::1' || h.startsWith('fe80:') || h.startsWith('fc') && h.contains(':');
+  }
+
   void _enableCrashReporting() {
+    if (_crashReportingInstalled) return;
+    _crashReportingInstalled = true;
     final previousFlutterError = FlutterError.onError;
     final previousPlatformError = PlatformDispatcher.instance.onError;
     FlutterError.onError = (details) {
       previousFlutterError?.call(details);
-      unawaited(FirebaseCrashlytics.instance.recordFlutterFatalError(details));
+      // V17: caught errors routed through logCaughtError (library 'nca')
+      // are non-fatal with a stable context; only uncaught framework
+      // errors are fatal, so crash-free metrics stay meaningful.
+      if (details.library == 'nca') {
+        unawaited(FirebaseCrashlytics.instance.recordError(
+          details.exception,
+          details.stack,
+          fatal: false,
+          reason: details.context?.toString() ?? 'caught',
+        ));
+      } else {
+        unawaited(
+            FirebaseCrashlytics.instance.recordFlutterFatalError(details));
+      }
     };
     PlatformDispatcher.instance.onError = (error, stack) {
       unawaited(
@@ -252,7 +311,6 @@ class ViewerNotifications {
       await _preferences.setString('nca_install_secret', secret);
       _installationId = id;
       _installationSecret = secret;
-      installationCode.value = id;
       if (previousId != id) {
         // Move push registration to the new installation.
         _registeredToken = null;
@@ -283,7 +341,7 @@ class ViewerNotifications {
   };
 
   Future<void> recordActivity() async {
-    if (_recordingActivity || _installationId == null) return;
+    if (!_initialized || _recordingActivity || _installationId == null) return;
     _recordingActivity = true;
     try {
       // Before the recency throttle, so a legacy install adopts its
@@ -300,9 +358,16 @@ class ViewerNotifications {
         );
         final elapsed = now.difference(lastRecorded);
         if (!elapsed.isNegative && elapsed < const Duration(minutes: 15)) {
+          // V15: compare the full Myanmar date, not day-of-month only
+          // (the 15th of last month is not today).
           const myanmarOffset = Duration(hours: 6, minutes: 30);
-          final currentMyanmarDay = now.add(myanmarOffset).day;
-          if (lastRecorded.add(myanmarOffset).day == currentMyanmarDay) return;
+          final current = now.add(myanmarOffset);
+          final last = lastRecorded.add(myanmarOffset);
+          if (last.year == current.year &&
+              last.month == current.month &&
+              last.day == current.day) {
+            return;
+          }
         }
       }
       await _backend;
@@ -381,7 +446,8 @@ class ViewerNotifications {
       try {
         final settings = await messaging.getNotificationSettings();
         final allowed =
-            settings.authorizationStatus == AuthorizationStatus.authorized;
+            settings.authorizationStatus == AuthorizationStatus.authorized ||
+            settings.authorizationStatus == AuthorizationStatus.provisional;
         final previouslyRegistered =
             _preferences.getBool('nca_push_enabled') ?? false;
         if (!allowed) {
@@ -389,16 +455,31 @@ class ViewerNotifications {
           await messaging.unsubscribeFromTopic(_topic);
           await _recordToken(null);
           _registeredToken = null;
+          await _preferences.remove('nca_push_token_hash');
           await _preferences.setBool('nca_push_enabled', false);
           await messaging.setDeliveryMetricsExportToBigQuery(false);
           continue;
         }
         final token = await messaging.getToken();
         if (token == null || token == _registeredToken) continue;
+        // V15: persist a token hash + app version so a restart with an
+        // unchanged token does not re-subscribe and re-write to Supabase.
+        final tokenHash = sha256.convert(utf8.encode(token)).toString();
+        final version = await _appVersion;
+        if (previouslyRegistered &&
+            _preferences.getString('nca_push_token_hash') == tokenHash &&
+            _preferences.getString('nca_push_token_version') == version) {
+          _registeredToken = token;
+          continue;
+        }
         await messaging.subscribeToTopic(_topic);
         await _preferences.setBool('nca_push_enabled', true);
         await _recordToken(token);
         _registeredToken = token;
+        await _preferences.setString('nca_push_token_hash', tokenHash);
+        if (version != null) {
+          await _preferences.setString('nca_push_token_version', version);
+        }
         await messaging.setDeliveryMetricsExportToBigQuery(true);
       } catch (_) {
         // Recheck permission and registration again the next time Viewer opens.
@@ -408,10 +489,34 @@ class ViewerNotifications {
 
   void _open(Map<String, dynamic> data) {
     final target = data['destination'];
-    if (target == 'home' || target == 'live2')
+    // V43: channels/highlights destinations are honoured too, not only
+    // home/live2; unknown values still default to Live in the tab page.
+    if (target == 'home' ||
+        target == 'live2' ||
+        target == 'channels' ||
+        target == 'highlights' ||
+        target == 'hl') {
       destination.value = target as String;
+    }
     final id = data['campaign_id'];
-    if (id is String && _installationId != null) unawaited(_noteOpened(id));
+    if (id is String && id.isNotEmpty && _installationId != null) {
+      unawaited(_noteOpenedOnce(id));
+    }
+  }
+
+  /// V43: count a campaign open once per device, however often the same
+  /// notification is tapped. Bounded local list (newest 20).
+  Future<void> _noteOpenedOnce(String id) async {
+    if (!_initialized) return;
+    final seen =
+        _preferences.getStringList('nca_campaign_opened_v1') ?? <String>[];
+    if (seen.contains(id)) return;
+    seen.add(id);
+    while (seen.length > 20) {
+      seen.removeAt(0);
+    }
+    await _preferences.setStringList('nca_campaign_opened_v1', seen);
+    await _noteOpened(id);
   }
 
   Future<void> _noteOpened(String id) async {

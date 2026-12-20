@@ -12,9 +12,19 @@ class AppThemeController extends ChangeNotifier {
 
   ThemeMode get mode => _mode;
 
+  /// Set when the saved theme could not be read; surfaced once in UI.
+  bool loadFailed = false;
+
   Future<void> load() async {
     final version = _modeVersion;
-    final prefs = await SharedPreferences.getInstance();
+    final SharedPreferences prefs;
+    try {
+      prefs = await SharedPreferences.getInstance();
+    } catch (_) {
+      loadFailed = true;
+      notifyListeners();
+      return;
+    }
     if (version != _modeVersion) return;
     final saved = prefs.getString(_storageKey);
     _mode = switch (saved) {

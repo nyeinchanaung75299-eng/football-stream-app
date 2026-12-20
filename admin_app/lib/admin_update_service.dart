@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 
 import 'app_update_installer.dart';
+import 'network_endpoints.dart';
 
 /// Admin updates use their own manifest and package, never the Viewer APK.
 class AdminUpdateService {
@@ -16,9 +17,14 @@ class AdminUpdateService {
 
   // The GitHub Pages URL is not the published Admin manifest. Read the
   // canonical feed-branch file directly; avoid the former 404 first attempt.
+  // Mirrors so a blocked GitHub does not block updates (A-33). The APK URL
+  // and SHA-256 inside are still pinned/validated by validAdminRelease.
   static const _manifestUrls = [
-    'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public/releases/admin-latest.json',
+    '$rawFeedBase/releases/admin-latest.json',
+    '$cloudflarePublicBase/releases/admin-latest.json',
   ];
+  static String? _etag;
+  static Map<String, dynamic>? _cachedRelease;
 
   @visibleForTesting
   static List<String> get manifestUrls => _manifestUrls;
@@ -40,23 +46,28 @@ class AdminUpdateService {
   }
 
   static Future<Map<String, dynamic>?> latest() async {
-    final suffix = DateTime.now().millisecondsSinceEpoch;
     for (final url in _manifestUrls) {
       try {
-        final response = await http.get(Uri.parse('$url?t=$suffix'),
-            headers: const {
-              'Accept': 'application/json',
-              'Cache-Control': 'no-cache'
-            }).timeout(const Duration(seconds: 8));
+        final response = await http.get(Uri.parse(url), headers: {
+          'Accept': 'application/json',
+          if (_etag != null) 'If-None-Match': _etag!,
+        }).timeout(const Duration(seconds: 8));
+        if (response.statusCode == 304 && _cachedRelease != null) {
+          return _cachedRelease;
+        }
         if (response.statusCode != 200) continue;
         final data = jsonDecode(response.body);
         if (data is Map) {
           final release = Map<String, dynamic>.from(data);
-          if (validAdminRelease(release)) return release;
+          if (validAdminRelease(release)) {
+            _etag = response.headers['etag'];
+            _cachedRelease = release;
+            return release;
+          }
         }
       } catch (_) {}
     }
-    return null;
+    return _cachedRelease;
   }
 
   static Future<void> check(BuildContext context,
@@ -121,6 +132,7 @@ class AdminUpdateService {
       if (accepted == null || !context.mounted || _downloading) return;
       _downloading = true;
       final progress = ValueNotifier<double>(0);
+      var cancelled = false;
       final navigator = Navigator.of(context, rootNavigator: true);
       final route = DialogRoute<void>(
         context: context,
@@ -143,6 +155,12 @@ class AdminUpdateService {
                 ],
               ),
             ),
+            actions: [
+              TextButton(
+                onPressed: () => cancelled = true,
+                child: const Text('Cancel download'),
+              ),
+            ],
           ),
         ),
       );
@@ -152,6 +170,7 @@ class AdminUpdateService {
             expectedSha256: release['sha256'].toString(),
             action: accepted,
             sharePositionOrigin: const Rect.fromLTWH(0, 0, 1, 1),
+            isCancelled: () => cancelled,
             onProgress: (value) => progress.value = value);
       } catch (error) {
         if (context.mounted) {

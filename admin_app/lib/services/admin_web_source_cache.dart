@@ -68,8 +68,12 @@ class AdminWebSourceCache {
     _userId = null;
   }
 
-  static List<Map<String, dynamic>>? rows(String provider) =>
-      _userId != null ? _entries[provider]?.rows : null;
+  static List<Map<String, dynamic>>? rows(String provider) => _userId != null
+      ? _entries[provider]
+          ?.rows
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList()
+      : null;
 
   static bool fresh(String provider, {DateTime? at}) {
     if (_userId == null) return false;
@@ -103,6 +107,8 @@ class AdminWebSourceCache {
       return Future.value(_entries[provider]!.rows);
     }
     final inFlight = _inFlight[provider];
+    // Share an in-flight load even when forced: it is already a fresh
+    // network request, and duplicating it only burns provider quota.
     if (inFlight != null) return inFlight;
 
     final owner = _userId;

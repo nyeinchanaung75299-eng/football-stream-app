@@ -95,4 +95,27 @@ void main() {
     expect(feed.data, isEmpty);
     feed.dispose();
   });
+
+  test('V24 forced load queues a fresh fetch after a pending silent one',
+      () async {
+    ViewerTabCache.clearForTesting();
+    var requests = 0;
+    final gate = Completer<void>();
+    Future<List<Map<String, dynamic>>> fetch() async {
+      requests++;
+      if (requests == 1) await gate.future;
+      return [
+        {'id': 'r$requests'},
+      ];
+    }
+
+    final silent = ViewerTabCache.loadSource('test-force', fetch);
+    final forced =
+        ViewerTabCache.loadSource('test-force', fetch, force: true);
+    gate.complete();
+    expect((await silent).first['id'], 'r1');
+    expect((await forced).first['id'], 'r2');
+    expect(requests, 2);
+  });
+
 }

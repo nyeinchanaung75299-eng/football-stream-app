@@ -43,10 +43,10 @@ class AppTheme {
     return ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
-      fontFamily: 'Roboto',
+      // No bundled Roboto: use platform font (A-60).
       // Myanmar glyphs fall back with roomier line height (Admin-33).
       fontFamilyFallback: const ['Noto Sans Myanmar', 'Padauk', 'sans-serif'],
-      visualDensity: VisualDensity.standard,
+      visualDensity: VisualDensity.compact,
       appBarTheme: AppBarTheme(
         centerTitle: false,
         elevation: 0,
@@ -68,7 +68,7 @@ class AppTheme {
         filled: true,
         fillColor: scheme.surfaceContainerHighest.withValues(alpha: .5),
         contentPadding:
-            const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+            const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
         labelStyle: TextStyle(color: scheme.onSurfaceVariant),
         hintStyle: TextStyle(
           color: scheme.onSurfaceVariant.withValues(alpha: .92),
@@ -91,7 +91,7 @@ class AppTheme {
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          minimumSize: const Size(0, 52),
+          minimumSize: const Size(0, 46),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
           ),
@@ -103,7 +103,7 @@ class AppTheme {
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          minimumSize: const Size(0, 50),
+          minimumSize: const Size(0, 46),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
           ),

@@ -11,79 +11,85 @@ String? _selectedBackend;
 String? get selectedBackend => _selectedBackend;
 bool get usesVercelBackend => _selectedBackend == vercelBackupBase;
 
-// Network probes run concurrently instead of waiting for up to 15 seconds of
-// sequential timeouts. Only known endpoints and an actual GoTrue health
-// response can be selected. Auth, role checks and RLS still run normally.
+/// A-01: route by the VPN signal instead of racing direct Supabase against
+/// the free-plan Vercel relay with a 150ms delay (which touched Vercel on
+/// every cold start and could pin the whole session to it).
+///  - VPN on: direct only; Vercel is probed only after direct fails.
+///  - VPN off: Vercel first (direct is usually ISP-blocked); direct is the
+///    fallback if the relay fails, so login still recovers.
+///  - Unknown (web/iOS): direct gets a 1.5s head start before Vercel is
+///    probed; a remembered route for this same network state goes first.
+/// Only a real GoTrue health response can be selected.
 Future<String> resolveSupabaseUrl({
   required String directUrl,
   required String publishableKey,
   String? preferredBase,
+  bool? vpnActive,
 }) async {
   final direct = directUrl.replaceAll(RegExp(r'/+$'), '');
-  final candidates = <({String base, Uri health, Duration timeout})>[
-    (
-      base: direct,
-      health: Uri.parse('$direct/auth/v1/health'),
-      timeout: const Duration(seconds: 3),
-    ),
-    (
-      base: vercelBackupBase,
-      health: Uri.parse('$vercelBackupBase/backend-health'),
-      timeout: const Duration(seconds: 4),
-    ),
-  ];
+  final vpn = vpnActive ?? VpnRoute.active;
 
-  final unique = <String, ({String base, Uri health, Duration timeout})>{
-    for (final candidate in candidates) candidate.base: candidate,
-  }.values.toList(growable: false);
-
-  // A previously working Auth route gets a small head start, but only after
-  // another real health check. A stale route never blocks all alternatives.
-  final preferred = unique.any((candidate) => candidate.base == preferredBase)
-      ? preferredBase
-      : null;
-  final result = Completer<String>();
-  var unfinished = unique.length;
-
-  Future<void> probe(({String base, Uri health, Duration timeout}) candidate) async {
-    if (result.isCompleted) return;
+  Future<bool> healthy(String base, String path, Duration timeout) async {
     final client = http.Client();
     try {
-      final reply = await client.get(candidate.health, headers: {
+      final reply = await client.get(Uri.parse('$base$path'), headers: {
         'Accept': 'application/json',
         'apikey': publishableKey,
-      }).timeout(candidate.timeout);
-      if (reply.statusCode < 200 || reply.statusCode >= 300) return;
+      }).timeout(timeout);
+      if (reply.statusCode < 200 || reply.statusCode >= 300) return false;
       final body = jsonDecode(reply.body);
-      if (body is! Map || body['name'] != 'GoTrue') return;
-      if (!result.isCompleted) {
-        _selectedBackend = candidate.base;
-        result.complete(candidate.base);
-      }
+      return body is Map && body['name'] == 'GoTrue';
     } catch (_) {
-      // One unreachable endpoint should not delay any other route.
+      return false;
     } finally {
       client.close();
-      unfinished--;
-      if (unfinished == 0 && !result.isCompleted) {
-        // Keep the existing retryable direct-Auth fallback. Authorization
-        // never proceeds unless Supabase Auth itself is initialized.
-        _selectedBackend = direct;
-        result.complete(direct);
-      }
     }
   }
 
-  for (final candidate in unique) {
-    if ((preferred != null && candidate.base != preferred) ||
-        (preferred == null && candidate.base == vercelBackupBase)) {
-      unawaited(Future<void>.delayed(
-        const Duration(milliseconds: 150),
-        () => probe(candidate),
-      ));
-    } else {
-      unawaited(probe(candidate));
-    }
+  Future<bool> directOk() =>
+      healthy(direct, '/auth/v1/health', const Duration(seconds: 3));
+  Future<bool> vercelOk() =>
+      healthy(vercelBackupBase, '/backend-health', const Duration(seconds: 4));
+
+  String choose(String base) {
+    _selectedBackend = base;
+    return base;
   }
-  return result.future;
+
+  if (vpn == true) {
+    if (await directOk()) return choose(direct);
+    if (await vercelOk()) return choose(vercelBackupBase);
+    return choose(direct);
+  }
+  if (vpn == false) {
+    if (await vercelOk()) return choose(vercelBackupBase);
+    if (await directOk()) return choose(direct);
+    return choose(direct);
+  }
+  // Unknown network: remembered route first (still health-checked), else
+  // direct with a head start so a healthy direct route never touches Vercel.
+  if (preferredBase == vercelBackupBase) {
+    if (await vercelOk()) return choose(vercelBackupBase);
+    if (await directOk()) return choose(direct);
+    return choose(direct);
+  }
+  final directFuture = directOk();
+  final raced = await Future.any<bool?>([
+    directFuture.then<bool?>((ok) => ok),
+    Future<bool?>.delayed(const Duration(milliseconds: 1500), () => null),
+  ]);
+  if (raced == true) return choose(direct);
+  if (raced == false) {
+    if (await vercelOk()) return choose(vercelBackupBase);
+    return choose(direct);
+  }
+  // Direct still pending after the head start: race the relay against it.
+  final winner = await Future.any<String?>([
+    directFuture.then<String?>((ok) => ok ? direct : null),
+    vercelOk().then<String?>((ok) => ok ? vercelBackupBase : null),
+  ]);
+  if (winner != null) return choose(winner);
+  // One side failed fast; wait for the other before giving up.
+  if (await directFuture) return choose(direct);
+  return choose(direct);
 }

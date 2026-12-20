@@ -91,7 +91,9 @@ class HlsDetectionSession {
       if (!current(epoch)) return;
       _pending.remove(stream.url);
       if (revision != (_revisions[stream.url] ?? 0)) {
-        _check(_streams.firstWhere((item) => item.url == stream.url));
+        for (final item in _streams) {
+          if (item.url == stream.url) _check(item);
+        }
         return;
       }
       checks[stream.url] = result;

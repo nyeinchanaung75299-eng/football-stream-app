@@ -25,7 +25,13 @@ class SourceResolutionCache {
   static Future<Map<String, dynamic>> load(String source,
       Map<String, dynamic> room, Future<Map<String, dynamic>> Function() fetch,
       {bool force = false}) {
-    final key = jsonEncode([source, room]);
+    // Canonical key: map order must not fragment the cache (A-14).
+    Object? canon(Object? v) => v is Map
+        ? {for (final k in v.keys.map((k) => '$k').toList()..sort()) k: canon(v[k])}
+        : v is List
+            ? [for (final e in v) canon(e)]
+            : v;
+    final key = jsonEncode([source, canon(room)]);
     final old = _values[key];
     bool unexpired(Map<String, dynamic> data) {
       final lines = data['lines'];
@@ -39,13 +45,16 @@ class SourceResolutionCache {
       });
     }
 
+    Map<String, dynamic> copy(Map<String, dynamic> v) =>
+        Map<String, dynamic>.from(jsonDecode(jsonEncode(v)) as Map);
     if (!force &&
         old != null &&
         unexpired(old.value) &&
         DateTime.now().difference(old.at) < const Duration(seconds: 30))
-      return Future.value(old.value);
+      return Future.value(copy(old.value));
+    // A-14: force means a new request, not the stale in-flight one.
     final pending = _inFlight[key];
-    if (pending != null) return pending;
+    if (!force && pending != null) return pending.then(copy);
     final epoch = _epoch;
     final result = Future<Map<String, dynamic>>.sync(fetch);
     _inFlight[key] = result;
@@ -57,6 +66,6 @@ class SourceResolutionCache {
     }, onError: (Object _, StackTrace __) {}).whenComplete(() {
       if (identical(_inFlight[key], result)) _inFlight.remove(key);
     }));
-    return result;
+    return result.then(copy);
   }
 }

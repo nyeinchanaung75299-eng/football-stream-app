@@ -30,7 +30,7 @@ void main() {
     expect(find.text('Spanish La Liga'), findsOneWidget);
     expect(find.text('Getafe vs Sevilla FC'), findsOneWidget);
     expect(find.text('UPCOMING'), findsOneWidget);
-    expect(find.textContaining('EPG VERIFIED'), findsOneWidget);
+    expect(find.textContaining('EPG verified'), findsOneWidget);
     expect(find.textContaining('LIVE ONLY'), findsNothing);
     expect(find.textContaining('Canal 5'), findsOneWidget);
     expect(find.textContaining('Premier Sports 2 UK'), findsOneWidget);

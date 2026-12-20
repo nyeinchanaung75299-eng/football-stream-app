@@ -14,5 +14,15 @@ const connectedChannelProviders = <int, String>{
   15: 'Added GitHub sources',
 };
 
+/// Providers whose upstream is gone; hidden from pickers, but existing
+/// rows still resolve to a name (A-90).
+const disabledConnectedChannelProviders = <int>{12}; // DudeTV
+
+Map<int, String> get visibleConnectedChannelProviders => {
+      for (final e in connectedChannelProviders.entries)
+        if (!disabledConnectedChannelProviders.contains(e.key)) e.key: e.value,
+    };
+
 String connectedChannelProviderName(Object? value) =>
-    connectedChannelProviders[(value as num?)?.toInt()] ?? 'Provider $value';
+    connectedChannelProviders[(value as num?)?.toInt()] ??
+    'Unknown provider';

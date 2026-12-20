@@ -19,6 +19,8 @@ const cloudflarePublicBaseAlt = 'https://football-api.nyeinchanaung.ccwu.cc';
 const supabaseDirectBase = 'https://woggzixprvyjnfjzsglz.supabase.co';
 const githubPagesBase =
     'https://nyeinchanaung75299-eng.github.io/football-stream-app';
+const posthogHost = 'https://us.i.posthog.com';
+const vpnFreeViewerOrigin = 'https://nca.nyeinchanaung.us.ci';
 const rawFeedBase =
     'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public';
 
@@ -47,8 +49,27 @@ String? _lastVerifiedPublicBase;
 DateTime? _lastVerifiedAt;
 const _publicRouteTtl = Duration(minutes: 30);
 const _persistedRouteTtl = Duration(hours: 12);
+// W-22: a persisted Vercel-first route expires after 30 minutes so a
+// VPN/network change cannot keep web/APK spending the relay first.
+const _persistedVercelRouteTtl = Duration(minutes: 30);
 const _routeBaseKey = 'nca_public_route_base_v1';
 const _routeAtKey = 'nca_public_route_at_v1';
+const _routeVpnKey = 'nca_public_route_vpn_v1';
+
+// V2: when the VPN signal changes mid-session, reachability assumptions
+// from the old network are stale. Drop verified/cooldown memory so the
+// next read re-probes in Cloudflare/independent-first order instead of
+// staying stuck on Vercel (or on a now-blocked Cloudflare).
+bool _vpnListenerInstalled = false;
+void _installVpnListener() {
+  if (_vpnListenerInstalled) return;
+  _vpnListenerInstalled = true;
+  VpnRoute.state.addListener(() {
+    _lastVerifiedPublicBase = null;
+    _lastVerifiedAt = null;
+    _unavailableUntil.clear();
+  });
+}
 
 // S1: longer negative cache so a blocked Cloudflare route is not re-probed
 // (and does not delay the gated Vercel fallback) on every read.
@@ -66,6 +87,39 @@ void rememberPublicApiFailure(String base, int status) {
 }
 
 
+/// V8: session route-failure memory. Any transport failure (not only
+/// 403/429/5xx) marks the route unavailable for the cooldown so playback
+/// does not retry a known-blocked route on every line.
+void rememberRouteFailure(String base) {
+  if (!_knownPublicApiBases().contains(base)) return;
+  _unavailableUntil[base] = DateTime.now().add(_publicRouteCooldown);
+  if (_lastVerifiedPublicBase == base) {
+    _lastVerifiedPublicBase = null;
+    _lastVerifiedAt = null;
+  }
+}
+
+bool routeKnownUnavailable(String base) {
+  final until = _unavailableUntil[base];
+  return until != null && until.isAfter(DateTime.now());
+}
+
+/// The recently verified route, if any. Playback follows the route that
+/// actually delivered metadata (V1/V8) instead of guessing from VPN state.
+String? get lastVerifiedPublicApiBase {
+  final at = _lastVerifiedAt;
+  if (at == null || DateTime.now().difference(at) > _publicRouteTtl) {
+    return null;
+  }
+  return _lastVerifiedPublicBase;
+}
+
+void resetRouteMemoryForTest() {
+  _lastVerifiedPublicBase = null;
+  _lastVerifiedAt = null;
+  _unavailableUntil.clear();
+}
+
 void rememberVerifiedPublicApiBase(String base) {
   if (_knownPublicApiBases().contains(base)) {
     _unavailableUntil.remove(base);
@@ -79,6 +133,12 @@ void rememberVerifiedPublicApiBase(String base) {
         await prefs.setString(_routeBaseKey, base);
         await prefs.setInt(
             _routeAtKey, _lastVerifiedAt!.millisecondsSinceEpoch);
+        final vpn = VpnRoute.active;
+        if (vpn == null) {
+          await prefs.remove(_routeVpnKey);
+        } else {
+          await prefs.setBool(_routeVpnKey, vpn);
+        }
       } catch (_) {}
     }());
   }
@@ -95,43 +155,54 @@ Future<void> restorePersistedPublicApiBase() async {
     final at = prefs.getInt(_routeAtKey);
     if (base == null || at == null) return;
     final when = DateTime.fromMillisecondsSinceEpoch(at);
+    final ttl = base == vercelBackupBase
+        ? _persistedVercelRouteTtl
+        : _persistedRouteTtl;
     if (!_knownPublicApiBases().contains(base) ||
-        DateTime.now().difference(when) > _persistedRouteTtl) return;
+        DateTime.now().difference(when) > ttl) return;
+    // A route verified under a different VPN state must not lead now:
+    // e.g. Vercel verified with VPN off yesterday must not stay first
+    // after the user turns a VPN on (V1/V2). Unknown state is honoured.
+    final savedVpn = prefs.getBool(_routeVpnKey);
+    final currentVpn = VpnRoute.active;
+    if (savedVpn != null && currentVpn != null && savedVpn != currentVpn) {
+      return;
+    }
     _lastVerifiedPublicBase = base;
-    // Treat a restored route as recently verified for ordering; a failed
-    // read still records a failure and reorders immediately.
-    _lastVerifiedAt = DateTime.now();
+    // W-22: keep the original verification time so ordering freshness
+    // (_publicRouteTtl) is measured from verification, not app restart.
+    _lastVerifiedAt = when;
   } catch (_) {}
 }
 
-List<String> _knownPublicApiBases({
-  String? primary,
-  bool preferVercel = false,
-}) {
+List<String> _knownPublicApiBases({String? primary}) {
   final first = (primary ?? cloudflarePublicBase)
       .trim()
       .replaceAll(RegExp(r'/+$'), '');
+  // V1: Cloudflare + independent Supabase first, Vercel last (gated
+  // fallback) regardless of VPN state. Only a recently *verified* route
+  // may lead (see publicApiBases), which is how a genuinely blocked ISP
+  // still gets fast Vercel after the first verified failure.
   return <String>{
-    if (preferVercel) vercelBackupBase,
     if (first.isNotEmpty) first,
     independentPublicBase,
     cloudflarePublicBaseAlt,
-    if (!preferVercel) vercelBackupBase,
+    vercelBackupBase,
   }.toList();
 }
 
 /// Prefer the last verified public metadata route. Keep
 /// fallback hosts; never accept an arbitrary or upstream-returned URL.
 List<String> publicApiBases({String? primary, bool preferVercel = false}) {
-  final known = _knownPublicApiBases(
-    primary: primary,
-    preferVercel: VpnRoute.active == null ? preferVercel : VpnRoute.preferRelay,
-  );
+  // preferVercel is retained for call-site compatibility but deliberately
+  // ignored: VPN state / caller preference must not bypass the Vercel
+  // gate (V1). Verified reachability is the only promotion signal.
+  _installVpnListener();
+  final known = _knownPublicApiBases(primary: primary);
   final now = DateTime.now();
   _unavailableUntil.removeWhere((_, expires) => !expires.isAfter(now));
   final available = known.where((base) => !_unavailableUntil.containsKey(base)).toList();
   final candidates = available.isEmpty ? known : available;
-  if (VpnRoute.active != null) return candidates;
   final last = _lastVerifiedPublicBase;
   final at = _lastVerifiedAt;
   if (last == null ||

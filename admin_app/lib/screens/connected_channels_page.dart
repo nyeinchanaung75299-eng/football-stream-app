@@ -10,6 +10,8 @@ import '../services/connected_channel_source.dart';
 import '../widgets/match_destination_sheet.dart';
 import '../connected_channel_providers.dart';
 import '../widgets/admin_feedback.dart';
+import '../widgets/secret_text.dart';
+import '../services/stream_preview_diagnostics.dart';
 
 class ConnectedChannelsPage extends StatefulWidget {
   const ConnectedChannelsPage({super.key, this.sportsOnly = false});
@@ -26,7 +28,12 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
   int pageSize = 100;
   static const _backendPageSize = 100;
   String sourceFilter = '0';
-  late final githubSources = _loadGithubSources();
+  Future<Map<String, String>>? _githubSources;
+  bool _githubSourcesFailed = false;
+  Future<Map<String, String>> get githubSources =>
+      widget.sportsOnly
+          ? Future.value(const {})
+          : _githubSources ??= _loadGithubSources();
 
   Future<Map<String, String>> _loadGithubSources() async {
     try {
@@ -38,6 +45,7 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
               (row['display_name'] ?? row['repository']).toString(),
       };
     } catch (_) {
+      _githubSourcesFailed = true;
       return const {};
     }
   }
@@ -64,6 +72,30 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
   }
   Future<void> mutate(String action, Map<String, dynamic> fields) async {
     if (working) return;
+    if (const {'sync', 'settings', 'unlink', 'pause'}.contains(action)) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text(action == 'sync'
+              ? 'Sync connected channels?'
+              : action == 'unlink'
+                  ? 'Disconnect this channel?'
+                  : 'Change auto-sync?'),
+          content: Text(action == 'unlink'
+              ? 'The saved channel is kept; it will no longer follow source updates.'
+              : 'This updates connected channel entries on the server.'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(dialog, false),
+                child: const Text('Cancel')),
+            FilledButton(
+                onPressed: () => Navigator.pop(dialog, true),
+                child: const Text('Confirm')),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
     setState(() => working = true);
     try {
       await service.request(action, fields);
@@ -116,12 +148,17 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
                   ],
                 ]));
               }
-              return ListView(children: [
-              for (final channel in shown)
-                ListTile(title: Text(channel['name']?.toString() ?? 'Channel'),
-                  subtitle: Text(channel['category']?.toString() ?? ''),
-                  onTap: () => Navigator.pop(sheet, channel['id'].toString())),
-              ]);
+              return ListView.builder(
+                itemCount: shown.length,
+                itemBuilder: (_, index) {
+                  final channel = shown[index];
+                  return ListTile(
+                      title: Text(channel['name']?.toString() ?? 'Channel'),
+                      subtitle: Text(channel['category']?.toString() ?? ''),
+                      onTap: () =>
+                          Navigator.pop(sheet, channel['id'].toString()));
+                },
+              );
             })),
           ]),
         )),
@@ -135,7 +172,7 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
     try {
       final rows = await Supabase.instance.client.from('matches')
           .select('id,home_team,away_team,league,kickoff_at')
-          .eq('is_active', true).eq('is_finished', false).isFilter('deleted_at', null)
+          .eq('is_active', true).eq('is_finished', false).eq('publish_state', 'published').isFilter('deleted_at', null)
           .gte('kickoff_at', DateTime.now().toUtc().subtract(const Duration(hours: 12)).toIso8601String())
           .order('kickoff_at').limit(300).timeout(const Duration(seconds: 15));
       if (!mounted) return;
@@ -160,6 +197,10 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
     try {
       final response = await service.request('details', {'entry_id': row['id']});
       if (!mounted) return;
+      if (response['entry'] is! Map) {
+        notice('Could not load channel details.');
+        return;
+      }
       final entry = Map<String, dynamic>.from(response['entry'] as Map);
       final lines = (entry['streams'] as List? ?? []).whereType<Map>().toList();
       final meta = entry['event_meta'] as Map?;
@@ -192,7 +233,20 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
                   if (line['referer'] != null) const PopupMenuItem(value: 'referer', child: Text('Copy Referer')),
                   if (line['origin'] != null) const PopupMenuItem(value: 'origin', child: Text('Copy Origin')),
                 ],
-                onSelected: (field) => Clipboard.setData(ClipboardData(text: field == 'all' ? LineSharePayload.details(line) : line[field]?.toString() ?? '')),
+                onSelected: (field) async {
+                  final secret = field == 'all' ||
+                      field == 'key_id' ||
+                      field == 'key_data';
+                  if (secret && !await confirmSecretCopy(sheet)) return;
+                  await Clipboard.setData(ClipboardData(
+                      text: field == 'all'
+                          ? LineSharePayload.details(line)
+                          : line[field]?.toString() ?? ''));
+                  if (sheet.mounted) {
+                    ScaffoldMessenger.of(sheet).showSnackBar(
+                        const SnackBar(content: Text('Copied.')));
+                  }
+                },
               )]),
             ),
             if (lines.length == 1) FilledButton.tonalIcon(
@@ -205,10 +259,15 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
               TextButton(onPressed: () { Navigator.pop(sheet); chooseExisting(row); },
                 child: const Text('Add line to existing channel')),
             ],
-            if (entry['playlist_url'] != null) OutlinedButton.icon(
-              icon: const Icon(Icons.open_in_new), label: const Text('Open published playlist'),
-              onPressed: () => launchUrl(Uri.parse(entry['playlist_url'].toString()),
-                mode: LaunchMode.platformDefault, webOnlyWindowName: '_blank')),
+            if (sourcePlayerPage(entry['playlist_url']?.toString() ?? '') !=
+                null)
+              OutlinedButton.icon(
+                  icon: const Icon(Icons.open_in_new),
+                  label: const Text('Open published playlist'),
+                  onPressed: () => launchUrl(
+                      sourcePlayerPage(entry['playlist_url'].toString())!,
+                      mode: LaunchMode.platformDefault,
+                      webOnlyWindowName: '_blank')),
             for (final note in notes)
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -216,6 +275,12 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
                 subtitle: Text(note['reason'].toString()),
                 leading: const Icon(Icons.info_outline),
               ),
+            if (lines.isNotEmpty && row['connection'] != null)
+              const Padding(padding: EdgeInsets.only(top: 8),
+                child: Text('Already in My Channels, so Add to My Channels is hidden.')),
+            if (lines.isEmpty)
+              const Padding(padding: EdgeInsets.only(top: 8),
+                child: Text('No playable line resolved yet, so Add to Match / My Channels are unavailable.')),
             if (lines.isEmpty && notes.isEmpty && entry['playlist_url'] == null)
               const Text('This entry has no resolved native video line in the published source.'),
           ]),
@@ -267,15 +332,20 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
         icon: working ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.sync, size: 18),
         label: const Text('Sync now')),
     ]),
-    body: FutureBuilder<Map<String, dynamic>>(future: catalog, builder: (context, snapshot) {
+    body: AdminMaxWidth(child: FutureBuilder<Map<String, dynamic>>(future: catalog, builder: (context, snapshot) {
       if (snapshot.hasError && !snapshot.hasData) return AdminErrorPanel(
         message: 'Could not load connected channels. Check your connection and retry.',
         onRetry: refresh,
         retryLabel: 'Retry loading channels');
       if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
       final data = snapshot.data!;
-      final state = Map<String, dynamic>.from(data['state'] as Map);
-      final allRows = (data['entries'] as List).whereType<Map>().map((row) => Map<String, dynamic>.from(row)).toList();
+      final state = data['state'] is Map
+          ? Map<String, dynamic>.from(data['state'] as Map)
+          : <String, dynamic>{};
+      final allRows = (data['entries'] as List? ?? const [])
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList();
       final rows = AdminSubPaging.slice(allRows, page, pageSize, _backendPageSize);
       final checked = DateTime.tryParse(state['last_checked_at']?.toString() ?? '')?.toLocal();
       final total = (data['total'] as num?)?.toInt() ?? 0;
@@ -283,16 +353,21 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
         SwitchListTile.adaptive(dense: true, title: const Text('Auto-sync every 5 minutes', style: TextStyle(fontSize: 13)),
           subtitle: Text('${state['status']} • ${checked == null ? 'Not checked yet' : DateFormat('dd MMM, h:mm a').format(checked)}', style: const TextStyle(fontSize: 12)),
           value: state['enabled'] == true, onChanged: working ? null : (value) => mutate('settings', {'enabled': value})),
+        if (_githubSourcesFailed)
+          const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: Text('Source filter unavailable. Catalog still works.',
+                  style: TextStyle(fontSize: 12))),
         if ((state['unavailable_repositories'] as List? ?? []).isNotEmpty)
           Padding(padding: const EdgeInsets.symmetric(horizontal:12,vertical:4),child:Text(
             state['status'] == 'partial'
                 ? 'Partial sync · ${(state['unavailable_repositories'] as List).join(', ')}. Readable files still sync.'
                 : 'Sources unavailable: ${(state['unavailable_repositories'] as List).join(', ')}. Saved entries are retained.',
-            style:const TextStyle(fontSize:11))),
+            style:const TextStyle(fontSize:12))),
         if ((state['unavailable_source_files'] as List? ?? []).isNotEmpty)
           Padding(padding: const EdgeInsets.symmetric(horizontal:12,vertical:4),child:Text(
             'Unreadable Darkbyte files: ${(state['unavailable_source_files'] as List).take(3).join(', ')}',
-            style:const TextStyle(fontSize:11))),
+            style:const TextStyle(fontSize:12))),
         if (snapshot.connectionState == ConnectionState.waiting) const LinearProgressIndicator(),
         Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: TextField(controller: search,
           autocorrect: false, enableSuggestions: false, textInputAction: TextInputAction.search,
@@ -306,7 +381,7 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
           Expanded(child: DropdownButton<String>(isExpanded: true, value: sourceFilter,
             items: [
               const DropdownMenuItem(value: '0', child: Text('All providers')),
-              for (final source in connectedChannelProviders.entries)
+              for (final source in visibleConnectedChannelProviders.entries)
                 DropdownMenuItem(value: '${source.key}', child: Text(source.value)),
               for (final source in sourceNames.entries)
                 DropdownMenuItem(
@@ -337,6 +412,6 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
           },
           onPageSize: (value) { page = 0; pageSize = value; refresh(); }),
       ]);
-    }),
+    })),
   );
 }

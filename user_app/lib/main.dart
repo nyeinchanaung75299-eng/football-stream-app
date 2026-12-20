@@ -2,7 +2,6 @@ import 'viewer_notifications.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
-import 'package:posthog_flutter/posthog_flutter.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'analytics_service.dart';
 import 'backend_endpoint.dart';
@@ -73,7 +72,7 @@ class FootballViewerApp extends StatelessWidget {
           theme: AppTheme.light(),
           darkTheme: AppTheme.dark(),
           themeMode: AppThemeController.instance.mode,
-          navigatorObservers: [PosthogObserver()],
+          // V16: no automatic screen-view tracking; explicit events only.
           home: ViewerTabsPage(backendReady: backendReady,
             initialMatchId: Uri.base.queryParameters['match']),
         );

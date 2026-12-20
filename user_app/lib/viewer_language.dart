@@ -12,12 +12,17 @@ class ViewerLanguageController extends ChangeNotifier {
       ViewerLanguageController._();
   static const _key = 'viewer_language_v1';
   Locale? _locale;
+  int _version = 0;
   Locale? get locale => _locale;
   String get choice => _locale?.languageCode ?? 'system';
 
   Future<void> load() async {
+    // V31: a user choice made before load completes must not be
+    // overwritten by the stale persisted value.
+    final version = _version;
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (version != _version) return;
       final saved = prefs.getString(_key);
       _locale = switch (saved) {
         'en' => const Locale('en'),
@@ -29,6 +34,7 @@ class ViewerLanguageController extends ChangeNotifier {
   }
 
   Future<void> setChoice(String choice) async {
+    _version++;
     _locale = switch (choice) {
       'en' => const Locale('en'),
       'my' => const Locale('my', 'MM'),

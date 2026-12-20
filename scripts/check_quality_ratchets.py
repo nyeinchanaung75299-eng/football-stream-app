@@ -76,7 +76,25 @@ def metrics():
         for p in dart_files(app)
         if len(p.read_text(errors="ignore").splitlines()) > 800
     )
+    unused = 0
+    for app in ("admin_app", "user_app"):
+        files = dart_files(app)
+        texts = {f: f.read_text(errors="ignore") for f in files}
+        test_text = "".join(
+            f.read_text(errors="ignore")
+            for f in sorted((ROOT / app / "test").rglob("*.dart"))
+        )
+        for f in files:
+            if f.name == "main.dart":
+                continue
+            refs = sum(
+                1 for q, text in texts.items() if q != f and f.name in text
+            ) + (f.name in test_text)
+            if refs == 0:
+                unused += 1
+                print(f"UNUSED: {f.relative_to(ROOT)}")
     return {
+        "unused_dart_files": unused,
         "silent_catch_admin": count(r"catch \(_\)", dart_files("admin_app")),
         "silent_catch_viewer": count(r"catch \(_\)", dart_files("user_app")),
         "source_text_asserts": sum(

@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
+
+import 'viewer_connectivity.dart';
 
 /// Preserve successful data during refreshes and temporary network failures.
 /// An empty successful response still replaces the previous data.
@@ -32,6 +35,20 @@ class LiveFeedController<T> extends ChangeNotifier {
   bool _disposed = false;
   Timer? _retryTimer;
   int _autoRetriesUsed = 0;
+  // V9: retries pause while the owning tab is offstage/background.
+  bool _active = true;
+  bool get active => _active;
+
+  void setActive(bool value) {
+    if (_active == value) return;
+    _active = value;
+    if (!value) {
+      _retryTimer?.cancel();
+      _retryTimer = null;
+    } else if (_error != null && _pending == null) {
+      _scheduleAutoRetry();
+    }
+  }
 
   T? get data => _data;
   Object? get error => _error;
@@ -49,11 +66,18 @@ class LiveFeedController<T> extends ChangeNotifier {
   }
 
   void _scheduleAutoRetry() {
-    if (_disposed || _autoRetriesUsed >= autoRetryDelays.length) return;
-    final delay = autoRetryDelays[_autoRetriesUsed++];
+    if (_disposed || !_active || _autoRetriesUsed >= autoRetryDelays.length) {
+      return;
+    }
+    // V9: jitter so tabs/devices do not retry in lockstep after an outage.
+    final base = autoRetryDelays[_autoRetriesUsed++];
+    final delay = base * (0.8 + Random().nextDouble() * 0.4);
     _retryTimer?.cancel();
     _retryTimer = Timer(delay, () {
-      if (_disposed) return;
+      if (_disposed || !_active) return;
+      // No retry storm while offline; the next manual/tab refresh or
+      // poll after reconnect drives recovery.
+      if (viewerConnectivityCached().offline) return;
       unawaited(refresh());
     });
   }

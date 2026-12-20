@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'apk_action.dart';
 import 'dart:ui' show Rect;
@@ -34,16 +35,53 @@ Future<void> downloadAndInstallApk(
     throw const FormatException('APK download requires a valid HTTPS URL.');
   }
 
-  const maxBytes = 45 * 1024 * 1024;
+  // V13: matches the manifest cap in app_update_service.dart.
+  const maxBytes = 64 * 1024 * 1024;
   final dir = await (temporaryDirectory?.call() ?? getTemporaryDirectory());
   if (cancellation?.isCancelled == true) throw const ApkDownloadCancelled();
   final client = clientFactory?.call() ?? http.Client();
-  final file = File('${dir.path}/NCA-update.apk');
+  // V14: the partial file is keyed by the expected hash, so an interrupted
+  // download resumes across sessions and can never mix two releases.
+  // Explicit cancel and hash mismatch still delete it (see finally).
+  final file = File('${dir.path}/NCA-update-${expected.substring(0, 16)}.apk');
   var received = 0;
   int? total;
   var verified = false;
+  var keepPartial = false;
   try {
-    if (await file.exists()) await file.delete();
+    // Bound disk use: drop verified/partial files from other releases and
+    // the pre-V14 unkeyed name.
+    try {
+      await for (final entry in dir.list()) {
+        if (entry is File &&
+            entry.path != file.path &&
+            entry.uri.pathSegments.last.startsWith('NCA-update') &&
+            entry.path.endsWith('.apk')) {
+          await entry.delete();
+        }
+      }
+    } catch (error) {
+      debugPrint('[apk] stale update cleanup failed: $error');
+    }
+    if (await file.exists()) {
+      received = await file.length();
+      if (received > maxBytes) {
+        await file.delete();
+        received = 0;
+      }
+    }
+    // A previous session may have finished downloading but not installed.
+    if (received > 0) {
+      final existing = await sha256.bind(file.openRead()).first;
+      if (existing.toString().toLowerCase() == expected) {
+        verified = true;
+        onProgress?.call(1);
+        await _deliver(file, action, sharePositionOrigin, deliverVerifiedFile,
+            cancellation);
+        return;
+      }
+    }
+    for (var hashAttempt = 0; hashAttempt < 2; hashAttempt++) {
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
         if (cancellation?.isCancelled == true) {
@@ -106,6 +144,10 @@ Future<void> downloadAndInstallApk(
             if (total != null && total > 0) {
               // Leave Cancel enabled until checksum verification finishes.
               onProgress?.call((received / total).clamp(0.0, 0.99).toDouble());
+            } else {
+              // V14: negative progress encodes bytes received when the
+              // server gives no total, so the UI never sticks on Starting.
+              onProgress?.call(-received.toDouble());
             }
           }
           await sink.flush();
@@ -120,7 +162,12 @@ Future<void> downloadAndInstallApk(
         if (cancellation?.isCancelled == true) throw const ApkDownloadCancelled();
         // Transient network/idle failure: keep received bytes and retry with
         // a matching Content-Range. A hash mismatch never starts an install.
-        if (attempt == 2) rethrow;
+        if (attempt == 2) {
+          // V14: keep the partial file so the next session resumes instead
+          // of restarting from zero on a poor link.
+          keepPartial = received > 0;
+          rethrow;
+        }
       }
     }
 
@@ -128,60 +175,90 @@ Future<void> downloadAndInstallApk(
     final digest = await sha256.bind(file.openRead()).first;
     if (cancellation?.isCancelled == true) throw const ApkDownloadCancelled();
     if (digest.toString().toLowerCase() != expected) {
+      // V14: one full retry on hash mismatch (a resumed partial can be
+      // corrupt in a way Range cannot repair); then fail closed.
+      if (hashAttempt == 0) {
+        if (await file.exists()) await file.delete();
+        received = 0;
+        total = null;
+        continue;
+      }
       throw StateError('Downloaded APK failed SHA-256 verification.');
     }
     verified = true;
     onProgress?.call(1);
-    if (deliverVerifiedFile != null) {
-      await deliverVerifiedFile(file.path, action);
-      return;
-    }
-    // Export only after hash verification. Android's document picker and
-    // FileProvider require no photo/storage permission.
-    if (action == ApkAction.save) {
-      await FlutterFileDialog.saveFile(
-        params: SaveFileDialogParams(
-          sourceFilePath: file.path,
-          fileName: 'NCA-update.apk',
-        ),
-      );
-      return;
-    }
-    if (action == ApkAction.share) {
-      final result = await SharePlus.instance.share(
-        ShareParams(
-          files: [
-            XFile(
-              file.path,
-              mimeType: 'application/vnd.android.package-archive',
-            ),
-          ],
-          title: 'NCA APK',
-          sharePositionOrigin: sharePositionOrigin,
-        ),
-      );
-      if (result.status == ShareResultStatus.unavailable)
-        throw StateError('APK sharing unavailable.');
-      return;
-    }
-    final compatibility = await const MethodChannel('nca/apk_inspector')
-        .invokeMethod<String>('validate', {'path': file.path});
-    if (compatibility != 'ready') {
-      throw StateError('APK compatibility: ' + (compatibility ?? 'invalid_apk'));
-    }
-    final openResult = await OpenFilex.open(
-      file.path,
-      type: 'application/vnd.android.package-archive',
-    );
-    if (openResult.type != ResultType.done) {
-      throw StateError(
-        'Could not open Android installer: ${openResult.message}',
-      );
+    await _deliver(file, action, sharePositionOrigin, deliverVerifiedFile,
+        cancellation);
+    return;
     }
   } finally {
     client.close();
-    // A verified APK may still be in use by the Android installer or share
-    // sheet. Incomplete, rejected and cancelled files should not stay on disk.
-    if (!verified && await file.exists()) await file.delete();
+    // A verified APK may still be in use by the Android installer; it is
+    // reused for the same hash and cleaned up when another release starts.
+    // Cancelled/rejected files are deleted; a network-interrupted partial
+    // is kept for cross-session resume (V14).
+    if (!verified && !keepPartial && await file.exists()) await file.delete();
   }
+}
+
+Future<void> _deliver(
+  File file,
+  ApkAction action,
+  Rect? sharePositionOrigin,
+  Future<void> Function(String, ApkAction)? deliverVerifiedFile,
+  ApkDownloadCancellation? cancellation,
+) async {
+  if (cancellation?.isCancelled == true) throw const ApkDownloadCancelled();
+  if (deliverVerifiedFile != null) {
+    await deliverVerifiedFile(file.path, action);
+    return;
+  }
+  // Export only after hash verification. Android's document picker and
+  // FileProvider require no photo/storage permission.
+  if (action == ApkAction.save) {
+    await FlutterFileDialog.saveFile(
+      params: SaveFileDialogParams(
+        sourceFilePath: file.path,
+        fileName: 'NCA-update.apk',
+      ),
+    );
+    // V14: the copy is saved; do not keep the verified file around.
+    if (await file.exists()) await file.delete();
+    return;
+  }
+  if (action == ApkAction.share) {
+    final result = await SharePlus.instance.share(
+      ShareParams(
+        files: [
+          XFile(
+            file.path,
+            mimeType: 'application/vnd.android.package-archive',
+          ),
+        ],
+        title: 'NCA APK',
+        sharePositionOrigin: sharePositionOrigin,
+      ),
+    );
+    if (result.status == ShareResultStatus.unavailable)
+      throw StateError('APK sharing unavailable.');
+    if (await file.exists()) await file.delete();
+    return;
+  }
+  final compatibility = await const MethodChannel('nca/apk_inspector')
+      .invokeMethod<String>('validate', {'path': file.path});
+  if (compatibility != 'ready') {
+    throw StateError('APK compatibility: ' + (compatibility ?? 'invalid_apk'));
+  }
+  if (cancellation?.isCancelled == true) throw const ApkDownloadCancelled();
+  final openResult = await OpenFilex.open(
+    file.path,
+    type: 'application/vnd.android.package-archive',
+  );
+  if (openResult.type != ResultType.done) {
+    throw StateError(
+      'Could not open Android installer: ${openResult.message}',
+    );
+  }
+  // Install: the Android installer reads the file asynchronously, so it is
+  // kept until the next update download cleans it up (see above).
 }

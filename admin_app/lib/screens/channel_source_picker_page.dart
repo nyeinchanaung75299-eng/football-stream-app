@@ -18,11 +18,18 @@ class _ChannelSourcePickerPageState extends State<ChannelSourcePickerPage> {
   Future<List<Map<String, dynamic>>>? _guide;
   String? openingId;
 
+  bool _guideFailed = false;
+  @override
+  void initState() {
+    super.initState();
+    _guide = _loadGuide();
+  }
+
   Future<List<Map<String, dynamic>>> _loadGuide() async {
     try {
       return await service.listEpgFixtureChannels();
     } catch (_) {
-      // Keep ordinary channel-name search usable if EPG is unavailable.
+      _guideFailed = true;
       return <Map<String, dynamic>>[];
     }
   }
@@ -67,7 +74,7 @@ class _ChannelSourcePickerPageState extends State<ChannelSourcePickerPage> {
           child: ListTile(
             enabled: openingId == null,
             leading: image.startsWith('https://')
-                ? Image.network(image,
+                ? Image.network(image, cacheWidth: 104,
                     width: 52,
                     height: 42,
                     fit: BoxFit.contain,
@@ -99,6 +106,25 @@ class _ChannelSourcePickerPageState extends State<ChannelSourcePickerPage> {
 
   Future<void> choose(Map<String, dynamic> row) async {
     if (openingId != null) return;
+    if (row['is_active'] == false) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('Hidden channel'),
+          content: const Text(
+              'This channel is hidden/inactive. Use its line anyway?'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(dialog, false),
+                child: const Text('Cancel')),
+            FilledButton(
+                onPressed: () => Navigator.pop(dialog, true),
+                child: const Text('Use line')),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => openingId = row['id'].toString());
     try {
@@ -126,15 +152,12 @@ class _ChannelSourcePickerPageState extends State<ChannelSourcePickerPage> {
             child: ChannelSearchField(
               controller: search,
               onChanged: (value) {
-                if (value.trim().isNotEmpty) {
-                  _guide ??= _loadGuide();
-                }
                 setState(() {});
               },
             ),
           ),
         ),
-        body: FutureBuilder<List<Map<String, dynamic>>>(
+        body: AdminMaxWidth(child: FutureBuilder<List<Map<String, dynamic>>>(
           future: catalog,
           builder: (context, snapshot) {
             if (snapshot.hasError && !snapshot.hasData) {
@@ -152,17 +175,28 @@ class _ChannelSourcePickerPageState extends State<ChannelSourcePickerPage> {
               return _channelResults(snapshot.data!);
             }
             return FutureBuilder<List<Map<String, dynamic>>>(
-              future: _guide ??= _loadGuide(),
+              future: _guide,
               builder: (context, guideSnapshot) {
                 final rows = searchChannelsWithEpg(
                     snapshot.data!, guideSnapshot.data ?? [], query);
                 if (rows.isEmpty && !guideSnapshot.hasData) {
                   return const Center(child: CircularProgressIndicator());
                 }
+                if (_guideFailed) {
+                  return Column(children: [
+                    const Padding(
+                      padding: EdgeInsets.all(8),
+                      child: Text(
+                          'TV schedule search unavailable. Channel name search still works.',
+                          style: TextStyle(fontSize: 12)),
+                    ),
+                    Expanded(child: _channelResults(rows)),
+                  ]);
+                }
                 return _channelResults(rows);
               },
             );
           },
-        ),
+        )),
       );
 }

@@ -23,9 +23,10 @@ class _ChannelPlaybackTestPageState extends State<ChannelPlaybackTestPage> {
   Future<Map<String,dynamic>> load()async{
     final raw=await FunctionGateway.invoke('stream-health',body:{'action':'preview','channel_line_id':widget.lineId});
     final result=Map<String,dynamic>.from(raw as Map);
-    for(final base in publicApiBases()){
+    // Cloudflare only: test playback must not ride Vercel (A-44/A-45).
+    for(final base in publicApiBases().where((b)=>b!=vercelBackupBase)){
       try{
-        final response=await http.get(Uri.parse('$base/channels/${widget.channelId}/streams')).timeout(const Duration(seconds:12));
+        final response=await http.get(Uri.parse('$base/channels/${widget.channelId}/streams')).timeout(const Duration(seconds:8));
         if(response.statusCode!=200)continue;
         final data=jsonDecode(response.body) as Map;
         for(final row in (data['streams'] as List? ?? const [])){
@@ -35,24 +36,28 @@ class _ChannelPlaybackTestPageState extends State<ChannelPlaybackTestPage> {
     }
     throw StateError('No configured playback route. Check this line’s DRM configuration and visibility.');
   }
+  Map<String,dynamic>? _pendingResult;
   Future<void> onResult(Map<String,dynamic> data)async{
-    if(recorded)return;recorded=true;
+    if(recorded)return;
+    _pendingResult=data;
     try{
       final loaded=await preview;
       await FunctionGateway.invoke('stream-health',body:{'action':'record_playback','channel_line_id':widget.lineId,
-        'version':loaded['version'],...data,'device':kIsWeb?'Admin Web':defaultTargetPlatform.name});
+        'version':loaded['version'],...data,'device':kIsWeb?'Admin Web':defaultTargetPlatform.name})
+          .timeout(const Duration(seconds:12));
+      recorded=true; // only after the save succeeds: retry stays possible
       if(mounted)setState(()=>status=data['status']=='verified'?'Decoded video verified on this device':data['status']=='unsupported'?'Unsupported on this device':'Video test failed on this device');
-    }catch(_){if(mounted)setState(()=>status='The result could not be saved. Refresh and test again.');}
+    }catch(_){if(mounted)setState(()=>status='The result could not be saved. Tap Retry save.');}
   }
   @override
-  Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Test Video')),body:FutureBuilder<Map<String,dynamic>>(
+  Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Test Video')),body:AdminMaxWidth(child: FutureBuilder<Map<String,dynamic>>(
     future:preview,builder:(context,snapshot){
       if(snapshot.hasError&&!snapshot.hasData)return AdminErrorPanel(
         message:'No configured playback route. Check DRM configuration and channel visibility, then retry.',
         onRetry:()=>setState((){recorded=false;status=null;preview=load();}),
         retryLabel:'Retry video test');
       if(!snapshot.hasData)return const Center(child:CircularProgressIndicator());
-      return Column(children:[if(status!=null)Padding(padding:const EdgeInsets.all(12),child:Text(status!)),
+      return Column(children:[if(status!=null)Padding(padding:const EdgeInsets.all(12),child:Row(children:[Expanded(child:Text(status!)),if(!recorded&&_pendingResult!=null)TextButton(onPressed:()=>onResult(_pendingResult!),child:const Text('Retry save'))])),
         Expanded(child:ChannelPlaybackFrame(html:channelPlaybackDocument(Map<String,dynamic>.from(snapshot.data!['line'] as Map),nonce),nonce:nonce,onResult:onResult))]);
-    }));
+    })));
 }

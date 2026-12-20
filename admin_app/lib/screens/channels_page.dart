@@ -10,6 +10,7 @@ import '../services/channel_group_order_service.dart';
 import 'channel_group_order_page.dart';
 import '../widgets/channel_search_field.dart';
 import '../widgets/admin_feedback.dart';
+import '../source_line_validation.dart';
 import 'live_links_page.dart';
 
 const channelGroupPresets = <String>[
@@ -168,7 +169,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
       builder: (dialog) => AlertDialog(
         title: const Text('Delete TV channel?'),
         content: Text(
-            'Permanently delete "$name", its stream lines and linked match lines? This cannot be undone.'),
+            'Delete "$name" and its stream lines? Linked match lines are also removed and cannot be restored by Undo.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialog).pop(false),
@@ -185,8 +186,54 @@ class _ChannelsPageState extends State<ChannelsPage> {
     if (confirmed != true || !mounted) return;
     setState(() => addingChannelId = id);
     try {
-      await Supabase.instance.client.from('channels').delete().eq('id', id);
-      if (mounted) refresh();
+      final db = Supabase.instance.client;
+      final channelRows = await db
+          .from('channels')
+          .select(
+              'id,name,category,image_url,is_active,sort_order,category_locked,image_locked')
+          .eq('id', id)
+          .timeout(const Duration(seconds: 12));
+      final lineRows = await db
+          .from('channel_lines')
+          .select(
+              'id,channel_id,label,stream_url,stream_type,referer,origin,key_id,key_data,sort_order,is_active,configuration_status')
+          .eq('channel_id', id)
+          .timeout(const Duration(seconds: 12));
+      final deleted = await db
+          .from('channels')
+          .delete()
+          .eq('id', id)
+          .select('id')
+          .timeout(const Duration(seconds: 12));
+      if (deleted.isEmpty) {
+        throw StateError('Delete was not confirmed.');
+      }
+      if (mounted) {
+        refresh();
+        showAdminMessage(context, 'Channel deleted.',
+            actionLabel: 'Undo', onAction: () async {
+          try {
+            await db
+                .from('channels')
+                .upsert(List<Map<String, dynamic>>.from(channelRows),
+                    onConflict: 'id', ignoreDuplicates: true)
+                .timeout(const Duration(seconds: 12));
+            if (lineRows.isNotEmpty) {
+              await db
+                  .from('channel_lines')
+                  .upsert(List<Map<String, dynamic>>.from(lineRows),
+                      onConflict: 'id', ignoreDuplicates: true)
+                  .timeout(const Duration(seconds: 12));
+            }
+            if (mounted) refresh();
+          } catch (error) {
+            if (mounted) {
+              showAdminError(
+                  context, 'Could not restore the channel.', error);
+            }
+          }
+        });
+      }
     } catch (error) {
       if (mounted) {
         showAdminError(
@@ -281,10 +328,15 @@ class _ChannelsPageState extends State<ChannelsPage> {
                       channelMatchesSearch(r, search.text) &&
                       (activeGroup == 'All' || catalogGroup(r) == activeGroup))
                   .toList();
+              final groupRanks = {for (var i = 0; i < availableGroups.length; i++) availableGroups[i]: i};
+              final filteredCounts = <String, int>{};
+              for (final r in rows) {
+                final g = catalogGroup(r);
+                filteredCounts[g] = (filteredCounts[g] ?? 0) + 1;
+              }
               rows.sort((a, b) {
-                final byGroup = availableGroups
-                    .indexOf(catalogGroup(a))
-                    .compareTo(availableGroups.indexOf(catalogGroup(b)));
+                final byGroup = (groupRanks[catalogGroup(a)] ?? 9999)
+                    .compareTo(groupRanks[catalogGroup(b)] ?? 9999);
                 if (byGroup != 0) return byGroup;
                 final byOrder = ((a['sort_order'] as num?)?.toInt() ?? 0)
                     .compareTo((b['sort_order'] as num?)?.toInt() ?? 0);
@@ -299,7 +351,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                       snapshot.hasError)
                     const LinearProgressIndicator(),
                   SizedBox(
-                    height: 48,
+                    height: 40,
                     child: ListView(
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       scrollDirection: Axis.horizontal,
@@ -355,7 +407,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                             },
                             child: ListView.builder(
                             physics: const AlwaysScrollableScrollPhysics(),
-                            padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
+                            padding: const EdgeInsets.fromLTRB(12, 4, 12, 80),
                             itemCount: rows.length,
                             itemBuilder: (context, index) {
                               final row = rows[index];
@@ -371,7 +423,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                                       padding: const EdgeInsets.fromLTRB(
                                           7, 10, 7, 7),
                                       child: Text(
-                                        '$group (${rows.where((r) => catalogGroup(r) == group).length})',
+                                        '$group (${filteredCounts[group] ?? 0})',
                                         style: Theme.of(context)
                                             .textTheme
                                             .titleMedium
@@ -386,8 +438,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
                                           ? ResilientLogo(
                                               value: image,
                                               channelId: row['id']?.toString(),
-                                              width: 52,
-                                              height: 42,
+                                              width: 44,
+                                              height: 36,
                                               fit: BoxFit.contain,
                                               fallback: const Icon(Icons.tv),
                                             )
@@ -681,10 +733,19 @@ class _ChannelEditorState extends State<_ChannelEditor> {
               !valid(line.url.text.trim()) ||
               !valid(line.referer.text.trim(), optional: true) ||
               !valid(line.origin.text.trim(), optional: true) ||
-              (line.keyId.text.trim().isEmpty !=
-                  line.keyData.text.trim().isEmpty),
+              manualClearKeyError(
+                    streamType: Uri.parse(line.url.text.trim())
+                            .path
+                            .toLowerCase()
+                            .endsWith('.mpd')
+                        ? 'dash'
+                        : 'auto',
+                    keyId: line.keyId.text,
+                    keyData: line.keyData.text,
+                  ) !=
+                  null,
         )) {
-      notice('Add a name, category and valid stream URL. Keys must be a pair.');
+      notice('Add a name, category and valid stream URL. ClearKey must be a valid DASH pair (32 hex chars each).');
       return;
     }
     setState(() => saving = true);
@@ -693,12 +754,16 @@ class _ChannelEditorState extends State<_ChannelEditor> {
       final fields = {
         'name': name.text.trim(),
         'category': category.text.trim(),
-        'category_locked': true,
+        // A-18: only lock the category when the operator actually changed it.
+        if (widget.channel == null ||
+            category.text.trim() !=
+                (widget.channel?['category']?.toString() ?? '').trim())
+          'category_locked': true,
         'image_url': image.text.trim().isEmpty ? null : image.text.trim(),
         if (image.text.trim() !=
             (widget.channel?['image_url']?.toString() ?? '').trim())
           'image_locked': true,
-        'sort_order': int.tryParse(order.text) ?? 0,
+        'sort_order': int.tryParse(order.text.trim()) ?? 0,
         'is_active': active,
       };
       final edits = <Map<String, dynamic>>[];
@@ -724,7 +789,12 @@ class _ChannelEditorState extends State<_ChannelEditor> {
           'origin': nullable(line.origin.text),
           'key_id': nullable(line.keyId.text),
           'key_data': nullable(line.keyData.text),
-          'sort_order': line.original['sort_order'] ?? index,
+          'sort_order': line.original['sort_order'] ??
+              (lines
+                      .map((l) => (l.original['sort_order'] as num?)?.toInt() ?? -1)
+                      .fold<int>(-1, (a, b) => a > b ? a : b) +
+                  1 +
+                  index),
           'stream_type': url == line.originalUrl
               ? (line.original['stream_type'] ?? type)
               : type,
@@ -752,13 +822,15 @@ class _ChannelEditorState extends State<_ChannelEditor> {
         }
         edits.add(changed);
       }
-      await db.rpc('save_channel_editor', params: {
-        'p_channel_id': widget.channel?['id'],
-        'p_fields': fields,
-        'p_lines': edits,
-        'p_removed_ids':
-            removed.map((line) => line.id).whereType<String>().toList(),
-      });
+      await db
+          .rpc('save_channel_editor', params: {
+            'p_channel_id': widget.channel?['id'],
+            'p_fields': fields,
+            'p_lines': edits,
+            'p_removed_ids':
+                removed.map((line) => line.id).whereType<String>().toList(),
+          })
+          .timeout(const Duration(seconds: 20));
       if (mounted) _formExit.savedPop(context, true);
     } catch (error) {
       if (mounted) {

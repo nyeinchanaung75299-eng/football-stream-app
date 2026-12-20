@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../widgets/admin_feedback.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -40,7 +41,7 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
   final _scanner = const WebsiteDetectorService();
   final _detected = <DetectedStream>[];
 
-  String _scanMode = 'browser';
+  String _scanMode = 'html'; // A-67: don't burn Browser Run quota by default
   bool _approved = false;
   bool _scanning = false;
   bool _partialScan = false;
@@ -99,6 +100,7 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
           .scan(
             rawUrl,
             browser: _scanMode == 'browser',
+            authorized: _approved,
           )
           .timeout(
             const Duration(seconds: 30),
@@ -128,13 +130,18 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
         _diagnostics = result.diagnostics;
       });
     } catch (e) {
-      if (mounted) {
+      if (mounted && generation == _scanGeneration) {
+        final detail = e is TimeoutException
+            ? e.message
+            : redactedErrorDetails(e);
         setState(() {
-          _scanError = 'The scan could not finish. Check the URL and your connection, then try again.';
+          _scanError = 'The scan could not finish. $detail';
         });
       }
     } finally {
-      if (mounted) setState(() => _scanning = false);
+      if (mounted && generation == _scanGeneration) {
+        setState(() => _scanning = false);
+      }
     }
   }
 
@@ -256,6 +263,11 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
     );
   }
 
+  Future<void> _copy(String text, String label) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) showAdminMessage(context, '$label copied.');
+  }
+
   Widget _streamCard(DetectedStream stream, {bool suggested = false}) {
     return Card(
       child: Padding(
@@ -281,16 +293,13 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
               runSpacing: 8,
               children: [
                 OutlinedButton.icon(
-                  onPressed: () => Clipboard.setData(
-                    ClipboardData(text: stream.url),
-                  ),
+                  onPressed: () => _copy(stream.url, 'URL'),
                   icon: const Icon(Icons.copy),
                   label: const Text('Copy URL'),
                 ),
                 if (stream.referer.isNotEmpty || stream.origin.isNotEmpty)
                   OutlinedButton.icon(
-                      onPressed: () => Clipboard.setData(
-                          ClipboardData(text: stream.copyDetails)),
+                      onPressed: () => _copy(stream.copyDetails, 'Details'),
                       icon: const Icon(Icons.copy_all_rounded),
                       label: const Text('Copy details')),
                 OutlinedButton.icon(
@@ -313,11 +322,11 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                 ],
                 FilledButton.icon(
                   onPressed: () => widget.selectionMode
-                      ? Navigator.pop(context, stream)
+                      ? Navigator.pop(context, widget.qualityMode ? [stream] : stream)
                       : _add(stream),
                   icon: const Icon(Icons.add_link),
                   label: Text(
-                      widget.selectionMode ? 'USE LINE' : 'Add to Servers'),
+                      widget.selectionMode ? 'Use line' : 'Add to Servers'),
                 ),
               ],
             ),
@@ -332,7 +341,7 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
     final colors = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(title: const Text('Stream Detector · Web')),
-      body: Center(
+      body: AdminMaxWidth(child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 780),
           child: ListView(
@@ -357,6 +366,11 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                         key: const Key('website-scan-url'),
                         enabled: !_scanning,
                         controller: _website,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        onChanged: (_) {
+                          if (_approved) setState(() => _approved = false);
+                        },
                         keyboardType: TextInputType.url,
                         textInputAction: TextInputAction.go,
                         maxLines: 2,
@@ -443,10 +457,10 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                               )
                             : const Icon(Icons.radar),
                         label: Text(_scanning
-                            ? 'SCANNING WEBSITE...'
+                            ? 'Scanning website…'
                             : _scanMode == 'browser'
-                                ? 'DETECT NETWORK STREAMS'
-                                : 'SCAN WEBSITE HTML'),
+                                ? 'Detect network streams'
+                                 : 'Scan website HTML'),
                       ),
                     ],
                   ),
@@ -552,9 +566,8 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                         ],
                         const SizedBox(height: 10),
                         OutlinedButton.icon(
-                          onPressed: () => Clipboard.setData(
-                            ClipboardData(text: _website.text.trim()),
-                          ),
+                          onPressed: () =>
+                              _copy(_website.text.trim(), 'Website URL'),
                           icon: const Icon(Icons.copy),
                           label: const Text('Copy website URL'),
                         ),
@@ -603,6 +616,9 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                     TextField(
                       key: const Key('web-stream-url'),
                       controller: _manual,
+                      keyboardType: TextInputType.url,
+                      autocorrect: false,
+                      enableSuggestions: false,
                       minLines: 2,
                       maxLines: 3,
                       onChanged: (_) => setState(() => _manualResult = null),
@@ -633,11 +649,17 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                     ),
                     TextField(
                       controller: _referer,
+                      keyboardType: TextInputType.url,
+                      autocorrect: false,
+                      enableSuggestions: false,
                       decoration: const InputDecoration(
                           labelText: 'Referer (optional)'),
                     ),
                     TextField(
                       controller: _origin,
+                      keyboardType: TextInputType.url,
+                      autocorrect: false,
+                      enableSuggestions: false,
                       decoration:
                           const InputDecoration(labelText: 'Origin (optional)'),
                     ),
@@ -662,7 +684,7 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
             ],
           ),
         ),
-      ),
+      )),
     );
   }
 }

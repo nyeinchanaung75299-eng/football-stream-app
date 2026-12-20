@@ -20,8 +20,10 @@ class HighlightsSourcePage extends StatefulWidget {
     super.key,
     this.service = const PublicHighlightsService(),
     this.onTabSelected,
+    this.active = true,
   });
   final PublicHighlightsService service;
+  final bool active;
   final ValueChanged<int>? onTabSelected;
   @override
   State<HighlightsSourcePage> createState() => _HighlightsSourcePageState();
@@ -34,7 +36,14 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
   String _query = '';
   String? _league;
   bool _todayOnly = false;
-  bool _loading = false, _hasMore = true, _opening = false;
+  bool _loading = false, _hasMore = true;
+  // V26: per-card opening state instead of disabling every card.
+  String? _openingId;
+  bool _pendingReload = false;
+  // Filter snapshot the current items were loaded with (V26 double-filter).
+  String _appliedQuery = '';
+  String? _appliedLeague;
+  bool _appliedTodayOnly = false;
   bool _retryMore = false;
   // Viewer-32: true when the server applied search/filter (complete
   // results); false only on the pre-migration local-filter fallback.
@@ -62,35 +71,59 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
     super.dispose();
   }
 
+  int _lastAutoPaginateOffset = -1;
+
   void _nearEnd() {
+    // V9: no auto-pagination while offstage, and never repeatedly for the
+    // same offset on a short filtered list (post-frame callback loop).
+    if (!widget.active || _offset == _lastAutoPaginateOffset) return;
     if (_scroll.hasClients &&
         _scroll.position.extentAfter < 300 &&
         _hasMore &&
         !_loading &&
-        _error == null)
+        _error == null) {
+      _lastAutoPaginateOffset = _offset;
       _load(more: true);
+    }
   }
 
-  static const _cacheKey = 'viewer_highlights_cache_v1';
+  // V7: v2 cache holds metadata only. The v1 cache persisted raw rows
+  // including stream lines/keys/headers in plaintext; it is deleted.
+  static const _cacheKey = 'viewer_highlights_cache_v2';
+  static const _legacyCacheKey = 'viewer_highlights_cache_v1';
+  static const _metadataFields = [
+    'id', 'title', 'league', 'home_team', 'away_team', 'home_score',
+    'away_score', 'kickoff_at', 'is_finished', 'home_logo_url',
+    'away_logo_url', 'thumbnail_url',
+  ];
+
+  static Map<String, dynamic> _metadataOnly(Map<String, dynamic> row) => {
+    for (final field in _metadataFields)
+      if (row[field] != null) field: row[field],
+  };
 
   /// Last-good fallback: paint the saved first page during an outage;
   /// the live request still replaces it when it succeeds.
   Future<void> _restoreLastGood() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_legacyCacheKey);
       final raw = prefs.getString(_cacheKey);
       if (raw == null || raw.isEmpty) return;
       final decoded = jsonDecode(raw);
       if (decoded is! Map || decoded['rows'] is! List) return;
       final saved = DateTime.tryParse(decoded['saved_at']?.toString() ?? '');
       if (saved == null ||
+          saved.toUtc().isAfter(DateTime.now().toUtc()) ||
           DateTime.now().toUtc().difference(saved.toUtc()) >
-              const Duration(hours: 24)) {
+              const Duration(hours: 12) ||
+          saved.toUtc().isAfter(DateTime.now().toUtc())) {
         return;
       }
       final rows = (decoded['rows'] as List)
           .whereType<Map>()
-          .map((row) => Map<String, dynamic>.from(row))
+          .map((row) => _metadataOnly(Map<String, dynamic>.from(row)))
+          .take(PublicHighlightsService.pageSize)
           .toList();
       if (!mounted || _items.isNotEmpty || rows.isEmpty) return;
       setState(() {
@@ -100,14 +133,28 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
     } catch (_) {}
   }
 
+  String? _lastSavedEncoded;
+
   Future<void> _saveLastGood(List<Map<String, dynamic>> rows) async {
     try {
+      // V32: cap to one page and skip unchanged writes.
+      // Metadata only: never persist lines/stream_url/key/header data.
+      final capped = rows
+          .take(PublicHighlightsService.pageSize)
+          .map(_metadataOnly)
+          .toList();
+      final contentKey = jsonEncode(capped);
+      if (contentKey == _lastSavedEncoded ||
+          contentKey.length > 512 * 1024) {
+        return;
+      }
+      _lastSavedEncoded = contentKey;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(
         _cacheKey,
         jsonEncode({
           'saved_at': DateTime.now().toUtc().toIso8601String(),
-          'rows': rows,
+          'rows': capped,
         }),
       );
     } catch (_) {}
@@ -119,21 +166,30 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
     final delay = delays[_autoRetriesUsed++];
     _retryTimer?.cancel();
     _retryTimer = Timer(delay, () {
-      if (mounted) _load(more: more);
+      if (mounted && widget.active) _load(more: more);
     });
   }
 
   Future<void> _load({bool more = false}) async {
-    if (_loading) return;
+    if (_loading) {
+      // V26: a filter change mid-load is queued, not lost; bumping the
+      // epoch discards the stale in-flight result.
+      if (!more) {
+        _pendingReload = true;
+        _epoch++;
+      }
+      return;
+    }
     if (!more) _epoch++;
     final epoch = _epoch, offset = more ? _offset : 0;
+    final loadQuery = _query, loadLeague = _league, loadToday = _todayOnly;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final page = await widget.service.search(offset,
-          query: _query, league: _league, todayOnly: _todayOnly);
+          query: loadQuery, league: loadLeague, todayOnly: loadToday);
       final rows = page.rows;
       if (!mounted || epoch != _epoch) return;
       _autoRetriesUsed = 0;
@@ -143,6 +199,9 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
       }
       setState(() {
         _serverFiltered = page.serverFiltered;
+        _appliedQuery = loadQuery;
+        _appliedLeague = loadLeague;
+        _appliedTodayOnly = loadToday;
         _knownLeagues.addAll(
             rows.map((row) => (row['league'] ?? 'Highlights').toString()));
         final map = <String, Map<String, dynamic>>{
@@ -165,11 +224,19 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
         _scheduleAutoRetry(more: more);
       }
     } finally {
-      if (mounted && epoch == _epoch) {
-        setState(() => _loading = false);
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _nearEnd();
-        });
+      if (mounted) {
+        final reload = _pendingReload;
+        _pendingReload = false;
+        if (epoch == _epoch || reload) {
+          setState(() => _loading = false);
+        }
+        if (reload) {
+          unawaited(_load());
+        } else if (epoch == _epoch) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _nearEnd();
+          });
+        }
       }
     }
   }
@@ -177,27 +244,62 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
   // Viewer-32: re-query the server (debounced) instead of only filtering
   // loaded pages.
   void _scheduleFilterReload() {
+    _epoch++; // V26: in-flight results for old filters are stale now.
     _filterDebounce?.cancel();
     _filterDebounce = Timer(const Duration(milliseconds: 350), () {
       if (mounted) _load();
     });
   }
 
-  Future<void> _play(Map<String, dynamic> row) async {
-    if (_opening) return;
-    final watchTappedAtMs = DateTime.now().millisecondsSinceEpoch;
-    setState(() => _opening = true);
+  Future<List<Map>> _refetchLines(Map<String, dynamic> row) async {
+    final query =
+        (row['home_team'] ?? row['title'] ?? '').toString().trim();
+    final candidates = <Map<String, dynamic>>[];
     try {
-      final lines = (row['lines'] as List? ?? []).whereType<Map>().toList();
+      if (query.isNotEmpty) {
+        candidates.addAll(
+            (await widget.service.search(0, query: query)).rows);
+      }
+    } catch (error) {
+      debugPrint('[highlights] line refetch search failed: $error');
+    }
+    if (candidates.isEmpty) {
+      try {
+        candidates.addAll(await widget.service.list(0));
+      } catch (error) {
+        debugPrint('[highlights] line refetch list failed: $error');
+      }
+    }
+    for (final candidate in candidates) {
+      if (candidate['id']?.toString() == row['id']?.toString()) {
+        row['lines'] = candidate['lines'];
+        return (candidate['lines'] as List? ?? [])
+            .whereType<Map>()
+            .toList();
+      }
+    }
+    return const [];
+  }
+
+  Future<void> _play(Map<String, dynamic> row) async {
+    if (_openingId != null) return;
+    final watchTappedAtMs = DateTime.now().millisecondsSinceEpoch;
+    setState(() => _openingId = row['id']?.toString() ?? 'opening');
+    try {
+      var lines = (row['lines'] as List? ?? []).whereType<Map>().toList();
+      if (lines.isEmpty) {
+        // V7: restored metadata carries no lines; refetch them on play.
+        lines = await _refetchLines(row);
+      }
       if (lines.isEmpty) throw StateError('No reachable video link');
       if (!mounted) return;
       final playerLines = playbackSources(<Map<String, dynamic>>[
           for (final line in lines)
             {
               'id': line['id'],
-              'label': line['label'],
+              'label': line['label']?.toString(),
               'url': line['stream_url'],
-              'streamType': line['stream_type'],
+              'streamType': line['stream_type']?.toString(),
               'referer': line['referer'] ?? '',
               'origin': line['origin'] ?? '',
               'userAgent': line['user_agent'] ?? '',
@@ -231,12 +333,18 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
             children: [
               for (var i = 0; i < playerLines.length; i++)
                 ListTile(
+                  minTileHeight: 48,
                   title: Text(
-                    playerLines[i]['label']?.toString() ?? 'Video ${i + 1}',
+                    // V26: null/'null' labels and a recommended marker.
+                    _lineLabel(playerLines[i]['label'], i),
                   ),
                   subtitle: Text(
-                    playerLines[i]['streamType'].toString().toUpperCase(),
+                    (i == 0 ? 'Recommended • ' : '') +
+                        _lineType(playerLines[i]['streamType']),
                   ),
+                  trailing: i == 0
+                      ? const Icon(Icons.star_rounded, size: 18)
+                      : null,
                   onTap: () => Navigator.pop(sheet, i),
                 ),
             ],
@@ -261,8 +369,18 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
           ),
         );
     } finally {
-      if (mounted) setState(() => _opening = false);
+      if (mounted) setState(() => _openingId = null);
     }
+  }
+
+  static String _lineLabel(Object? label, int index) {
+    final text = label?.toString().trim() ?? '';
+    return text.isEmpty || text == 'null' ? 'Video ${index + 1}' : text;
+  }
+
+  static String _lineType(Object? type) {
+    final text = type?.toString().trim() ?? '';
+    return text.isEmpty || text == 'null' ? 'VIDEO' : text.toUpperCase();
   }
 
   void _navigate(int index) {
@@ -286,6 +404,14 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
 
   // Filters are local to already-loaded pages, with pagination preserved.
   List<Map<String, dynamic>> _visibleHighlights() {
+    // V26: server-filtered results for the current filters are shown as
+    // returned; re-filtering locally hid Burmese-query server hits.
+    if (_serverFiltered &&
+        _appliedQuery == _query &&
+        _appliedLeague == _league &&
+        _appliedTodayOnly == _todayOnly) {
+      return List.of(_items);
+    }
     final query = _query.trim().toLowerCase();
     final nowMmt = DateTime.now().toUtc().add(const Duration(hours: 6, minutes: 30));
     return _items.where((row) {
@@ -332,7 +458,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
               _scheduleFilterReload();
             },
           ),
-          if (_loading || _opening) const LinearProgressIndicator(),
+          if (_loading || _openingId != null) const LinearProgressIndicator(),
           if (!_serverFiltered && _hasMore && (_query.trim().isNotEmpty || _league != null || _todayOnly))
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -413,7 +539,6 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
                       ),
                     );
                   final row = visible[index];
-                  final lines = (row['lines'] as List? ?? []);
                   final score =
                       row['home_score'] == null || row['away_score'] == null
                       ? null
@@ -421,7 +546,6 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
                   final date = DateTime.tryParse(
                     row['kickoff_at']?.toString() ?? '',
                   )?.toUtc().add(const Duration(hours: 6, minutes: 30));
-                  final hasLines = lines.isNotEmpty;
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: PremiumMatchCard(
@@ -433,8 +557,18 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
                       kickoff: date,
                       timeZoneLabel: 'MMT',
                       isLive: false,
-                      canWatch: hasLines && !_opening,
-                      actionLabel: hasLines ? 'WATCH HIGHLIGHTS' : 'HIGHLIGHTS NOT READY',
+                      // Restored metadata rows (no lines key) refetch on
+                      // tap (V7); authoritative empty lines stay not-ready.
+                      canWatch: _openingId == null &&
+                          ((row['lines'] as List? ?? const []).isNotEmpty ||
+                              !row.containsKey('lines')),
+                      actionLabel: _openingId ==
+                              (row['id']?.toString() ?? 'opening')
+                          ? 'OPENING…'
+                          : (row['lines'] as List? ?? const []).isEmpty &&
+                                  row.containsKey('lines')
+                              ? 'HIGHLIGHTS NOT READY'
+                              : 'WATCH HIGHLIGHTS',
                       metaLabel: [
                         if (score != null) score,
                         if (row['is_finished'] == true) 'FT',

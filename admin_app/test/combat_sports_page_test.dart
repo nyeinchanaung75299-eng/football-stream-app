@@ -64,7 +64,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('Video playback has not been verified'),
         findsOneWidget);
-    expect(find.text('https://combat.example.org/video.m3u8'), findsOneWidget);
+    // Secret masking: host only, never the full stream URL (A-25).
+    expect(find.text('https://combat.example.org/video.m3u8'), findsNothing);
+    expect(find.text('URL: saved (hidden)'), findsOneWidget);
     expect(source.calls.map((x) => x['action']),
         everyElement(isIn(['combat_catalog', 'combat_details'])));
     expect(tester.takeException(), isNull);

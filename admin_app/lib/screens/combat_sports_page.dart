@@ -6,6 +6,7 @@ import '../services/connected_channel_source.dart';
 import '../services/stream_detector_service.dart';
 import 'stream_preview_page.dart';
 import '../widgets/admin_feedback.dart';
+import '../widgets/secret_text.dart';
 
 class CombatSportsPage extends StatefulWidget {
   const CombatSportsPage({super.key, this.service});
@@ -93,29 +94,41 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
                                             fontWeight: FontWeight.bold)),
                                     Text(
                                         '${line['source_name']} • ${line['stream_type'].toString().toUpperCase()} • Video not tested'),
-                                    SelectableText(
-                                        line['stream_url']?.toString() ?? ''),
+                                    SecretText(
+                                        label: 'URL',
+                                        value: line['stream_url']?.toString() ?? ''),
                                     if ((line['key_id']?.toString() ?? '').isNotEmpty)
-                                      SelectableText('Key ID: ${line['key_id']}'),
+                                      SecretText(label: 'Key ID', value: line['key_id'].toString()),
                                     if ((line['key_data']?.toString() ?? '').isNotEmpty)
-                                      SelectableText('Key Data: ${line['key_data']}'),
+                                      SecretText(label: 'Key Data', value: line['key_data'].toString()),
                                     Wrap(children: [
                                       TextButton.icon(
-                                          onPressed: () => Clipboard.setData(
-                                              ClipboardData(
-                                                  text: line['stream_url']
-                                                          ?.toString() ??
-                                                      '')),
+                                          onPressed: () async {
+                                            await Clipboard.setData(ClipboardData(
+                                                text: line['stream_url']?.toString() ?? ''));
+                                            if (sheet.mounted) {
+                                              ScaffoldMessenger.of(sheet).showSnackBar(
+                                                  const SnackBar(content: Text('URL copied.')));
+                                            }
+                                          },
                                           icon: const Icon(Icons.copy),
                                           label: const Text('Copy URL')),
                                       TextButton.icon(
-                                          onPressed: () {
+                                          onPressed: () async {
+                                            if ((line['key_data']?.toString() ?? '').isNotEmpty &&
+                                                !await confirmSecretCopy(sheet)) {
+                                              return;
+                                            }
                                             final details = <String>[];
                                             for (final field in const ['label', 'source_name', 'stream_url', 'stream_type', 'referer', 'origin', 'user_agent', 'drm_type', 'license_url', 'key_id', 'key_data']) {
                                               final value = line[field]?.toString() ?? '';
                                               if (value.isNotEmpty) details.add('$field: $value');
                                             }
-                                            Clipboard.setData(ClipboardData(text: details.join('\n')));
+                                            await Clipboard.setData(ClipboardData(text: details.join('\n')));
+                                            if (sheet.mounted) {
+                                              ScaffoldMessenger.of(sheet).showSnackBar(
+                                                  const SnackBar(content: Text('Line details copied.')));
+                                            }
                                           },
                                           icon: const Icon(Icons.content_copy),
                                           label: const Text('Copy all line details')),
@@ -161,7 +174,7 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
               onPressed: () => refresh(),
               icon: const Icon(Icons.refresh))
         ]),
-        body: Column(children: [
+        body: AdminMaxWidth(child: Column(children: [
           Padding(
               padding: const EdgeInsets.all(12),
               child: TextField(
@@ -350,6 +363,6 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
                       ),
                     ]);
                   })),
-        ]),
+        ])),
       );
 }

@@ -92,6 +92,44 @@ async function durableFileId(env, fetcher, kind, sha, fileId) {
   } catch (_) { return null; }
 }
 
+
+// T9: the manifest+APK both live on the feed branch, so SHA-256 alone
+// only proves internal consistency. When the owner provisions an
+// Ed25519 keypair (docs/BACKEND_OPS_CHECKLIST.md), CI signs each
+// manifest (scripts/sign_release_manifest.py) and the bot verifies the
+// detached signature against the public key pinned in its environment
+// before trusting the hash. Without the env key, behaviour is unchanged
+// and the caption stays softened. An optional signing-cert pin is
+// checked against the manifest field written by the publish job.
+function base64Bytes(value) {
+  const binary = atob(String(value).trim());
+  return Uint8Array.from(binary, char => char.charCodeAt(0));
+}
+export async function verifyManifestSignature(env, fetcher, release, manifestBytes) {
+  const publicKey = env?.NCA_RELEASE_MANIFEST_PUBLIC_KEY;
+  if (!publicKey) return false;
+  const response = await fetcher(RELEASE_BASE + release.manifest + ".sig", {
+    headers: { Accept: "text/plain" },
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw new ReleaseDeliveryError("manifest_unverified");
+  const signature = base64Bytes(
+    await readLimitedText(response, { limit: 4096 }));
+  let key;
+  try {
+    key = await crypto.subtle.importKey(
+      "spki", base64Bytes(publicKey), { name: "Ed25519" }, false, ["verify"]);
+  } catch (_) {
+    throw new ReleaseDeliveryError("manifest_unverified");
+  }
+  const valid = await crypto.subtle.verify(
+    { name: "Ed25519" }, key, signature, manifestBytes);
+  if (!valid) throw new ReleaseDeliveryError("manifest_unverified");
+  return true;
+}
+
 export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fetch, now = Date.now, env = null }) {
   const release = RELEASES[kind];
   if (!release || !Number.isSafeInteger(chatId) || !token)
@@ -124,7 +162,14 @@ async function deliverApk({ kind, chatId, token, fetcher, now, env, release, cha
     signal: AbortSignal.timeout(15000),
   });
   if (!manifestResponse.ok) throw new ReleaseDeliveryError("manifest_unavailable");
-  const manifest = await readLimitedJson(manifestResponse, { limit: 8192, fallback: null });
+  const manifestBytes = await readLimitedBytes(manifestResponse, { limit: 8192 });
+  let manifest = null;
+  try { manifest = JSON.parse(new TextDecoder().decode(manifestBytes)); } catch (_) {}
+  const manifestVerified = await verifyManifestSignature(
+    env, fetcher, release, manifestBytes);
+  const expectedCert = env?.NCA_EXPECTED_SIGNING_CERT_SHA256?.toLowerCase();
+  if (expectedCert && manifest?.signing_cert_sha256?.toLowerCase() !== expectedCert)
+    throw new ReleaseDeliveryError("manifest_unverified");
   const apkUrl = RELEASE_BASE + release.apk;
   const size = manifest?.size_bytes;
   if (!manifest || manifest.apk_url !== apkUrl ||
@@ -139,7 +184,9 @@ async function deliverApk({ kind, chatId, token, fetcher, now, env, release, cha
 
   const caption = "📦 " + release.label + " v" + manifest.version_name +
     "\nARM64 • Build " + manifest.build_number +
-    "\nSHA-256 matches the NCA release feed manifest.\n" +
+    (manifestVerified
+      ? "\nRelease manifest signature verified; SHA-256 matches.\n"
+      : "\nSHA-256 matches the NCA release feed manifest.\n") +
     "Install over an existing app only when its signing certificate matches.";
   // Reuse Telegram's stored copy for this exact verified release instead
   // of downloading and re-uploading up to 45MB per request.

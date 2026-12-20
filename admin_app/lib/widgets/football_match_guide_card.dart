@@ -53,10 +53,10 @@ class FootballMatchGuideCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        margin: const EdgeInsets.only(bottom: 12),
-        padding: const EdgeInsets.all(16),
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: FootballGuideColors.card,
+          color: Theme.of(context).brightness == Brightness.dark ? FootballGuideColors.card : Theme.of(context).colorScheme.surfaceContainerLow,
           border: Border.all(color: FootballGuideColors.border),
           borderRadius: BorderRadius.circular(18),
         ),
@@ -84,15 +84,15 @@ class FootballMatchGuideCard extends StatelessWidget {
                 ),
               ),
             ]),
-            const SizedBox(height: 14),
+            const SizedBox(height: 8),
             Text(match,
-                style: const TextStyle(
-                  color: FootballGuideColors.text,
-                  fontSize: 19,
+                style: TextStyle(
+                  color: Theme.of(context).brightness == Brightness.dark ? FootballGuideColors.text : Theme.of(context).colorScheme.onSurface,
+                  fontSize: 17,
                   fontWeight: FontWeight.w900,
                   height: 1.28,
                 )),
-            const SizedBox(height: 12),
+            const SizedBox(height: 6),
             Row(children: [
               const Icon(Icons.schedule_rounded,
                   size: 15, color: FootballGuideColors.muted),
@@ -112,7 +112,7 @@ class FootballMatchGuideCard extends StatelessWidget {
               const SizedBox(height: 15),
               const Divider(color: FootballGuideColors.border, height: 1),
               const SizedBox(height: 12),
-              const Text('EPG VERIFIED • YOUR CHANNELS',
+              const Text('EPG verified • your channels',
                   style: TextStyle(
                     color: FootballGuideColors.muted,
                     fontWeight: FontWeight.w900,
@@ -124,25 +124,29 @@ class FootballMatchGuideCard extends StatelessWidget {
                 Container(
                   width: double.infinity,
                   margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: FootballGuideColors.inner,
+                    color: Theme.of(context).brightness == Brightness.dark ? FootballGuideColors.inner : Theme.of(context).colorScheme.surfaceContainerHighest,
                     border: Border.all(color: const Color(0xFF305067)),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('📺 ${airing.channel}',
-                          style: const TextStyle(
-                            color: FootballGuideColors.text,
+                      Text(airing.channel,
+                          style: TextStyle(
+                            color: Theme.of(context).brightness == Brightness.dark ? FootballGuideColors.text : Theme.of(context).colorScheme.onSurface,
                             fontWeight: FontWeight.w800,
                             fontSize: 15,
                           )),
                       if (airing.onOpenChannel != null)
-                        TextButton(
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero),
                           onPressed: airing.onOpenChannel,
-                          child: const Text('Open My Channels'),
+                          icon: const Icon(Icons.tv_outlined, size: 16),
+                          label: const Text('Open in My Channels'),
                         ),
                       const SizedBox(height: 4),
                       Text(

@@ -9,6 +9,7 @@ class AppThemeController extends ChangeNotifier {
   static const _storageKey = 'theme_mode';
   ThemeMode _mode = ThemeMode.system;
   int _modeVersion = 0;
+  Future<void> _persistChain = Future<void>.value();
 
   ThemeMode get mode => _mode;
 
@@ -32,11 +33,18 @@ class AppThemeController extends ChangeNotifier {
       notifyListeners();
     }
 
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_storageKey, switch (mode) {
-      ThemeMode.light => 'light',
-      ThemeMode.dark => 'dark',
-      ThemeMode.system => 'system',
+    // V31: serialise writes so rapid changes cannot persist out of order;
+    // a superseded write is skipped entirely.
+    final version = _modeVersion;
+    _persistChain = _persistChain.catchError((Object _) {}).then((_) async {
+      if (version != _modeVersion) return;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_storageKey, switch (mode) {
+        ThemeMode.light => 'light',
+        ThemeMode.dark => 'dark',
+        ThemeMode.system => 'system',
+      });
     });
+    await _persistChain;
   }
 }

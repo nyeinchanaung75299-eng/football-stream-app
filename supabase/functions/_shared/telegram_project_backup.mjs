@@ -2,6 +2,31 @@ import { readLimitedBytes, readLimitedJson, readLimitedText } from './limited_bo
 import { telegramApiFetch } from './telegram_api.mjs';
 
 const base = 'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public/project-backup/';
+// T10 owner decision (2026-12-21): the source backup is PRIVATE. The bot
+// reads it first from authenticated Supabase Storage (private bucket,
+// service-role only; bucket name overridable via PROJECT_BACKUP_BUCKET).
+// The public feed copy is a legacy fallback used only while private
+// storage has not been seeded yet; set PROJECT_BACKUP_PRIVATE_ONLY=1
+// (and delete the feed copy) once it is. See
+// docs/AUDIT2_OWNER_DECISIONS.md.
+export function backupSource(env) {
+  const bucket = String(env?.PROJECT_BACKUP_BUCKET || 'project-backups');
+  const privateOnly = env?.PROJECT_BACKUP_PRIVATE_ONLY === '1';
+  const canPrivate = Boolean(env?.SUPABASE_URL && env?.SUPABASE_SERVICE_ROLE_KEY &&
+    /^[a-z0-9][a-z0-9_-]{0,62}$/i.test(bucket));
+  return { bucket, privateOnly, canPrivate };
+}
+async function fetchPrivateBackup(env, fetcher, bucket, name, limit, timeoutMs) {
+  const url = env.SUPABASE_URL.replace(/\/+$/, '') +
+    '/storage/v1/object/' + bucket + '/' + name;
+  const response = await fetcher(url, {
+    redirect: 'error',
+    headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+      Authorization: 'Bearer ' + env.SUPABASE_SERVICE_ROLE_KEY },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  return read(response, limit);
+}
 const max = 45 * 1024 * 1024;
 // T8: cooldown (claimed before any fetch), single-flight concurrency and
 // Telegram file_id reuse keyed by manifest SHA, mirroring APK delivery.
@@ -51,8 +76,24 @@ export async function sendProjectBackup({ chatId, token, fetcher = fetch, env = 
   backupInFlight = true;
   backupLastSent.set(chatId, now());
   try {
-    const data = await read(await fetcher(base + 'source-latest.json',
-      { redirect: 'error', signal: AbortSignal.timeout(15000) }), 8192);
+    const source = backupSource(env);
+    let data = null;
+    let fromPrivate = false;
+    if (source.canPrivate) {
+      try {
+        data = await fetchPrivateBackup(env, fetcher, source.bucket,
+          'source-latest.json', 8192, 15000);
+        fromPrivate = true;
+      } catch (_) {
+        if (source.privateOnly) throw Error('Private backup unavailable');
+      }
+    } else if (source.privateOnly) {
+      throw Error('Private backup unavailable');
+    }
+    if (!data) {
+      data = await read(await fetcher(base + 'source-latest.json',
+        { redirect: 'error', signal: AbortSignal.timeout(15000) }), 8192);
+    }
     const manifest = JSON.parse(new TextDecoder().decode(data));
     if (manifest.filename !== 'NCA-project-source.zip' ||
         manifest.scope !== 'source-and-recovery-instructions' ||
@@ -88,8 +129,12 @@ export async function sendProjectBackup({ chatId, token, fetcher = fetch, env = 
       backupFileIds.set(manifest.sha256, fileId);
       return manifest;
     }
-    const bytes = await read(await fetcher(base + manifest.filename,
-      { redirect: 'error', signal: AbortSignal.timeout(60000) }), manifest.size_bytes);
+    const bytes = fromPrivate
+      ? await fetchPrivateBackup(env, fetcher, source.bucket,
+          manifest.filename, manifest.size_bytes, 60000)
+      : await read(await fetcher(base + manifest.filename,
+          { redirect: 'error', signal: AbortSignal.timeout(60000) }),
+          manifest.size_bytes);
     const digest = Array.from(new Uint8Array(
       await crypto.subtle.digest('SHA-256', bytes)),
       x => x.toString(16).padStart(2, '0')).join('');

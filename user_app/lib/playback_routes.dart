@@ -83,10 +83,19 @@ List<Map<String, dynamic>> playbackSources(
         uri.userInfo.isEmpty &&
         _protectedPlaybackHosts.contains(uri.host) &&
         uri.path.startsWith('/p/');
+    // V1/V8: playback follows verified reachability, never VPN state.
+    // Vercel leads only when explicitly requested, when the response
+    // itself came via Vercel, when Vercel is the recently verified
+    // metadata route, or when Cloudflare is known-unavailable. Otherwise
+    // Cloudflare leads and Vercel is the gated recovery route (which is
+    // what keeps no-VPN DASH ClearKey working via POST /p/<token>/clearkey
+    // after a verified Cloudflare failure).
     final relay = useVercel ??
-        (VpnRoute.active != null
-            ? VpnRoute.preferRelay
-            : preferResponseRoute && uri?.host == Uri.parse(vercelBackupBase).host);
+        ((preferResponseRoute &&
+                uri?.host == Uri.parse(vercelBackupBase).host) ||
+            lastVerifiedPublicApiBase == vercelBackupBase ||
+            (routeKnownUnavailable(cloudflarePublicBase) &&
+                !routeKnownUnavailable(vercelBackupBase)));
     final url = protected
         ? uri
               .replace(
@@ -119,11 +128,13 @@ List<Map<String, dynamic>> playbackSources(
 
     // Backend-3 ClearKey normalization (camelCase for every player).
     // Accept both the new additive fields and a legacy inline pair.
-    final keyId = (row['keyId'] ?? row['key_id'] ?? '').toString().trim();
-    final keyData = (row['keyData'] ?? row['key_data'] ?? '').toString().trim();
-    if (row.containsKey('keyId') || keyId.isNotEmpty) row['keyId'] = keyId;
-    if (row.containsKey('keyData') || keyData.isNotEmpty) {
-      row['keyData'] = keyData;
+    var keyId = (row['keyId'] ?? row['key_id'] ?? '').toString().trim();
+    var keyData = (row['keyData'] ?? row['key_data'] ?? '').toString().trim();
+    // W-11: strict 32-hex only; never retain a malformed/mutated pair.
+    final hex32 = RegExp(r'^[0-9a-fA-F]{32}$');
+    if (!hex32.hasMatch(keyId) || !hex32.hasMatch(keyData)) {
+      keyId = '';
+      keyData = '';
     }
     row.remove('key_id');
     row.remove('key_data');
@@ -135,6 +146,14 @@ List<Map<String, dynamic>> playbackSources(
     if (licenseUri == null && flaggedClearKey && protected) {
       licenseUri = _derivedLicenseUri(uri);
     }
+    // W-11/B2-14: when the license-URL path exists, drop inline secrets
+    // entirely so they are not retained in player state/clipboard/logs.
+    if (licenseUri != null) {
+      keyId = '';
+      keyData = '';
+    }
+    row['keyId'] = keyId;
+    row['keyData'] = keyData;
     final hasClearKey =
         (keyId.isNotEmpty && keyData.isNotEmpty) || licenseUri != null;
     row.remove('has_clearkey');
@@ -148,11 +167,15 @@ List<Map<String, dynamic>> playbackSources(
                   : licenseUri)
               .toString();
 
+    final fallbackBase = relay ? cloudflarePublicBase : vercelBackupBase;
     if (protected &&
         useVercel == null &&
+        // V8: never attach a fallback route already known to be blocked
+        // this session; it only adds a watchdog delay per line.
+        !routeKnownUnavailable(fallbackBase) &&
         (!fallbackForDrmOnly || hasClearKey)) {
       final fallbackUri = uri.replace(
-        host: Uri.parse(relay ? cloudflarePublicBase : vercelBackupBase).host,
+        host: Uri.parse(fallbackBase).host,
       );
       row['routeFallbackUrl'] = fallbackUri.toString();
       if (licenseUri != null) {

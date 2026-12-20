@@ -118,11 +118,10 @@ List<String> logoCandidates(String value, {String? channelId}) {
           .firstMatch(uri.path)
           ?.group(1);
   final id = saved ?? channelId;
+  // A-04: independent route first; Vercel is never a per-logo fallback
+  // (dozens of free-plan hits per list). Cloudflare + origin remain.
   return <String>{
-    if (teamId != null && VpnRoute.preferRelay) '$vercelBackupBase/team-logos/$teamId',
-    if (teamId != null && VpnRoute.active == true) '$cloudflarePublicBase/team-logos/$teamId',
     primary,
-    if (teamId != null && VpnRoute.active == true) '$vercelBackupBase/team-logos/$teamId',
     if (teamId != null) '$cloudflarePublicBase/team-logos/$teamId',
     if (teamId != null) 'https://img.sofascore.com/api/v1/team/$teamId/image',
     if (id != null && RegExp(r'^[0-9a-fA-F-]{36}$').hasMatch(id))

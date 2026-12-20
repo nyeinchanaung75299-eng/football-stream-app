@@ -18,8 +18,27 @@ class LineSharePayload {
                 ]))
             .toList();
 
+  LineSharePayload._(this.matchName, this.lines);
+
   final String matchName;
   final List<Map<String, String>> lines;
+
+  bool get hasKeys =>
+      lines.any((l) => l.containsKey('key_id') || l.containsKey('key_data'));
+  bool get hasHeaders =>
+      lines.any((l) => l.containsKey('referer') || l.containsKey('origin'));
+
+  /// Copy with key/header fields optionally excluded (A-84).
+  LineSharePayload filtered({bool includeKeys = true, bool includeHeaders = true}) =>
+      LineSharePayload._(matchName, [
+        for (final line in lines)
+          {
+            for (final e in line.entries)
+              if ((includeKeys || (e.key != 'key_id' && e.key != 'key_data')) &&
+                  (includeHeaders || (e.key != 'referer' && e.key != 'origin')))
+                e.key: e.value,
+          },
+      ]);
 
   static String details(Map line) => [
         'URL: ${line['stream_url'] ?? ''}',
@@ -33,6 +52,32 @@ class LineSharePayload {
             '${pair.value}: ${line[pair.key]}',
       ].join('\n');
 
+  bool get hasSecrets => lines.any((line) =>
+      (line['key_id']?.isNotEmpty ?? false) ||
+      (line['key_data']?.isNotEmpty ?? false));
+
+  String _render({required bool includeKeys, bool maskKeys = false}) => [
+        matchName,
+        for (var i = 0; i < lines.length; i++) ...[
+          '',
+          '${i + 1}. ${lines[i]['label'] ?? 'Line'}',
+          if (lines[i]['stream_type'] != null)
+            'Type: ${lines[i]['stream_type']!.toUpperCase()}',
+          details({
+            ...lines[i],
+            if (!includeKeys) 'key_id': '',
+            if (!includeKeys) 'key_data': '',
+            if (maskKeys && (lines[i]['key_id']?.isNotEmpty ?? false))
+              'key_id': 'saved (hidden)',
+            if (maskKeys && (lines[i]['key_data']?.isNotEmpty ?? false))
+              'key_data': 'saved (hidden)',
+          }),
+        ],
+      ].join('\n');
+
+  String get textWithoutKeys => _render(includeKeys: false);
+  String get maskedText => _render(includeKeys: true, maskKeys: true);
+
   String get text => [
         matchName,
         for (var i = 0; i < lines.length; i++) ...[
@@ -44,20 +89,34 @@ class LineSharePayload {
         ],
       ].join('\n');
 
+  /// T1: true when any line carries keys/referer/origin. Such payloads
+  /// must never travel in a t.me URL (browser history, proxy/server logs,
+  /// link copies); they are shared as a .txt file only, after a warning.
+  bool get containsSecrets => lines.any((line) => const [
+        'key_id',
+        'key_data',
+        'referer',
+        'origin'
+      ].any((key) => (line[key] ?? '').isNotEmpty));
+
   // Avoid oversized browser/deep-link URLs. Large exports use a text file
   // through the system share sheet instead of silently truncating any line.
   Uri? get telegramUri {
+    if (containsSecrets) return null;
     final first =
         lines.isEmpty ? null : Uri.tryParse(lines.first['stream_url'] ?? '');
     if (first == null ||
         !const {'https', 'http'}.contains(first.scheme) ||
         first.host.isEmpty ||
         first.userInfo.isNotEmpty) return null;
+    // A-26: keys never go in a t.me URL (history/logs/referrer). Share
+    // them separately via the confirmed copy/export step if needed.
+    final safe = textWithoutKeys;
     final body =
-        text.replaceFirst('URL: $first\n', '').replaceFirst('URL: $first', '');
+        safe.replaceFirst('URL: $first\n', '').replaceFirst('URL: $first', '');
     final uri = Uri.https(
         't.me', '/share/url', {'url': first.toString(), 'text': body});
-    return uri.toString().length <= 7000 && text.length <= 3500 ? uri : null;
+    return uri.toString().length <= 7000 && safe.length <= 3500 ? uri : null;
   }
 
   String get filename {

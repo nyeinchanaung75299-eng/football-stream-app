@@ -3,8 +3,10 @@ import 'package:football_admin/admin_update_service.dart';
 
 void main() {
   test('Admin update manifest uses the published feed directly, not 404 Pages', () {
-    expect(AdminUpdateService.manifestUrls, hasLength(1));
-    expect(AdminUpdateService.manifestUrls.single,
+    // A-33: canonical feed first, Cloudflare mirror second; the Pages
+    // URL (404 for the Admin manifest) is never attempted.
+    expect(AdminUpdateService.manifestUrls, hasLength(2));
+    expect(AdminUpdateService.manifestUrls.first,
       'https://raw.githubusercontent.com/nyeinchanaung75299-eng/'
       'football-stream-app/feed/public/releases/admin-latest.json');
   });

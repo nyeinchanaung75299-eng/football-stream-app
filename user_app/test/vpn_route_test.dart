@@ -26,7 +26,8 @@ void main() {
     );
   });
   TestWidgetsFlutterBinding.ensureInitialized();
-  test('default network changes reorder reads and preserve recovery', () async {
+  test('VPN state never reorders routes to Vercel-first (V1/V2/V40)',
+      () async {
     late MockStreamHandlerEventSink sink;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockStreamHandler(
@@ -39,23 +40,34 @@ void main() {
           ),
         );
     await VpnRoute.initialize();
-    final policy = SourceRoutePolicy(knownPrimary: () => cloudflarePublicBase);
     for (final vpn in [false, true, false]) {
       sink.success(vpn);
-      await Future<void>.delayed(Duration.zero);
-      final first = vpn ? cloudflarePublicBase : vercelBackupBase;
-      final next = vpn ? vercelBackupBase : cloudflarePublicBase;
-      expect(publicApiBases().first, first);
+      // Debounced state update (V2).
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      expect(VpnRoute.active, vpn);
+      resetRouteMemoryForTest();
+      // Known-no-VPN and known-VPN both order Cloudflare/independent
+      // first and Vercel gated last.
+      final bases = publicApiBases();
+      expect(bases.first, cloudflarePublicBase, reason: 'vpn=$vpn');
+      expect(bases.last, vercelBackupBase, reason: 'vpn=$vpn');
+      expect(bases, contains(independentPublicBase));
+      // Source extraction probes Cloudflare first, Vercel only on failure.
+      final policy =
+          SourceRoutePolicy(knownPrimary: () => cloudflarePublicBase);
       final calls = <String>[];
       expect(
         await policy.read((base) async {
           calls.add(base);
-          if (base == first) throw StateError('offline');
+          if (base == cloudflarePublicBase) throw StateError('offline');
           return base;
         }),
-        next,
+        vercelBackupBase,
       );
-      expect(calls, [first, next]);
+      expect(calls, [cloudflarePublicBase, vercelBackupBase]);
+      // Playback: Cloudflare primary, Vercel gated recovery, ClearKey
+      // license follows each route (no-VPN DASH via Vercel POST kept).
+      resetRouteMemoryForTest();
       final lines = playbackSources([
         {
           'url': '$cloudflarePublicBase/p/token/file.mpd?x=1',
@@ -63,13 +75,43 @@ void main() {
         },
         {'url': 'https://media.example/video.mp4'},
       ], preferResponseRoute: true);
-      expect(lines.first['url'], '$first/p/token/file.mpd?x=1');
-      expect(lines.first['routeFallbackUrl'], '$next/p/token/file.mpd?x=1');
-      expect(lines.first['clearkeyLicenseUrl'], '$first/p/token/clearkey');
-      expect(lines.first['routeFallbackLicenseUrl'], '$next/p/token/clearkey');
+      expect(lines.first['url'], '$cloudflarePublicBase/p/token/file.mpd?x=1');
+      expect(lines.first['routeFallbackUrl'],
+          '$vercelBackupBase/p/token/file.mpd?x=1');
+      expect(lines.first['clearkeyLicenseUrl'],
+          '$cloudflarePublicBase/p/token/clearkey');
+      expect(lines.first['routeFallbackLicenseUrl'],
+          '$vercelBackupBase/p/token/clearkey');
       expect(lines.last['url'], 'https://media.example/video.mp4');
       expect(lines.last.containsKey('routeFallbackUrl'), false);
     }
     sink.endOfStream();
+  });
+
+  test('verified Vercel metadata route leads playback; blocked route '
+      'fallback is omitted (V8)', () {
+    resetRouteMemoryForTest();
+    rememberVerifiedPublicApiBase(vercelBackupBase);
+    rememberRouteFailure(cloudflarePublicBase);
+    final lines = playbackSources([
+      {'url': '$cloudflarePublicBase/p/token/file.mpd', 'hasClearKey': true},
+    ], preferResponseRoute: true);
+    expect(lines.single['url'], '$vercelBackupBase/p/token/file.mpd');
+    expect(lines.single['clearkeyLicenseUrl'],
+        '$vercelBackupBase/p/token/clearkey');
+    // Cloudflare is known-blocked: no per-line watchdog retry on it.
+    expect(lines.single.containsKey('routeFallbackUrl'), false);
+    resetRouteMemoryForTest();
+  });
+
+  test('V39 diagnostic text strips URLs, hosts and tokens', () {
+    final clean = sanitiseDiagnosticText(
+      'Failed https://secret.example.com/path?token=abc123 '
+      'host relay.vercel.app key abcdefghijklmnopqrstuvwxyz012345',
+    );
+    expect(clean, isNot(contains('secret.example.com')));
+    expect(clean, isNot(contains('vercel.app')));
+    expect(clean, isNot(contains('abcdefghijklmnopqrstuvwxyz')));
+    expect(clean, contains('[link]'));
   });
 }

@@ -1,6 +1,6 @@
 import json,subprocess,tempfile,unittest,zipfile
 from pathlib import Path
-from project_backup import create
+from project_backup import create, scan_for_secrets
 from verify_project_backup import verify_archive
 class BackupTests(unittest.TestCase):
  def test_scope_integrity_and_secret_exclusion(self):
@@ -43,3 +43,24 @@ class BackupTests(unittest.TestCase):
    with self.assertRaisesRegex(ValueError,'Unsafe path'):
     verify_archive(hostile)
 if __name__=='__main__':unittest.main()
+
+class SecretScanTests(unittest.TestCase):
+ def test_high_confidence_secrets_block_backup(self):
+  # Fixture values are assembled at runtime so this test file itself
+  # never contains a scannable secret literal.
+  cases={
+   'github-token':'gh'+'p_'+'A'*36,
+   'telegram-bot-token':'12345678'+':'+'A'*35,
+   'supabase-secret-key':'sb_'+'secret_'+'A'*20,
+   'aws-access-key':'AK'+'IA'+'A'*16,
+   'private-key':'-----BEGIN '+'PRIVATE KEY-----',
+  }
+  for label,value in cases.items():
+   with self.assertRaisesRegex(ValueError,label):
+    scan_for_secrets('config.txt',value.encode())
+ def test_publishable_key_and_firebase_client_key_allowlist(self):
+  scan_for_secrets('config.txt',b'sb_publishable_examplepublickey')
+  scan_for_secrets('admin_app/lib/services/admin_identity.dart',
+                   ('AI'+'za'+'A'*35).encode())
+  with self.assertRaisesRegex(ValueError,'google-api-key'):
+   scan_for_secrets('other.dart',('AI'+'za'+'A'*35).encode())

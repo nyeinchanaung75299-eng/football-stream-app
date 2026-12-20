@@ -32,7 +32,7 @@ void main() {
       expect(find.text('Kazakhstan'), findsOneWidget);
       expect(find.text('1:30 AM'), findsOneWidget);
       expect(find.text('14 Nov · MMT'), findsOneWidget);
-      expect(find.text('6 UNIQUE LINES'), findsOneWidget);
+      expect(find.text('6 unique lines'), findsOneWidget);
       expect(find.text('PICK IN BIG MATCHES'), findsNothing);
       expect(find.byIcon(Icons.playlist_add_rounded), findsNothing);
       await tester.tap(find.text('View lines'));
@@ -57,6 +57,6 @@ void main() {
     );
     expect(find.text('Time pending'), findsOneWidget);
     expect(find.text('Not provided'), findsOneWidget);
-    expect(find.text('0 UNIQUE LINES'), findsOneWidget);
+    expect(find.text('0 unique lines'), findsOneWidget);
   });
 }

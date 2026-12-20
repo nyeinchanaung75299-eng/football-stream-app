@@ -63,12 +63,16 @@ class ViewerTabCache {
 
   static Map<String, int> get channelGroups => _channelGroups;
   static List<Map<String, dynamic>> get channelMatches => _channelMatches;
-  static bool get channelGroupsFresh =>
-      _groupFetchedAt != null &&
-      DateTime.now().difference(_groupFetchedAt!) < channelTtl;
+  static bool _fresh(DateTime? at, Duration ttl, {DateTime? now}) {
+    if (at == null) return false;
+    final age = (now ?? DateTime.now()).difference(at);
+    // V32: a future timestamp is never fresh.
+    return !age.isNegative && age < ttl;
+  }
+
+  static bool get channelGroupsFresh => _fresh(_groupFetchedAt, channelTtl);
   static bool get channelMatchesFresh =>
-      _matchesFetchedAt != null &&
-      DateTime.now().difference(_matchesFetchedAt!) < sourceTtl;
+      _fresh(_matchesFetchedAt, sourceTtl);
   static void rememberChannelGroups(Map<String, int> groups) {
     _channelGroups = groups;
     _groupFetchedAt = DateTime.now();
@@ -76,6 +80,21 @@ class ViewerTabCache {
   static void rememberChannelMatches(List<Map<String, dynamic>> matches) {
     _channelMatches = matches;
     _matchesFetchedAt = DateTime.now();
+  }
+
+  // V12: Home feed rows shared so Channels does not re-fetch /matches.
+  static _TabResult? _homeMatches;
+  static void rememberHomeMatches(List<Map<String, dynamic>> rows) {
+    _homeMatches = _TabResult(rows, DateTime.now());
+  }
+
+  static List<Map<String, dynamic>>? get freshHomeMatches {
+    final entry = _homeMatches;
+    if (entry == null ||
+        DateTime.now().difference(entry.fetchedAt) >= sourceTtl) {
+      return null;
+    }
+    return entry.rows;
   }
 
   static List<Map<String, dynamic>>? sourceRows(String source) =>
@@ -95,11 +114,8 @@ class ViewerTabCache {
     );
   }
 
-  static bool sourceFresh(String source, {DateTime? now}) {
-    final entry = _sources[source];
-    return entry != null &&
-        (now ?? DateTime.now()).difference(entry.fetchedAt) < sourceTtl;
-  }
+  static bool sourceFresh(String source, {DateTime? now}) =>
+      _fresh(_sources[source]?.fetchedAt, sourceTtl, now: now);
 
   static ViewerSourceUiState sourceUi(String source) =>
       _sourceUi[source] ?? const ViewerSourceUiState();
@@ -119,7 +135,17 @@ class ViewerTabCache {
       return Future.value(previous.rows);
     }
     final pending = _sourceInFlight[source];
-    if (pending != null) return pending;
+    if (pending != null) {
+      // V24: a forced (manual) refresh queues a fresh fetch after the
+      // pending silent one instead of silently coalescing into it.
+      return force
+          ? pending.then(
+              (_) => loadSource(source, fetch, force: true),
+              onError: (Object _, StackTrace __) =>
+                  loadSource(source, fetch, force: true),
+            )
+          : pending;
+    }
     final operation = Future<List<Map<String, dynamic>>>.sync(() async {
       final next = await fetch();
       _sources[source] = _TabResult(next, DateTime.now());
@@ -147,11 +173,8 @@ class ViewerTabCache {
     _channels = _TabResult(rows, DateTime.now().subtract(channelTtl + const Duration(seconds: 1)));
   }
 
-  static bool channelsFresh({DateTime? now}) {
-    final entry = _channels;
-    return entry != null &&
-        (now ?? DateTime.now()).difference(entry.fetchedAt) < channelTtl;
-  }
+  static bool channelsFresh({DateTime? now}) =>
+      _fresh(_channels?.fetchedAt, channelTtl, now: now);
 
   static Future<List<Map<String, dynamic>>> loadChannels(
     Future<List<Map<String, dynamic>>> Function() fetch, {
@@ -161,7 +184,15 @@ class ViewerTabCache {
       return Future.value(_channels!.rows);
     }
     final pending = _channelsInFlight;
-    if (pending != null) return pending;
+    if (pending != null) {
+      return force
+          ? pending.then(
+              (_) => loadChannels(fetch, force: true),
+              onError: (Object _, StackTrace __) =>
+                  loadChannels(fetch, force: true),
+            )
+          : pending;
+    }
     final operation = Future<List<Map<String, dynamic>>>.sync(() async {
       final next = await fetch();
       _channels = _TabResult(next, DateTime.now());

@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../widgets/admin_feedback.dart';
 import 'dart:convert';
 import 'dart:collection';
 
@@ -262,7 +263,7 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
           ),
         ],
       ),
-      body: Column(
+      body: AdminMaxWidth(child: Column(
         children: [
           if (!widget.qualityMode || _showBrowser)
             Padding(
@@ -366,7 +367,21 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                         useShouldInterceptRequest: true,
                         mediaPlaybackRequiresUserGesture: true,
                         allowsInlineMediaPlayback: true,
+                        allowFileAccess: false,
+                        allowContentAccess: false,
+                        javaScriptCanOpenWindowsAutomatically: false,
+                        supportMultipleWindows: false,
+                        useShouldOverrideUrlLoading: true,
                       ),
+                      shouldOverrideUrlLoading: (controller, action) async {
+                        final url = action.request.url;
+                        final scheme = url?.scheme.toLowerCase() ?? '';
+                        return const {'http', 'https', 'about'}
+                                .contains(scheme)
+                            ? NavigationActionPolicy.ALLOW
+                            : NavigationActionPolicy.CANCEL;
+                      },
+                      onCreateWindow: (controller, action) async => false,
                       onWebViewCreated: (controller) {
                         _browser = controller;
                         controller.addJavaScriptHandler(
@@ -532,7 +547,7 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                                         : _useInServer(item),
                                     icon: const Icon(Icons.add_link, size: 18),
                                     label: Text(widget.selectionMode
-                                        ? 'USE LINE'
+                                        ? 'Use line'
                                         : 'Add to Servers'),
                                   ),
                                 ],
@@ -545,7 +560,7 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                   ),
           ),
         ],
-      ),
+      )),
     );
   }
 }

@@ -5,7 +5,11 @@ import 'package:football_viewer/backend_endpoint.dart';
 import 'package:football_viewer/network_endpoints.dart';
 
 void main() {
-  setUp(() => rememberVerifiedPublicApiBase(cloudflarePublicBase));
+  setUp(() {
+    resetBackendSelectionForTest();
+    resetRouteMemoryForTest();
+    rememberVerifiedPublicApiBase(cloudflarePublicBase);
+  });
 
   test('Cloudflare first for public data, Vercel retained as fallback', () {
     final bases = publicApiBases(primary: 'https://football-api.example/');
@@ -77,7 +81,7 @@ void main() {
         () => MockClient((request) async {
           if (request.url.host == 'database.example') {
             await Future<void>.delayed(Duration.zero);
-            return http.Response('{}', 200);
+            return http.Response('{"name":"GoTrue"}', 200);
           }
           return http.Response('{}', 401);
         }),
@@ -129,7 +133,7 @@ void main() {
         () => MockClient((request) async {
           if (request.url.host == 'database.example') {
             await Future<void>.delayed(Duration.zero);
-            return http.Response('{}', 200);
+            return http.Response('{"name":"GoTrue"}', 200);
           }
           return http.Response(
             '{"ok":true,"service":"football-public-api"}',

@@ -23,7 +23,7 @@ class _ChannelReportsPageState extends State<ChannelReportsPage> {
       IconButton(tooltip: 'Refresh reports', onPressed: () => setState(() => reports = _load()),
         icon: const Icon(Icons.refresh_rounded)),
     ]),
-    body: FutureBuilder<List<Map<String, dynamic>>>(future: reports, builder: (context, snapshot) {
+    body: AdminMaxWidth(child: FutureBuilder<List<Map<String, dynamic>>>(future: reports, builder: (context, snapshot) {
       if (snapshot.hasError && !snapshot.hasData) return AdminErrorPanel(
         message: 'Could not load viewer line reports. Check your connection and retry.',
         onRetry: () => setState(() => reports = _load()),
@@ -48,6 +48,6 @@ class _ChannelReportsPageState extends State<ChannelReportsPage> {
           subtitle: Text('${line?['label'] ?? 'Line'} • ${at == null ? '' : DateFormat('dd MMM, h:mm a').format(at.toLocal())}'));
       }))),
       ]);
-    }),
+    })),
   );
 }

@@ -1,0 +1,1 @@
+{"_comment":"V45/A-78/Q2-16 analyzer info ratchet. Ceilings are null until the first CI run of scripts/check_analyzer_infos.py prints the measured counts; set them to those counts in the follow-up PR, then only lower them. When both reach 0, drop --no-fatal-infos from workflows.","admin_app":null,"user_app":null}

@@ -80,9 +80,23 @@ void main() {
       );
     },
   );
+  test('known-no-VPN ordering keeps Vercel gated last (V40)', () {
+    VpnRoute.setForTest(false);
+    resetRouteMemoryForTest();
+    final bases = publicApiBases();
+    expect(bases.first, cloudflarePublicBase);
+    expect(bases[1], independentPublicBase);
+    expect(bases.last, vercelBackupBase);
+    final logos = logoCandidates('https://img.sofascore.com/api/v1/team/123/image');
+    expect(logos.first, independentImageUrl('/team-logos/123'));
+    expect(logos.last, '$vercelBackupBase/team-logos/123');
+    VpnRoute.setForTest(null);
+    resetRouteMemoryForTest();
+  });
   test(
     'supported Cloudflare aliases precede Vercel without dropping the operator backup',
     () {
+      resetRouteMemoryForTest();
       final bases = publicApiBases();
       expect(bases.first, cloudflarePublicBase);
       expect(bases.last, vercelBackupBase);

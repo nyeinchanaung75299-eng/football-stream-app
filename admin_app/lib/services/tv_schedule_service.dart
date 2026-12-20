@@ -6,6 +6,8 @@ import 'package:http/http.dart' as http;
 import '../backend_endpoint.dart';
 import '../network_endpoints.dart';
 
+Object? _decodeJson(String body) => jsonDecode(body);
+
 /// Public programme metadata for a channel in the Admin catalog.
 ///
 /// This model intentionally has no stream URL, playback token or DRM field.
@@ -338,14 +340,32 @@ class TvScheduleService {
   static const guideDays = 3;
   static const _sharedTtl = Duration(minutes: 2);
   static DateTime? _mutationFreshUntil;
+  static String? _lastHealthyBase;
+  static List<String> _ordered(List<String> bases) => <String>{
+        if (_lastHealthyBase != null && bases.contains(_lastHealthyBase))
+          _lastHealthyBase!,
+        ...bases,
+      }.toList();
   static bool get _needsFreshMetadata =>
       _mutationFreshUntil?.isAfter(DateTime.now()) == true;
 
   /// Called on Admin editing route exit so a saved/deleted match or channel
   /// can never reappear from the old shared guide when entering a tab again.
   /// Do not clear public guide metadata on an ordinary tab switch.
-  static void invalidateShared() {
-    _mutationFreshUntil = DateTime.now().add(const Duration(seconds: 30));
+  /// [mutated] must be true only after an actual edit; ordinary section
+  /// returns/logout clear the in-memory copy without forcing a server
+  /// cache-bypass `fresh=1` refill (A-03, KV/cache cost).
+  @visibleForTesting
+  static void resetForTest() {
+    invalidateShared();
+    _mutationFreshUntil = null;
+    _lastHealthyBase = null;
+  }
+
+  static void invalidateShared({bool mutated = false}) {
+    if (mutated) {
+      _mutationFreshUntil = DateTime.now().add(const Duration(seconds: 30));
+    }
     _sharedGeneration++;
     _catalogGeneration++;
     _sharedGuide = null;
@@ -396,10 +416,14 @@ class TvScheduleService {
   Future<TvScheduleGuide> loadCatalog() {
     Future<TvScheduleGuide> fetchCatalog() async {
       final client = _httpClient ?? http.Client();
+      final deadline = DateTime.now().add(const Duration(seconds: 12));
       try {
-        for (final base in (_apiBases ??
+        for (final base in _ordered((_apiBases ??
                 publicDataApiBases(preferVercel: usesVercelBackend))
-            .toSet()) {
+            .toSet()
+            .toList())) {
+          final left = deadline.difference(DateTime.now());
+          if (left <= Duration.zero) break;
           try {
             final response = await client
                 .get(
@@ -408,10 +432,11 @@ class TvScheduleService {
                           _needsFreshMetadata ? {'fresh': '1'} : null,
                     ),
                     headers: publicApiHeaders(base))
-                .timeout(const Duration(seconds: 8));
+                .timeout(left < const Duration(seconds: 8) ? left : const Duration(seconds: 8));
             if (response.statusCode != 200) continue;
             final json = jsonDecode(response.body);
             if (json is! Map || json['channels'] is! List) continue;
+            _lastHealthyBase = base;
             return TvScheduleGuide.fromJson(Map<String, dynamic>.from(json));
           } catch (error) {
             debugPrint('Channel catalogue route failed (${error.runtimeType})');
@@ -437,9 +462,14 @@ class TvScheduleService {
     try {
       // Use the configured custom domain first. The workers.dev hostname can
       // serve an older deployment while the production route is updated.
-      final bases =
-          _apiBases ?? publicDataApiBases(preferVercel: usesVercelBackend);
-      for (final rawBase in bases.toSet()) {
+      final bases = _ordered(
+          (_apiBases ?? publicDataApiBases(preferVercel: usesVercelBackend))
+              .toSet()
+              .toList());
+      final deadline = DateTime.now().add(const Duration(seconds: 12));
+      for (final rawBase in bases) {
+        final left = deadline.difference(DateTime.now());
+        if (left <= Duration.zero) break;
         final base = rawBase.trim().replaceAll(RegExp(r'/+$'), '');
         if (base.isEmpty) continue;
         try {
@@ -452,15 +482,19 @@ class TvScheduleService {
           );
           final response = await client
               .get(uri, headers: publicApiHeaders(base))
-              .timeout(const Duration(seconds: 16));
+              .timeout(left < const Duration(seconds: 8) ? left : const Duration(seconds: 8));
           if (response.statusCode < 200 || response.statusCode >= 300) {
             throw StateError(
                 'TV schedule returned HTTP ${response.statusCode}.');
           }
-          final decoded = jsonDecode(response.body);
+          // Parse large payloads off the UI isolate (A-82).
+          final decoded = response.body.length > 262144
+              ? await compute(_decodeJson, response.body)
+              : jsonDecode(response.body);
           if (decoded is! Map) {
             throw const FormatException('Invalid TV schedule response.');
           }
+          _lastHealthyBase = base;
           return TvScheduleGuide.fromJson(Map<String, dynamic>.from(decoded));
         } catch (error) {
           debugPrint('TV schedule route failed (${error.runtimeType})');

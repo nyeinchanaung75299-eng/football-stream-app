@@ -125,7 +125,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     _feed = LiveFeedController(
       _loadRemembered,
       initialData: ViewerTabCache.sourceRows(source),
-    );
+    )..setActive(widget.active);
     if (!ViewerTabCache.sourceFresh(source)) {
       unawaited(_feed.refresh());
     }
@@ -164,6 +164,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   @override
   void didUpdateWidget(covariant SourceBrowserPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _feed.setActive(widget.active);
     if (widget.active && !oldWidget.active && oldWidget.source == widget.source && !ViewerTabCache.sourceFresh(source)) {
       unawaited(_refresh(silent: true));
     }
@@ -182,7 +183,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
       _feed = LiveFeedController(
         _loadRemembered,
         initialData: ViewerTabCache.sourceRows(source),
-      );
+      )..setActive(widget.active);
       previousFeed.dispose();
       if (!ViewerTabCache.sourceFresh(source)) {
         unawaited(_feed.refresh());
@@ -294,7 +295,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     }
 
     start();
-    timer = Timer.periodic(const Duration(milliseconds: 300), (t) {
+    timer = Timer.periodic(const Duration(milliseconds: 1000), (t) {
       if (c.isCompleted) {
         t.cancel();
         return;
@@ -318,26 +319,35 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   }
 
   bool _stale(Map<String, dynamic> m) {
-    if (source == 'repository') return false;
+    // V6: repository rows get the same stale filter as other sources
+    // (channel rows without a kickoff are never stale).
     final kickoff = _kickoff(m);
     if (kickoff == null) return false;
     return DateTime.now().toUtc().difference(kickoff) > _staleAfter;
   }
 
   Future<List<Map<String, dynamic>>> _authoritativeHedged(
-    List<Future<List<Map<String, dynamic>>> Function()> jobs,
-  ) {
+    List<Future<List<Map<String, dynamic>>> Function()> jobs, {
+    Duration hedgeDelay = const Duration(milliseconds: 1000),
+  }) {
     final c = Completer<List<Map<String, dynamic>>>();
     var next = 0;
     var running = 0;
     Object? error;
     StackTrace? stack;
     Timer? timer;
+    Timer? emptyTimer;
+    var sawEmpty = false;
 
     void finishIfDone() {
       if (c.isCompleted || next < jobs.length || running > 0) return;
       timer?.cancel();
-      if (error != null) {
+      emptyTimer?.cancel();
+      if (sawEmpty) {
+        // Every route answered and the best answer was empty: that empty
+        // is authoritative (do not resurrect rows from a stale mirror).
+        c.complete(const <Map<String, dynamic>>[]);
+      } else if (error != null) {
         c.completeError(error!, stack);
       } else {
         c.completeError(
@@ -357,9 +367,23 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
           .then((value) {
             running--;
             if (c.isCompleted) return;
-            // A valid empty live response is authoritative: do not resurrect
-            // disappeared matches from a stale mirror.
+            if (value.isEmpty) {
+              // V34: an empty first answer may be a stale/empty mirror
+              // hiding fresher rows on another route. Give the other
+              // routes a short grace window before accepting empty.
+              sawEmpty = true;
+              if (next < jobs.length) start();
+              emptyTimer ??= Timer(const Duration(milliseconds: 900), () {
+                if (!c.isCompleted) {
+                  timer?.cancel();
+                  c.complete(const <Map<String, dynamic>>[]);
+                }
+              });
+              finishIfDone();
+              return;
+            }
             timer?.cancel();
+            emptyTimer?.cancel();
             c.complete(value);
           })
           .catchError((Object e, StackTrace s) {
@@ -378,7 +402,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     }
 
     start();
-    timer = Timer.periodic(const Duration(milliseconds: 300), (t) {
+    timer = Timer.periodic(hedgeDelay, (t) {
       if (c.isCompleted) {
         t.cancel();
         return;
@@ -437,10 +461,14 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     final rows = <Map<String, dynamic>>[];
     final seen = <String>{};
     int? offset;
+    // V6: bounded pagination (was up to 100 pages / offset 15000).
+    var pages = 0;
+    final deadline = DateTime.now().add(const Duration(seconds: 20));
     do {
+      pages++;
       final params = requestedSource == 'repository'
           ? {'limit': '150', 'offset': (offset ?? 0).toString()}
-          : {'t': DateTime.now().millisecondsSinceEpoch.toString()};
+          : const <String, String>{};
       final response = await http
           .get(catalog.replace(queryParameters: params),
               headers: publicApiHeaders(base))
@@ -460,12 +488,17 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
           continue;
         }
         final match = englishSourceMatch(Map<String, dynamic>.from(row), requestedSource);
-        if (requestedSource == 'repository' || !_stale(match)) rows.add(match);
+        if (!_stale(match)) rows.add(match);
       }
       final next = decoded['next_offset'];
       if (requestedSource != 'repository' || next == null) break;
       if (next is! int || next <= (offset ?? 0) || next > 15000) {
         throw const FormatException('Invalid Live 2 pagination cursor.');
+      }
+      // Row/page/deadline caps: keep what we have instead of fetching
+      // an unbounded catalogue on a metered link.
+      if (pages >= 8 || rows.length >= 1200 || DateTime.now().isAfter(deadline)) {
+        break;
       }
       offset = next;
     } while (true);
@@ -478,11 +511,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   ]) async {
     final response = await http
         .get(
-          Uri.parse('$base/$source.json').replace(
-            queryParameters: {
-              't': DateTime.now().millisecondsSinceEpoch.toString(),
-            },
-          ),
+          Uri.parse('$base/$source.json'),
           headers: const {'Accept': 'application/json'},
         )
         .timeout(const Duration(seconds: 18));
@@ -502,7 +531,8 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
       throw const FormatException('Invalid GitHub source mirror.');
     }
     final rows = raw
-        .map((x) => Map<String, dynamic>.from(x as Map))
+        .whereType<Map>()
+        .map((x) => Map<String, dynamic>.from(x))
         .map((row) => englishSourceMatch(row, source))
         .where((row) => !_stale(row))
         .toList();
@@ -518,7 +548,6 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
               'viewer_public': '1',
               'action': 'matches',
               'source': source,
-              't': DateTime.now().millisecondsSinceEpoch.toString(),
             },
           ),
           headers: const {'Accept': 'application/json'},
@@ -538,7 +567,8 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     if (raw is! List)
       throw const FormatException('Invalid direct source list.');
     final rows = raw
-        .map((x) => Map<String, dynamic>.from(x as Map))
+        .whereType<Map>()
+        .map((x) => Map<String, dynamic>.from(x))
         .map((row) => englishSourceMatch(row, source))
         .where((row) => !_stale(row))
         .toList();
@@ -566,7 +596,16 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
       if (bases.isEmpty) {
         throw StateError('No live source API is configured.');
       }
-      final rows = await _authoritativeHedged(_apiJobs(_loadFrom));
+      // V6: repository pagination is long, so its hedge delay is longer
+      // (2.5s) to avoid duplicating pages across bases on a merely slow
+      // link, while a hung Cloudflare still falls through to the
+      // independent route. Vercel stays gated by publicApiRequests.
+      final rows = await _authoritativeHedged(
+        _apiJobs(_loadFrom),
+        hedgeDelay: requestedSource == 'repository'
+            ? const Duration(milliseconds: 2500)
+            : const Duration(milliseconds: 1000),
+      );
       // Previously this early return never saved a public last-good snapshot
       // in normal builds, causing a blank reload after Safari evicted memory.
       unawaited(SourceScheduleCache.save(requestedSource, rows));
@@ -615,10 +654,14 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
 
   Future<void> _refresh({bool silent = false}) async {
     if (!mounted) return;
+    // V24: manual refresh forces both the feed and the tab cache; the
+    // flag stays set until the (possibly queued) load has run.
     _forceSourceRefresh = !silent;
-    final refresh = _feed.refresh();
-    _forceSourceRefresh = false;
-    await refresh;
+    try {
+      await _feed.refresh(force: !silent);
+    } finally {
+      if (!silent) _forceSourceRefresh = false;
+    }
     if (!silent && mounted && _feed.hasData && _feed.error != null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -774,17 +817,52 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     }
   }
 
+  // V24: never render raw upstream note text (null/URL/token) like Home.
+  String _safeNoteText(Object? value, String fallback) {
+    final text = value?.toString().trim() ?? '';
+    if (text.isEmpty || text == 'null' || text.contains('http') ||
+        text.length > 120) {
+      return fallback;
+    }
+    return text;
+  }
+
   Future<void> _openSourcePlayer(Map<String, dynamic> m, int watchTappedAtMs) async {
     final lineNotes = (m['source_line_notes'] as List? ?? const []).whereType<Map>().toList();
     if (_anchors(m).isEmpty || (source == 'repository' && (m['stream_count'] as num? ?? 0) == 0)) {
-      if (lineNotes.isEmpty) return;
+      if (lineNotes.isEmpty) {
+        // V24: surface a message instead of silently doing nothing.
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(viewerText(context,
+                'No playable line for this match yet. Try again closer to kickoff.',
+                'ဒီပွဲအတွက် လိုင်း မရသေးပါ။ ပွဲစခါနီး ပြန်စမ်းပါ။')),
+          ));
+        }
+        return;
+      }
       await showModalBottomSheet<void>(
         context: context, showDragHandle: true, useSafeArea: true,
         builder: (sheet) => ListView(
           shrinkWrap: true,
           children: [
+            ListTile(
+              title: Text(viewerText(sheet, 'Line notes', 'လိုင်း မှတ်ချက်')),
+              trailing: IconButton(
+                tooltip: viewerText(sheet, 'Close', 'ပိတ်မယ်'),
+                icon: const Icon(Icons.close_rounded),
+                onPressed: () => Navigator.pop(sheet),
+              ),
+            ),
             for (final note in lineNotes)
-              ListTile(title: Text(note['label'].toString()), subtitle: Text(note['reason'].toString())),
+              ListTile(
+                minTileHeight: 48,
+                title: Text(_safeNoteText(note['label'], 'Line')),
+                subtitle: Text(_safeNoteText(
+                    note['reason'],
+                    viewerText(sheet, 'This line is unavailable right now.',
+                        'ဒီလိုင်း လောလောဆယ် မရပါ။'))),
+              ),
           ],
         ),
       );
@@ -866,7 +944,18 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
 
       NativePlayer.prewarm(sources: _playerSources(rows));
 
-      final picked = await showModalBottomSheet<int>(
+      // V24: one settled line and no notes opens directly, no chooser tap.
+      // While anchors are still loading the chooser stays, so late lines
+      // remain visible/selectable.
+      final initialSources = _playerSources(rows);
+      final initialVisible = visiblePlaybackIndices(initialSources);
+      final int? picked;
+      if (!operation.loading &&
+          lineNotes.isEmpty &&
+          initialVisible.length == 1) {
+        picked = initialVisible.first;
+      } else {
+        picked = await showModalBottomSheet<int>(
         context: context,
         useSafeArea: true,
         isScrollControlled: true,
@@ -902,9 +991,16 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                           ),
                         ),
                         Text(
-                          (sources.length + lineNotes.length).toString() +
-                              (operation.loading ? ' lines…' : ' lines'),
+                          '${sources.length + lineNotes.length} ' +
+                              viewerText(sheet,
+                                  operation.loading ? 'lines…' : 'lines',
+                                  operation.loading ? 'လိုင်း…' : 'လိုင်း'),
                           style: const TextStyle(fontWeight: FontWeight.w900),
+                        ),
+                        IconButton(
+                          tooltip: viewerText(sheet, 'Close', 'ပိတ်မယ်'),
+                          icon: const Icon(Icons.close_rounded),
+                          onPressed: () => Navigator.pop(sheet),
                         ),
                       ],
                     ),
@@ -921,9 +1017,14 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                           final note = lineNotes[i - sources.length];
                           return ListTile(
                             enabled: false,
+                            minTileHeight: 48,
                             leading: const Icon(Icons.info_outline),
-                            title: Text(note['label'].toString()),
-                            subtitle: Text(note['reason'].toString()),
+                            title: Text(_safeNoteText(note['label'], 'Line')),
+                            subtitle: Text(_safeNoteText(
+                                note['reason'],
+                                viewerText(sheet,
+                                    'This line is unavailable right now.',
+                                    'ဒီလိုင်း လောလောဆယ် မရပါ။'))),
                           );
                         }
                         final x = sources[i];
@@ -936,7 +1037,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                         final statusLabel =
                             Live2LineStatus.fromSource(x).primaryLabel;
                         return ListTile(
-                          dense: true,
+                          minTileHeight: 48,
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12),
                             side: BorderSide(
@@ -965,7 +1066,8 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
             );
           },
         ),
-      );
+        );
+      }
 
       if (!current()) return;
       if (picked == null) return;

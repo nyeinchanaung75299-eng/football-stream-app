@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../football_english.dart';
+import '../services/myanmar_time.dart';
 import 'resilient_logo.dart';
 
 /// A whole match is one tap target for adding its live links.
@@ -49,7 +50,7 @@ class MatchStreamCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final time =
-        DateTime.tryParse(match['kickoff_at']?.toString() ?? '')?.toLocal();
+        DateTime.tryParse(match['kickoff_at']?.toString() ?? '');
     return Card(
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -115,7 +116,7 @@ class MatchStreamCard extends StatelessWidget {
                           child: Text(
                             time == null
                                 ? '--:--'
-                                : DateFormat('h:mm a', 'en_US').format(time),
+                                : DateFormat('dd MMM h:mm a', 'en_US').format(myanmarTime(time)) + ' MMT',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               color: colors.onPrimary,
@@ -130,20 +131,12 @@ class MatchStreamCard extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 4),
-              Align(
-                alignment: Alignment.center,
-                child: TextButton.icon(
-                  onPressed: onTap,
-                  icon: const Icon(Icons.link_rounded, size: 17),
-                  label: const Text('LIVE LINKS'),
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    textStyle: const TextStyle(
-                      fontWeight: FontWeight.w900,
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
+              const ExcludeSemantics(
+                child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  Icon(Icons.link_rounded, size: 16),
+                  SizedBox(width: 4),
+                  Text('Live links', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
+                ]),
               ),
             ],
           ),

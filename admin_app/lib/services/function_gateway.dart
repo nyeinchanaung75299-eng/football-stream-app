@@ -2,7 +2,9 @@ import 'admin_identity.dart';
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../analytics_service.dart';
@@ -33,9 +35,41 @@ class FunctionGateway {
     'PUBLIC_API_BASE',
     defaultValue: cloudflarePublicBase,
   );
-  // Prefer Cloudflare for Admin traffic; the operator backup remains available.
-  static List<String> get _gatewayBases =>
-      publicApiBases(primary: _publicApiBase, preferVercel: usesVercelBackend, followVpn: false);
+  // A-02: all gateway traffic (writes included) follows the VPN signal.
+  // VPN on -> Cloudflare first; VPN off -> relay first (Cloudflare is
+  // ISP-blocked); unknown -> Auth route only as a hint.
+  static List<String> get _gatewayBases => publicApiBases(
+      primary: _publicApiBase, preferVercel: usesVercelBackend, followVpn: true);
+
+  @visibleForTesting
+  static void resetForTest() {
+    _lastHealthyReadBase = null;
+    _lastHealthyReadAt = null;
+    _persistedLoad = null;
+  }
+
+  static Future<void>? _persistedLoad;
+  static String get _persistKey =>
+      'nca_admin_gateway_route_${VpnRoute.active}';
+  static Future<void> _loadPersistedRoute() =>
+      _persistedLoad ??= () async {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          final saved = prefs.getString(_persistKey);
+          if (saved != null && _gatewayBases.contains(saved)) {
+            _lastHealthyReadBase = saved;
+            _lastHealthyReadAt = DateTime.now();
+          }
+        } catch (_) {}
+      }();
+  static void _persistRoute(String base) {
+    unawaited(() async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_persistKey, base);
+      } catch (_) {}
+    }());
+  }
 
   static Future<List<String>> _basesFor(
       String functionName, Object? body) async {
@@ -44,22 +78,21 @@ class FunctionGateway {
       final preferred = await sourceRoutePolicy.preferred();
       return prioritizeKnownGateway(known, preferred);
     }
-    // Only read-only functions are replayed and route-optimized. An uncertain
-    // write must continue on its original single-first route.
-    if (!GatewayRequest.canRetry(functionName, body)) return known;
-    if (VpnRoute.active != null) return publicApiBases(primary: _publicApiBase);
+    // A-05: remember the last healthy route (persisted per VPN state) so a
+    // known-blocked Cloudflare is not re-timed-out on every request.
+    if (VpnRoute.active != null) return known;
+    await _loadPersistedRoute();
     final when = _lastHealthyReadAt;
     final fresh =
         when != null && DateTime.now().difference(when) < _rememberFor;
     return prioritizeKnownGateway(known, fresh ? _lastHealthyReadBase : null);
   }
 
-  static Future<dynamic> invoke(String functionName, {Object? body}) async {
+  static Future<dynamic> invoke(String functionName,
+      {Object? body, bool avoidVercel = false}) async {
     final client = Supabase.instance.client;
     final token = await AdminIdentity.accessToken();
     final elapsed = Stopwatch()..start();
-    unawaited(AnalyticsService.capture('admin function invoked',
-        properties: {'function': functionName}));
     if (token == null || token.isEmpty) {
       unawaited(AnalyticsService.capture('admin function failed', properties: {
         'function': functionName,
@@ -69,8 +102,14 @@ class FunctionGateway {
     }
 
     try {
+      var routeBases = await _basesFor(functionName, body);
+      if (avoidVercel) {
+        // Secrets never ride the free-plan relay (A-27).
+        routeBases =
+            routeBases.where((base) => base != vercelBackupBase).toList();
+      }
       final result = await GatewayRequest(
-        bases: await _basesFor(functionName, body),
+        bases: routeBases,
         totalTimeout: GatewayRequest.isGithubToggle(functionName, body)
             ? const Duration(seconds: 35)
             : functionName == 'channel-source-sync' &&
@@ -103,19 +142,19 @@ class FunctionGateway {
             AdminIdentity.accessToken(refresh: true),
         direct: () async =>
             (await client.functions.invoke(functionName, body: body)).data,
-        onFallback: (reason) => unawaited(AnalyticsService.capture(
-            'admin function fallback used',
-            properties: {'function': functionName, 'reason': reason})),
       ).run(functionName, token, body: body);
 
-      if (result.base != null &&
-          GatewayRequest.canRetry(functionName, body) &&
-          !isSourceLinkResolution(functionName, body)) {
+      final bases = routeBases;
+      if (result.base != null && GatewayRequest.canRetry(functionName, body)) {
         _lastHealthyReadBase = result.base;
         _lastHealthyReadAt = DateTime.now();
+        _persistRoute(result.base!);
       }
+      // A-13: Vercel success only proves Cloudflare failed if a Cloudflare
+      // route was actually attempted before it.
       if (isSourceLinkResolution(functionName, body) &&
-          result.base == vercelBackupBase) {
+          result.base == vercelBackupBase &&
+          bases.indexOf(vercelBackupBase) > 0) {
         sourceRoutePolicy.failed(cloudflarePublicBase);
       }
       if (result.base != null && GatewayRequest.canRetry(functionName, body)) {

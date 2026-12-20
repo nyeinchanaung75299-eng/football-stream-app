@@ -6,6 +6,14 @@ secret values.** Generate each secret with a password manager / CSPRNG
 (at least 32 random bytes, hex or base64) and store it only in the named
 secret store. Order matters where stated.
 
+Status 2026-12-21 (see `docs/AUDIT2_OWNER_DECISIONS.md`): relay signing
+(§3), per-function cron secrets + shared `CRON_SECRET` deletion (§4),
+`MONITOR_ENCRYPTION_KEY` (§4) and the FCM Vault key + encryption (§5)
+are DONE live. Still open: `FEED_SYNC_SECRET` (GitHub secret first,
+§4), gateway read/write rotation (§2 — do it only after the
+`PLAYBACK_SESSION_SECRET` code deploys, B2-11), and private-backup
+activation (GitHub secrets + feed cleanup, T10).
+
 ## 1. Database migrations (first)
 
 Apply in filename order, before or with the function/Worker deploys
@@ -154,3 +162,51 @@ cap inside the encrypted session and refresh only up to that cap.
 - Per-IP installation-registration limiting / app attestation
   (Backend-2): PostgREST anon RPCs have no client IP in the DB; the
   10k/hour creation cap and registered-secret requirement are in code.
+
+## Audit2 workflow/binary owner setup (Q2-03/Q2-05/Q2-24/T9)
+
+Code is in the repo; these one-time settings cannot be committed.
+
+### Release manifest signing key (T9)
+
+```bash
+openssl genpkey -algorithm ed25519 -out manifest-signing.pem
+# Private key -> GitHub Actions secret NCA_MANIFEST_SIGNING_KEY (PEM contents)
+NCA_MANIFEST_SIGNING_KEY="$(cat manifest-signing.pem)" \
+  python3 scripts/sign_release_manifest.py --print-public-key
+# Printed base64 public key -> Supabase Edge Function env
+#   NCA_RELEASE_MANIFEST_PUBLIC_KEY
+# Optional cert pin -> Supabase env NCA_EXPECTED_SIGNING_CERT_SHA256
+#   (value: signing_cert_sha256 in the current feed latest.json)
+```
+
+Until both sides are set, publishes stay unsigned and the Telegram
+caption stays softened; once set, the bot fails closed on a missing or
+invalid manifest signature. Rotate by generating a new keypair, updating
+both stores, and publishing a fresh release so new `.sig` files land.
+
+### Branch protection, environment, auto-merge (Q2-24/Q2-12)
+
+1. Rulesets for `main` and `feed`: no force-push, no deletion.
+2. Require the Verify Apps **All checks** status check on `main`.
+3. Add a required reviewer to the `production-release` environment
+   (publish-viewer-apk) and, if desired, `github-pages`.
+4. Only after (2): set repository variable `DEPENDABOT_AUTOMERGE=true`
+   to enable grouped patch auto-merge.
+5. Create the `admin-web-only` and `perf` PR labels.
+
+### Deploy surfaces and drift (Q2-05/Q2-10/Q2-29)
+
+| Surface | Deploy path | Drift signal |
+|---|---|---|
+| Cloudflare public-api | CI workflow on merge | health smoke + Drift Check |
+| GitHub Pages web | CI workflow on merge | post-deploy smoke + feed ci/web.json |
+| Vercel web bundle | feed `web-release/latest.json` (source_commit/sha256) | Drift Check bundle presence |
+| Vercel relay/web-entry | provider Git integration/manual | manual; no CI traffic (free plan) |
+| Cloudflare viewer-proxy/network-backup | wrangler/manual per README | manual |
+| Supabase Edge Functions | `supabase functions deploy` manual | manual; deno check in Security Scan |
+| Feed branch | 7 writer workflows, retry/rebase loops | Drift Check status.json age |
+
+Weekly: check Cloudflare KV write usage against the 1,000/day free
+limit and Vercel usage; record both in the ops issue if trending up.
+Rollback per surface: docs/ROLLBACK.md.

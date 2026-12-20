@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import '../widgets/admin_feedback.dart';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -19,17 +20,36 @@ class StreamPreviewPage extends StatefulWidget {
 
 class _StreamPreviewPageState extends State<StreamPreviewPage> {
   late final VideoPlayerController _player;
-  late final Future<void> _ready;
+  late Future<void> _ready;
+  bool _valid = true;
 
   @override
   void initState() {
     super.initState();
+    bool headerOk(String v) {
+      final u = Uri.tryParse(v);
+      return v.isEmpty ||
+          (u != null &&
+              const {'http', 'https'}.contains(u.scheme) &&
+              u.host.isNotEmpty &&
+              u.userInfo.isEmpty &&
+              !v.contains('\n') &&
+              !v.contains('\r'));
+    }
+
+    final uri = Uri.tryParse(widget.stream.url);
+    _valid = uri != null &&
+        const {'http', 'https'}.contains(uri.scheme) &&
+        uri.host.isNotEmpty &&
+        uri.userInfo.isEmpty &&
+        headerOk(widget.stream.referer) &&
+        headerOk(widget.stream.origin);
     final headers = <String, String>{
       if (widget.stream.referer.isNotEmpty) 'Referer': widget.stream.referer,
       if (widget.stream.origin.isNotEmpty) 'Origin': widget.stream.origin,
     };
     _player = VideoPlayerController.networkUrl(
-      Uri.parse(widget.stream.url),
+      _valid ? uri! : Uri.parse('https://invalid.example/stream.m3u8'),
       // Browsers prevent overriding Referer/Origin on video requests.
       httpHeaders: kIsWeb ? const <String, String>{} : headers,
     );
@@ -37,9 +57,14 @@ class _StreamPreviewPageState extends State<StreamPreviewPage> {
   }
 
   Future<void> _initialize() async {
+    if (!_valid) throw const FormatException('Invalid stream URL.');
+    await _player.setVolume(0); // muted autoplay
     await _player.initialize().timeout(const Duration(seconds: 20));
     if (!kIsWeb) await _player.play();
+    if (mounted) setState(() {});
   }
+
+  void _retry() => setState(() => _ready = _initialize());
 
   Future<void> _openSourcePage() async {
     final source = sourcePlayerPage(widget.stream.referer);
@@ -75,7 +100,7 @@ class _StreamPreviewPageState extends State<StreamPreviewPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: const Text('Test Stream')),
-        body: Padding(
+        body: AdminMaxWidth(child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
             children: [
@@ -166,6 +191,12 @@ class _StreamPreviewPageState extends State<StreamPreviewPage> {
                                 const SizedBox(height: 12),
                               ],
                               OutlinedButton.icon(
+                                onPressed: _retry,
+                                icon: const Icon(Icons.refresh),
+                                label: const Text('Retry'),
+                              ),
+                              const SizedBox(height: 10),
+                              OutlinedButton.icon(
                                 onPressed: () => Navigator.of(context).pop(),
                                 icon: const Icon(Icons.arrow_back),
                                 label: const Text('Back to Detector'),
@@ -197,7 +228,9 @@ class _StreamPreviewPageState extends State<StreamPreviewPage> {
                     }
                   });
                 } : null,
-                icon: const Icon(Icons.play_arrow),
+                icon: Icon(_player.value.isPlaying
+                    ? Icons.pause
+                    : Icons.play_arrow),
                 label: const Text('Play / Pause'),
               ),
               const SizedBox(height: 12),
@@ -208,6 +241,6 @@ class _StreamPreviewPageState extends State<StreamPreviewPage> {
               ),
             ],
           ),
-        ),
+        )),
       );
 }

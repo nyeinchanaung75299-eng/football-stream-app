@@ -45,31 +45,40 @@ class PremiumMatchCard extends StatelessWidget {
     final colors = theme.colorScheme;
     final dark = theme.brightness == Brightness.dark;
     final accent = isLive ? Colors.redAccent : colors.primary;
+    // V42: flatten decoration when animations are disabled (low-end /
+    // accessibility setting) instead of gradient + large blur per card.
+    final flat = MediaQuery.disableAnimationsOf(context);
 
     return RepaintBoundary(
       child: Container(
         decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              colors.surface,
-              colors.surfaceContainerHighest.withValues(alpha: dark ? .64 : .42),
-            ],
-          ),
+          color: flat ? colors.surface : null,
+          gradient: flat
+              ? null
+              : LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    colors.surface,
+                    colors.surfaceContainerHighest
+                        .withValues(alpha: dark ? .64 : .42),
+                  ],
+                ),
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
             color: accent.withValues(alpha: isLive ? .34 : .16),
           ),
-          boxShadow: [
-            BoxShadow(
-              color: isLive
-                  ? Colors.redAccent.withValues(alpha: dark ? .08 : .05)
-                  : Colors.black.withValues(alpha: dark ? .13 : .05),
-              blurRadius: 22,
-              offset: const Offset(0, 10),
-            ),
-          ],
+          boxShadow: flat
+              ? const []
+              : [
+                  BoxShadow(
+                    color: isLive
+                        ? Colors.redAccent.withValues(alpha: dark ? .08 : .05)
+                        : Colors.black.withValues(alpha: dark ? .13 : .05),
+                    blurRadius: 12,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
         ),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
@@ -177,7 +186,7 @@ class PremiumMatchCard extends StatelessWidget {
               const SizedBox(height: 9),
               _PremiumAction(
                 enabled: canWatch,
-                label: actionLabel,
+                label: _localisedActionLabel(context, actionLabel),
                 matchName: eventTitle ?? '$homeName vs $awayName',
                 kickoff: kickoff,
                 timeZoneLabel: timeZoneLabel,
@@ -244,7 +253,7 @@ class _StatusPill extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: color,
-              fontSize: 10.5,
+              fontSize: 11.5,
               fontWeight: FontWeight.w900,
               letterSpacing: .35,
             ),
@@ -322,7 +331,47 @@ String _dayLabel(BuildContext context, DateTime kickoff) {
   final diff = day.difference(todayDay).inDays;
   if (diff == 0) return viewerText(context, 'Today', 'ဒီနေ့');
   if (diff == 1) return viewerText(context, 'Tomorrow', 'မနက်ဖြန်');
+  // V42: Yesterday + Myanmar weekday names (kickoff is Myanmar wall time).
+  if (diff == -1) return viewerText(context, 'Yesterday', 'မနေ့က');
+  if (Localizations.localeOf(context).languageCode == 'my') {
+    const weekdays = [
+      'တနင်္လာ',
+      'အင်္ဂါ',
+      'ဗုဒ္ဓဟူး',
+      'ကြာသပတေး',
+      'သောကြာ',
+      'စနေ',
+      'တနင်္ဂနွေ',
+    ];
+    return weekdays[kickoff.weekday - 1];
+  }
   return DateFormat('EEE', 'en_US').format(kickoff);
+}
+
+/// V42: localise the known English action labels (keeping any line-count
+/// suffix) instead of always rendering English.
+String _localisedActionLabel(BuildContext context, String label) {
+  final match = RegExp(r'^(.*?)(\s+•\s+\d+\s+LINES)?$').firstMatch(label);
+  final base = match?.group(1)?.trim() ?? label;
+  final suffix = match?.group(2) ?? '';
+  final localised = switch (base) {
+    'WATCH LIVE' => viewerText(context, 'WATCH LIVE', 'တိုက်ရိုက် ကြည့်မယ်'),
+    'WATCH' => viewerText(context, 'WATCH', 'ကြည့်မယ်'),
+    'NOT READY' => viewerText(context, 'NOT READY', 'မရသေးပါ'),
+    'WATCH HIGHLIGHTS' =>
+      viewerText(context, 'WATCH HIGHLIGHTS', 'အနှစ်ချုပ် ကြည့်မယ်'),
+    'HIGHLIGHTS NOT READY' =>
+      viewerText(context, 'HIGHLIGHTS NOT READY', 'အနှစ်ချုပ် မရသေးပါ'),
+    'OPENING…' => viewerText(context, 'OPENING…', 'ဖွင့်နေသည်…'),
+    _ => base,
+  };
+  final localSuffix = suffix.isEmpty
+      ? ''
+      : suffix.replaceAll(
+          'LINES',
+          viewerText(context, 'LINES', 'လိုင်း'),
+        );
+  return '$localised$localSuffix';
 }
 
 class _PremiumAction extends StatelessWidget {

@@ -6,8 +6,11 @@ import 'package:flutter/services.dart';
 /// their normal gesture handling; the keyboard disables tab swipes.
 class TabSwipeRegion extends StatefulWidget {
   const TabSwipeRegion({super.key, required this.index, required this.count,
-    required this.onSelected, required this.child, this.enabled = true});
+    required this.onSelected, required this.child, this.enabled = true,
+    this.labels = const []});
   final int index, count;
+  // V31: localised destination names for swipe announcements.
+  final List<String> labels;
   final ValueChanged<int> onSelected;
   final Widget child;
   final bool enabled;
@@ -56,15 +59,20 @@ class _TabSwipeRegionState extends State<TabSwipeRegion> {
         // Viewer-14: deliberate, mostly-horizontal swipe only; diagonal
         // list scrolling must not change source.
         if (_vertical > delta.abs() * 0.6) return;
-        if (delta.abs() < 72 && (delta.abs() < 36 || velocity.abs() < 650)) return;
+        // V31: a flick must agree in sign with the drag delta.
+        final flick = delta.abs() >= 36 &&
+            velocity.abs() >= 650 &&
+            (velocity < 0) == (delta < 0);
+        if (delta.abs() < 72 && !flick) return;
         final next = widget.index + (delta < 0 ? 1 : -1);
         if (next >= 0 && next < widget.count) {
-          if (!MediaQuery.disableAnimationsOf(context)) {
-            HapticFeedback.selectionClick();
-          }
+          // Haptics are not animation; do not tie them to disableAnimations.
+          HapticFeedback.selectionClick();
+          final label = next < widget.labels.length
+              ? widget.labels[next]
+              : 'Tab ${next + 1} of ${widget.count}';
           SemanticsService.sendAnnouncement(
-              View.of(context), 'Tab ${next + 1} of ${widget.count}',
-              Directionality.of(context));
+              View.of(context), label, Directionality.of(context));
           widget.onSelected(next);
         }
       } : null,

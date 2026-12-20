@@ -10,7 +10,7 @@ class SourceRoutePolicy {
     http.Client Function()? clientFactory,
     String? Function()? knownPrimary,
     DateTime Function()? now,
-    this.probeTimeout = const Duration(seconds: 4),
+    this.probeTimeout = const Duration(seconds: 2),
   }) : _clientFactory = clientFactory ?? http.Client.new,
        _knownPrimary = knownPrimary ?? recentCloudflareApiBase,
        _now = now ?? DateTime.now;
@@ -23,12 +23,22 @@ class SourceRoutePolicy {
   Future<String>? _probe;
   static const _cloudflare = {
     cloudflarePublicBase,
-    'https://football-api.nyeinchanaung.ccwu.cc',
+    cloudflarePublicBaseAlt,
   };
 
+  bool? _seenVpn;
+  bool _vpnSeen = false;
+
   Future<String> preferred() {
-    if (VpnRoute.active != null) {
-      return Future.value(VpnRoute.preferRelay ? vercelBackupBase : cloudflarePublicBase);
+    // V1/V2: VPN state never selects the route. A change only invalidates
+    // the cached probe so reachability is re-verified on the new network.
+    if (!_vpnSeen || _seenVpn != VpnRoute.active) {
+      if (_vpnSeen) {
+        _base = null;
+        _until = null;
+      }
+      _vpnSeen = true;
+      _seenVpn = VpnRoute.active;
     }
     // A recent successful catalogue/read already proves network reachability.
     final known = _knownPrimary();
@@ -42,38 +52,55 @@ class SourceRoutePolicy {
     return _probe ??= _probePrimary().whenComplete(() => _probe = null);
   }
 
+  // W-22: probe BOTH Cloudflare aliases in parallel before spending
+  // Vercel; the ccwu.cc alias may be reachable when us.ci is blocked.
+  Future<bool> _probeBase(http.Client client, String base) async {
+    try {
+      final response = await client
+          .get(Uri.parse('$base/health'),
+              headers: const {'Accept': 'application/json'})
+          .timeout(probeTimeout);
+      if (response.statusCode != 200) return false;
+      final data = jsonDecode(response.body);
+      return data is Map &&
+          (data['ok'] == true ||
+              data['status'] == 'ok' ||
+              data['service'] is String);
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<String> _probePrimary() async {
     final client = _clientFactory();
     var base = vercelBackupBase;
     try {
-      final response = await client
-          .get(
-            Uri.parse('$cloudflarePublicBase/health'),
-            headers: const {'Accept': 'application/json'},
-          )
-          .timeout(probeTimeout);
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data is Map &&
-            (data['ok'] == true ||
-                data['status'] == 'ok' ||
-                data['service'] is String))
-          base = cloudflarePublicBase;
+      final results = await Future.wait([
+        _probeBase(client, cloudflarePublicBase),
+        _probeBase(client, cloudflarePublicBaseAlt),
+      ]);
+      if (results[0]) {
+        base = cloudflarePublicBase;
+      } else if (results[1]) {
+        base = cloudflarePublicBaseAlt;
       }
-    } catch (_) {
-      /* Operator fallback remains available without VPN. */
     } finally {
       client.close();
     }
     _base = base;
-    // S1: cache a failed Cloudflare probe for 5 minutes and a success for
-    // 15, instead of re-probing every minute. A later verified Cloudflare
-    // read (knownPrimary) still overrides a cached Vercel choice above.
     _until = _now().add(Duration(minutes: base == vercelBackupBase ? 5 : 15));
     return base;
   }
 
+  /// W-22: drop the cached route choice on network/VPN change so the
+  /// next read re-probes Cloudflare instead of staying on Vercel.
+  void invalidate() {
+    _base = null;
+    _until = null;
+  }
+
   void failed(String base) {
+    rememberRouteFailure(base);
     if (!_cloudflare.contains(base)) return;
     _base = vercelBackupBase;
     _until = _now().add(const Duration(minutes: 5));
@@ -82,14 +109,21 @@ class SourceRoutePolicy {
   Future<T> read<T>(Future<T> Function(String base) load) async {
     final base = await preferred();
     try {
-      return await load(base);
+      final value = await load(base);
+      // Record the route that actually delivered metadata; playback
+      // follows it (V1/V8) instead of guessing from VPN state.
+      rememberVerifiedPublicApiBase(base);
+      return value;
     } catch (_) {
-      if (base == vercelBackupBase) {
-        if (VpnRoute.active == null) rethrow;
-        return load(cloudflarePublicBase);
-      }
       failed(base);
-      return load(vercelBackupBase);
+      // One gated attempt on the other transport, whichever failed first.
+      // This keeps no-VPN ClearKey/DASH working via Vercel when Cloudflare
+      // is verified unreachable, without making Vercel the default.
+      final fallback =
+          base == vercelBackupBase ? cloudflarePublicBase : vercelBackupBase;
+      final value = await load(fallback);
+      rememberVerifiedPublicApiBase(fallback);
+      return value;
     }
   }
 }

@@ -1,3 +1,4 @@
+import '../services/error_logging.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -37,9 +38,12 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
   }
 
   Future<List<Map<String, dynamic>>> _loadChannels() async {
-    final rows = await Supabase.instance.client.from('channels')
+    final rows = await Supabase.instance.client
+        .from('channels')
         .select('id,name,epg_id,epg_source')
-        .order('name').limit(1000);
+        .order('name')
+        .limit(1000)
+        .timeout(const Duration(seconds: 12));
     _availableChannels = List<Map<String, dynamic>>.from(rows);
     return _availableChannels;
   }
@@ -54,7 +58,8 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
           'channels(name)',
         )
         .order('created_at', ascending: false)
-        .limit(100);
+        .limit(100)
+        .timeout(const Duration(seconds: 12));
     return List<Map<String, dynamic>>.from(rows);
   }
 
@@ -81,7 +86,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
       context: context,
       initialDate: _observedAt,
       firstDate: DateTime(2020),
-      lastDate: DateTime.now().add(const Duration(days: 1)),
+      lastDate: DateTime.now(),
     );
     if (date == null || !mounted) return;
     final time = await showTimePicker(
@@ -108,14 +113,19 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
     if (channel == null) return;
     setState(() => _saving = true);
     try {
-      await Supabase.instance.client.from('channel_epg_discrepancies').insert({
-        'channel_id': _channelId,
-        'observed_programme': programme,
-        'observed_at': _observedAt.toUtc().toIso8601String(),
-        'reported_epg_id': channel['epg_id'],
-        'reported_epg_source': channel['epg_source'],
-        'notes': _notes.text.trim(),
-      });
+      final saved = await Supabase.instance.client
+          .from('channel_epg_discrepancies')
+          .insert({
+            'channel_id': _channelId,
+            'observed_programme': programme,
+            'observed_at': _observedAt.toUtc().toIso8601String(),
+            'reported_epg_id': channel['epg_id'],
+            'reported_epg_source': channel['epg_source'],
+            'notes': _notes.text.trim(),
+          })
+          .select('id')
+          .timeout(const Duration(seconds: 12));
+      if (saved.isEmpty) throw StateError('Report was not saved.');
       if (!mounted) return;
       _observed.clear();
       _notes.clear();
@@ -126,7 +136,8 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
       (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
         content: Text('EPG mismatch saved for guide review. Mapping unchanged.'),
       ));
-    } catch (_) {
+    } catch (caught, stack) {
+      logCaughtError('epg report save', caught, stack);
       if (mounted) (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
         content: Text('Could not save the EPG report. Check admin access.'),
       ));
@@ -141,7 +152,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
     setState(() => _reviewingId = id);
     try {
       // Refresh the canonical guide, not a stale cached response.
-      final guide = await TvScheduleService().load(refresh: true);
+      final guide = await TvScheduleService().load(); // cached unless stale
       final channelId = report['channel_id']?.toString();
       TvScheduleChannel? channel;
       for (final entry in guide.channels) {
@@ -161,12 +172,16 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
         }
       }
       if (!mounted) return;
-      await Supabase.instance.client.from('channel_epg_discrepancies')
+      final updated = await Supabase.instance.client
+          .from('channel_epg_discrepancies')
           .update({
             'guide_checked_at': DateTime.now().toUtc().toIso8601String(),
             'guide_programme_at_check': onAir?.title,
           })
-          .eq('id', id);
+          .eq('id', id)
+          .select('id')
+          .timeout(const Duration(seconds: 12));
+      if (updated.isEmpty) throw StateError('Recheck was not saved.');
       if (!mounted) return;
       setState(() => _reports = _loadReports());
       await showDialog<void>(
@@ -194,7 +209,8 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
           ],
         ),
       );
-    } catch (_) {
+    } catch (caught, stack) {
+      logCaughtError('epg guide recheck', caught, stack);
       if (mounted) (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
         content: Text('EPG guide recheck failed. Report remains saved.'),
       ));
@@ -209,14 +225,21 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
     final wasResolved = report['status'] == 'resolved';
     setState(() => _reviewingId = id);
     try {
-      await Supabase.instance.client.from('channel_epg_discrepancies')
+      final updated = await Supabase.instance.client
+          .from('channel_epg_discrepancies')
           .update({
             'status': wasResolved ? 'open' : 'resolved',
             'resolved_at': wasResolved
-                ? null : DateTime.now().toUtc().toIso8601String(),
-          }).eq('id', id);
+                ? null
+                : DateTime.now().toUtc().toIso8601String(),
+          })
+          .eq('id', id)
+          .select('id')
+          .timeout(const Duration(seconds: 12));
+      if (updated.isEmpty) throw StateError('Status was not saved.');
       if (mounted) setState(() => _reports = _loadReports());
-    } catch (_) {
+    } catch (caught, stack) {
+      logCaughtError('epg report status', caught, stack);
       if (mounted) (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
         content: Text('Could not update EPG report status.'),
       ));
@@ -228,7 +251,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
   @override
   Widget build(BuildContext context) => UnsavedChangesGuard(
     controllers: [_observed, _notes],
-    dirty: () => _channelId != widget.initialChannelId,
+    dirty: () => _channelId != widget.initialChannelId || _observedAt.difference(DateTime.now()).inMinutes.abs() > 2,
     busy: _saving,
     child: Scaffold(
     appBar: AppBar(
@@ -371,7 +394,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
                             Text('Notes: ${report['notes']}'),
                           if (report['guide_checked_at'] != null)
                             Text('Last checked: ${_localTime(
-                              DateTime.parse(report['guide_checked_at'].toString()))} '
+                              (DateTime.tryParse(report['guide_checked_at'].toString()) ?? DateTime.now()))} '
                               '• Guide: ${report['guide_programme_at_check'] ?? 'not available'}'),
                           Wrap(
                             spacing: 8,

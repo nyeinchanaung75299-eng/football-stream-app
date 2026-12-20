@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -50,7 +52,7 @@ class _EditLivePageState extends State<EditLivePage> {
   Future<List<Map<String, dynamic>>> _load() async {
     final data = await loadAdminMatches(Supabase.instance.client,
         columns:
-            'id,league,home_team,away_team,home_logo_url,away_logo_url,kickoff_at,sort_order,is_live,is_finished,status_short,is_active,is_featured,publish_state,deleted_at,stream_links(count)');
+            'id,league,home_team,away_team,home_logo_url,away_logo_url,kickoff_at,sort_order,is_live,is_finished,status_short,is_active,is_featured,publish_state,deleted_at,updated_at,stream_links(count)');
 
     final rows = List<Map<String, dynamic>>.from(data)
         .where((row) => row['deleted_at'] == null)
@@ -70,24 +72,28 @@ class _EditLivePageState extends State<EditLivePage> {
   }
 
   /// Keep the stale list visible while refreshing (Admin-21).
+  int _reloadGeneration = 0;
   Future<void> _reload() async {
     if (!mounted) return;
+    final generation = ++_reloadGeneration;
     setState(() {
       _refreshing = _allRows != null;
       _loading = _allRows == null;
     });
     try {
       final rows = await _load();
-      if (mounted) {
+      if (mounted && generation == _reloadGeneration) {
         setState(() {
           _allRows = rows;
           _loadError = null;
         });
       }
     } catch (error) {
-      if (mounted) setState(() => _loadError = error);
+      if (mounted && generation == _reloadGeneration) {
+        setState(() => _loadError = error);
+      }
     } finally {
-      if (mounted) {
+      if (mounted && generation == _reloadGeneration) {
         setState(() {
           _loading = false;
           _refreshing = false;
@@ -145,14 +151,14 @@ class _EditLivePageState extends State<EditLivePage> {
       if (deleted is! Map || deleted['deleted'] != true) {
         throw StateError('Match deletion was not confirmed.');
       }
-      await AnalyticsService.capture('match deleted',
-          properties: {'match_id': id});
+      unawaited(AnalyticsService.capture('match deleted',
+          properties: {'match_id': id}));
       _message(
           copyToHighlights ? 'Match moved to Highlights.' : 'Match deleted.');
       _reload();
     } catch (_) {
-      await AnalyticsService.capture('match delete failed',
-          properties: {'match_id': id});
+      unawaited(AnalyticsService.capture('match delete failed',
+          properties: {'match_id': id}));
       _message('Could not delete the match. Refresh and try again.');
     } finally {
       _deletingMatches.remove(id);
@@ -192,18 +198,24 @@ class _EditLivePageState extends State<EditLivePage> {
       // Snapshot first so Undo can restore the exact rows (Admin-6/28).
       final snapshot = await Supabase.instance.client
           .from('stream_links')
-          .select()
+          .select(
+              'id,match_id,label,resolution,stream_type,stream_url,referer,origin,key_id,key_data,use_webview,webview_url,is_active,sort_order,channel_id,channel_line_id')
           .eq('match_id', id)
           .timeout(const Duration(seconds: 12));
       final savedRows = List<Map<String, dynamic>>.from(snapshot);
-      await Supabase.instance.client
+      final deletedRows = await Supabase.instance.client
           .from('stream_links')
           .delete()
-          .eq('match_id', id);
-      await AnalyticsService.capture(
+          .eq('match_id', id)
+          .select('id')
+          .timeout(const Duration(seconds: 12));
+      if (deletedRows.length != savedRows.length) {
+        throw StateError('Link deletion was not fully confirmed.');
+      }
+      unawaited(AnalyticsService.capture(
         'match live links deleted',
         properties: {'match_id': id},
-      );
+      ));
       if (mounted) {
         showAdminMessage(
           context,
@@ -213,7 +225,8 @@ class _EditLivePageState extends State<EditLivePage> {
             try {
               await Supabase.instance.client
                   .from('stream_links')
-                  .insert(savedRows)
+                  .upsert(savedRows,
+                      onConflict: 'id', ignoreDuplicates: true)
                   .timeout(const Duration(seconds: 12));
               _message('Live links restored.');
             } catch (error) {
@@ -576,14 +589,14 @@ class _TeamLogo extends StatelessWidget {
     final fallback = Icon(
       Icons.shield_outlined,
       color: Theme.of(context).colorScheme.onSurfaceVariant,
-      size: 38,
+      size: 30,
     );
     if (!url.startsWith('http')) {
-      return SizedBox(width: 52, height: 52, child: Center(child: fallback));
+      return SizedBox(width: 40, height: 40, child: Center(child: fallback));
     }
     return SizedBox(
-      width: 52,
-      height: 52,
+      width: 40,
+      height: 40,
       child: ResilientLogo(
         value: url,
         fallback: Center(child: fallback),
@@ -682,6 +695,7 @@ class _EditMatchPageState extends State<_EditMatchPage> {
           value.day,
           kickoff.hour,
           kickoff.minute,
+          kickoff.second,
         );
       });
     }
@@ -700,6 +714,7 @@ class _EditMatchPageState extends State<_EditMatchPage> {
           kickoff.day,
           value.hour,
           value.minute,
+          kickoff.second,
         );
       });
     }
@@ -708,11 +723,21 @@ class _EditMatchPageState extends State<_EditMatchPage> {
   Future<void> _save() async {
     if (saving) return;
     if (_form.currentState?.validate() != true) return;
+    if (DateTime.tryParse('${widget.match['kickoff_at'] ?? ''}') == null &&
+        kickoff == myanmarTime(_kickoffOf(widget.match))) {
+      showAdminError(context,
+          'This match has no valid kickoff time. Pick a date and time first.',
+          StateError('invalid kickoff'));
+      return;
+    }
+    if (home.text.trim().toLowerCase() == away.text.trim().toLowerCase()) {
+      showAdminError(context, 'Home and away teams must be different.',
+          StateError('same team'));
+      return;
+    }
     setState(() => saving = true);
     try {
-      await Supabase.instance.client
-          .from('matches')
-          .update({
+      var update = Supabase.instance.client.from('matches').update({
             'league': league.text.trim(),
             'home_team': home.text.trim(),
             'away_team': away.text.trim(),
@@ -728,12 +753,20 @@ class _EditMatchPageState extends State<_EditMatchPage> {
             'publish_state': published ? 'published' : 'draft',
             'is_live': live,
             'is_active': active,
-          })
-          .eq('id', widget.match['id'])
+          }).eq('id', widget.match['id']);
+      // Optimistic concurrency: refuse to overwrite a newer edit (A-19).
+      final expectedUpdatedAt = widget.match['updated_at']?.toString();
+      if (expectedUpdatedAt != null && expectedUpdatedAt.isNotEmpty) {
+        update = update.eq('updated_at', expectedUpdatedAt);
+      }
+      final saved = await update
           .select('id')
-          .single()
           .timeout(const Duration(seconds: 12));
-      await AnalyticsService.capture(
+      if (saved.isEmpty) {
+        throw StateError(
+            'This match changed on the server. Refresh and edit again.');
+      }
+      unawaited(AnalyticsService.capture(
         'match updated',
         properties: {
           'match_id': widget.match['id'].toString(),
@@ -742,7 +775,7 @@ class _EditMatchPageState extends State<_EditMatchPage> {
           'is_live': live,
           'is_active': active,
         },
-      );
+      ));
       if (mounted) _formExit.savedPop(context, true);
     } catch (error) {
       if (mounted) {

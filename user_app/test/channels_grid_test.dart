@@ -7,10 +7,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:football_viewer/network_endpoints.dart';
 import 'package:football_viewer/screens/channels_page.dart';
 
 void main() {
   setUp(() {
+    resetRouteMemoryForTest();
     ViewerTabCache.clearForTesting();
     SharedPreferences.setMockInitialValues({});
   });
@@ -58,11 +60,13 @@ void main() {
           await tester.pumpAndSettle();
           expect(find.text('Channel 200'), findsNothing);
           await tester.enterText(find.byType(TextField), 'channel200');
+          await tester.pump(const Duration(milliseconds: 300));
           await tester.pumpAndSettle();
           expect(find.text('Channel 200'), findsOneWidget);
           expect(find.text('Channel 1'), findsNothing);
           expect(reads, 1);
           await tester.enterText(find.byType(TextField), 'no such channel');
+          await tester.pump(const Duration(milliseconds: 300));
           await tester.pumpAndSettle();
           expect(find.text('No matching channels.'), findsOneWidget);
           await tester.tap(find.byTooltip('Clear search'));
@@ -260,6 +264,7 @@ void main() {
           await tester.pumpWidget(const MaterialApp(home: ChannelsPage()));
           await tester.pumpAndSettle();
           await tester.enterText(find.byType(TextField), 'channel');
+          await tester.pump(const Duration(milliseconds: 300));
           await tester.pumpAndSettle();
           expect(tester.testTextInput.isVisible, isTrue);
           await tester.tap(find.text('Channel'));
@@ -267,18 +272,26 @@ void main() {
           expect(tester.testTextInput.isVisible, isFalse);
           expect(opened, isNotNull);
           final lines = jsonDecode(opened!['sourcesJson'] as String) as List;
+          // V25: healthy HLS ranks first; the DRM line keeps its gated
+          // Vercel fallback + license URL, inline keys dropped (W-11).
           expect(lines.first['portraitStart'], true);
           expect(
             lines.first['url'],
+            'https://football-api.nyeinchanaung.us.ci/p/hls-token',
+          );
+          expect(lines.first.containsKey('routeFallbackUrl'), false);
+          expect(
+            lines[1]['url'],
             'https://football-api.nyeinchanaung.us.ci/p/drm-token',
           );
           expect(
-            lines.first['routeFallbackUrl'],
+            lines[1]['routeFallbackUrl'],
             'https://nca25-live-relay.vercel.app/p/drm-token',
           );
-          expect(lines.first['keyId'], 'test-key-id');
-          expect(lines.first['keyData'], 'test-key-data');
-          expect(lines[1].containsKey('routeFallbackUrl'), false);
+          expect(lines[1]['keyId'], '');
+          expect(lines[1]['keyData'], '');
+          expect(lines[1]['clearkeyLicenseUrl'],
+              'https://football-api.nyeinchanaung.us.ci/p/drm-token/clearkey');
           expect(lines[2].containsKey('routeFallbackUrl'), false);
           expect(opened!['selectedIndex'], 0);
           expect(find.byType(BottomSheet), findsNothing);
@@ -299,6 +312,7 @@ void main() {
                           'stream_type': 'dash',
                           'key_id': 'test-key-id',
                           'key_data': 'test-key-data',
+                          'has_clearkey': true,
                           'label': 'Server 1',
                         },
                         {

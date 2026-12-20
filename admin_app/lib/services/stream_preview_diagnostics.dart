@@ -7,7 +7,7 @@ String previewUrlForDisplay(String rawUrl) {
   if (url == null || url.host.isEmpty) return 'Stream URL';
   // Signed query parameters are credentials in some streaming systems:
   // never display them in screenshots or generic error messages.
-  final safe = '${url.scheme}://${url.authority}${url.path}';
+  final safe = '${url.scheme}://${url.host}${url.path}'; // never userinfo
   return url.hasQuery ? '$safe?… (parameters hidden)' : safe;
 }
 
@@ -54,12 +54,32 @@ String explainPreviewError(Object? error, {required bool isWeb}) {
 /// Launch only a genuine source website page, never the extracted media URL.
 /// Browsers must open the source in its own origin so its normal player,
 /// cookies and authorization remain controlled by the source website.
+bool isPrivateHost(String host) {
+  final h = host.toLowerCase();
+  if (h == 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) {
+    return true;
+  }
+  final parts = h.split('.').map(int.tryParse).toList();
+  if (parts.length == 4 && parts.every((p) => p != null)) {
+    final a = parts[0]!, b = parts[1]!;
+    return a == 10 ||
+        a == 127 ||
+        a == 0 ||
+        (a == 172 && b >= 16 && b <= 31) ||
+        (a == 192 && b == 168) ||
+        (a == 169 && b == 254) ||
+        (a == 100 && b >= 64 && b <= 127);
+  }
+  return h == '::1' || h.startsWith('fe80:');
+}
+
 Uri? sourcePlayerPage(String rawReferer) {
   final uri = Uri.tryParse(rawReferer.trim());
   if (uri == null ||
-      !const {'http', 'https'}.contains(uri.scheme.toLowerCase()) ||
+      uri.scheme.toLowerCase() != 'https' ||
       uri.host.isEmpty ||
-      uri.userInfo.isNotEmpty) {
+      uri.userInfo.isNotEmpty ||
+      isPrivateHost(uri.host)) {
     return null;
   }
   return uri;

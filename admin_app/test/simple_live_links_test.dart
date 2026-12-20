@@ -87,7 +87,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Live Links Upload'), findsOneWidget);
     expect(find.text('Advanced options'), findsNothing);
-    expect(find.byType(DropdownButtonFormField<String>), findsNothing);
+    // A-20: one compact stream-type selector (auto-detect default).
+    expect(find.byType(DropdownButtonFormField<String>), findsOneWidget);
+    expect(find.text('Stream type'), findsOneWidget);
     final linkField =
         tester.widget<TextField>(find.widgetWithText(TextField, 'Stream URL *'));
     expect(linkField.keyboardType, TextInputType.text);

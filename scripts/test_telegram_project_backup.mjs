@@ -70,3 +70,46 @@ test('the private Admin start menu responds when the update store is unavailable
   assert.equal(sent.length, replies);
   assert.equal(databaseCalls, 2); // T22: read-only /channels skips dedup claim
 });
+
+test('T10 private storage is preferred and public feed is not touched',async()=>{
+ const urls=[];
+ await sendProjectBackup({chatId:126,token:'fixture-token',
+  env:{SUPABASE_URL:'https://db.example',SUPABASE_SERVICE_ROLE_KEY:'fixture-service'},
+  fetcher:async(url,options)=>{
+   urls.push(url);
+   if(url.includes('/rest/v1/'))return Response.json(true);
+   if(url.includes('/storage/v1/object/project-backups/source-latest.json')){
+    assert.equal(options.headers.Authorization,'Bearer fixture-service');
+    return Response.json(manifest);
+   }
+   if(url.includes('/storage/v1/object/project-backups/NCA-project-source.zip'))
+    return new Response(bytes);
+   if(url.includes('api.telegram.org')||options?.body?.get)return Response.json({ok:true,result:{document:{file_id:'f1'}}});
+   throw Error('unexpected url '+url);
+  }});
+ assert.ok(!urls.some(u=>u.includes('raw.githubusercontent.com')));
+});
+test('T10 private-only mode never falls back to the public feed',async()=>{
+ const urls=[];
+ await assert.rejects(sendProjectBackup({chatId:127,token:'fixture-token',
+  env:{SUPABASE_URL:'https://db.example',SUPABASE_SERVICE_ROLE_KEY:'fixture-service',PROJECT_BACKUP_PRIVATE_ONLY:'1'},
+  fetcher:async(url)=>{
+   urls.push(url);
+   if(url.includes('/rest/v1/'))return Response.json(true);
+   return new Response('not found',{status:404});
+  }}),/Private backup unavailable/);
+ assert.ok(!urls.some(u=>u.includes('raw.githubusercontent.com')));
+});
+
+import {pickEnv,VIEWER_BOT_ENV_KEYS,ADMIN_BOT_ENV_KEYS} from '../supabase/functions/_shared/env_allowlist.mjs';
+test('T24 viewer env allowlist excludes admin secrets',()=>{
+ const env={SUPABASE_URL:'u',SUPABASE_SERVICE_ROLE_KEY:'s',TG_VIEWER_BOT_TOKEN:'v',TG_ADMIN_BOT_TOKEN:'a',TG_ADMIN_USER_IDS:'1',CRON_SECRET:'c'};
+ const viewer=pickEnv(env,VIEWER_BOT_ENV_KEYS);
+ assert.equal(viewer.TG_VIEWER_BOT_TOKEN,'v');
+ assert.ok(!('TG_ADMIN_BOT_TOKEN' in viewer));
+ assert.ok(!('TG_ADMIN_USER_IDS' in viewer));
+ assert.ok(!('CRON_SECRET' in viewer));
+ const admin=pickEnv(env,ADMIN_BOT_ENV_KEYS);
+ assert.equal(admin.TG_ADMIN_BOT_TOKEN,'a');
+ assert.ok(!('TG_VIEWER_BOT_TOKEN' in admin));
+});

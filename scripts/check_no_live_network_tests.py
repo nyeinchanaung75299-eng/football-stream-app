@@ -25,10 +25,15 @@ LIVE_REQUEST = re.compile(
 )
 
 
+STRING_LITERAL = re.compile(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`")
+
+
 def problems_in(text: str) -> list[int]:
     lines = []
     for lineno, line in enumerate(text.splitlines(), start=1):
-        code = line.split("//")[0]
+        # Strip comments and string literals: a test title like
+        # "cooldown is claimed before fetch (parallel...)" is not a call.
+        code = STRING_LITERAL.sub("''", line.split("//")[0])
         if STUB_ASSIGN.search(code):
             continue
         if BARE_FETCH.search(code) or LIVE_REQUEST.search(code):

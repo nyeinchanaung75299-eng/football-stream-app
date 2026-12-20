@@ -3,11 +3,20 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 class HighlightsService {
   const HighlightsService();
-  Future<PostgrestList> destinations() async => await Supabase.instance.client
-      .from('highlight_matches')
-      .select('id,home_team,away_team,league,kickoff_at')
-      .order('kickoff_at', ascending: false)
-      .limit(100);
+  Future<PostgrestList> destinations({String query = ''}) async {
+    var request = Supabase.instance.client
+        .from('highlight_matches')
+        .select('id,home_team,away_team,league,kickoff_at');
+    final q = query.trim();
+    if (q.isNotEmpty) {
+      request = request.or(
+          'home_team.ilike.%$q%,away_team.ilike.%$q%,league.ilike.%$q%');
+    }
+    return request
+        .order('kickoff_at', ascending: false)
+        .limit(100)
+        .timeout(const Duration(seconds: 12));
+  }
 
   Future<void> save(Map<String, dynamic> entry, Map<String, dynamic> line,
       {String? matchId}) async {
@@ -22,7 +31,7 @@ class HighlightsService {
     await Supabase.instance.client
         .from('highlights')
         .upsert({
-          if (matchId != null) 'match_id': matchId,
+          'match_id': matchId, // explicit null clears stale association
           'title': line['resolution'] == null
               ? entry['title']
               : "${entry['title']} · ${line['resolution']}",
@@ -67,7 +76,8 @@ class HighlightsService {
   Future<Map<String, dynamic>?> snapshot(String id) async {
     final rows = await Supabase.instance.client
         .from('highlights')
-        .select()
+        .select(
+            'id,match_id,title,thumbnail_url,video_url,stream_type,referer,origin,user_agent,source_provider,source_entry_id,source_line_id,is_active')
         .eq('id', id)
         .timeout(const Duration(seconds: 15));
     return rows.isEmpty ? null : Map<String, dynamic>.from(rows.first);
@@ -76,7 +86,7 @@ class HighlightsService {
   Future<void> restore(Map<String, dynamic> row) async {
     await Supabase.instance.client
         .from('highlights')
-        .insert(row)
+        .upsert(row, onConflict: 'id', ignoreDuplicates: true)
         .timeout(const Duration(seconds: 15));
   }
 

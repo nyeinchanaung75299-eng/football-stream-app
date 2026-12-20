@@ -125,7 +125,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
     _matchesFuture = _startMatchesLoad();
     if (matchId != null) {
       _linksFuture = _startLinksLoad();
-      _epgFuture = _syncEpg(matchId!);
+      _epgFuture = _loadEpg(matchId!);
     }
   }
 
@@ -196,7 +196,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
         selectedChannelName = channel.displayLabel;
       }
       _linksFuture = value == null ? null : _startLinksLoad();
-      _epgFuture = value == null ? null : _syncEpg(value);
+      _epgFuture = value == null ? null : _loadEpg(value);
     });
   }
 
@@ -208,25 +208,16 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
 
   // Verify football teams and kickoff against saved NCA EPG on opening match.
   // Only server-approved direct keyless lines may be attached to the match.
-  Future<List<Map<String, dynamic>>> _syncEpg(String id) async {
-    // Invalid or unfinished match selections are not queried by the EPG sync.
+  bool _syncingEpg = false;
+
+  /// A-17: opening/selecting/refreshing a match only *reads* EPG matches.
+  /// Attaching lines is an explicit operator action below.
+  Future<List<Map<String, dynamic>>> _loadEpg(String id) async {
     final validMatchId = RegExp(
       r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
       caseSensitive: false,
     ).hasMatch(id);
     if (!validMatchId) return <Map<String, dynamic>>[];
-
-    var addedLines = 0;
-    try {
-      final sync = await Supabase.instance.client.functions.invoke(
-          'auto-match-channels',
-          body: {'match_id': id}).timeout(const Duration(seconds: 30));
-      if (sync.data is Map) {
-        addedLines = ((sync.data as Map)['addedLines'] as num?)?.toInt() ?? 0;
-      }
-    } catch (_) {
-      // Display last verified EPG channel metadata if the relay is down.
-    }
     try {
       final result = await Supabase.instance.client
           .from('nca_epg_auto_match_channels')
@@ -249,16 +240,39 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
           row['auto_attached'] =
               linkedIds.contains(row['channel_id']?.toString());
         }
-      } catch (_) {
-        // The verified EPG data can still be displayed without link status.
-      }
-      // Don't reset an existing server query unless auto-matching added lines.
-      if (mounted && matchId == id && addedLines > 0) {
-        setState(() => _linksFuture = _startLinksLoad());
-      }
+      } catch (_) {}
       return guide;
     } catch (_) {
       return <Map<String, dynamic>>[];
+    }
+  }
+
+  Future<void> _syncEpgLines() async {
+    final id = matchId;
+    if (id == null || _syncingEpg) return;
+    setState(() => _syncingEpg = true);
+    try {
+      // Through the gateway (VPN-aware, single attempt: canRetry is false
+      // for this function, so it cannot duplicate on another route).
+      final data = await FunctionGateway.invoke('auto-match-channels',
+              body: {'match_id': id})
+          .timeout(const Duration(seconds: 30));
+      final added =
+          data is Map ? ((data['addedLines'] as num?)?.toInt() ?? 0) : 0;
+      if (!mounted) return;
+      message(added > 0
+          ? 'EPG sync added $added line(s).'
+          : 'EPG sync finished. No new lines were added.');
+      setState(() {
+        _epgFuture = _loadEpg(id);
+        if (added > 0) _linksFuture = _startLinksLoad();
+      });
+    } catch (e) {
+      if (mounted) {
+        showAdminError(context, 'EPG sync failed. Nothing was changed.', e);
+      }
+    } finally {
+      if (mounted) setState(() => _syncingEpg = false);
     }
   }
 
@@ -281,14 +295,27 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
             const SizedBox(height: 8),
             FutureBuilder<List<Map<String, dynamic>>>(
               key: ValueKey('auto-epg-$matchId'),
-              future: _epgFuture ??= _syncEpg(matchId!),
+              future: _epgFuture,
               builder: (context, snapshot) {
                 if (!snapshot.hasData) {
                   return const LinearProgressIndicator();
                 }
                 final mapped = snapshot.data!;
                 if (mapped.isEmpty) {
-                  return const Text('No verified TV schedule match yet.');
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('No verified TV schedule match yet.'),
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        onPressed: _syncingEpg ? null : _syncEpgLines,
+                        icon: const Icon(Icons.sync_rounded),
+                        label: Text(_syncingEpg
+                            ? 'Syncing EPG lines…'
+                            : 'Sync EPG lines'),
+                      ),
+                    ],
+                  );
                 }
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -312,6 +339,14 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                         'DRM keys and session URLs are not copied.',
                         style: TextStyle(
                             color: colors.onSurfaceVariant, fontSize: 12)),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: _syncingEpg ? null : _syncEpgLines,
+                      icon: const Icon(Icons.sync_rounded),
+                      label: Text(_syncingEpg
+                          ? 'Syncing EPG lines…'
+                          : 'Sync EPG lines'),
+                    ),
                   ],
                 );
               },
@@ -336,12 +371,22 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
   }
 
   String detectStreamType(String value, {String fallback = 'auto'}) {
-    final v = value.trim().toLowerCase();
-    if (v.contains('.m3u8')) return 'hls';
-    if (v.contains('.mpd')) return 'dash';
-    if (v.contains('.flv')) return 'flv';
-    if (v.contains('.mp4')) return 'mp4';
+    // Path extension only: a query/host containing ".mpd" is not DASH.
+    final path = (Uri.tryParse(value.trim())?.path ?? value.trim())
+        .toLowerCase();
+    if (path.endsWith('.m3u8')) return 'hls';
+    if (path.endsWith('.mpd')) return 'dash';
+    if (path.endsWith('.flv')) return 'flv';
+    if (path.endsWith('.mp4')) return 'mp4';
     return fallback;
+  }
+
+  bool _typeManual = false;
+  void _clearProvenance() {
+    if (selectedChannel != null) {
+      selectedChannel = null;
+      selectedChannelName = null;
+    }
   }
 
   void message(String text) {
@@ -371,10 +416,12 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
     if (matchId == null) return [];
     final data = await Supabase.instance.client
         .from('stream_links')
-        .select()
+        .select(
+            'id,match_id,label,resolution,stream_type,stream_url,referer,origin,key_id,key_data,use_webview,webview_url,is_active,sort_order,channel_id,channel_line_id,health_status,health_latency_ms,created_at')
         .eq('match_id', matchId!)
         .order('sort_order')
         .order('created_at')
+        .limit(500)
         .timeout(const Duration(seconds: 10));
     return List<Map<String, dynamic>>.from(data);
   }
@@ -1349,9 +1396,13 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
           // Flutter maps false to Android VISIBLE_PASSWORD. Some phone IMEs
           // then force their secure keyboard, even for ordinary URL fields.
           enableSuggestions: true,
-          onChanged: controller == link
-              ? (value) => setState(() => streamType = detectStreamType(value))
-              : null,
+          onChanged: (value) => setState(() {
+            // A-20: editing any playback field detaches channel provenance.
+            if (controller != serverName) _clearProvenance();
+            if (controller == link && !_typeManual) {
+              streamType = detectStreamType(value);
+            }
+          }),
           decoration: InputDecoration(
               labelText: label,
               errorText: errorText,
@@ -1527,25 +1578,73 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                           label: const Text('Use channel'),
                         ),
                         const SizedBox(height: 14),
-                        _input('Line label *', serverName, enabled: true),
+                        _input('Line label *', serverName),
                         _input('Stream URL *', link,
                             enabled: !useWebView,
                             errorText: _fieldErrors['url']),
                         _input('Referer (optional)', referer,
-                            enabled: true, errorText: _fieldErrors['referer']),
+                            errorText: _fieldErrors['referer']),
                         _input('Origin (optional)', origin,
-                            enabled: true, errorText: _fieldErrors['origin']),
+                            errorText: _fieldErrors['origin']),
+                        // A-20: type selector + WebView toggle in add form.
+                        Row(children: [
+                          Expanded(
+                            child: DropdownButtonFormField<String>(
+                              isExpanded: true,
+                              value: streamTypes.containsKey(streamType)
+                                  ? streamType
+                                  : 'auto',
+                              decoration: const InputDecoration(
+                                  labelText: 'Stream type',
+                                  border: OutlineInputBorder()),
+                              items: [
+                                for (final e in streamTypes.entries)
+                                  DropdownMenuItem(
+                                      value: e.key, child: Text(e.value)),
+                              ],
+                              onChanged: loading || useWebView
+                                  ? null
+                                  : (value) => setState(() {
+                                        streamType = value ?? 'auto';
+                                        _typeManual = true;
+                                      }),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilterChip(
+                            label: const Text('WebView'),
+                            selected: useWebView,
+                            onSelected: loading
+                                ? null
+                                : (value) =>
+                                    setState(() => useWebView = value),
+                          ),
+                        ]),
+                        if (useWebView) ...[
+                          const SizedBox(height: 14),
+                          _input('WebView URL *', webViewUrl,
+                              errorText: _fieldErrors['url']),
+                        ],
+                        if (!useWebView && streamType != 'dash')
+                          const Padding(
+                            padding: EdgeInsets.only(bottom: 8),
+                            child: Text(
+                                'ClearKey fields apply to DASH lines only.',
+                                style: TextStyle(fontSize: 12)),
+                          ),
                         PlaybackKeyField(
                           label: 'ClearKey ID (optional)',
                           controller: keyId,
-                          enabled: !useWebView && !loading,
+                          enabled: !useWebView && streamType == 'dash',
+                          onChanged: (_) => setState(_clearProvenance),
                           errorText: _fieldErrors['key'],
                         ),
                         const SizedBox(height: 14),
                         PlaybackKeyField(
                           label: 'ClearKey value (optional)',
                           controller: keyData,
-                          enabled: !useWebView && !loading,
+                          enabled: !useWebView && streamType == 'dash',
+                          onChanged: (_) => setState(_clearProvenance),
                           errorText: _fieldErrors['key'],
                         ),
                         if (_formError case final error?) ...[
@@ -1604,7 +1703,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                   _matchesFuture = _startMatchesLoad();
                                   _linksFuture = _startLinksLoad();
                                   if (matchId != null) {
-                                    _epgFuture = _syncEpg(matchId!);
+                                    _epgFuture = _loadEpg(matchId!);
                                   }
                                 });
                               },

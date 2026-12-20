@@ -23,7 +23,8 @@ void main() {
     final policy = SourceRoutePolicy(knownPrimary: () => cloudflarePublicBase);
     for (final vpn in [false, true, false]) {
       sink.success(vpn);
-      await Future<void>.delayed(Duration.zero);
+      // Shared VpnRoute debounces flapping for 500ms (Viewer V2).
+      await Future<void>.delayed(const Duration(milliseconds: 550));
       final first = vpn ? cloudflarePublicBase : vercelBackupBase;
       final next = vpn ? vercelBackupBase : cloudflarePublicBase;
       expect(publicApiBases().first, first);
@@ -37,14 +38,18 @@ void main() {
         next,
       );
       expect(calls, [first, next]);
+      // A-45: preview never rides Vercel, regardless of VPN state.
       expect(channelPreviewRoutes('$cloudflarePublicBase/p/token/index.m3u8'), [
-        '$first/p/token/index.m3u8',
-        '$next/p/token/index.m3u8',
+        '$cloudflarePublicBase/p/token/index.m3u8',
+        '$cloudflarePublicBaseAlt/p/token/index.m3u8',
       ]);
       expect(channelPreviewRoutes('https://example.org/p/token/test'), [
         'https://example.org/p/token/test',
       ]);
-      expect(publicDataApiBases().first, first);
+      // A-03: public data independent/CF first, Vercel last.
+      expect(publicDataApiBases().first,
+          vpn ? cloudflarePublicBase : independentPublicBase);
+      expect(publicDataApiBases().last, vercelBackupBase);
       expect(publicApiBases(followVpn: false).first, cloudflarePublicBase);
     }
     sink.endOfStream();

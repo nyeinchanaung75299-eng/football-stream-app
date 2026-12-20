@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../services/error_logging.dart';
 import '../services/line_share_payload.dart';
 import 'line_share_sheet.dart';
 
@@ -137,7 +138,8 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
                         await Clipboard.setData(ClipboardData(text: text));
                         if (mounted)
                           setState(() => message = 'Copied ✓');
-                      } catch (_) {
+                      } catch (error, stackTrace) {
+                        logCaughtError('copy line detail', error, stackTrace);
                         if (mounted)
                           setState(() => message = 'Copy failed.');
                       }

@@ -26,9 +26,29 @@ void showAdminMessage(
 
 /// Redact anything that looks like a key/token before showing raw error
 /// details, so playback keys can never leak through an error dialog.
-String redactedErrorDetails(Object error) => error
-    .toString()
-    .replaceAll(RegExp(r'[A-Za-z0-9+/=_-]{24,}'), '•••');
+String redactedErrorDetails(Object error) {
+  var text = error.toString();
+  // Structured redaction (A-29): emails, JWTs, URL userinfo/query, key
+  // fields and long tokens. Short IDs stay readable for debugging.
+  text = text.replaceAll(
+      RegExp(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'), '•••@•••');
+  text = text.replaceAll(
+      RegExp(r'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'), '•••jwt•••');
+  text = text.replaceAllMapped(
+      RegExp(r'(https?://)[^/\s:@]+(?::[^/\s@]*)?@'),
+      (m) => '${m[1]}•••@');
+  text = text.replaceAllMapped(
+      RegExp(r'([?&](?:token|key|sig|signature|auth|expires|exp)=)[^&\s]+',
+          caseSensitive: false),
+      (m) => '${m[1]}•••');
+  text = text.replaceAllMapped(
+      RegExp(
+          r'((?:key_id|key_data|authorization|password|secret|refresh_token)["\s:=]+)[^",\s}]+',
+          caseSensitive: false),
+      (m) => '${m[1]}•••');
+  text = text.replaceAll(RegExp(r'[A-Za-z0-9+/=_-]{40,}'), '•••');
+  return text;
+}
 
 /// Plain-language error with a Details action (Admin-10). The raw exception
 /// is never the headline message.
@@ -185,7 +205,7 @@ class AdminLogoPreview extends StatelessWidget {
           final text = value.text.trim();
           final uri = Uri.tryParse(text);
           final valid = uri != null &&
-              (uri.scheme == 'https' || uri.scheme == 'http') &&
+              uri.scheme == 'https' &&
               uri.host.isNotEmpty &&
               uri.userInfo.isEmpty &&
               !text.contains(RegExp(r'\s'));
@@ -194,13 +214,13 @@ class AdminLogoPreview extends StatelessWidget {
             label: text.isEmpty
                 ? '$label: no image URL yet'
                 : valid
-                    ? '$label for $text'
-                    : '$label: enter a direct image URL',
+                    ? '$label preview'
+                    : '$label: enter a direct HTTPS image URL',
             child: Row(
               children: [
                 Container(
-                  width: 52,
-                  height: 52,
+                  width: 40,
+                  height: 40,
                   decoration: BoxDecoration(
                     color: colors.surfaceContainerHighest
                         .withValues(alpha: .5),
@@ -211,6 +231,7 @@ class AdminLogoPreview extends StatelessWidget {
                   child: valid
                       ? Image.network(
                           text,
+                          cacheWidth: 104,
                           fit: BoxFit.contain,
                           semanticLabel: label,
                           errorBuilder: (_, __, ___) => Icon(
@@ -341,30 +362,32 @@ class AdminPagination extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final start = total == 0 ? 0 : page * pageSize + 1;
-    final end = page * pageSize + shown;
+    // Clamp display when filters shrink below the current page (A-64/A-86).
+    final safePage = page.clamp(0, _lastPage).toInt();
+    final start = total == 0 ? 0 : safePage * pageSize + 1;
+    final end = (safePage * pageSize + shown).clamp(0, total).toInt();
     return Semantics(
       container: true,
-      label: 'Page ${page + 1} of ${_lastPage + 1}, showing $start to $end '
+      label: 'Page ${safePage + 1} of ${_lastPage + 1}, showing $start to $end '
           'of $total results',
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           IconButton(
             tooltip: 'First page',
-            onPressed: page > 0 ? () => onPage(0) : null,
+            onPressed: safePage > 0 ? () => onPage(0) : null,
             icon: const Icon(Icons.first_page),
           ),
           IconButton(
             tooltip: 'Previous page',
-            onPressed: page > 0 ? () => onPage(page - 1) : null,
+            onPressed: safePage > 0 ? () => onPage(safePage - 1) : null,
             icon: const Icon(Icons.chevron_left),
           ),
           Flexible(
             child: TextButton(
               onPressed: _lastPage > 0 ? () => _jump(context) : null,
               child: Text(
-                '$start–$end of $total · Page ${page + 1}/${_lastPage + 1}',
+                '$start–$end of $total · Page ${safePage + 1}/${_lastPage + 1}',
                 style: const TextStyle(fontSize: 12),
                 overflow: TextOverflow.ellipsis,
               ),
@@ -372,16 +395,18 @@ class AdminPagination extends StatelessWidget {
           ),
           IconButton(
             tooltip: 'Next page',
-            onPressed: page < _lastPage ? () => onPage(page + 1) : null,
+            onPressed: safePage < _lastPage ? () => onPage(safePage + 1) : null,
             icon: const Icon(Icons.chevron_right),
           ),
           IconButton(
             tooltip: 'Last page',
-            onPressed: page < _lastPage ? () => onPage(_lastPage) : null,
+            onPressed: safePage < _lastPage ? () => onPage(_lastPage) : null,
             icon: const Icon(Icons.last_page),
           ),
           if (onPageSize != null)
-            DropdownButton<int>(
+            Semantics(
+              label: 'Results per page',
+              child: DropdownButton<int>(
               value: pageSizeChoices.contains(pageSize)
                   ? pageSize
                   : pageSizeChoices.first,
@@ -395,6 +420,7 @@ class AdminPagination extends StatelessWidget {
               onChanged: (value) {
                 if (value != null && value != pageSize) onPageSize!(value);
               },
+              ),
             ),
         ],
       ),

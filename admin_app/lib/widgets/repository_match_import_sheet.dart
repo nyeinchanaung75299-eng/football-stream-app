@@ -16,8 +16,9 @@ class RepositoryMatchImportSheet extends StatefulWidget {
 class _RepositoryMatchImportSheetState
     extends State<RepositoryMatchImportSheet> {
   static const mmt = Duration(hours: 6, minutes: 30);
-  late final meta =
-      Map<String, dynamic>.from(widget.entry['event_meta'] as Map? ?? {});
+  late final meta = widget.entry['event_meta'] is Map
+      ? Map<String, dynamic>.from(widget.entry['event_meta'] as Map)
+      : <String, dynamic>{};
   late DateTime? kickoff =
       DateTime.tryParse(meta['kickoff_at']?.toString() ?? '')?.toUtc();
 
@@ -25,15 +26,30 @@ class _RepositoryMatchImportSheetState
     final now = DateTime.now().toUtc().add(mmt);
     final date = await showDatePicker(
         context: context,
-        initialDate: now,
+        initialDate: kickoff?.add(mmt) ?? now,
         firstDate: DateTime(2000),
         lastDate: DateTime(2099, 12, 31));
     if (date == null || !mounted) return;
     final time = await showTimePicker(
         context: context,
         initialTime: TimeOfDay(hour: now.hour, minute: now.minute),
-        helpText: 'KICKOFF TIME — MMT');
+        helpText: 'Kickoff time — MMT');
     if (time == null || !mounted) return;
+    final chosen = DateTime.utc(date.year, date.month, date.day, time.hour, time.minute).subtract(mmt);
+    if (chosen.isBefore(DateTime.now().toUtc())) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('Kickoff is in the past'),
+          content: const Text('Use this past kickoff time anyway?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Use past time')),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
     setState(() => kickoff =
         DateTime.utc(date.year, date.month, date.day, time.hour, time.minute)
             .subtract(mmt));
@@ -44,11 +60,12 @@ class _RepositoryMatchImportSheetState
     return Expanded(
         child: Column(children: [
       SizedBox(
-          width: 48,
-          height: 48,
+          width: 40,
+          height: 40,
           child: logo.isEmpty
               ? const Icon(Icons.shield_outlined, size: 36)
               : Image.network(repositoryLogoUrl(logo),
+                  cacheWidth: 96,
                   fit: BoxFit.contain,
                   errorBuilder: (_, __, ___) =>
                       const Icon(Icons.shield_outlined, size: 36))),
@@ -79,14 +96,12 @@ class _RepositoryMatchImportSheetState
             if (kickoff != null)
               Text(
                   '${DateFormat('dd MMM yyyy · h:mm a', 'en_US').format(kickoff!.add(mmt))} MMT'),
-            if (meta['kickoff_at'] == null ||
-                meta['kickoff_at'].toString().isEmpty)
-              OutlinedButton.icon(
+            OutlinedButton.icon(
                   onPressed: chooseTime,
                   icon: const Icon(Icons.schedule),
                   label: Text(kickoff == null
-                      ? 'SET KICKOFF (MMT)'
-                      : 'CHANGE KICKOFF (MMT)')),
+                      ? 'Set kickoff (MMT)'
+                      : 'Change kickoff (MMT)')),
             const SizedBox(height: 12),
             Text(
                 '${widget.entry['stream_count'] ?? 0} source lines. '
@@ -104,7 +119,7 @@ class _RepositoryMatchImportSheetState
                         ? null
                         : () => Navigator.pop(context, kickoff),
                     icon: const Icon(Icons.playlist_add),
-                    label: const Text('ADD MATCH + LINES'))),
+                    label: const Text('Add match + lines'))),
             TextButton(
                 onPressed: () => Navigator.pop(context),
                 child: const Text('Cancel')),

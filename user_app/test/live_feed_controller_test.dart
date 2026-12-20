@@ -111,4 +111,24 @@ void main() {
       expect(notifications, 1);
     },
   );
+
+  test('auto-retry pauses while inactive and resumes when active (V9)',
+      () async {
+    var calls = 0;
+    final feed = LiveFeedController<List<int>>(
+      () async {
+        calls++;
+        throw StateError('offline');
+      },
+      autoRetryDelays: const [Duration(milliseconds: 10)],
+    );
+    feed.setActive(false);
+    await feed.refresh();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(calls, 1);
+    feed.setActive(true);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(calls, 2);
+    feed.dispose();
+  });
 }

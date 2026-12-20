@@ -24,7 +24,8 @@ void main() {
 
     final a = SourceResolutionCache.load('soco', {'room_num': 'one'}, fetch);
     final b = SourceResolutionCache.load('soco', {'room_num': 'one'}, fetch);
-    expect(identical(a, b), true);
+    // Coalesced fetch, but each caller gets an isolated copy (A-14).
+    expect(identical(a, b), false);
     expect(calls, 1);
     SourceResolutionCache.clear();
     SourceResolutionCache.bind('admin-a');

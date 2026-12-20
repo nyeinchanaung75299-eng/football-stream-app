@@ -1,16 +1,44 @@
 version: 2
+# Q2-12: group minor/patch updates per ecosystem so Dependabot opens a
+# few reviewable PRs instead of flooding CI (batch-push constraint).
+# Major updates stay individual. Patch groups may auto-merge once the
+# owner enables DEPENDABOT_AUTOMERGE with required checks (Q2-24).
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    open-pull-requests-limit: 3
+    labels: [dependencies, ci]
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
   - package-ecosystem: pub
     directories:
       - /admin_app
       - /user_app
     schedule:
       interval: weekly
+    open-pull-requests-limit: 5
+    labels: [dependencies, flutter]
+    commit-message:
+      prefix: "deps"
+    groups:
+      pub-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
   - package-ecosystem: npm
     directory: /cloudflare/public-api
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
+    labels: [dependencies]
+    commit-message:
+      prefix: "deps"
+    groups:
+      npm-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]

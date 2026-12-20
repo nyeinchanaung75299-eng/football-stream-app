@@ -9,8 +9,12 @@ class ProfileTests(unittest.TestCase):
     self.assertFalse(report['commercial_release_approved'])
     for app in ('admin_app','user_app'):
      text=(Path(tmp)/name/app/'lib/main.dart').read_text()
-     self.assertNotIn('woggzixprvyjnfjzsglz',text);self.assertIn(f'sb_publishable_placeholder_{name}',text)
-    home=(Path(tmp)/name/'user_app/lib/screens/home_page.dart').read_text()
+     self.assertNotIn('woggzixprvyjnfjzsglz',text)
+     # A-28: the publishable key lives in network_endpoints.dart.
+     endpoints=(Path(tmp)/name/app/'lib/network_endpoints.dart').read_text()
+     self.assertNotIn('woggzixprvyjnfjzsglz',endpoints)
+     self.assertIn(f'sb_publishable_placeholder_{name}',endpoints)
+    home=(Path(tmp)/name/'user_app/lib/telegram_links.dart').read_text()
     self.assertNotIn('NyeinCHANAUNG7',home);self.assertIn(f'Demo{name.upper()}TVSupport',home)
     identity=(Path(tmp)/name/'admin_app/lib/services/admin_identity.dart').read_text()
     self.assertNotIn('nca-admin',identity);self.assertNotIn('218156804573',identity)

@@ -13,14 +13,34 @@ class ChannelGroupOrderService {
         .timeout(const Duration(seconds: 10));
     return {
       for (final row in rows)
-        row['category'].toString(): (row['position'] as num).toInt(),
+        row['category'].toString(): (row['position'] as num?)?.toInt() ?? 100000,
     };
   }
 
   Future<List<String>> categoriesInOrder() async {
+    // Page past the 1,000-row cap so groups are not silently missing.
+    Future<List<Map<String, dynamic>>> allCategories() async {
+      final rows = <Map<String, dynamic>>[];
+      for (var offset = 0; offset < 10000; offset += 1000) {
+        final page = await client
+            .from('channels')
+            .select('category')
+            .order('category')
+            .range(offset, offset + 999)
+            .timeout(const Duration(seconds: 10));
+        rows.addAll(List<Map<String, dynamic>>.from(page));
+        if (page.length < 1000) break;
+      }
+      return rows;
+    }
+
     final data = await Future.wait([
-      client.from('channels').select('category').order('category'),
-      client.from('channel_group_order').select('category,position').order('position'),
+      allCategories(),
+      client
+          .from('channel_group_order')
+          .select('category,position')
+          .order('position')
+          .timeout(const Duration(seconds: 10)),
     ]);
     final names = <String>{
       for (final row in data[0])
@@ -29,7 +49,7 @@ class ChannelGroupOrderService {
     };
     final ranked = <String, int>{
       for (final row in data[1])
-        row['category'].toString(): (row['position'] as num).toInt(),
+        row['category'].toString(): (row['position'] as num?)?.toInt() ?? 100000,
     };
     return names.toList()..sort((a, b) {
       final rank = (ranked[a] ?? 100000).compareTo(ranked[b] ?? 100000);

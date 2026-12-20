@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -18,18 +19,27 @@ class PublicHighlightsService {
   static const pageSize = 25;
 
   // Highlights RPC is supported by Supabase and the relay only.
+  // V1: independent Supabase first, Vercel gated fallback last, always.
   List<String> get _bases => [
-        if (VpnRoute.preferRelay) vercelBackupBase,
         Uri.parse(independentPublicBase).origin,
-        if (!VpnRoute.preferRelay) vercelBackupBase,
+        vercelBackupBase,
       ];
+
+  // V26: overall deadline across routes (was up to ~48s of sequential
+  // 12s attempts). Per-request timeout is capped by the time remaining.
+  static const overallDeadline = Duration(seconds: 15);
 
   Future<List<Map<String, dynamic>>> _rpc(
     http.Client transport,
     String base,
     String function,
-    Map<String, String> params,
-  ) async {
+    Map<String, String> params, {
+    required DateTime deadline,
+  }) async {
+    final remaining = deadline.difference(DateTime.now());
+    if (remaining <= Duration.zero) {
+      throw TimeoutException('Highlights deadline exceeded');
+    }
     final uri = Uri.parse('$base/rest/v1/rpc/$function')
         .replace(queryParameters: params);
     final response = await transport
@@ -40,22 +50,39 @@ class PublicHighlightsService {
             'apikey': viewerPublicApiKey,
           },
         )
-        .timeout(const Duration(seconds: 12));
+        .timeout(remaining < const Duration(seconds: 8)
+            ? remaining
+            : const Duration(seconds: 8));
     if (response.statusCode != 200) {
       throw _RpcStatus(response.statusCode);
     }
     final data = jsonDecode(response.body);
     if (data is! List) throw StateError('Highlights unavailable');
-    return List<Map<String, dynamic>>.from(data);
+    return data
+        .whereType<Map>()
+        .map((row) => Map<String, dynamic>.from(row))
+        .toList();
   }
 
-  Future<List<Map<String, dynamic>>> list(int offset) async {
+  Future<List<Map<String, dynamic>>> list(int offset) =>
+      _list(offset, DateTime.now().add(overallDeadline));
+
+  Future<List<Map<String, dynamic>>> _list(
+    int offset,
+    DateTime deadline,
+  ) async {
     final transport = client ?? http.Client();
     try {
       for (final base in _bases) {
+        if (DateTime.now().isAfter(deadline)) break;
         try {
-          return await _rpc(transport, base, 'viewer_highlight_matches',
-              {'p_offset': '$offset'});
+          return await _rpc(
+            transport,
+            base,
+            'viewer_highlight_matches',
+            {'p_offset': '$offset'},
+            deadline: deadline,
+          );
         } catch (_) {
           // Try the direct public route if the relay is unavailable.
         }
@@ -75,12 +102,14 @@ class PublicHighlightsService {
     String? league,
     bool todayOnly = false,
   }) async {
+    final deadline = DateTime.now().add(overallDeadline);
     if (query.trim().isEmpty && league == null && !todayOnly) {
-      return (rows: await list(offset), serverFiltered: true);
+      return (rows: await _list(offset, deadline), serverFiltered: true);
     }
     final transport = client ?? http.Client();
     try {
       for (final base in _bases) {
+        if (DateTime.now().isAfter(deadline)) break;
         try {
           final rows = await _rpc(
             transport,
@@ -92,6 +121,7 @@ class PublicHighlightsService {
               if (league != null) 'p_league': league,
               'p_today_only': '$todayOnly',
             },
+            deadline: deadline,
           );
           return (rows: rows, serverFiltered: true);
         } catch (error) {
@@ -104,8 +134,9 @@ class PublicHighlightsService {
       if (client == null) transport.close();
     }
     // Pre-migration / search-route failure: unfiltered page + local
-    // filtering. If this also fails (offline), its error propagates.
-    return (rows: await list(offset), serverFiltered: false);
+    // filtering, inside the same overall deadline (V26). If this also
+    // fails (offline), its error propagates.
+    return (rows: await _list(offset, deadline), serverFiltered: false);
   }
 }
 

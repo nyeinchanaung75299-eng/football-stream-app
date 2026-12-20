@@ -50,7 +50,7 @@ void main() {
     await tester.tap(find.text('REVIEW'));
     await tester.pumpAndSettle();
     expect(find.text('14 Nov 2026 · 1:30 AM MMT'), findsOneWidget);
-    await tester.tap(find.text('ADD MATCH + LINES'));
+    await tester.tap(find.text('Add match + lines'));
     await tester.pumpAndSettle();
     expect(selected, DateTime.parse('2026-11-13T19:00:00Z'));
     expect(tester.takeException(), isNull);
@@ -64,9 +64,9 @@ void main() {
         'event_meta': {'home_team': 'Home', 'away_team': 'Away'}
       }),
     )));
-    expect(find.text('SET KICKOFF (MMT)'), findsOneWidget);
+    expect(find.text('Set kickoff (MMT)'), findsOneWidget);
     final button = tester.widget<FilledButton>(
-        find.widgetWithText(FilledButton, 'ADD MATCH + LINES'));
+        find.widgetWithText(FilledButton, 'Add match + lines'));
     expect(button.onPressed, isNull);
   });
 }

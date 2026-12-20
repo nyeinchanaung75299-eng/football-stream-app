@@ -2,7 +2,6 @@ import '../services/admin_identity.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show AuthException;
 
 import '../analytics_service.dart';
@@ -30,6 +29,10 @@ class _AuthGateState extends State<AuthGate> {
   StreamSubscription<String?>? _authChanges;
   String? _observedUserId;
   String? _verificationMessage;
+  DateTime? _checkedAt;
+  Timer? _recheckTimer;
+  bool _deniedSignOutStarted = false;
+  int _verificationGeneration = 0;
 
   @override
   void initState() {
@@ -37,15 +40,30 @@ class _AuthGateState extends State<AuthGate> {
     // Android also keeps pushed pages mounted above the AuthGate root.
     // Observe identity transitions on every platform, not only the browser.
     _observedUserId = AdminIdentity.userId;
+    _recheckTimer = Timer.periodic(const Duration(minutes: 10), (_) {
+      final userId = AdminIdentity.userId;
+      if (mounted && userId != null) _retry(userId);
+    });
     _authChanges = AdminIdentity.identityChanges.listen((userId) {
       if (!mounted) return;
-      if (userId == _observedUserId) return;
+      if (userId == _observedUserId) {
+        // Token refresh for the same user: recheck if stale (A-37).
+        if (userId != null &&
+            (_checkedAt == null ||
+                DateTime.now().difference(_checkedAt!) >
+                    const Duration(minutes: 10))) {
+          _retry(userId);
+        }
+        return;
+      }
 
       // AuthGate is the first Navigator route. Rebuilding its LoginPage
       // cannot hide any private route previously pushed above that route.
       // Invalidate cache/session state immediately, then close ALL private
       // routes (including picker pages and dialogs) after this frame.
       _observedUserId = userId;
+      _verificationGeneration++;
+      _verificationMessage = null;
       _bindWebCache(userId);
       _checkedUserId = null;
       _accessFuture = null;
@@ -58,6 +76,7 @@ class _AuthGateState extends State<AuthGate> {
 
   @override
   void dispose() {
+    _recheckTimer?.cancel();
     _authChanges?.cancel();
     super.dispose();
   }
@@ -66,13 +85,15 @@ class _AuthGateState extends State<AuthGate> {
   // private in-memory provider cache and shared guide, including in-flight
   // results that might otherwise leak into another Admin's tab.
   void _bindWebCache(String? userId) {
-    if (!kIsWeb || _cacheBoundUser == userId) return;
+    // All platforms: Android account switch must drop caches too (A-14).
+    if (_cacheBoundUser == userId) return;
     _cacheBoundUser = userId;
     AdminWebSourceCache.bindUser(userId);
     TvScheduleService.invalidateShared();
   }
 
   Future<_AdminAccess> _checkAccess(String userId) async {
+    final generation = ++_verificationGeneration;
     _verificationMessage = null;
     final route = Uri.tryParse(selectedBackend ?? '')?.host;
     for (var attempt = 1; attempt <= 2; attempt++) {
@@ -101,15 +122,17 @@ class _AuthGateState extends State<AuthGate> {
         result = _AdminAccess.failed;
         status = adminAuthHttpStatus(error);
         retry = isTransientAdminAuthError(error);
-        _verificationMessage = switch (status) {
+        if (generation == _verificationGeneration) {
+          _verificationMessage = switch (status) {
           401 => 'Session rejected (AUTH-401). Sign in again.',
           403 => 'Admin permission check denied (ROLE-403).',
           final code? => 'Admin verification service could not respond (HTTP ' + code.toString() + ').',
           _ when stage == 'session' => 'Could not verify this sign-in session (AUTH-NET).',
           _ when AdminIdentity.firebaseEnabled =>
             'Could not verify Admin access with Firebase. Tap Retry.',
-          _ => 'Could not reach Admin verification (ROLE-NET). Tap Retry.',
-        };
+            _ => 'Could not reach Admin verification (ROLE-NET). Tap Retry.',
+          };
+        }
       }
 
       if (!mounted || AdminIdentity.userId != userId) {
@@ -135,15 +158,31 @@ class _AuthGateState extends State<AuthGate> {
   }
 
   void _ensureCheck(String userId) {
-    if (_checkedUserId == userId && _accessFuture != null) return;
+    if (_checkedUserId == userId &&
+        _accessFuture != null &&
+        _checkedAt != null &&
+        DateTime.now().difference(_checkedAt!) <
+            const Duration(minutes: 10)) {
+      return;
+    }
     _checkedUserId = userId;
-    _accessFuture = _checkAccess(userId);
+    _checkedAt = DateTime.now();
+    _deniedSignOutStarted = false;
+    _accessFuture = _checkAccess(userId).then((result) {
+      if (result == _AdminAccess.denied && !_deniedSignOutStarted) {
+        _deniedSignOutStarted = true;
+        unawaited(AdminIdentity.signOut());
+      }
+      return result;
+    });
   }
 
   void _retry(String userId) {
+    if (!mounted) return;
     setState(() {
-      _checkedUserId = userId;
-      _accessFuture = _checkAccess(userId);
+      _checkedUserId = null;
+      _checkedAt = null;
+      _ensureCheck(userId);
     });
   }
 

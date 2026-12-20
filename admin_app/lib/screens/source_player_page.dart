@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../widgets/admin_feedback.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -45,7 +46,7 @@ class _SourcePlayerPageState extends State<SourcePlayerPage> {
     final source = sourcePlayerPage(widget.sourcePage);
     return Scaffold(
       appBar: AppBar(title: const Text('Pop-up Restricted Player')),
-      body: source == null
+      body: AdminMaxWidth(child: source == null
           ? const Center(child: Text('Invalid source website URL.'))
           : SafeArea(
               child: ListView(
@@ -72,7 +73,8 @@ class _SourcePlayerPageState extends State<SourcePlayerPage> {
                     ),
                   if (_allowLoad)
                     SizedBox(
-                      height: 300,
+                      height: (MediaQuery.sizeOf(context).width * 9 / 16)
+                          .clamp(220.0, 520.0),
                       child: DecoratedBox(
                         decoration: const BoxDecoration(color: Colors.black),
                         child: SourcePlayerFrame(sourceUrl: source),
@@ -114,7 +116,7 @@ class _SourcePlayerPageState extends State<SourcePlayerPage> {
                   ),
                 ],
               ),
-            ),
+            )),
     );
   }
 }

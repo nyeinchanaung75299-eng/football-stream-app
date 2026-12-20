@@ -33,4 +33,21 @@ void main() {
     expect(programmeCoversMatch(programme('Inter Milan vs Atalanta'),
       {'home_team':'Inter Milan','away_team':'AC Milan','kickoff_at':now.toIso8601String()},now: now), isFalse);
   });
+
+  test('V27 substring false positives do not match', () {
+    expect(
+      channelMatchesProgrammeQuery({'name': 'Winter Sports'}, [], 'inter'),
+      isFalse,
+    );
+    expect(
+      channelMatchesProgrammeQuery({'name': 'Inter TV'}, [], 'inter'),
+      isTrue,
+    );
+    // Partial typing still matches by word prefix.
+    expect(
+      channelMatchesProgrammeQuery({'name': 'Arsenal TV'}, [], 'arsen'),
+      isTrue,
+    );
+  });
+
 }

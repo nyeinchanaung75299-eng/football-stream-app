@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../services/error_logging.dart';
 import '../services/line_share_payload.dart';
+import 'secret_text.dart';
 
 Future<void> showLineShareSheet(
         BuildContext context, LineSharePayload payload) =>
@@ -26,6 +28,11 @@ class _LineShareSheetState extends State<LineShareSheet> {
   bool working = false;
   String? error;
   bool copied = false;
+  bool _reveal = false;
+  bool includeKeys = false; // keys off by default (A-84)
+  bool includeHeaders = true;
+  LineSharePayload get payload => widget.payload
+      .filtered(includeKeys: includeKeys, includeHeaders: includeHeaders);
 
   Rect _anchor() {
     final box = context.findRenderObject() as RenderBox?;
@@ -34,8 +41,32 @@ class _LineShareSheetState extends State<LineShareSheet> {
         : box.localToGlobal(Offset.zero) & box.size;
   }
 
+  Future<bool> _confirmSecrets() async {
+    if (!payload.containsSecrets) return true;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Contains stream keys'),
+        content: const Text(
+            'This export contains ClearKey/referer details. Anyone who '
+            'receives it can use these lines. Share only with people you '
+            'trust, as a file — never as a link.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Share file')),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
   Future<void> _export() async {
-    if (working) return;
+    if (working || !await _confirmSecrets()) return;
+    if (!mounted) return;
     setState(() {
       working = true;
       error = null;
@@ -45,11 +76,11 @@ class _LineShareSheetState extends State<LineShareSheet> {
       // browser download otherwise. No storage/media permission is required.
       final result = await SharePlus.instance.share(ShareParams(
         files: [
-          XFile.fromData(Uint8List.fromList(utf8.encode(widget.payload.text)),
+          XFile.fromData(Uint8List.fromList(utf8.encode(payload.text)),
               mimeType: 'text/plain')
         ],
-        fileNameOverrides: [widget.payload.filename],
-        title: widget.payload.matchName,
+        fileNameOverrides: [payload.filename],
+        title: payload.matchName,
         sharePositionOrigin: _anchor(),
       ));
       // Browsers cannot report the selected target or whether the user sent.
@@ -59,7 +90,8 @@ class _LineShareSheetState extends State<LineShareSheet> {
         setState(() =>
             error = 'File sharing is unavailable here. Use Copy all below.');
       }
-    } catch (_) {
+    } catch (caught, stack) {
+      logCaughtError('line share', caught, stack);
       if (mounted)
         setState(() => error = 'Could not share the file. Use Copy all below.');
     } finally {
@@ -69,7 +101,9 @@ class _LineShareSheetState extends State<LineShareSheet> {
 
   Future<void> _telegram() async {
     if (working) return;
-    final uri = widget.payload.telegramUri;
+    // T1: payloads with keys/referer never get a t.me URL; they go as a
+    // confirmed .txt file export instead.
+    final uri = payload.telegramUri;
     if (uri == null) return _export();
     // Call directly from the tap before any await, preserving the browser's
     // user activation. Telegram chooses the chat; no bot sends on our behalf.
@@ -86,7 +120,8 @@ class _LineShareSheetState extends State<LineShareSheet> {
       if (!opened && mounted)
         setState(() =>
             error = 'Could not open Telegram. Use Copy all or Export .txt.');
-    } catch (_) {
+    } catch (caught, stack) {
+      logCaughtError('line share', caught, stack);
       if (mounted)
         setState(() =>
             error = 'Could not open Telegram. Use Copy all or Export .txt.');
@@ -111,13 +146,47 @@ class _LineShareSheetState extends State<LineShareSheet> {
                 style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 8),
             Text(widget.payload.matchName),
+            if (widget.payload.hasKeys)
+              SwitchListTile.adaptive(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Include DRM keys'),
+                subtitle: const Text('Off by default — keys are secrets'),
+                value: includeKeys,
+                onChanged: (v) => setState(() { includeKeys = v; copied = false; }),
+              ),
+            if (widget.payload.hasHeaders)
+              SwitchListTile.adaptive(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Include Referer/Origin'),
+                value: includeHeaders,
+                onChanged: (v) => setState(() { includeHeaders = v; copied = false; }),
+              ),
             const SizedBox(height: 12),
             Flexible(
                 child: SingleChildScrollView(
-                    child: SelectableText(widget.payload.text))),
+                    child: SelectableText(
+                        _reveal ? payload.text : payload.maskedText))),
+            if (payload.hasSecrets)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => setState(() => _reveal = !_reveal),
+                  icon: Icon(
+                      _reveal ? Icons.visibility_off : Icons.visibility),
+                  label: Text(_reveal ? 'Hide keys' : 'Show keys'),
+                ),
+              ),
             const SizedBox(height: 12),
-            Text(widget.payload.telegramUri == null
-                ? 'Long details will be shared as a .txt file. Choose Telegram in the share sheet.'
+            if (payload.containsSecrets)
+              const Text(
+                'Contains stream keys: shared as a .txt file only, '
+                'never as a Telegram link.',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            Text(payload.telegramUri == null
+                ? 'Details will be shared as a .txt file. Choose Telegram in the share sheet.'
                 : 'Choose a Telegram chat, then tap Send.'),
             if (error != null)
               Padding(
@@ -134,15 +203,20 @@ class _LineShareSheetState extends State<LineShareSheet> {
               Expanded(
                   child: OutlinedButton.icon(
                       onPressed: () async {
+                        if (widget.payload.hasSecrets &&
+                            !await confirmSecretCopy(context)) {
+                          return;
+                        }
                         try {
                           await Clipboard.setData(
-                              ClipboardData(text: widget.payload.text));
+                              ClipboardData(text: payload.text));
                           if (mounted)
                             setState(() {
                               error = null;
                               copied = true;
                             });
-                        } catch (_) {
+                        } catch (caught, stack) {
+                          logCaughtError('line share', caught, stack);
                           if (mounted)
                             setState(() => error =
                                 'Select the preview text above to copy it manually.');
@@ -157,6 +231,14 @@ class _LineShareSheetState extends State<LineShareSheet> {
                       icon: const Icon(Icons.description_outlined),
                       label: const Text('Export .txt'))),
             ]),
+            if (widget.payload.hasSecrets)
+              TextButton(
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(
+                        text: widget.payload.textWithoutKeys));
+                    if (mounted) setState(() => copied = true);
+                  },
+                  child: const Text('Copy without keys')),
             TextButton(
                 onPressed: () => Navigator.pop(context),
                 child: const Text('Cancel')),

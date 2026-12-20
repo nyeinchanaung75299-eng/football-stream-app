@@ -1,8 +1,54 @@
 #!/usr/bin/env python3
-"""Create a reproducible source recovery ZIP, never database rows or secret files."""
+"""Create a reproducible source recovery ZIP, never database rows or secret files.
+
+T10 owner decision (2026-12-21): the source backup is PRIVATE. It is
+delivered only through the allowlisted Admin bot from authenticated
+storage (see telegram_project_backup.mjs); the public feed copy is a
+legacy fallback that must be removed once private storage is seeded
+(docs/AUDIT2_OWNER_DECISIONS.md). Regardless of where it is published,
+creation fails closed on a secret scan: deny-listed filenames are
+excluded and every included file is scanned for high-confidence secret
+patterns (gitleaks-style). A hit blocks the backup; it is never
+silently included or redacted.
+"""
 import argparse,hashlib,json,re,subprocess,zipfile
 from pathlib import Path
-DENY=re.compile(r'(^|/)(\.env(?:\.[^/]*)?|key\.properties|local\.properties|credentials[^/]*|service.account[^/]*)(/|$)|\.(jks|keystore|p12|pfx|pem)$',re.I)
+
+# Filenames that must never enter the archive, even if tracked.
+DENY=re.compile(
+ r'(^|/)(\.env(?:\.[^/]*)?|key\.properties|local\.properties'
+ r'|credentials[^/]*|service[-_.]?account[^/]*|google-services\.json|GoogleService-Info\.plist'
+ r'|id_rsa[^/]*|id_ed25519[^/]*|[^/]*\.token)(/|$)'
+ r'|\.(jks|keystore|p12|pfx|pem|key|p8)$',re.I)
+
+# High-confidence secret patterns scanned in every included file.
+# Publishable client keys (sb_publishable_...) are public by design and
+# deliberately not matched. Firebase web API keys (AIza...) are public
+# client identifiers restricted by Firebase rules; they are allowed
+# only in the one known client-config file below.
+SECRET_PATTERNS=[
+ ('private-key',re.compile(rb'-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----')),
+ ('aws-access-key',re.compile(rb'\bAKIA[0-9A-Z]{16}\b')),
+ ('github-token',re.compile(rb'\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b')),
+ ('telegram-bot-token',re.compile(rb'\b\d{8,10}:[A-Za-z0-9_-]{35}\b')),
+ ('supabase-secret-key',re.compile(rb'\bsb_secret_[A-Za-z0-9_-]+')),
+ ('slack-token',re.compile(rb'\bxox[baprs]-[A-Za-z0-9-]{10,}\b')),
+ ('google-api-key',re.compile(rb'\bAIza[0-9A-Za-z_-]{35}\b')),
+ ('jwt',re.compile(rb'\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b')),
+]
+SECRET_ALLOWLIST={
+ # path -> pattern names allowed in that file (public client config).
+ 'admin_app/lib/services/admin_identity.dart':{'google-api-key'},
+}
+
+def scan_for_secrets(name,data):
+ """Raise ValueError if data contains a high-confidence secret."""
+ allowed=SECRET_ALLOWLIST.get(name,set())
+ for label,pattern in SECRET_PATTERNS:
+  if label in allowed:continue
+  if pattern.search(data):
+   raise ValueError(f'Secret scan blocked backup: {label} pattern in {name}')
+
 def create(root,output):
  root=Path(root).resolve();out=Path(output).resolve();out.mkdir(parents=True,exist_ok=True)
  sha=subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
@@ -13,10 +59,10 @@ def create(root,output):
   path=root/name
   if path.is_symlink():raise ValueError('Refusing symlink: '+name)
   data=path.read_bytes()
-  if re.search(rb'-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----',data):raise ValueError('Private key found; backup blocked')
+  scan_for_secrets(name,data)
   files[name]=data
- files['RESTORE-README.txt']=(f'Source snapshot: {sha}\nVerify files using BACKUP-INVENTORY.json.\nRestore Git repository, install pinned dependencies, provision the backend and apply migrations in filename order to a NEW empty database. Never replay historical migrations on production.\nSigning keys, provider tokens, GitHub/Supabase/Cloudflare secrets and database DATA are not in this archive. Store those separately in an encrypted recovery vault. Do not generate a new signing key when updating an installed app.\nAPK files: use private Admin bot /apk_admin and /apk_viewer.\n').encode()
- inventory={'source_commit':sha,'files':{k:hashlib.sha256(v).hexdigest() for k,v in files.items()},'scope':'source-and-recovery-instructions','excluded':['database rows and user data','environment secrets','signing keystores','private customer profiles','APK binaries (available through /apk)']}
+ files['RESTORE-README.txt']=(f'Source snapshot: {sha}\nVerify files using BACKUP-INVENTORY.json.\nRestore Git repository, install pinned dependencies, provision the backend and apply migrations in filename order to a NEW empty database. Never replay historical migrations on production.\nSigning keys, provider tokens, GitHub/Supabase/Cloudflare secrets, google-services.json and database DATA are not in this archive. Store those separately in an encrypted recovery vault. Do not generate a new signing key when updating an installed app.\nAPK files: use private Admin bot /apk_admin and /apk_viewer.\nThis archive is private owner material: do not publish it on a public feed or repository branch.\n').encode()
+ inventory={'source_commit':sha,'files':{k:hashlib.sha256(v).hexdigest() for k,v in files.items()},'scope':'source-and-recovery-instructions','excluded':['database rows and user data','environment secrets','signing keystores','private customer profiles','google-services.json','APK binaries (available through /apk)']}
  files['BACKUP-INVENTORY.json']=json.dumps(inventory,indent=2).encode()
  target=out/'NCA-project-source.zip'
  with zipfile.ZipFile(target,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as archive:

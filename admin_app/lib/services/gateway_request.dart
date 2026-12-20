@@ -42,28 +42,32 @@ class GatewayRequest {
       body['action'] == 'github_toggle' &&
       body['enabled'] is bool;
 
-  static bool canRetry(String functionName, Object? body) =>
-      isGithubToggle(functionName, body) ||
-      const {
-        'source-match-list',
-        'football-fixtures',
-        'soco-links',
-        'stream-health',
-      }.contains(functionName) ||
-      (functionName == 'channel-source-sync' && body is Map &&
-          const {
-            'catalog',
-            'details',
-            'combat_catalog',
-            'combat_details',
-            'github_sources',
-            'github_preview',
-            'github_mapping',
-            'github_backup',
-          }.contains(body['action'])) ||
-      (functionName == 'system-monitor' &&
-          body is Map &&
-          body['action'] == 'summary');
+  /// A-15: action allowlist. Only provably read-only actions may be
+  /// replayed on another route. Stream scans, job start/pause/cancel,
+  /// playback recording and source resolution (`streams`) are single-attempt
+  /// so a timeout/502 cannot duplicate scans, jobs or upstream resolves.
+  static bool canRetry(String functionName, Object? body) {
+    if (isGithubToggle(functionName, body)) return true;
+    final action = body is Map ? body['action'] : null;
+    return switch (functionName) {
+      'football-fixtures' => true,
+      'stream-health' => const {'job_status', 'preview'}.contains(action),
+      'soco-links' || 'source-match-list' =>
+        action == null || const {'catalog', 'details'}.contains(action),
+      'channel-source-sync' => const {
+          'catalog',
+          'details',
+          'combat_catalog',
+          'combat_details',
+          'github_sources',
+          'github_preview',
+          'github_mapping',
+          'github_backup',
+        }.contains(action),
+      'system-monitor' => action == 'summary',
+      _ => false,
+    };
+  }
 
   static String? _requestedSource(String functionName, Object? body) {
     if (!const {'source-match-list', 'soco-links'}.contains(functionName) ||
@@ -129,11 +133,12 @@ class GatewayRequest {
     final repeatable = canRetry(functionName, body);
     final monitor = functionName == 'system-monitor';
     final limit = totalTimeout ?? Duration(seconds: monitor ? 25 : 20);
-    final perRoute = routeTimeout ?? Duration(seconds: monitor ? 12 : 8);
+    final perRoute = routeTimeout ?? Duration(seconds: monitor ? 12 : 6);
     final elapsed = Stopwatch()..start();
     String accessToken = token;
     bool refreshed = false;
     bool phaseUsesRemainingBudget = false;
+    var executedPossible = true;
 
     Duration remaining([Duration? maximum]) {
       final left = limit - elapsed.elapsed;
@@ -191,6 +196,14 @@ class GatewayRequest {
       }
       if (response.statusCode >= 200 && response.statusCode < 300) {
         if (!_matchesRequestedSource(functionName, body, decoded)) {
+          // A-16: a 2xx with the wrong shape may mean the write executed.
+          // Only read-only requests may fail over; writes surface the
+          // uncertain state instead of repeating on the next route/direct.
+          if (!repeatable) {
+            throw StateError(
+              'Could not confirm the result. Refresh before trying again.',
+            );
+          }
           onFallback?.call('gateway_source_mismatch');
           remaining();
           continue;
@@ -208,12 +221,21 @@ class GatewayRequest {
       final deploymentDisabled = base == vercelBackupBase &&
           response.statusCode == 402 &&
           response.body.contains('DEPLOYMENT_DISABLED');
-      if (missing || deploymentDisabled || (repeatable && unavailable)) {
+      // A-16: 404 failover only for reads, or when the response provably
+      // came from a layer that never invoked the function.
+      final notExecuted = deploymentDisabled ||
+          response.body.contains('DEPLOYMENT_DISABLED') ||
+          response.body.contains('FUNCTION_NOT_FOUND') ||
+          response.body.contains('function not found');
+      if (notExecuted) executedPossible = false;
+      if ((missing && (repeatable || notExecuted)) ||
+          deploymentDisabled ||
+          (repeatable && unavailable)) {
         onFallback?.call('gateway_http_${response.statusCode}');
         remaining();
         continue;
       }
-      if (!repeatable && unavailable) {
+      if (!repeatable && (unavailable || missing)) {
         throw StateError(
           'Could not confirm the result. Refresh before trying again.',
         );
@@ -224,6 +246,13 @@ class GatewayRequest {
       throw Exception('Gateway error: $detail');
     }
 
+    // A-16: never replay a write through the direct SDK fallback when a
+    // gateway route may already have executed it.
+    if (!repeatable && executedPossible) {
+      throw StateError(
+        'Could not confirm the result. Refresh before trying again.',
+      );
+    }
     // The SDK fallback shares the same deadline; it cannot leave the UI
     // waiting indefinitely after the gateway attempts have finished.
     dynamic directData;
