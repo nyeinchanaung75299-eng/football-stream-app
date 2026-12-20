@@ -15,8 +15,9 @@ void main() {
     await tester.tap(find.byKey(const Key('load-sandboxed-player')));
     await tester.pump();
     expect(find.text('Load Restricted Player'), findsNothing);
-    // The widget test/native implementation is a safe explanatory fallback.
-    expect(find.textContaining('available in NCA Admin Web'), findsOneWidget);
+    // On the test host (not Android/iOS) the frame is an explanatory fallback;
+    // on Android/iOS it embeds the page in a pop-up-restricted WebView.
+    expect(find.textContaining('available in NCA Admin on'), findsOneWidget);
   });
 
   testWidgets('unsafe page URL never loads in an iframe', (tester) async {

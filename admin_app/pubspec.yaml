@@ -1,7 +1,7 @@
 name: football_admin
 description: NCA Football Admin - manage live matches, channels, highlights and announcements.
 publish_to: "none"
-version: 2.5.55+55
+version: 2.5.56+56
 
 environment:
   sdk: ">=3.13.0 <4.0.0"
