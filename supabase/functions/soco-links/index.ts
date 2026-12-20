@@ -601,9 +601,22 @@ async function colaStreams(body: any) {
   });
 }
 
+let colaCache = null;
+let colaInflight = null;
 async function fetchColaMatchesPayload() {
+  if (colaCache && Date.now() - colaCache.at < 60000) return colaCache.payload;
+  colaInflight ??= fetchColaMatchesPayloadFresh().then((payload) => {
+    colaCache = { at: Date.now(), payload };
+    return payload;
+  }).catch((error) => {
+    if (colaCache && Date.now() - colaCache.at < 900000) return colaCache.payload;
+    throw error;
+  }).finally(() => { colaInflight = null; });
+  return colaInflight;
+}
+async function fetchColaMatchesPayloadFresh() {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
+  const timer = setTimeout(() => controller.abort(), 25000);
   try {
     const response = await fetch(`${COLA_API}?v=${Math.floor(Date.now()/60000)}`, {
       headers: {

@@ -778,7 +778,7 @@ async function invokeViewerSourceFunctionOnce(env, body) {
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 16000);
+  const timer = setTimeout(() => controller.abort(), body.source === 'cola' ? 30000 : 16000);
   try {
     const response = await fetch(
       base.replace(/\/+$/, "") + "/functions/v1/soco-links",
