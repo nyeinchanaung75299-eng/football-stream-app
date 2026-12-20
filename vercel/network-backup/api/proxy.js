@@ -10,6 +10,7 @@ const cors = {
   "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE",
   "Access-Control-Allow-Headers": "Accept, Authorization, apikey, Content-Type, Range, Prefer, X-Client-Info, X-Supabase-Api-Version, Accept-Profile, Content-Profile, X-Upsert, Cache-Control, If-Match, If-None-Match",
   "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Location, X-Total-Count, Retry-After",
+  "Access-Control-Max-Age": "86400",
   "Cache-Control": "no-store",
 };
 const functionNames = "football-fixtures|stream-health|soco-links|source-match-list|channel-source-sync|system-monitor|telegram-connect";
@@ -18,16 +19,23 @@ const functionNames = "football-fixtures|stream-health|soco-links|source-match-l
 // catalogue routes keep wildcard CORS (public data, no credentials).
 const credentialedOrigins = new Set([
   "https://nyeinchanaung75299-eng.github.io",
+  // W-26: the no-VPN web entries themselves (Vercel web-entry + Cloudflare
+  // viewer mirror) must be able to call credentialed admin/backend routes.
+  "https://nca25-web.vercel.app",
+  "https://nca.nyeinchanaung.us.ci",
 ]);
-function corsFor(kind, request) {
-  if (kind === "public") return cors;
+function corsFor(kind, request, preflight = false) {
+  // W-28: cache preflights for a day so credentialed POSTs do not each
+  // cost a function invocation for OPTIONS.
+  const extra = preflight ? { "Access-Control-Max-Age": "86400" } : {};
+  if (kind === "public") return { ...cors, ...extra };
   const origin = request.headers.get("Origin");
   if (!origin) return cors;
   if (!credentialedOrigins.has(origin)) {
     const { "Access-Control-Allow-Origin": _drop, ...rest } = cors;
-    return { ...rest, Vary: "Origin" };
+    return { ...rest, ...extra, Vary: "Origin" };
   }
-  return { ...cors, "Access-Control-Allow-Origin": origin, Vary: "Origin" };
+  return { ...cors, ...extra, "Access-Control-Allow-Origin": origin, Vary: "Origin" };
 }
 function clientIp(request) {
   // x-real-ip is set by the Vercel platform; x-forwarded-for's first entry
@@ -47,23 +55,63 @@ function allowRelay(key, limit) {
     for (const [candidate, value] of relayLimits) {
       if (value.expiresAt <= now) relayLimits.delete(candidate);
     }
+    while (relayLimits.size > 4096) relayLimits.delete(relayLimits.keys().next().value);
   }
   const current = relayLimits.get(id);
   if ((current?.count || 0) >= limit) return false;
+  relayLimits.delete(id); // refresh LRU position
   relayLimits.set(id, { count: (current?.count || 0) + 1, expiresAt: now + 120000 });
   return true;
 }
 let serviceHealthCache = null;
+let serviceHealthPending = null;
 
-function failure(message, status) {
-  return Response.json({ error: message }, { status, headers: cors });
+function retryAfterSeconds() {
+  return String(60 - (Math.floor(Date.now() / 1000) % 60));
+}
+function failure(message, status, kind, request, extra = {}) {
+  // W-28/W-34: failures follow the same CORS policy as successes and
+  // rate-limit responses tell clients when to retry.
+  const headers = kind && request ? corsFor(kind, request) : cors;
+  return Response.json({ error: message }, { status, headers: { ...headers, ...extra } });
+}
+function rateLimited(message, kind, request) {
+  return failure(message, 429, kind, request, { "Retry-After": retryAfterSeconds() });
+}
+
+// Stream-count a body against a cap (B2-15/W-31): chunked or lying
+// Content-Length bodies cannot bypass relay bounds. onOverflow lets the
+// caller map the abort to a 413 instead of a generic upstream failure.
+function countedBody(body, cap, controller, onOverflow) {
+  const reader = body.getReader();
+  let size = 0;
+  return new ReadableStream({
+    async pull(stream) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) { stream.close(); return; }
+        size += value.byteLength;
+        if (size > cap) { onOverflow?.(); throw new Error("Body exceeds relay cap."); }
+        stream.enqueue(value);
+      } catch (error) {
+        controller?.abort();
+        await reader.cancel().catch(() => {});
+        stream.error(error);
+      }
+    },
+    cancel(reason) {
+      controller?.abort();
+      return reader.cancel(reason).catch(() => {});
+    },
+  });
 }
 
 function routeKind(path) {
-  if (["/health", "/matches", "/channels", "/tv-schedule", "/backend-health"].includes(path) ||
+  if (["/health", "/matches", "/channels", "/tv-schedule", "/highlights", "/backend-health"].includes(path) ||
       /^\/matches\/[A-Za-z0-9_-]+\/streams$/.test(path) ||
       /^\/channels\/[A-Za-z0-9_-]+\/streams$/.test(path) ||
       /^\/team-logos\/\d{1,12}$/.test(path) ||
+      /^\/channel-logos\/[0-9a-fA-F-]{36}$/.test(path) ||
       /^\/p\/[A-Za-z0-9_-]+(?:\/.*)?$/.test(path) ||
       /^\/sources\/(soco|yyzb|fawa|cola|arena|repository)\/(matches|streams)$/.test(path)) return "public";
   if (path === "/admin/stream-detect" || path === "/admin/stream-detect-browser") return "admin";
@@ -77,8 +125,7 @@ async function serviceHealth() {
   const targets = [
     ["viewer-web", "https://nyeinchanaung75299-eng.github.io/football-stream-app/"],
     ["admin-web", "https://nyeinchanaung75299-eng.github.io/football-stream-app/admin/"],
-    ["posthog", "https://us.i.posthog.com/i/v0/e/"],
-    ["google-drive", "https://www.googleapis.com/drive/v3/about?fields=kind"],
+    ["viewer-api", "https://football-api.nyeinchanaung.us.ci/health"],
   ];
   const results = await Promise.all(targets.map(async ([service, target]) => {
     const start = Date.now();
@@ -89,7 +136,9 @@ async function serviceHealth() {
     } catch (_) { return { service, reachable: false, error: "Connection timed out or failed." }; }
   }));
   // These probes do not inspect ChatGPT plugin credentials or account access.
-  return Response.json({ results, scope: "service-reachability-via-vercel" }, { headers: cors });
+  return Response.json({ results, scope: "service-reachability-via-vercel" },
+    { headers: { ...cors, "Cache-Control": "public, max-age=30, stale-while-revalidate=60",
+      "Vercel-CDN-Cache-Control": "public, s-maxage=60, stale-while-revalidate=120" } });
 }
 
 async function proxy(request) {
@@ -109,23 +158,31 @@ async function proxy(request) {
     return request.method === "HEAD" ? new Response(null, { headers: reply.headers }) : reply;
   }
   if (path === "/service-health") {
-    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
-    if (request.method !== "GET") return failure("Method not allowed.", 405);
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsFor("public", request, true) });
+    if (request.method !== "GET") return failure("Method not allowed.", 405, "public", request);
     if (!allowRelay("service-health:" + clientIp(request), 10)) {
-      return failure("Too many requests.", 429);
+      return rateLimited("Too many requests.", "public", request);
     }
-    if (serviceHealthCache && Date.now() - serviceHealthCache.at < 60000) {
-      return Response.json(serviceHealthCache.body, { headers: cors });
+    // W-33: coalesce concurrent misses; cache failures only briefly.
+    if (serviceHealthCache && Date.now() - serviceHealthCache.at < serviceHealthCache.ttl) {
+      return Response.json(serviceHealthCache.body, { headers: { ...cors,
+        "Cache-Control": "public, max-age=30, stale-while-revalidate=60",
+        "Vercel-CDN-Cache-Control": "public, s-maxage=60, stale-while-revalidate=120" } });
     }
-    const fresh = await serviceHealth();
-    const body = await fresh.clone().json().catch(() => null);
-    if (body) serviceHealthCache = { at: Date.now(), body };
-    return fresh;
+    serviceHealthPending ??= serviceHealth().then(async (fresh) => {
+      const body = await fresh.clone().json().catch(() => null);
+      if (body) {
+        const anyUp = body.results?.some((r) => r.reachable);
+        serviceHealthCache = { at: Date.now(), body, ttl: anyUp ? 60000 : 10000 };
+      }
+      return fresh;
+    }).finally(() => { serviceHealthPending = null; });
+    return (await serviceHealthPending).clone();
   }
   const kind = routeKind(path);
   if (!kind) return failure("Not found.", 404);
   const corsHeaders = corsFor(kind, request);
-  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders });
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsFor(kind, request, true) });
   const sourcePost = /^\/sources\/(soco|yyzb|fawa|cola|arena|repository)\/streams$/.test(path);
   // ClearKey DASH players fetch the license with POST (Media3
   // HttpMediaDrmCallback). Without this, no-VPN users on the Vercel
@@ -136,17 +193,22 @@ async function proxy(request) {
   const methods = kind === "backend" ? ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] :
     kind === "admin" || sourcePost ? ["POST"] :
     clearkeyPost ? ["GET", "HEAD", "POST"] : ["GET", "HEAD"];
-  if (!methods.includes(request.method)) return failure("Method not allowed.", 405);
+  if (!methods.includes(request.method)) return failure("Method not allowed.", 405, kind, request);
   if (kind === "admin" && !/^Bearer \S+$/i.test(request.headers.get("Authorization") || "")) {
-    return failure("Admin session is required.", 401);
+    return failure("Admin session is required.", 401, kind, request);
   }
   const ip = clientIp(request);
   const checkedAuth = request.method === "POST" &&
     (/^\/auth\/v1\/(signup|otp|verify|recover|resend)$/.test(path) ||
       (path === "/auth/v1/token" &&
         incoming.searchParams.get("grant_type") !== "refresh_token"));
+  const refreshAuth = request.method === "POST" && path === "/auth/v1/token" &&
+    incoming.searchParams.get("grant_type") === "refresh_token";
+  if (refreshAuth && !allowRelay("relay-refresh:" + ip, 120)) {
+    return rateLimited("Too many authentication requests.", kind, request);
+  }
   if (checkedAuth && !allowRelay("relay-auth:" + ip, 48)) {
-    return failure("Too many authentication requests.", 429);
+    return rateLimited("Too many authentication requests.", kind, request);
   }
   // Backend-18: bound the whole credentialed surface at the relay, not
   // just auth. Backend/admin traffic goes direct to Supabase from here,
@@ -154,21 +216,50 @@ async function proxy(request) {
   // (carrier NATs share IPs; media /p/ segment traffic is exempt as
   // "public"). Per-isolate soft limits, no extra Vercel invocations.
   if (kind === "admin" && !allowRelay("relay-admin:" + ip, 120)) {
-    return failure("Too many admin requests.", 429);
+    return rateLimited("Too many admin requests.", kind, request);
   }
   if (kind === "backend" && !checkedAuth) {
     const write = !["GET", "HEAD"].includes(request.method);
     if (!allowRelay("relay-backend-" + (write ? "write" : "read") + ":" + ip,
         write ? 600 : 1800)) {
-      return failure("Too many backend requests.", 429);
+      return rateLimited("Too many backend requests.", kind, request);
+    }
+  }
+  // B2-04: public routes get per-IP soft limits at the relay itself, so
+  // abuse burns a 429 here instead of Vercel+Worker+Supabase work. Media
+  // segments are budgeted per token prefix (generous for one viewer).
+  if (kind === "public") {
+    const freshRequest = incoming.searchParams.get("fresh") === "1" ||
+      /(?:^|,)\s*no-cache\b/i.test(request.headers.get("Cache-Control") || "");
+    if (freshRequest && !allowRelay("relay-public-fresh:" + ip, 12)) {
+      return rateLimited("Too many fresh requests.", kind, request);
+    }
+    if (path.startsWith("/p/")) {
+      const tokenPrefix = path.split("/")[2]?.slice(0, 22) || "";
+      if (!allowRelay("relay-media:" + ip + ":" + tokenPrefix, clearkeyPost ? 60 : 900)) {
+        return rateLimited("Too many media requests.", kind, request);
+      }
+    } else if (!allowRelay("relay-public:" + ip, sourcePost ? 60 : 240)) {
+      return rateLimited("Too many requests.", kind, request);
     }
   }
   // Bound request bodies at the relay (storage uploads get a larger cap).
   const declaredLength = Number(request.headers.get("Content-Length") || 0);
   const bodyCap = path.startsWith("/storage/v1/") ? 25 * 1024 * 1024
     : kind === "backend" || kind === "admin" ? 2 * 1024 * 1024 : 64 * 1024;
-  if (declaredLength > bodyCap) return failure("Request body is too large.", 413);
+  if (declaredLength > bodyCap) return failure("Request body is too large.", 413, kind, request);
 
+  // W-29: arbitrary query params must not bust the CDN cache or reach the
+  // Worker on cacheable public metadata routes. /p/ playback and stream
+  // routes keep their query (signed/session params may live there).
+  if (kind === "public" && request.method === "GET" &&
+      ["/health", "/matches", "/channels", "/tv-schedule", "/backend-health"].includes(path) ||
+      kind === "public" && request.method === "GET" && /^\/sources\/[a-z]+\/matches$/.test(path)) {
+    const keep = new Set(["fresh", "date", "days", "metadata_only", "v"]);
+    for (const name of [...incoming.searchParams.keys()]) {
+      if (!keep.has(name)) incoming.searchParams.delete(name);
+    }
+  }
   const backend = kind === "backend" || path === "/backend-health";
   // Probe the *real* Auth endpoint, not a generic Worker /health success.
   const upstream = new URL(path === "/backend-health" ? "/auth/v1/health" : path, backend ? backendOrigin : publicOrigin);
@@ -181,7 +272,8 @@ async function proxy(request) {
     "User-Agent": "NCA-Relay/1.0",
   });
   for (const name of ["Range", "Content-Type", "Authorization", "apikey", "Prefer", "X-Client-Info",
-    "X-Supabase-Api-Version", "Accept-Profile", "Content-Profile", "X-Upsert", "If-Match", "If-None-Match"]) {
+    "X-Supabase-Api-Version", "Accept-Profile", "Content-Profile", "X-Upsert", "If-Match", "If-None-Match",
+    "If-Range", "If-Modified-Since", "If-Unmodified-Since"]) {
     if (["Authorization", "apikey"].includes(name) && !backend && kind !== "admin") continue;
     if (request.headers.has(name)) headers.set(name, request.headers.get(name));
   }
@@ -211,49 +303,116 @@ async function proxy(request) {
   const passwordSignIn = request.method === "POST" && path === "/auth/v1/token" &&
     incoming.searchParams.get("grant_type") === "password";
   // Supabase Auth may take over 20 seconds to return a password sign-in.
-  const timeoutMs = passwordSignIn ? 42000 : path.endsWith('/channel-source-sync') ? 50000 : 20000;
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // Route-specific deadlines: max of the backend budgets (B2-16/B2-42:
+  // admin/backend functions may run ~55s server-side, public catalogue
+  // 20s, backend reads 30s) and the web budgets (W-30: storage 120s,
+  // backend writes/admin 60s). Re-armed as an idle timeout while a
+  // JSON/manifest body streams, so slow links are not cut mid-body.
+  const timeoutMs = passwordSignIn ? 42000
+    : path.endsWith('/channel-source-sync') ? 58000
+    : kind === "admin" ? 60000
+    : path.startsWith("/storage/v1/") ? 120000
+    : path.startsWith("/functions/v1/") ? 55000
+    : kind === "backend" && !["GET", "HEAD"].includes(request.method) ? 60000
+    : kind === "backend" ? 30000 : 20000;
+  let timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  const armIdleTimer = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(), 30000);
+    timer.unref?.();
+  };
   let bodyOwnsTimer = false;
+  let requestTooLarge = false;
   try {
-    const method = request.method === "HEAD" && !path.startsWith("/p/") ? "GET" : request.method;
+    // W-32: forward HEAD as HEAD; only fall back to GET if upstream
+    // refuses HEAD (405/501), cancelling the body after headers.
+    let method = request.method;
     const init = { method, headers, signal, redirect: "manual" };
     if (!["GET", "HEAD"].includes(method) && request.body) {
-      init.body = request.body;
-      init.duplex = "half";
+      // W-31/B2-15: count actual bytes; Content-Length alone can be
+      // absent (chunked) or lie. Small bodies are buffered with a hard
+      // cap (413 before any upstream call); storage uploads stream
+      // through the counted body without a buffering delay.
+      if (path.startsWith("/storage/v1/")) {
+        init.body = countedBody(request.body, bodyCap, controller,
+          () => { requestTooLarge = true; });
+        init.duplex = "half";
+      } else {
+        const reader = request.body.getReader();
+        const parts = []; let size = 0;
+        for (;;) {
+          const part = await reader.read();
+          if (part.done) break;
+          size += part.value.byteLength;
+          if (size > bodyCap) { await reader.cancel().catch(() => {}); return failure("Request body is too large.", 413, kind, request); }
+          parts.push(part.value);
+        }
+        const body = new Uint8Array(size); let offset = 0;
+        for (const part of parts) { body.set(part, offset); offset += part.byteLength; }
+        init.body = body;
+      }
     }
-    const response = await fetch(upstream, init);
+    // W-35: follow redirects for public GET/HEAD only within the known
+    // API origins; anything else stays a 502 rather than an open proxy.
+    const redirectOrigins = new Set([publicOrigin, "https://football-api.nyeinchanaung.ccwu.cc", backendOrigin]);
+    let target = upstream;
+    let response;
+    for (let hop = 0; ; hop++) {
+      response = await fetch(target, init);
+      if (method === "HEAD" && [405, 501].includes(response.status)) {
+        await response.body?.cancel();
+        method = "GET"; init.method = "GET";
+        response = await fetch(target, init);
+      }
+      if (!(response.status >= 300 && response.status < 400) || backend ||
+          !["GET", "HEAD"].includes(request.method) || hop >= 3) break;
+      const location = response.headers.get("Location");
+      if (!location) break;
+      const next = new URL(location, target);
+      if (!redirectOrigins.has(next.origin)) break;
+      await response.body?.cancel();
+      target = next;
+    }
     const outputHeaders = new Headers(corsHeaders);
     // Cache only safe public GET metadata. Never cache signed playback
     // manifests/segments, Admin functions, auth, user data or stream URLs.
     const fresh = incoming.searchParams.get('fresh') === '1' ||
-      /(?:^|,)\s*no-cache\b/i.test(request.headers.get('Cache-Control') || '');
-    if (!backend && kind === "public" && method === "GET" && response.ok &&
+      /(?:^|,)\\s*no-cache\\b/i.test(request.headers.get('Cache-Control') || '');
+    const cacheablePath = ["/health", "/backend-health", "/matches", "/channels", "/tv-schedule", "/highlights"].includes(path) ||
+      path.startsWith('/team-logos/') || path.startsWith('/channel-logos/') ||
+      /^\/sources\/[a-z]+\/matches$/.test(path);
+    if (kind === "public" && method === "GET" && response.ok && cacheablePath &&
         !fresh && !request.headers.has('Authorization') && !request.headers.has('Cookie')) {
-      if (path === "/tv-schedule" || path === "/sources/repository/matches") {
-        outputHeaders.set("Cache-Control",
-          response.headers.get("Cache-Control")?.startsWith("public,")
-            ? response.headers.get("Cache-Control")
-            : "public, max-age=15");
-      } else if (path === "/channels") {
-        outputHeaders.set("Cache-Control", "public, max-age=15");
-      } else if(path.startsWith('/team-logos/')) {
-        outputHeaders.set('Cache-Control','public, max-age=86400');
-      } else if (path === '/matches' || /^\/sources\/[a-z]+\/matches$/.test(path)) {
-        outputHeaders.set('Cache-Control', 'public, max-age=15');
+      // W-29/B2-04: stale-while-revalidate/stale-if-error so expiry does
+      // not stampede the function; backend per-path freshness preserved
+      // (highlights 30s, logos a day, tv-schedule/repository upstream).
+      const upstreamCache = response.headers.get("Cache-Control");
+      if (path.startsWith('/team-logos/') || path.startsWith('/channel-logos/')) {
+        outputHeaders.set('Cache-Control', 'public, max-age=86400, stale-while-revalidate=3600');
+      } else if (upstreamCache?.startsWith("public,") &&
+          (path === "/tv-schedule" || path === "/sources/repository/matches")) {
+        outputHeaders.set("Cache-Control", upstreamCache.includes("stale-while-revalidate")
+          ? upstreamCache : upstreamCache + ", stale-while-revalidate=60, stale-if-error=300");
+      } else if (path === '/highlights') {
+        outputHeaders.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=60, stale-if-error=300');
+      } else {
+        outputHeaders.set('Cache-Control', 'public, max-age=15, stale-while-revalidate=60, stale-if-error=300');
       }
-      // max-age alone caches only in the browser. Explicit CDN caching avoids
-      // invoking this Node function for repeated public catalog/guide reads.
-      if (outputHeaders.get('Cache-Control') !== 'no-store') {
-        const ttl = path === '/channels' ? 30 : path === '/tv-schedule' ? 60 :
-          path.startsWith('/team-logos/') ? 86400 : 15;
-        outputHeaders.set('Vercel-CDN-Cache-Control', `public, s-maxage=${ttl}`);
-      }
+      const ttl = path === '/channels' ? 30 : path === '/tv-schedule' || path === '/highlights' ? 60 :
+        path.startsWith('/team-logos/') || path.startsWith('/channel-logos/') ? 86400 : 15;
+      outputHeaders.set('Vercel-CDN-Cache-Control',
+        `public, s-maxage=${ttl}, stale-while-revalidate=60, stale-if-error=300`);
     }
-    for (const name of ["Content-Type", "Content-Range", "Accept-Ranges", "Content-Location", "Retry-After"]) {
+    const manifestRewrite = response.body && !backend && path.startsWith('/p/') &&
+      /mpegurl|dash\+xml/i.test(response.headers.get("Content-Type") || "") && response.ok;
+    for (const name of ["Content-Type", "Content-Range", "Accept-Ranges", "Content-Location", "Retry-After",
+      "ETag", "Content-Disposition", "X-Total-Count", "Last-Modified",
+      ...(manifestRewrite ? [] : ["Content-Length"])]) {
       if (response.headers.has(name)) outputHeaders.set(name, response.headers.get(name));
     }
     if (response.status >= 300 && response.status < 400) {
-      if (!backend) { await response.body?.cancel(); return failure("Unexpected upstream redirect.", 502); }
+      if (!backend) { await response.body?.cancel(); return failure("Unexpected upstream redirect.", 502, kind, request); }
       const location = response.headers.get("Location");
       if (location) {
         const redirect = new URL(location, upstream);
@@ -265,51 +424,70 @@ async function proxy(request) {
       return new Response(null, { status: response.status, headers: outputHeaders });
     }
     const type = response.headers.get("Content-Type") || "";
-    if (response.body && !backend && path.startsWith('/p/') &&
-        /mpegurl|dash\+xml/i.test(type) && response.ok) {
-      const reader = response.body.getReader();
-      const parts = []; let size = 0;
-      try {
-        for (;;) {
-          const part = await reader.read();
-          if (part.done) break;
-          size += part.value.byteLength;
-          if (size > 2 * 1024 * 1024) throw new Error("Metadata response too large");
-          parts.push(part.value);
+    if (manifestRewrite) {
+      // W-31/W-35: stream-rewrite manifest children from either Cloudflare
+      // origin (including JSON-escaped forms and BaseURL text) onto this
+      // relay origin, with a byte cap and idle timeout, instead of
+      // buffering the whole manifest before the first byte.
+      armIdleTimer(); bodyOwnsTimer = true;
+      const origins = [publicOrigin, "https://football-api.nyeinchanaung.ccwu.cc"];
+      const rewrite = (text) => {
+        for (const origin of origins) {
+          text = text.replaceAll(origin + "/p/", incoming.origin + "/p/");
+          text = text.replaceAll(origin.replaceAll("/", "\\/") + "\\/p\\/",
+            incoming.origin.replaceAll("/", "\\/") + "\\/p\\/");
         }
-      } finally { await reader.cancel().catch(() => {}); }
-      const body = new Uint8Array(size); let offset = 0;
-      for (const part of parts) { body.set(part, offset); offset += part.byteLength; }
-      let text = new TextDecoder().decode(body);
-      // Metadata keeps canonical Worker URLs, so healthy networks use the
-      // shortest route. When a client explicitly opens a Vercel /p/ fallback,
-      // keep absolute manifest children on that same fallback origin; relative
-      // children already resolve there without changes.
-      if (path.startsWith("/p/") && /mpegurl|dash\+xml/i.test(type)) {
-        text = text.replaceAll(publicOrigin + "/p/", incoming.origin + "/p/");
-      }
-      return new Response(text, { status: response.status, headers: outputHeaders });
+        return text;
+      };
+      let size = 0; let carry = "";
+      const decoder = new TextDecoder(); const encoder = new TextEncoder();
+      const rewritten = response.body.pipeThrough(new TransformStream({
+        transform(chunk, stream) {
+          armIdleTimer();
+          size += chunk.byteLength;
+          if (size > 2 * 1024 * 1024) { stream.error(new Error("Metadata response too large")); return; }
+          const text = carry + decoder.decode(chunk, { stream: true });
+          // Emit only complete lines so a URL split across chunks is
+          // rewritten whole; a single-line manifest flushes at the end.
+          const cut = text.lastIndexOf("\n");
+          if (cut < 0) { carry = text; return; }
+          carry = text.slice(cut + 1);
+          stream.enqueue(encoder.encode(rewrite(text.slice(0, cut + 1))));
+        },
+        flush(stream) {
+          clearTimeout(timer);
+          stream.enqueue(encoder.encode(rewrite(carry + decoder.decode())));
+        },
+      }));
+      return new Response(rewritten, { status: response.status, headers: outputHeaders });
     }
-    if (response.body && /json/i.test(type)) {
-      // Keep canonical Cloudflare playback URLs and static image URLs intact.
-      // Count bytes while streaming, without decoding/parsing a whole catalog,
-      // guide, Auth session or private REST response in Node.
+    // W-31/B2-16: cap non-media responses while streaming; media under
+    // /p/ and storage downloads stream unbounded by design. Public
+    // metadata JSON stays at 2MB, other public bodies 5MB, and
+    // authenticated admin/backend bodies 8MB (legitimately larger).
+    const isMedia = path.startsWith('/p/') || path.startsWith('/storage/v1/');
+    if (response.body && !isMedia) {
+      const cap = kind === "public"
+        ? (/json/i.test(type) ? 2 * 1024 * 1024 : 5 * 1024 * 1024)
+        : 8 * 1024 * 1024;
       const reader = response.body.getReader();
       const first = await reader.read();
       let size = first.value?.byteLength || 0;
-      if (size > 2 * 1024 * 1024) {await reader.cancel(); throw Error('Metadata response too large');}
+      if (size > cap) { await reader.cancel(); throw Error('Metadata response too large'); }
       bodyOwnsTimer = !first.done;
+      if (!first.done) armIdleTimer();
       const bounded = new ReadableStream({
         start(stream) {
-          if (first.done) {clearTimeout(timer); stream.close();}
+          if (first.done) { clearTimeout(timer); stream.close(); }
           else stream.enqueue(first.value);
         },
         async pull(stream) {
           try {
             const chunk = await reader.read();
-            if (chunk.done) {clearTimeout(timer); stream.close(); return;}
+            if (chunk.done) { clearTimeout(timer); stream.close(); return; }
+            armIdleTimer();
             size += chunk.value.byteLength;
-            if (size > 2 * 1024 * 1024) throw Error('Metadata response too large');
+            if (size > cap) throw Error('Metadata response too large');
             stream.enqueue(chunk.value);
           } catch (error) {
             clearTimeout(timer); controller.abort();
@@ -322,15 +500,17 @@ async function proxy(request) {
           return reader.cancel(reason).catch(() => {});
         },
       });
-      return new Response(bounded, {status: response.status, headers: outputHeaders});
+      return new Response(bounded, { status: response.status, headers: outputHeaders });
     }
     // A media response can remain open after its headers arrive. A header
     // timeout must not terminate an otherwise healthy continuous FLV stream.
     clearTimeout(timer);
     return new Response(response.body, { status: response.status, headers: outputHeaders });
   } catch (error) {
+    if (requestTooLarge) return failure("Request body is too large.", 413, kind, request);
     console.error("Network backup upstream failure", { category: error?.name || "Error", kind });
-    return failure(signal.aborted ? "Upstream timed out or was cancelled." : "Upstream connection failed.", signal.aborted ? 504 : 502);
+    return failure(signal.aborted ? "Upstream timed out or was cancelled." : "Upstream connection failed.",
+      signal.aborted ? 504 : 502, kind, request);
   } finally { if (!bodyOwnsTimer) clearTimeout(timer); }
 }
 

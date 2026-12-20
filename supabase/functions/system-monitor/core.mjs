@@ -1,4 +1,5 @@
-import { usesFirebaseAdminIdentity, lookupFirebaseAdmin } from "../_shared/admin_firebase_identity.mjs";
+import { verifyAdminSession } from "../_shared/admin_session.mjs";
+import { allowRate } from "../_shared/rate_limit.mjs";
 import { readLimitedText } from "../_shared/limited_body.mjs";
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -15,9 +16,9 @@ const output = (data, status = 200) => new Response(JSON.stringify(data), { stat
 const number = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
 const timestamp = () => new Date().toISOString();
 function upstreamHost(row) {
-  if (row.source_host) return redact(row.source_host, 120);
-  try { return new URL(row.use_webview ? row.webview_url : row.stream_url).hostname; }
-  catch { return 'unknown'; }
+  // B2-26: only the SQL-computed hostname is used. Raw stream/webview URLs
+  // are never selected or parsed as a fallback.
+  return row.source_host ? redact(row.source_host, 120) : 'unknown';
 }
 export function redact(value, max = 700) {
   return String(value ?? "").replace(/https?:\/\/[^\s"'<>]+/gi, "[URL]")
@@ -347,15 +348,30 @@ export function createMonitor(env, { fetcher = fetch } = {}) {
       return { database:card("supabase","ok","Authenticated database query succeeded.",{metrics:{matches:count(matches),activeLines:number(summary.total),latencyMs:Date.now()-began}}),
         streams:lineSummary(summary.lines,number(summary.total)) };
     } catch (_) {
-      const streams = await db("stream_links?select=label,stream_type,stream_url,use_webview,webview_url,health_status,health_latency_ms,last_checked_at,health_failure_streak,health_total_failures,matches(home_team,away_team,source)&is_active=eq.true&order=last_checked_at.asc.nullsfirst&limit=500",{headers:{Prefer:"count=exact"}});
-      return { database:card("supabase","ok","Authenticated database query succeeded.",{metrics:{matches:count(matches),activeLines:count(streams),latencyMs:Date.now()-began}}),
-        streams:lineSummary(streams.data || [],count(streams)) };
+      // No raw-URL fallback (B2-26): if the hostname-only RPC is missing,
+      // report stream summary unavailable instead of selecting stream_url.
+      return { database:card("supabase","warning","Database query succeeded, but the stream summary RPC is unavailable.",{metrics:{matches:count(matches),activeLines:null,latencyMs:Date.now()-began}}),
+        streams:{counts:{healthy:0,slow:0,failed:0,unknown:0,stale:0,alerts:0},total:0,truncated:true,lines:[],sources:[],
+          note:"Stream summary unavailable. Apply the monitor_stream_line_summary migration."} };
     }
   }
+  let snapshotCache = null;
+  let snapshotInflight = null;
   async function snapshot() {
-    const [connections, dbResult, github] = await Promise.all([
-      connectionRows(),database().catch(error=>({database:failed("supabase",error),streams:null})),builds()]);
-    return {version:1,generatedAt:timestamp(),windowHours:24,services:[dbResult.database,github,...await providerCards(connections)],streams:dbResult.streams};
+    // B2-26: 45s snapshot cache + single-flight. Admin refreshes must not
+    // fan out to DB/GitHub/PostHog/Cloudflare/Vercel/Drive every click.
+    if (snapshotCache && Date.now() - snapshotCache.at < 45000) {
+      return { ...snapshotCache.value, cached: true };
+    }
+    if (snapshotInflight) return snapshotInflight;
+    snapshotInflight = (async () => {
+      const [connections, dbResult, github] = await Promise.all([
+        connectionRows(),database().catch(error=>({database:failed("supabase",error),streams:null})),builds()]);
+      const value = {version:1,generatedAt:timestamp(),windowHours:24,services:[dbResult.database,github,...await providerCards(connections)],streams:dbResult.streams};
+      snapshotCache = { at: Date.now(), value };
+      return value;
+    })().finally(() => { snapshotInflight = null; });
+    return snapshotInflight;
   }
   return async function handler(req) {
     if (req.method === "OPTIONS") return new Response(null,{status:204,headers:cors});
@@ -363,26 +379,23 @@ export function createMonitor(env, { fetcher = fetch } = {}) {
     if (!base || !serviceKey || !anonKey) return output({error:"Monitoring server is not configured."},503);
     const authorization = req.headers.get("Authorization") || "";
     if (!/^Bearer \S+$/i.test(authorization)) return output({error:"Admin session required."},401);
-    try {
-      if (usesFirebaseAdminIdentity(authorization)) {
-        const id = await lookupFirebaseAdmin(authorization, base, anonKey, fetcher);
-        if (!id) return output({error:"Admin access required."},403);
-      } else {
-        // Never authorize with user_metadata, an unverified decoded JWT, or an
-        // old role claim. Auth verifies the session and profiles is authoritative.
-        const user = (await request(base + "/auth/v1/user",{headers:{apikey:anonKey,Authorization:authorization}},4000)).data;
-        if (!user?.id || !/^[a-f0-9-]{36}$/i.test(user.id)) return output({error:"Invalid session."},401);
-        const profiles = (await db("profiles?select=role&id=eq." + user.id,{},authorization.slice(7),anonKey)).data;
-        if (profiles?.[0]?.role !== "admin") return output({error:"Admin access required."},403);
-      }
-    } catch (error) {
-      return output({error:error?.status === 401 || error?.status === 403 ? "Invalid session." : "Admin access could not be verified."},error?.status === 401 || error?.status === 403 ? 401 : 503);
+    const verified = await verifyAdminSession({ authorization, base, key: anonKey, fetcher });
+    if (!verified.ok) {
+      return output({error: verified.status === 401 ? "Invalid session."
+        : verified.status === 503 ? "Admin access could not be verified."
+        : "Admin access required."}, verified.status);
     }
+    const actor = verified.actorId || "admin";
     try {
       let raw;
       try { raw = await readLimitedText(req, {limit: 20000}); }
       catch (error) { return output({error:"Invalid request."},error instanceof RangeError ? 413 : 400); }
       let body; try { body = raw ? JSON.parse(raw) : {}; } catch { return output({error:"Invalid request."},400); }
+      if (!body || typeof body !== "object" || Array.isArray(body)) return output({error:"Invalid request."},400);
+      const actionName = body.action || "summary";
+      if (!allowRate("system-monitor:" + actionName, actor, actionName === "summary" ? 20 : 10)) {
+        return output({error:"Too many monitoring requests. Try again later."},429);
+      }
       if (body.action === "connect") {
         let config; try { config = validateConfig(body.provider,body.config); } catch { return output({error:"Check the provider IDs."},400); }
         const secret = typeof body.secret === "string" ? body.secret.trim() : "";
@@ -395,6 +408,7 @@ export function createMonitor(env, { fetcher = fetch } = {}) {
           : await encryptSecret(secret,serviceKey,body.provider);
         await db("rpc/save_monitor_connection",{method:"POST",
           body:JSON.stringify({p_provider:body.provider,p_config:config,p_encrypted_secret:encrypted,p_summary:summary})});
+        snapshotCache = null;
         return output({ok:true,service:summary});
       }
       if (body.action === "disconnect") {
@@ -403,6 +417,7 @@ export function createMonitor(env, { fetcher = fetch } = {}) {
           {method:"DELETE",headers:{Prefer:"return=minimal"}});
         await db("system_monitor_cache?provider=eq." + body.provider,
           {method:"DELETE",headers:{Prefer:"return=minimal"}});
+        snapshotCache = null;
         return output({ok:true,disconnected:body.provider});
       }
       if (body.action && body.action !== "summary") return output({error:"Unsupported action."},400);

@@ -8,12 +8,20 @@
     "api/proxy.js": {
       "maxDuration": 180,
       "supportsCancellation": true
+    },
+    "api/channel-logo.js": {
+      "maxDuration": 30,
+      "supportsCancellation": true
     }
   },
   "rewrites": [
     {
       "source": "/team-logos/:ncaId",
       "destination": "/api/channel-logo?team=:ncaId"
+    },
+    {
+      "source": "/channel-logos/:ncaId",
+      "destination": "/api/channel-logo?id=:ncaId"
     },
     {
       "source": "/",
@@ -34,6 +42,10 @@
     {
       "source": "/tv-schedule",
       "destination": "/api/proxy?route=tv-schedule"
+    },
+    {
+      "source": "/highlights",
+      "destination": "/api/proxy?route=highlights"
     },
     {
       "source": "/channels/:ncaId/streams",

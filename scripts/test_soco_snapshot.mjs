@@ -16,7 +16,10 @@ test('failed refreshes and ordinary reads do not renew a successful snapshot',as
  const before=await readSocoSnapshot(e,{now});
  assert.equal((await refreshSocoSnapshot(e,{now:now+60000,fetcher:async()=>new Response('',{status:502})})).ok,false);
  assert.deepEqual(await readSocoSnapshot(e,{now:now+60000}),before);
- assert.equal(await readSocoSnapshot(e,{now:now+16*60000}),null);
+ // B2-32: unchanged snapshots keep their generated_at (KV put skipped),
+ // so freshness bound is 25 minutes; still finite, never renewed by reads.
+ assert.deepEqual(await readSocoSnapshot(e,{now:now+16*60000}),before);
+ assert.equal(await readSocoSnapshot(e,{now:now+26*60000}),null);
 });
 test('successful empty provider data removes previous matches',async()=>{
  const e=env();await refreshSocoSnapshot(e,{now,fetcher:async()=>new Response(fixture)});

@@ -105,4 +105,40 @@ class ChannelEpgTests(unittest.TestCase):
             self.assertEqual(selected['names'][0],'beIN_SPORTS1_ENGLISH_Digital_Mono_EN')
             self.assertIsNone(epg.propose_binding({'name':'beIN ENGLISH'},index,official,aliases)[0])
 
+    def test_budgets_host_allowlist_and_atomic_output(self):
+        self.assertLessEqual(epg.MAX_XML_BYTES, 96*1024*1024)
+        self.assertLessEqual(epg.EPG_FEED_WORKERS, 2)
+        for bad in ('http://raw.githubusercontent.com/x.xml',
+                    'https://example.invalid/guide.xml',
+                    'https://raw.githubusercontent.com.evil.invalid/x.xml'):
+            with self.assertRaisesRegex(ValueError, 'not allowlisted'):
+                epg.read_url(bad)
+        with tempfile.TemporaryDirectory() as folder:
+            out = pathlib.Path(folder)/'channel-epg.json'
+            out.write_text('previous')
+            epg.write_atomic(out, '{"ok":true}')
+            self.assertEqual(out.read_text(), '{"ok":true}')
+            self.assertEqual([p.name for p in pathlib.Path(folder).iterdir()],
+                             ['channel-epg.json'])
+
+    def test_retained_programmes_are_stream_filtered_per_channel(self):
+        with tempfile.TemporaryDirectory() as folder:
+            programmes = ''.join(
+                f'<programme channel="Sports1.au" start="20261108{hour:02d}0000 +0000" '
+                f'stop="20261108{hour:02d}3000 +0000"><title>Show {hour}</title></programme>'
+                for hour in range(6, 24))
+            data = ('<tv><channel id="Sports1.au"><display-name>Sports 1</display-name>'
+                    '</channel>' + programmes + '</tv>')
+            path = pathlib.Path(folder)/'fixture.xml'
+            path.write_text(data)
+            with patch.object(epg, 'MAX_RETAINED_PER_CHANNEL', 4):
+                rows = epg.read_feed(
+                    ('fixture', 'https://raw.githubusercontent.com/fixture.xml', 'AU'),
+                    pathlib.Path(folder),
+                    datetime(2026, 11, 8, 5, tzinfo=timezone.utc))
+            self.assertEqual(len(rows), 1)
+            titles = [p['title'] for p in rows[0]['programmes']]
+            self.assertLessEqual(len(titles), 4)
+            self.assertEqual(titles[0], 'Show 6')
+
 if __name__=='__main__':unittest.main()

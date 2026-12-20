@@ -15,7 +15,10 @@ for (let i=0; i<ids.length; i+=3) {
         String(url)==="https://api.ppv.st/api/streams" || source==="streamfree" &&
         ["https://strmfree.st/streams","https://strmfree.st/fixtures/soccer"].includes(String(url));
       if (String(url) !== site.home && !publicFeed) throw Error("Detail page excluded from smoke probe");
-      const response = await fetch(url, {...init, redirect:"follow"});
+      // Q2-17: bounded live smoke -- never hang CI on a stalled upstream
+      // (matches diagnose_soco_feed.mjs). Respect a caller signal if given.
+      const response = await fetch(url, {...init, redirect:"follow",
+        signal: init?.signal ?? AbortSignal.timeout(11000)});
       responseStatus = response.status;
       redirectTarget = response.url;
       const expectedHost = publicFeed ? new URL(url).hostname : site.host;

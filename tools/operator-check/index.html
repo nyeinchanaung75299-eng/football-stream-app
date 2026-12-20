@@ -18,7 +18,7 @@
   <h1>NCA Operator HTTP Check · GitHub</h1>
   <p>VPN ပိတ်ပြီး ဒီစာမျက်နှာကို ဖွင့်ပါ။ ဒီ GitHub copy က သင့်ဖုန်းနှင့် Operator ကနေ target တစ်ခုချင်းကို တိုက်ရိုက်စစ်ပါတယ်။</p>
   <button id="run">ပြန်စစ်မယ်</button><button id="full">Flutter ဖိုင်အပြည့် စစ်မယ်</button><button id="copy" disabled>ရလဒ် Copy</button>
-  <p id="state" role="status" aria-live="polite">စစ်နေပါတယ်…</p>
+  <p id="state" role="status" aria-live="polite">စစ်ဖို့ ခလုတ်နှိပ်ပါ။</p>
   <div id="rows"></div><pre id="report" hidden></pre>
   <p>“ရောက်နိုင်၊ HTTP code ဖတ်မရ” ဆိုတာ host ကိုရောက်ပေမဲ့ CORS ကြောင့် code ကို browser က ဖတ်မရတာပါ။</p>
 </main><script>
@@ -28,7 +28,9 @@
     {id:'github_flutter',name:'GitHub Pages · Flutter app file',url:'https://nyeinchanaung75299-eng.github.io/football-stream-app/main.dart.js'},
     {id:'cloudflare_web',name:'Cloudflare mirror · Football Web',url:'https://nca.nyeinchanaung.us.ci/'},
     {id:'cloudflare_api',name:'Cloudflare · Football API',url:'https://football-api.nyeinchanaung.us.ci/health'},
-    {id:'vercel_backup',name:'Vercel · Network backup',url:'https://nca-network-backup-test.vercel.app/health'},
+    {id:'vercel_backup',name:'Vercel · Live relay',url:'https://nca25-live-relay.vercel.app/health'},
+    {id:'vercel_web',name:'Vercel · Web entry',url:'https://nca25-web.vercel.app/'},
+    {id:'cloudflare_api_ccwu',name:'Cloudflare · Football API ccwu.cc',url:'https://football-api.nyeinchanaung.ccwu.cc/health'},
     {id:'vercel_checker',name:'Vercel · Original checker',url:'https://operator-http-check.vercel.app/'}
   ];
   const rows=document.getElementById('rows'),state=document.getElementById('state'),report=document.getElementById('report');
@@ -36,17 +38,18 @@
   async function timedFetch(url,mode='cors',limit=10000){
     const controller=new AbortController(),started=performance.now(),timer=setTimeout(()=>controller.abort(),limit);let reader;
     try{
-      const response=await fetch(url+(url.includes('?')?'&':'?')+'_nca_check='+Date.now(),{cache:'no-store',credentials:'omit',mode,signal:controller.signal});
+      const response=await fetch(url,{cache:'default',credentials:'omit',mode,signal:controller.signal,headers:{Range:'bytes=0-65535'}});
       reader=response.body?.getReader();await reader?.read();
-      return {reachable:true,http:response.type==='opaque'?null:response.status,ms:Math.round(performance.now()-started),mode};
+      const opaque=response.type==='opaque';
+      return {reachable:opaque?'inconclusive':true,http:opaque?null:response.status,ms:Math.round(performance.now()-started),mode};
     }catch(error){return {reachable:false,error:error.name==='AbortError'?`Timeout (${limit/1000}s)`:'Network / DNS / CORS',ms:Math.round(performance.now()-started),mode};}
     finally{clearTimeout(timer);try{await reader?.cancel();}catch(_){}controller.abort();}
   }
   async function phone(url){
     const cors=await timedFetch(url);
-    if(cors.reachable)return cors;
+    if(cors.reachable===true)return cors;
     const opaque=await timedFetch(url,'no-cors');
-    return opaque.reachable?{...opaque,error:'Reachable; HTTP code hidden by CORS'}:cors;
+    return opaque.reachable?{...opaque,error:'Inconclusive: opaque response, HTTP code hidden by CORS'}:cors;
   }
   function label(r){if(r.http!==null&&r.http!==undefined)return `HTTP ${r.http} • ${r.ms} ms`;if(r.reachable)return `ရောက်နိုင်၊ HTTP code ဖတ်မရ • ${r.ms} ms`;return `${r.error} • ${r.ms} ms`;}
   async function check(target){
@@ -59,19 +62,19 @@
   }
   async function start(){
     run.disabled=true;copy.disabled=true;rows.replaceChildren();report.hidden=true;state.textContent='စစ်နေပါတယ်…';
-    const results=await Promise.all(targets.map(check));last=JSON.stringify({time:new Date().toISOString(),checker_origin:location.origin,hosting:'github-pages',results},null,2);
+    const results=[];for(const target of targets)results.push(await check(target));last=JSON.stringify({time:new Date().toISOString(),checker_origin:location.origin,hosting:location.hostname,results},null,2);
     report.textContent=last;report.hidden=false;state.textContent='စစ်ပြီးပါပြီ။ Copy လုပ်ပြီး ရလဒ်ပို့ပါ။';run.disabled=false;copy.disabled=false;
   }
   run.addEventListener('click',start);
   full.addEventListener('click',async()=>{
-    full.disabled=true;state.textContent='Flutter main.dart.js ကို အပြည့်ဆွဲနေပါတယ်…';
+    full.disabled=true;state.textContent='Flutter main.dart.js sample (1 MB အထိ) ဆွဲနေပါတယ်…';
     const target=targets.find(x=>x.id==='github_flutter'),controller=new AbortController(),started=performance.now(),timer=setTimeout(()=>controller.abort(),30000);let reader,bytes=0,result;
-    try{const response=await fetch(target.url+'?_nca_full='+Date.now(),{cache:'no-store',credentials:'omit',signal:controller.signal});reader=response.body?.getReader();for(;;){const part=await reader.read();if(part.done)break;bytes+=part.value.byteLength;}result={http:response.status,bytes,ms:Math.round(performance.now()-started)};state.textContent=`Flutter ဖိုင်အပြည့်: HTTP ${result.http} • ${bytes} bytes • ${result.ms} ms`;}
-    catch(error){result={error:error.name==='AbortError'?'Timeout (30s)':'Network / DNS / CORS',bytes,ms:Math.round(performance.now()-started)};state.textContent=`Flutter ဖိုင်အပြည့်: ${result.error} • ${bytes} bytes • ${result.ms} ms`;}
+    try{const response=await fetch(target.url,{cache:'default',credentials:'omit',signal:controller.signal,headers:{Range:'bytes=0-1048575'}});reader=response.body?.getReader();for(;;){const part=await reader.read();if(part.done)break;bytes+=part.value.byteLength;if(bytes>1048576){bytes=1048576;break;}}result={http:response.status,bytes,ms:Math.round(performance.now()-started)};state.textContent=`Flutter sample: HTTP ${result.http} • ${bytes} bytes • ${result.ms} ms`;}
+    catch(error){result={error:error.name==='AbortError'?'Timeout (30s)':'Network / DNS / CORS',bytes,ms:Math.round(performance.now()-started)};state.textContent=`Flutter sample: ${result.error} • ${bytes} bytes • ${result.ms} ms`;}
     finally{clearTimeout(timer);try{await reader?.cancel();}catch(_){}controller.abort();full.disabled=false;}
-    try{const data=JSON.parse(last);data.full_flutter_download=result;last=JSON.stringify(data,null,2);report.textContent=last;}catch(_){}
+    try{const data=JSON.parse(last);data.flutter_sample=result;last=JSON.stringify(data,null,2);report.textContent=last;}catch(_){}
   });
   copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(last);state.textContent='Copy လုပ်ပြီးပါပြီ';}catch(_){const s=getSelection(),r=document.createRange();r.selectNodeContents(report);s.removeAllRanges();s.addRange(r);state.textContent='ရလဒ်ကို ရွေးထားပါတယ်။ Copy လုပ်ပါ';}});
-  start();
+  // W-55: run on tap only; opening the page costs no diagnostic traffic.
 })();
 </script></body></html>

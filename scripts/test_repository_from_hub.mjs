@@ -246,8 +246,8 @@ test('an event title in the league field inherits a uniquely corroborated Champi
    home_logo_url:'https://img.sofascore.com/api/v1/team/263/image',
    away_logo_url:'https://img.sofascore.com/api/v1/team/64/image',kickoff_at:kickoff}});
  const kickoff='2026-12-05T15:00:00Z';
- const named=make('named','Championship',kickoff,'https://media.example/named.mpd');
- const title=make('title','Norwich City vs Wrexham',kickoff,'https://media.example/title.mpd');
+ const named=make('named','Championship',kickoff,'https://media.example.com/named.mpd');
+ const title=make('title','Norwich City vs Wrexham',kickoff,'https://media.example.com/title.mpd');
  const merged=await repositoryMatchesFromHub([named,title]);
  assert.equal(merged.entries.length,1);
  assert.equal(merged.entries[0].event_meta.league,'Championship');

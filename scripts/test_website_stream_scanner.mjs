@@ -12,10 +12,8 @@ const env={
 
 function mockFetch(url) {
   const address=String(url);
-  if(address.endsWith("/auth/v1/user"))
-    return Response.json({id});
-  if(address.includes("/rest/v1/profiles?"))
-    return Response.json([{role:"admin"}]);
+  if(address.endsWith("/rest/v1/rpc/check_source_match_admin_session"))
+    return Response.json("admin");
   if(address==="https://tv.example.org/watch"){
     return new Response(
       '<video><source src="https://cdn.example.org/hls/main.m3u8?token=abc"></video>'+
@@ -196,8 +194,7 @@ test('manual website scan follows public station JSON across hosts without leaki
  const encoded=Buffer.from('https://cdn.example.org/station.m3u8').toString('base64');
  const seen=[];
  const fetchImpl=async (url,init)=>{
-  if(String(url).endsWith('/auth/v1/user'))return Response.json({id});
-  if(String(url).includes('/rest/v1/profiles?'))return Response.json([{role:'admin'}]);
+  if(String(url).endsWith('/rest/v1/rpc/check_source_match_admin_session'))return Response.json('admin');
   seen.push({url:String(url),headers:new Headers(init?.headers)});
   if(String(url)==='https://tv.example.org/station')return new Response('<script type="application/json">'+JSON.stringify({servers:[{playback_type:'iframe',server_url:'https://player.example.org/frame'}]})+'</script>',{headers:{'content-type':'text/html'}});
   return new Response('<div data-uid="aplr_live_station" data-src="'+encoded+'"></div>',{headers:{'content-type':'text/html'}});

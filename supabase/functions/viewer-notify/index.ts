@@ -1,6 +1,8 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { importPKCS8, SignJWT } from "npm:jose@6.1.3";
+import { readLimitedJson } from "../_shared/limited_body.mjs";
+import { verifyAdminSession } from "../_shared/admin_session.mjs";
 
 const project = "nca-admin";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -49,10 +51,15 @@ async function accessToken(account: Account, scope: string): Promise<string> {
     }),
     signal: AbortSignal.timeout(8000),
   });
-  if (!response.ok) throw new Error("Google authentication failed");
-  const result = await response.json();
+  if (!response.ok) { await response.body?.cancel().catch(() => {}); throw new Error("Google authentication failed"); }
+  const result = await readLimitedJson(response, { limit: 65536, fallback: null });
+  if (!result) throw new Error("Google authentication failed");
   if (typeof result.access_token !== "string") throw new Error("Google authentication failed");
   if (typeof result.expires_in === "number" && result.expires_in > 60) {
+    if (googleTokens.size > 16) {
+      for (const [key, value] of googleTokens) if (value.reuseUntil <= Date.now()) googleTokens.delete(key);
+      while (googleTokens.size > 16) googleTokens.delete(googleTokens.keys().next().value);
+    }
     googleTokens.set(cacheKey, {
       token: result.access_token,
       reuseUntil: Date.now() + (Math.min(result.expires_in, 3600) - 60) * 1000,
@@ -66,8 +73,14 @@ async function readBody(req: Request): Promise<Record<string, unknown>> {
   if (!reader) throw new Error("Missing input");
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let text = "", bytes = 0;
+  const deadline = AbortSignal.timeout(8000);
+  const cancelOnTimeout = () => { void reader.cancel().catch(() => {}); };
+  deadline.addEventListener("abort", cancelOnTimeout, { once: true });
+  try {
   while (true) {
+    deadline.throwIfAborted();
     const { value, done } = await reader.read();
+    deadline.throwIfAborted();
     if (done) break;
     bytes += value.byteLength;
     if (bytes > 8192) {
@@ -76,23 +89,32 @@ async function readBody(req: Request): Promise<Record<string, unknown>> {
     }
     text += decoder.decode(value, { stream: true });
   }
+  } finally { deadline.removeEventListener("abort", cancelOnTimeout); }
   const body = JSON.parse(text + decoder.decode());
   if (typeof body !== "object" || body === null || Array.isArray(body)) throw new Error("Invalid input");
   return body;
 }
 
-let lastDeliveryRefreshAt = 0;
-const DELIVERY_REFRESH_COOLDOWN_MS = 15 * 60 * 1000;
 async function refreshDelivery(admin: SupabaseClient, account: Account) {
-  if (Date.now() - lastDeliveryRefreshAt < DELIVERY_REFRESH_COOLDOWN_MS) {
-    return json({ error: "Delivery data was refreshed recently. Try again later.",
-      retry_after_seconds: Math.ceil(
-        (DELIVERY_REFRESH_COOLDOWN_MS - (Date.now() - lastDeliveryRefreshAt)) / 1000) }, 429);
-  }
   const table = Deno.env.get("NCA_FCM_BIGQUERY_TABLE") ?? "";
   if (!/^nca-admin\.[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+$/.test(table)) {
     return json({ error: "Firebase delivery export is not configured. Open counts remain available." }, 503);
   }
+  // B2-28: DB lease is both the cross-isolate mutex and the 15-minute
+  // cooldown. It is kept after success and released on known failure.
+  const leaseOwner = crypto.randomUUID();
+  const claim = await admin.rpc("claim_maintenance_lease", {
+    p_name: "viewer-notify-delivery-refresh", p_owner: leaseOwner, p_ttl_seconds: 900,
+  }).abortSignal(AbortSignal.timeout(8000));
+  if (claim.error) return json({ error: "Could not refresh Firebase delivery data." }, 503);
+  if (claim.data !== true) {
+    return json({ error: "Delivery data was refreshed recently. Try again later." }, 429);
+  }
+  const releaseLease = async () => {
+    await admin.rpc("release_maintenance_lease", {
+      p_name: "viewer-notify-delivery-refresh", p_owner: leaseOwner,
+    }).then(() => {}, () => {});
+  };
   const token = await accessToken(account, "https://www.googleapis.com/auth/bigquery");
   const response = await fetch("https://bigquery.googleapis.com/bigquery/v2/projects/nca-admin/queries", {
     method: "POST",
@@ -108,10 +130,11 @@ async function refreshDelivery(admin: SupabaseClient, account: Account) {
     }),
     signal: AbortSignal.timeout(10000),
   });
-  if (!response.ok) return json({ error: "Could not read Firebase delivery data." }, 502);
-  const rows = await response.json();
-  if (!rows.jobComplete) return json({ error: "Delivery data is still loading. Refresh later." }, 503);
-  lastDeliveryRefreshAt = Date.now();
+  if (!response.ok) { await response.body?.cancel().catch(() => {}); await releaseLease();
+    return json({ error: "Could not read Firebase delivery data." }, 502); }
+  const rows = await readLimitedJson(response, { limit: 1024 * 1024, fallback: null });
+  if (!rows?.jobComplete) { await releaseLease();
+    return json({ error: "Delivery data is still loading. Refresh later." }, 503); }
   const counts: { id: string; delivered: number }[] = [];
   for (const row of rows.rows ?? []) {
     const id = String(row?.f?.[0]?.v ?? "").slice(4);
@@ -128,7 +151,8 @@ async function refreshDelivery(admin: SupabaseClient, account: Account) {
     const outcome = await admin.from("viewer_notification_campaigns")
       .update({ delivered }).eq("id", id).eq("state", "accepted")
       .or(`delivered.is.null,delivered.lt.${delivered}`);
-    if (outcome.error) return json({ error: "Delivery report could not be saved." }, 502);
+    if (outcome.error) { await releaseLease();
+      return json({ error: "Delivery report could not be saved." }, 502); }
     refreshed++;
   }
   return json({ refreshed });
@@ -142,13 +166,12 @@ Deno.serve(async (req) => {
     return json({ error: "Sign in as Admin" }, 401);
   }
   const base = Deno.env.get("SUPABASE_URL")!;
-  const client = createClient(base, Deno.env.get("SUPABASE_ANON_KEY")!, {
-    global: { headers: { Authorization: authorization } },
+  const verified = await verifyAdminSession({
+    authorization, base, key: Deno.env.get("SUPABASE_ANON_KEY")!,
   });
-  const { data: actor, error: authError } = await client.rpc("nca_admin_profile_id")
-    .abortSignal(AbortSignal.timeout(8000));
-  if (authError || typeof actor !== "string" || !uuid.test(actor)) {
-    return json({ error: "Admin access required" }, 403);
+  const actor = verified.actorId;
+  if (!verified.ok || typeof actor !== "string" || !uuid.test(actor)) {
+    return json({ error: "Admin access required" }, verified.ok ? 403 : verified.status);
   }
   let input;
   try {
@@ -164,7 +187,10 @@ Deno.serve(async (req) => {
     if (error || !Number.isSafeInteger(count) || count < 0) {
       return json({ error: "Could not read notification audience." }, 502);
     }
-    return json({ count });
+    return json({ count,
+      audience_basis: "opted_in_token_installations",
+      delivery: "topic_nca_viewers",
+      note: "Count is opted-in token installations; broadcast delivery uses the nca_viewers topic, so recipients may differ." });
   }
   const account = accountFromEnvironment();
   if (!account) return json({ error: "Firebase push sender is not configured." }, 503);
@@ -231,6 +257,18 @@ Deno.serve(async (req) => {
     return json({ state: previous.state, duplicate: true });
   }
 
+  const isTestRequest = typeof testInstallation === "string";
+  if (!isTestRequest) {
+    // B2-28: one broadcast per admin per minute (DB lease, cross-isolate).
+    const cooldown = await admin.rpc("claim_maintenance_lease", {
+      p_name: "viewer-notify-broadcast-" + actor,
+      p_owner: crypto.randomUUID(), p_ttl_seconds: 60,
+    }).abortSignal(AbortSignal.timeout(8000));
+    if (cooldown.error) return json({ error: "Could not verify broadcast cooldown." }, 503);
+    if (cooldown.data !== true) {
+      return json({ error: "A broadcast was just sent. Wait a minute before sending another." }, 429);
+    }
+  }
   const audience = await admin.rpc("viewer_push_audience", {
     p_test_installation: testInstallation ?? null,
   }).abortSignal(AbortSignal.timeout(8000));
@@ -282,10 +320,14 @@ Deno.serve(async (req) => {
       } }),
       signal: AbortSignal.timeout(10000),
     });
+    await result.body?.cancel().catch(() => {});
     const state = result.ok ? "accepted" : "failed";
     const finished = await admin.from("viewer_notification_campaigns").update({ state }).eq("id", id);
     if (finished.error) return json({ error: "Send status is pending. Check the report before retrying." }, 502);
-    return result.ok ? json({ state, targeted }) : json({ error: "Firebase rejected this notification." }, 502);
+    return result.ok ? json({ state, targeted,
+      audience_basis: isTest ? "test_installation" : "opted_in_token_installations",
+      delivery: isTest ? "token" : "topic_nca_viewers" })
+      : json({ error: "Firebase rejected this notification." }, 502);
   } catch {
     // Ambiguous FCM outcome: terminal 'unknown' (never auto-retried under
     // this ID) instead of sticking in 'sending' forever.

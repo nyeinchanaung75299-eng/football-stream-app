@@ -3,7 +3,7 @@ import {collectLive2Mpds} from '../supabase/functions/_shared/repository_mpd_syn
 
 const badge = id => 'https://img.sofascore.com/api/v1/team/'+id+'/image';
 const row=(id,meta={},streams=[])=>({id,streams,event_meta:{home_logo_url:badge(35),away_logo_url:badge(11),home_team:'Example FC',away_team:'City',league:'League One',kickoff_at:'2026-12-05T15:00:00Z',...meta}});
-const dash=(id,fields={})=>({id,stream_type:'dash',stream_url:'https://media.example/'+id+'.mpd',...fields});
+const dash=(id,fields={})=>({id,stream_type:'dash',stream_url:'https://media.example.com/'+id+'.mpd',...fields});
 const anchor=row('anchor',{},[dash('saved'),dash('keep-hls',{stream_type:'hls'})]);
 const unnamed=row('alternate',{league:'Football',kickoff_at:'2026-12-05T16:35:24Z'},[dash('saved'),dash('extra'),dash('skip-hls',{stream_type:'hls'}),dash('skip-incomplete',{configuration_status:'requires_drm'})]);
 const civil=row('civil',{kickoff_at:null,source_civil_date:'2026-12-05'},[dash('extra'),dash('second-extra')]);

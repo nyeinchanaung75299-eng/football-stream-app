@@ -1,3 +1,4 @@
+import { readLimitedJson } from './limited_body.mjs';
 const base='https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public/project-backup/';
 const max=45*1024*1024;
 async function read(response,limit){
@@ -16,5 +17,5 @@ export async function sendProjectBackup({chatId,token,fetcher=fetch}){
  const body=new FormData();body.set('chat_id',String(chatId));body.set('document',new Blob([bytes],{type:'application/zip'}),manifest.filename);
  body.set('caption','NCA project source backup\nCommit: '+manifest.source_commit+'\nSHA-256 verified. Includes source, migrations, build scripts and recovery instructions.\nDatabase data, secrets and signing keys are NOT included. Use /apk for signed app files.');
  const sent=await fetcher('https://api.telegram.org/bot'+token+'/sendDocument',{method:'POST',body,signal:AbortSignal.timeout(75000)});
- if(!sent.ok||(await sent.json())?.ok!==true)throw Error('Backup upload failed');return manifest;
+ if(!sent.ok||(await readLimitedJson(sent,{limit:262144,fallback:null}))?.ok!==true)throw Error('Backup upload failed');return manifest;
 }

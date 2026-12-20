@@ -1,4 +1,5 @@
-import { usesFirebaseAdminIdentity, lookupFirebaseAdmin } from "./admin_firebase_identity.mjs";
+import { verifyAdminSession } from "./admin_session.mjs";
+import { readLimitedJson } from "./limited_body.mjs";
 // Telegram webhook registration. Only a verified NCA Supabase Admin can trigger it.
 import { BOT_COMMANDS } from "./telegram_bot_commands.mjs";
 // Secrets are read from the Edge Function's private environment, never from the client.
@@ -29,7 +30,7 @@ export function createTelegramConnect(env, fetcher = fetch) {
       ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
     });
     if (!response.ok) throw new Error("Telegram API request failed");
-    const result = await response.json();
+    const result = await readLimitedJson(response, { limit: 262144, fallback: null });
     if (result?.ok !== true) throw new Error("Telegram API rejected request");
     return result.result;
   }
@@ -43,30 +44,13 @@ export function createTelegramConnect(env, fetcher = fetch) {
     const auth = req.headers.get("Authorization") || "";
     if (!/^Bearer \S+$/.test(auth)) return output({ error: "Admin session required" }, 401);
 
-    try {
-      if (usesFirebaseAdminIdentity(auth)) {
-        const id = await lookupFirebaseAdmin(auth, backend, apiKey, fetcher);
-        if (!id) return output({ error: "Admin role required" }, 403);
-      } else {
-        const who = await safeFetch(fetcher, backend + "/auth/v1/user", {
-          headers: { "apikey": apiKey, "Authorization": auth, "Accept": "application/json" },
-        });
-        if (!who.ok) return output({ error: "Invalid Admin session" }, 401);
-        const user = await who.json();
-        if (!/^[0-9a-f-]{36}$/i.test(user?.id || "")) return output({ error: "Invalid Admin session" }, 401);
-        // Role comes from protected DB, not user-supplied Telegram ID or JWT metadata.
-        const roles = await safeFetch(fetcher, backend + "/rest/v1/profiles?select=role&id=eq." +
-          encodeURIComponent(user.id) + "&limit=1", {
-          headers: { "apikey": apiKey, "Authorization": auth, "Accept": "application/json" },
-        });
-        if (!roles.ok) return output({ error: "Could not verify Admin access" }, 503);
-        const rows = await roles.json();
-        if (!Array.isArray(rows) || rows[0]?.role !== "admin") {
-          return output({ error: "Admin role required" }, 403);
-        }
-      }
-    } catch {
-      return output({ error: "Could not verify Admin access" }, 503);
+    const verified = await verifyAdminSession({
+      authorization: auth, base: backend, key: apiKey, fetcher,
+    });
+    if (!verified.ok) {
+      return output({ error: verified.status === 401 ? "Invalid Admin session"
+        : verified.status === 503 ? "Could not verify Admin access" : "Admin role required" },
+        verified.status);
     }
 
     const missing = targets.filter(t => !env[t.token] || !validWebhookSecret(env[t.secret]));
@@ -80,21 +64,21 @@ export function createTelegramConnect(env, fetcher = fetch) {
       return output({ error: "Viewer and Admin webhook secrets must be different." }, 409);
     }
 
-    const verified = [];
+    const verifiedTargets = [];
     try {
       for (const target of targets) {
         const who = await telegram(env[target.token], "getMe");
         if (who?.username?.toLowerCase() !== target.name.toLowerCase()) {
           return output({ error: target.label + " token belongs to a different Telegram bot." }, 409);
         }
-        verified.push(target);
+        verifiedTargets.push(target);
       }
     } catch {
       return output({ error: "Could not verify BotFather tokens with Telegram." }, 502);
     }
 
     const results = [];
-    for (const target of verified) {
+    for (const target of verifiedTargets) {
       const url = "https://" + PROJECT + ".supabase.co/functions/v1/" + target.slug;
       try {
         await telegram(env[target.token], "setWebhook", {

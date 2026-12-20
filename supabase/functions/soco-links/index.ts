@@ -1,4 +1,5 @@
-import { getCompatibleAdminUser } from "../_shared/admin_firebase_identity.mjs";
+import { verifyAdminSession } from "../_shared/admin_session.mjs";
+import { allowRequestRate, allowRate, clientIp } from "../_shared/rate_limit.mjs";
 import { websiteMatches, websiteStreams, experimentalMatches, experimentalStreams, isExperimentalFootballSource } from "../_shared/website_sources.mjs";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
@@ -9,7 +10,7 @@ import { loadYyzbFootballCatalogue } from '../_shared/yyzb_schedule.mjs';
 import {parseFawaCatalog} from '../_shared/fawa_catalog.mjs';
 import { probeStreamFirstChunk } from "../_shared/stream_probe.mjs";
 import { publicSourceUrl } from "../_shared/darkbyte_catalog.mjs";
-import { readLimitedText } from "../_shared/limited_body.mjs";
+import { readLimitedText, readLimitedJson } from "../_shared/limited_body.mjs";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -28,6 +29,8 @@ const FAWA_HOME = FAWA_BASE + "/";
 const COLA_HOME = "https://colatv66.live/";
 const COLA_API = "https://api.cltvlv.com/api/matches";
 let verifiedGateway: { fingerprint: string; expiresAt: number } | undefined;
+const rejectedGateways = new Map<string, number>();
+const gatewayChecks = new Map<string, Promise<boolean>>();
 
 async function viewerGatewayVerified(request: Request): Promise<boolean> {
   const value = request.headers.get("X-NCA-Playback-Gateway") ?? "";
@@ -35,15 +38,52 @@ async function viewerGatewayVerified(request: Request): Promise<boolean> {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   const fingerprint = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
   if (verifiedGateway?.fingerprint === fingerprint && verifiedGateway.expiresAt > Date.now()) return true;
+  // B2-23: secret guessing must not become one DB RPC per attempt.
+  if ((rejectedGateways.get(fingerprint) || 0) > Date.now()) return false;
+  if (!allowRate("soco-gateway-check", clientIp(request), 10)) return false;
+  const pending = gatewayChecks.get(fingerprint);
+  if (pending) return pending;
+  const check = (async () => {
   const client = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!);
   // A null match requests no stream rows. The RPC validates the Worker
   // credential before checking whether the match exists.
   const { data, error } = await client.rpc("get_stream_metadata_for_gateway", {
     p_match_id: null, p_secret: value,
   }).abortSignal(AbortSignal.timeout(3000));
-  if (error || data?.match_valid !== false) return false;
+  if (error || data?.match_valid !== false) {
+    if (rejectedGateways.size > 1024) rejectedGateways.clear();
+    rejectedGateways.set(fingerprint, Date.now() + 30_000);
+    return false;
+  }
   verifiedGateway = { fingerprint, expiresAt: Date.now() + 60_000 };
   return true;
+  })();
+  gatewayChecks.set(fingerprint, check);
+  try { return await check; } finally { gatewayChecks.delete(fingerprint); }
+}
+
+// B2-01: viewer catalogue fills are cached/coalesced in-isolate so direct
+// function calls cannot stampede providers; admin requests stay uncached.
+const catalogueCache = new Map<string, { until: number; text: string; status: number }>();
+const catalogueInflight = new Map<string, Promise<Response>>();
+async function cachedCatalogue(key: string, load: () => Promise<Response>): Promise<Response> {
+  const hit = catalogueCache.get(key);
+  if (hit && hit.until > Date.now()) {
+    return new Response(hit.text, { status: hit.status, headers: { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
+  }
+  const pending = catalogueInflight.get(key);
+  if (pending) return (await pending).clone();
+  const fill = load();
+  catalogueInflight.set(key, fill);
+  try {
+    const response = await fill;
+    if (response.ok) {
+      const text = await readLimitedText(response.clone(), { limit: 6 * 1024 * 1024 });
+      if (catalogueCache.size > 64) catalogueCache.clear();
+      catalogueCache.set(key, { until: Date.now() + 30000, text, status: response.status });
+    }
+    return response;
+  } finally { catalogueInflight.delete(key); }
 }
 
 Deno.serve(async (req) => {
@@ -73,7 +113,7 @@ Deno.serve(async (req) => {
       const backend=createClient(Deno.env.get('SUPABASE_URL')!,Deno.env.get('SUPABASE_ANON_KEY')!);
       const {data:metadata,error}=await backend.rpc('get_stream_metadata_for_gateway',{
         p_match_id:body.refresh_match_id,p_secret:body.refresh_secret,
-      });
+      }).abortSignal(AbortSignal.timeout(3000));
       const reference=metadata?.imported_sources?.find((r:any)=>r.link_id===body.refresh_link_id&&r.refresh_lease===body.refresh_lease&&r.source===body.source);
       if(error||!metadata?.match_valid||!reference||Date.now()-Date.parse(reference.last_attempt_at)>120000)return json({error:'Invalid refresh context'},403);
       for(const key of ['room_num','schedule_id','page_url','watch_url','source_id'])delete body[key];
@@ -91,6 +131,10 @@ Deno.serve(async (req) => {
     const action = body.action === "streams" ? "streams" : "matches";
     failureSource = source;
     failureAction = action;
+    // B2-01: direct calls bypass Worker limits; bound them here.
+    if (!allowRequestRate(req, "soco-links-" + action, viewerPublic ? 30 : 120)) {
+      return json({ error: "Too many source requests." }, 429);
+    }
     if (viewerPublic && action === "streams" && !await viewerGatewayVerified(req)) {
       return json({ error: "Use the Viewer playback gateway." }, 403);
     }
@@ -100,36 +144,15 @@ Deno.serve(async (req) => {
     // application data.
     if (!viewerPublic && !trustedRefresh) {
       const authHeader = req.headers.get("Authorization") ?? "";
-      if (!authHeader.startsWith("Bearer ")) {
-        return json({ error: "Not signed in." }, 401);
-      }
-
-      const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-      const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-
-      const userClient = createClient(supabaseUrl, anonKey, {
-        global: {
-          headers: { Authorization: authHeader },
-        },
+      const verified = await verifyAdminSession({
+        authorization: authHeader,
+        base: Deno.env.get("SUPABASE_URL")!,
+        key: Deno.env.get("SUPABASE_ANON_KEY")!,
       });
-
-      const {
-        data: { user },
-        error: userError,
-      } = await getCompatibleAdminUser(userClient, authHeader);
-
-      if (userError || !user) {
-        return json({ error: "Invalid session." }, 401);
-      }
-
-      const { data: profile } = await userClient
-        .from("profiles")
-        .select("role")
-        .eq("id", user.id)
-        .single();
-
-      if (profile?.role !== "admin") {
-        return json({ error: "Admin access required." }, 403);
+      if (!verified.ok) {
+        return json({ error: verified.status === 401 ? "Invalid session."
+          : verified.status === 503 ? "Could not verify Admin access." : "Admin access required." },
+          verified.status);
       }
     }
 
@@ -202,6 +225,9 @@ Deno.serve(async (req) => {
     }
 
     if (source === "arena") {
+      if (action !== "streams" && viewerPublic) {
+        return cachedCatalogue("arena", async () => json({ ok: true, source, matches: await websiteMatches(source), generated_at: new Date().toISOString() }));
+      }
       const payload = action === "streams" ? await websiteStreams(source, body) :
         { ok: true, source, matches: await websiteMatches(source), generated_at: new Date().toISOString() };
       return json(payload);
@@ -236,25 +262,13 @@ Deno.serve(async (req) => {
       });
     }
 
-    if (source === "fawa") {
-      return await fawaMatches();
-    }
-    if (source === "cola") {
-      return await colaMatches();
-    }
-    if (source === "yyzb") {
-      return await jsonpMatches({
-        source,
-        url: YYZB_MATCHES_URL,
-        viewerPublic,
-      });
-    }
-
-    return await jsonpMatches({
-      source: "soco",
-      url: SOCO_MATCHES_URL,
-      viewerPublic,
-    });
+    const loadCatalogue = async () => {
+      if (source === "fawa") return fawaMatches();
+      if (source === "cola") return colaMatches();
+      if (source === "yyzb") return jsonpMatches({ source, url: YYZB_MATCHES_URL, viewerPublic });
+      return jsonpMatches({ source: "soco", url: SOCO_MATCHES_URL, viewerPublic });
+    };
+    return viewerPublic ? cachedCatalogue(source, loadCatalogue) : loadCatalogue();
   } catch (error) {
     // The log must not contain upstream URLs, stream keys, query params,
     // authorization headers or raw provider exceptions.
@@ -292,7 +306,7 @@ async function jsonpMatches(args: {
   url: string;
   viewerPublic?: boolean;
 }) {
-  const payload = args.source==='yyzb'?await loadYyzbFootballCatalogue(fetchText):parseJsonp(await fetchText(`${args.url}?v=${Date.now()}`));
+  const payload = args.source==='yyzb'?await loadYyzbFootballCatalogue(fetchText):parseJsonp(await fetchText(`${args.url}?v=${Math.floor(Date.now()/60000)}`));
   const matches = sourceMatchRows(payload?.data ?? payload,
     (row: any) => isFootballSourceRow(row, { allowUnclassified: args.source === "soco" }))
     .map((row: any) => {
@@ -376,7 +390,7 @@ async function roomStreams(args: {
   }
 
   const raw = await fetchText(
-    `${args.roomBase}/${encodeURIComponent(roomNum)}/detail.json?v=${Date.now()}`,
+    `${args.roomBase}/${encodeURIComponent(roomNum)}/detail.json?v=${Math.floor(Date.now()/60000)}`,
   );
   const payload = parseJsonp(raw);
   const data = payload?.data ?? payload ?? {};
@@ -591,7 +605,7 @@ async function fetchColaMatchesPayload() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 12000);
   try {
-    const response = await fetch(`${COLA_API}?v=${Date.now()}`, {
+    const response = await fetch(`${COLA_API}?v=${Math.floor(Date.now()/60000)}`, {
       headers: {
         Accept: "application/json",
         "Accept-Language": "en-US,en;q=0.9",
@@ -610,7 +624,7 @@ async function fetchColaMatchesPayload() {
     if (!response.ok) {
       throw new Error(`ColaTV API returned HTTP ${response.status}.`);
     }
-    const payload = await response.json();
+    const payload = await readLimitedJson(response, { limit: 6 * 1024 * 1024, fallback: null });
     if (String(payload?.code ?? "") !== "0000") {
       throw new Error(
         String(payload?.message ?? payload?.msg ?? "ColaTV API returned an error."),

@@ -49,7 +49,7 @@ test('Live is filtered in the database, not hidden behind earlier non-live match
 });
 
 function dedupFixture(handler) {
- const rows=new Map();
+ const rows=new Map();const deletes=[];
  const fetcher=async(input,init)=>{
   const url=new URL(input);const body=init.body?JSON.parse(init.body):null;
   if(url.pathname.endsWith('claim_nca_bot_update')){
@@ -59,10 +59,11 @@ function dedupFixture(handler) {
   }
   const key=Number(url.searchParams.get('update_id').slice(3));
   if(init.method==='PATCH')rows.get(key).completed=true;
-  if(init.method==='DELETE')rows.delete(key);
+  if(init.method==='DELETE'){deletes.push(key);rows.delete(key);}
   return new Response(null,{status:204});
  };
- return withTelegramUpdateDedup(handler,{mode:'viewer',env,fetcher});
+ const bot=withTelegramUpdateDedup(handler,{mode:'viewer',env,fetcher});
+ bot.rows=rows;bot.deletes=deletes;return bot;
 }
 test('duplicate Telegram delivery is handled once across independent requests',async()=>{
  let calls=0;
@@ -71,10 +72,18 @@ test('duplicate Telegram delivery is handled once across independent requests',a
  assert.equal((await bot(request('/today',77))).status,200);
  assert.equal(calls,1);
 });
-test('a failed delivery releases its lease so Telegram can retry',async()=>{
+test('a failed delivery keeps its lease until expiry so a retry cannot repeat a partial mutation',async()=>{
  let calls=0;
  const bot=dedupFixture(async()=>{if(++calls===1)throw new Error('network');return Response.json({ok:true});});
  assert.equal((await bot(request('/today',78))).status,503);
+ // B2-27: claim is not deleted on failure; immediate Telegram retry is
+ // told to retry later (503) and the handler does not run again.
+ assert.deepEqual(bot.deletes,[]);
+ assert.equal((await bot(request('/today',78))).status,503);
+ assert.equal(calls,1);
+ // After the DB lease (locked_until, 2 minutes) expires the claim RPC
+ // hands the update out again; simulate that expiry in the fixture.
+ bot.rows.delete(78);
  assert.equal((await bot(request('/today',78))).status,200);
  assert.equal(calls,2);
 });

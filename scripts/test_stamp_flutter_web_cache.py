@@ -19,23 +19,27 @@ class StampFlutterWebTests(unittest.TestCase):
                 """_flutter.buildConfig={"builds":[{"mainJsPath":"main.dart.js"}]};""",
                 encoding="utf-8",
             )
+            (base / "main.dart.js").write_text("bundle-v1", encoding="utf-8")
             stamp_flutter_web(base, "abc123-5")
+            self.assertRegex(
+                (base / "index.html").read_text(),
+                r'flutter_bootstrap\.js\?v=abc123-5-[0-9a-f]{8}',
+            )
             self.assertIn(
-                'flutter_bootstrap.js?v=abc123-5',
+                'flutter_bootstrap.js?v=abc123-5-',
                 (base / "index.html").read_text(),
             )
             self.assertIn(
-                'main.dart.js?v=abc123-5',
+                'main.dart.js?v=abc123-5-',
                 (base / "flutter_bootstrap.js").read_text(),
             )
             self.assertIn(
-                'href="main.dart.js?v=abc123-5"',
+                'href="main.dart.js?v=abc123-5-',
                 (base / "index.html").read_text(),
             )
-            self.assertEqual(
-                (base / "index.html").read_text(),
-                (base / "404.html").read_text(),
-            )
+            # Root 404 carries the admin deep-link shim (W-47).
+            self.assertIn("/admin/", (base / "404.html").read_text())
+            self.assertNotIn("location.replace", (base / "index.html").read_text())
 
     def test_unsupported_flutter_output_fails_before_modifying(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -140,9 +140,9 @@ const colaRow = {
   matchTime: '2030-10-10T14:00:00Z',
   homeTeamName: 'Chelsea', awayTeamName: 'Câu lạc bộ bóng đá Bournemouth',
   competitionName: 'Giải bóng đá Ngoại hạng Anh',
-  homeTeamLogo: 'https://logos.example/chelsea.png',
-  awayTeamLogo: 'https://logos.example/bournemouth.png',
-  videoUrl: 'https://media.example/live.m3u8',
+  homeTeamLogo: 'https://logos.example.com/chelsea.png',
+  awayTeamLogo: 'https://logos.example.com/bournemouth.png',
+  videoUrl: 'https://media.example.com/live.m3u8',
 };
 
 test('authenticated room nicknames use the same decoded import identity as catalogs', async () => {
@@ -152,8 +152,8 @@ test('authenticated room nicknames use the same decoded import identity as catal
     for (const [raw, expected] of [[' <b>达达</b> &amp;   Alex（粤语） ', '达达 & Alex（粤语）'], [null, null]]) {
       globalThis.fetch = async () => Response.json({ data: { room: { anchor: { nickName: raw } } } });
       const payload = await (await adapter.roomStreams({
-        source: 'yyzb', roomBase: 'https://source.example', roomNum: 'stable-room',
-        scheduleId: 'source-123', refererOrigin: 'https://source.example', statusOnly: true,
+        source: 'yyzb', roomBase: 'https://source.example.com', roomNum: 'stable-room',
+        scheduleId: 'source-123', refererOrigin: 'https://source.example.com', statusOnly: true,
       })).json();
       assert.equal(payload.anchor_name, expected);
       assert.equal(payload.room_num, 'stable-room');
@@ -173,7 +173,7 @@ for (const adapter of adapters.filter(a => a.name !== 'football-fixtures')) {
       {...row,scheduleId:'invalid-room',anchors:[{anchor:{roomNum:'0'}}]},
     ],hot:[{...row,anchors:[{anchor:{roomNum:'real-room'}}]}]}});
     try {
-      const result=await (await adapter.jsonpMatches({source:'yyzb',url:'https://source.example/matches'})).json();
+      const result=await (await adapter.jsonpMatches({source:'yyzb',url:'https://source.example.com/matches'})).json();
       assert.deepEqual(result.matches.map(row=>row.source_id),['football']);
       assert.equal(result.matches[0].anchors[0].room_num,'real-room');
     } finally {globalThis.fetch=saved;}
@@ -185,7 +185,7 @@ for (const adapter of adapters.filter(a => a.name !== 'football-fixtures')) {
       anchors: [{ uid: 578718, nickName: '达达（粤语）', anchor: { roomNum: '578718' } }] };
     globalThis.fetch = async () => Response.json({ data: [row] });
     try {
-      const admin = await (await adapter.jsonpMatches({ source: 'yyzb', url: 'https://source.example/matches' })).json();
+      const admin = await (await adapter.jsonpMatches({ source: 'yyzb', url: 'https://source.example.com/matches' })).json();
       const result = admin.matches[0];
       assert.equal(result.home_team, 'SC Paderborn 07');
       assert.equal(result.original_home_team, '帕德博恩');
@@ -196,7 +196,7 @@ for (const adapter of adapters.filter(a => a.name !== 'football-fixtures')) {
       assert.equal(result.anchors[0].room_num, '578718');
       assert.equal(result.anchors[0].uid, 578718);
       if (adapter.name === 'soco-links') {
-        const viewer = await (await adapter.jsonpMatches({ source: 'yyzb', url: 'https://source.example/matches', viewerPublic: true })).json();
+        const viewer = await (await adapter.jsonpMatches({ source: 'yyzb', url: 'https://source.example.com/matches', viewerPublic: true })).json();
         const anchor = viewer.matches[0].anchors[0];
         assert.equal(anchor.nick_name, 'YYZB Server 1 (Cantonese)');
         assert.equal(anchor.nick_name_en, undefined);
@@ -204,7 +204,7 @@ for (const adapter of adapters.filter(a => a.name !== 'football-fixtures')) {
         assert.equal(anchor.import_name, undefined);
         assert.equal(/\p{Script=Han}/u.test(JSON.stringify(anchor)), false);
       }
-      const soco = await (await adapter.jsonpMatches({ source: 'soco', url: 'https://source.example/matches' })).json();
+      const soco = await (await adapter.jsonpMatches({ source: 'soco', url: 'https://source.example.com/matches' })).json();
       assert.equal(soco.matches[0].anchors[0].nick_name, row.anchors[0].nickName);
       assert.equal(soco.matches[0].anchors[0].nick_name_en, undefined);
     } finally { globalThis.fetch = originalFetch; }
@@ -223,7 +223,7 @@ for (const adapter of adapters.filter(a => a.name !== 'football-fixtures')) {
     globalThis.fetch = async () => Response.json({ data: rows });
     try {
       for (const viewerPublic of adapter.name === 'soco-links' ? [false, true] : [false]) {
-        const response = await adapter.jsonpMatches({ source: 'yyzb', url: 'https://source.example/matches', viewerPublic });
+        const response = await adapter.jsonpMatches({ source: 'yyzb', url: 'https://source.example.com/matches', viewerPublic });
         const text = await response.text();
         const result = JSON.parse(text);
         const watchable = rows.filter(row => row.anchors.length > 0);
@@ -273,7 +273,7 @@ for (const adapter of adapters.filter(a => a.name !== 'football-fixtures')) {
       anchors: [{anchor:{roomNum:'published-room'}}],
     }] });
     try {
-      const payload = await (await adapter.jsonpMatches({ source: 'yyzb', url: 'https://source.example/matches' })).json();
+      const payload = await (await adapter.jsonpMatches({ source: 'yyzb', url: 'https://source.example.com/matches' })).json();
       const match = payload.matches[0];
       assert.equal(match.league, 'English Premier League');
       assert.equal(match.home_team, 'Chelsea FC');
@@ -300,7 +300,7 @@ for (const adapter of adapters.filter(a => a.name !== 'football-fixtures')) {
       for (const data of fixtures) {
         const before = structuredClone(data);
         globalThis.fetch = async () => Response.json({ data });
-        const payload = await (await adapter.jsonpMatches({ source: 'yyzb', url: 'https://source.example/matches' })).json();
+        const payload = await (await adapter.jsonpMatches({ source: 'yyzb', url: 'https://source.example.com/matches' })).json();
         assert.equal(payload.matches.length, 1);
         const match = payload.matches[0];
         assert.equal(match.hot, true);
@@ -339,7 +339,7 @@ for (const adapter of adapters.filter(a => a.name !== 'football-fixtures')) {
       ],
     } });
     try {
-      const payload = await (await adapter.jsonpMatches({ source: 'soco', url: 'https://source.example/matches' })).json();
+      const payload = await (await adapter.jsonpMatches({ source: 'soco', url: 'https://source.example.com/matches' })).json();
       assert.equal(payload.matches.length, 5);
       const flags = Object.fromEntries(payload.matches.map(match => [match.source_id, match.hot]));
       assert.deepEqual(flags, { explicit: true, ordinary: false, flagged: true, alternate: true, missing: false });
@@ -356,12 +356,12 @@ test('football-fixtures normalizes fallback names without changing source fixtur
     return Response.json({ matches: [{ source_id: source + '-123',
       league: 'Giai bong da Ngoai hang Anh', home_team: 'Chelsea',
       away_team: 'Cau lac bo bong da Bournemouth', match_time: '2030-10-10T14:00:00Z',
-      home_logo: 'https://logos.example/chelsea.png', away_logo: 'https://logos.example/bournemouth.png',
+      home_logo: 'https://logos.example.com/chelsea.png', away_logo: 'https://logos.example.com/bournemouth.png',
     }] });
   };
   try {
     const result = await adapter.loadSourceFallbackFixtures({
-      supabaseUrl: 'https://backend.example', anonKey: 'public-key', authHeader: 'Bearer admin-session',
+      supabaseUrl: 'https://backend.example.com', anonKey: 'public-key', authHeader: 'Bearer admin-session',
       mode: 'date', date: '2030-10-10', deletedFixtureIds: new Set(),
     });
     assert.equal(result.fixtures.length, 1, 'equivalent source fixtures deduplicate');
@@ -369,13 +369,13 @@ test('football-fixtures normalizes fallback names without changing source fixtur
     assert.equal(match.league_name, 'English Premier League');
     assert.equal(match.away_name, 'Bournemouth');
     assert.equal(match.fixture_id, adapter.sourceFixtureId(match.provider, match.provider_fixture_id));
-    assert.equal(match.away_logo, 'https://logos.example/bournemouth.png');
+    assert.equal(match.away_logo, 'https://logos.example.com/bournemouth.png');
   } finally { globalThis.fetch = originalFetch; }
 });
 
 test('Big Match list still requires an Admin session after the naming change', async () => {
   const adapter = adapters.find(a => a.name === 'source-match-list');
-  const result = await adapter.handler(new Request('https://backend.example/source-match-list', {
+  const result = await adapter.handler(new Request('https://backend.example.com/source-match-list', {
     method: 'POST', body: JSON.stringify({ source: 'cola' }),
   }));
   assert.equal(result.status, 401);
@@ -399,7 +399,7 @@ test('fallback deduplication retains original identities and distinguishes mixed
   };
   try {
     const result = await adapter.loadSourceFallbackFixtures({
-      supabaseUrl: 'https://backend.example', anonKey: 'public-key', authHeader: 'Bearer admin-session',
+      supabaseUrl: 'https://backend.example.com', anonKey: 'public-key', authHeader: 'Bearer admin-session',
       mode: 'date', date: '2030-10-10', deletedFixtureIds: new Set(),
     });
     assert.equal(result.fixtures.length, 2, 'merge equivalent sources without merging different unknown teams');

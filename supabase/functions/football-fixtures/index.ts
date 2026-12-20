@@ -1,9 +1,11 @@
-import { getCompatibleAdminUser } from "../_shared/admin_firebase_identity.mjs";
+import { verifyAdminSession } from "../_shared/admin_session.mjs";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { englishFootballName } from "../_shared/football_names.mjs";
 import { readLimitedJson } from "../_shared/limited_body.mjs";
 
+// Provider quota cache (B2-24): 2-minute single-result cache per mode/date.
+const fixtureCache = new Map<string, { until: number; body: any }>();
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
@@ -47,43 +49,49 @@ Deno.serve(async (req) => {
     }
 
     const userClient = createClient(supabaseUrl, anonKey, {
-      global: {
-        headers: {
-          Authorization: authHeader,
-        },
-      },
+      global: { headers: { Authorization: authHeader } },
     });
-
-    const {
-      data: { user },
-      error: userError,
-    } = await getCompatibleAdminUser(userClient, authHeader);
-
-    if (userError || !user) {
-      return json({ error: "Invalid session." }, 401);
+    const verified = await verifyAdminSession({
+      authorization: authHeader, base: supabaseUrl, key: anonKey,
+    });
+    if (!verified.ok) {
+      return json({ error: verified.status === 401 ? "Invalid session."
+        : verified.status === 503 ? "Could not verify Admin access." : "Admin access required." },
+        verified.status);
     }
 
-    const { data: profile } = await userClient
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .single();
-
-    if (profile?.role !== "admin") {
-      return json({ error: "Admin access required." }, 403);
-    }
-
-    const body = await readLimitedJson(req, { limit: 262144, fallback: {} });
+    let body;
+    try { body = await readLimitedJson(req, { limit: 262144, strict: true, allowEmpty: true, fallback: {} }); }
+    catch (error: any) { return json({ error: "Invalid fixture request." }, error?.status || 400); }
     const mode = body.mode === "live" ? "live" : "date";
     const date =
       typeof body.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
         ? body.date
         : new Date().toISOString().slice(0, 10);
+    // Bound the provider window (B2-24): no arbitrary historical scans.
+    const dateMs = Date.parse(date + "T00:00:00Z");
+    if (!Number.isFinite(dateMs) || Math.abs(dateMs - Date.now()) > 31 * 86400000) {
+      return json({ error: "Fixture date is outside the supported window." }, 400);
+    }
+    const cacheKey = mode + ":" + date;
+    const cached = fixtureCache.get(cacheKey);
+    if (cached && cached.until > Date.now()) return json(cached.body);
 
-    const { data: deletedRows } = await userClient
-      .from("matches")
-      .select("external_fixture_id")
-      .not("deleted_at", "is", null);
+    // Paginate deleted-fixture suppression deterministically (B2-24);
+    // overflow fails safe instead of silently un-suppressing fixtures.
+    const deletedRows: any[] = [];
+    for (let offset = 0; ; offset += 1000) {
+      if (offset >= 10000) throw new Error("Deleted fixture list exceeds budget");
+      const { data: page, error: pageError } = await userClient
+        .from("matches")
+        .select("external_fixture_id")
+        .not("deleted_at", "is", null)
+        .not("external_fixture_id", "is", null)
+        .order("id").range(offset, offset + 999);
+      if (pageError) throw new Error("Deleted fixture list unavailable");
+      deletedRows.push(...(page ?? []));
+      if ((page ?? []).length < 1000) break;
+    }
 
     const deletedFixtureIds = new Set(
       (deletedRows ?? [])
@@ -102,11 +110,9 @@ Deno.serve(async (req) => {
           deletedFixtureIds,
         );
         if (result.fixtures.length > 0) {
-          return json({
-            ...result,
-            provider: "api_football",
-            fallback_used: false,
-          });
+          const body = { ...result, provider: "api_football", fallback_used: false };
+          fixtureCache.set(cacheKey, { until: Date.now() + 120000, body });
+          return json(body);
         }
         failures.push({
           provider: "api_football",
@@ -128,13 +134,12 @@ Deno.serve(async (req) => {
           deletedFixtureIds,
         );
         if (result.fixtures.length > 0) {
-          return json({
-            ...result,
-            provider: "football_data_org",
+          const body = { ...result, provider: "football_data_org",
             fallback_used: failures.length > 0,
             compatibility_key_used: !footballDataKey && Boolean(apiFootballKey),
-            primary_failure: failures[0]?.error ?? null,
-          });
+            primary_failure: failures[0]?.error ?? null };
+          fixtureCache.set(cacheKey, { until: Date.now() + 120000, body });
+          return json(body);
         }
         failures.push({
           provider: "football_data_org",
@@ -176,21 +181,25 @@ Deno.serve(async (req) => {
       console.error("Soco/YYZB fixture fallback failed:", message);
     }
 
+    const correlationId = crypto.randomUUID();
+    console.error("football-fixtures providers failed", JSON.stringify({
+      correlationId, providers: failures.map(f => f.provider),
+    }));
     return json(
       {
-        error: failures
-          .map((item) => `${item.provider}: ${item.error}`)
-          .join(" | "),
+        error: "Football fixture providers are temporarily unavailable.",
         code: "FOOTBALL_PROVIDERS_FAILED",
-        providers: failures,
+        correlation_id: correlationId,
       },
       502,
     );
   } catch (error) {
+    const correlationId = crypto.randomUUID();
+    console.error("football-fixtures failed", JSON.stringify({
+      correlationId, kind: error instanceof Error ? error.name : "unknown",
+    }));
     return json(
-      {
-        error: error instanceof Error ? error.message : String(error),
-      },
+      { error: "Football fixtures are temporarily unavailable.", correlation_id: correlationId },
       500,
     );
   }
@@ -220,6 +229,7 @@ async function loadSourceFallbackFixtures(args: {
             Accept: "application/json",
           },
           body: JSON.stringify({ source }),
+          signal: AbortSignal.timeout(15000),
         },
       );
 
@@ -474,10 +484,8 @@ async function loadApiFootballFixtures(
   }
 
   const response = await fetch(url, {
-    headers: {
-      "x-apisports-key": key,
-      "Accept": "application/json",
-    },
+    headers: { "x-apisports-key": key, "Accept": "application/json" },
+    signal: AbortSignal.timeout(12000),
   });
 
   if (!response.ok) {
@@ -491,7 +499,7 @@ async function loadApiFootballFixtures(
     if (providerError.toLowerCase().includes("suspended")) {
       throw new Error("account is suspended");
     }
-    throw new Error(providerError);
+    throw new Error("provider rejected the request");
   }
 
   const rows = Array.isArray(payload?.response) ? payload.response : [];
@@ -554,20 +562,14 @@ async function loadFootballDataFixtures(
   }
 
   const response = await fetch(url, {
-    headers: {
-      "X-Auth-Token": key,
-      "Accept": "application/json",
-    },
+    headers: { "X-Auth-Token": key, "Accept": "application/json" },
+    signal: AbortSignal.timeout(12000),
   });
 
   const payload = await readLimitedJson(response, { limit: 4 * 1024 * 1024, fallback: {} });
 
   if (!response.ok) {
-    const detail =
-      payload?.message ??
-      payload?.error ??
-      `request failed (HTTP ${response.status})`;
-    throw new Error(String(detail));
+    throw new Error(`request failed (HTTP ${response.status})`);
   }
 
   const rows = Array.isArray(payload?.matches) ? payload.matches : [];

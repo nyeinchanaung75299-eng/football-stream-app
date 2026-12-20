@@ -201,3 +201,54 @@ test("Viewer /apk inline callback acknowledges button and sends verified documen
   assert.equal(response.status, 200);
   assert.deepEqual(f.sent.map(x => x.method), ["answerCallbackQuery", "sendDocument"]);
 });
+
+// --- B2-39 operator script tests ---
+import { mkdtemp as mkdtempOp, readFile as readFileOp, stat, writeFile as writeFileOp, chmod, readdir } from 'node:fs/promises';
+import { tmpdir as tmpdirOp } from 'node:os';
+import { join as joinOp } from 'node:path';
+import { writePrivateJsonSync } from './private_file.mjs';
+import { telegramCall, registerWebhooks } from './register_nca_telegram_webhooks.mjs';
+test('B2-39 private JSON write replaces loose permissions atomically', async () => {
+  const dir = await mkdtempOp(joinOp(tmpdirOp(), 'private-file-'));
+  const path = joinOp(dir, 'audited-private.json');
+  await writeFileOp(path, '{"old":true}');
+  await chmod(path, 0o644);
+  writePrivateJsonSync(path, { fresh: true });
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(await readFileOp(path, 'utf8')), { fresh: true });
+  assert.deepEqual(await readdir(dir), ['audited-private.json']);
+});
+
+test('B2-39 telegram calls are time-bounded and size-bounded', async () => {
+  let seenSignal;
+  const ok = await telegramCall('token-fixture', 'setWebhook', {}, {
+    fetcher: async (url, options) => {
+      seenSignal = options.signal;
+      assert.equal(options.redirect, 'error');
+      return Response.json({ ok: true, result: true });
+    },
+  });
+  assert.equal(ok.result, true);
+  assert.ok(seenSignal instanceof AbortSignal);
+  await assert.rejects(
+    () => telegramCall('token-fixture', 'setWebhook', {}, {
+      fetcher: async () => new Response('x'.repeat(128 * 1024)),
+    }),
+    /exceeds size limit/);
+  await assert.rejects(
+    () => telegramCall('token-fixture', 'setWebhook', {}, {
+      fetcher: async () => Response.json({ ok: false }, { status: 401 }),
+    }),
+    error => !error.message.includes('token-fixture'));
+});
+
+test('B2-39 webhook registration reports missing secrets without calling Telegram', async () => {
+  let calls = 0;
+  const failures = await registerWebhooks({
+    env: {},
+    fetcher: async () => { calls++; return Response.json({ ok: true, result: true }); },
+    log: { log() {}, error() {} },
+  });
+  assert.equal(failures, 2);
+  assert.equal(calls, 0);
+});

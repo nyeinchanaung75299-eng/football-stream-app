@@ -16,6 +16,12 @@ let code=readFileSync(new URL('../supabase/functions/stream-health/index.ts',imp
  .replace(/(['"])(\.\.\/_shared\/[^'"]+\.mjs)\1/g,(_,q,path)=>JSON.stringify(new URL('../supabase/functions/'+path.replace(/^\.\.\//,''),import.meta.url).href));
 code='const createClient=()=>globalThis.__healthTestClient;\n'+code;
 await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(code)).toString('base64'));
+// B2-05: admin check is the live-session RPC, not a profiles lookup.
+const oldFetch=globalThis.fetch;
+globalThis.fetch=async url=>{
+ assert(String(url).endsWith('/rest/v1/rpc/check_source_match_admin_session'));
+ return Response.json(role==='admin'?'admin':'forbidden');
+};
 const request=(body,auth=true)=>new Request('https://backend.example.org/stream-health',{method:'POST',headers:{'Content-Type':'application/json',...(auth?{Authorization:'Bearer fixture'}:{})},body:JSON.stringify(body)});
 test('anonymous and Viewer sessions cannot preview private lines, start jobs or record playback',async()=>{
  for(const action of ['preview','start_job','record_playback']){
@@ -34,4 +40,4 @@ test('Admin playback verification needs the current version and decoded frames',
  const preview=await handler(request({action:'preview',channel_line_id:id}));assert.equal(preview.status,200);
  assert.equal((await preview.json()).version,'current-version');
 });
-test.after(()=>{globalThis.Deno=oldDeno;delete globalThis.__healthTestClient;});
+test.after(()=>{globalThis.Deno=oldDeno;globalThis.fetch=oldFetch;delete globalThis.__healthTestClient;});

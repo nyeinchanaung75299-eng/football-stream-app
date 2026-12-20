@@ -1,4 +1,4 @@
-import { usesFirebaseAdminIdentity, lookupFirebaseAdmin } from "../../../supabase/functions/_shared/admin_firebase_identity.mjs";
+import { verifyAdminSession } from "../../../supabase/functions/_shared/admin_session.mjs";
 import { discoverPublicMedia } from '../../../supabase/functions/_shared/public_source_media.mjs';
 // Admin-only, bounded website source scanner. This is NOT a headless browser:
 // it can discover links in HTML and same-site JS but cannot observe JS runtime
@@ -175,30 +175,20 @@ async function loadPage(address,kind,fetchImpl) {
   } finally {clearTimeout(timer);controller.abort();}
 }
 
-export async function isVerifiedAdmin(request,env,fetchImpl) {
+export async function verifiedAdmin(request,env,fetchImpl) {
+  // B2-05/B2-22: same live-session check as RLS (session, ban/deletion,
+  // role), not a role-only profile lookup. Returns the admin identity so
+  // callers can bucket expensive work per admin, not only per IP.
   const header=request.headers.get("Authorization")||"";
-  if (!/^Bearer [^ ]{12,}$/.test(header)) return false;
+  if (!/^Bearer [^ ]{12,}$/.test(header)) return null;
   const base=env.SUPABASE_URL?.trim();
   const key=env.SUPABASE_PUBLISHABLE_KEY?.trim();
-  if(!base||!key) return false;
-  if (usesFirebaseAdminIdentity(header)) {
-    return (await lookupFirebaseAdmin(header, base, key, fetchImpl)) !== null;
-  }
-  const tokenHeaders={Authorization:header,apikey:key,Accept:"application/json"};
-  const userResponse=await fetchImpl(base.replace(/\/+$/,"")+"/auth/v1/user",{
-    headers:tokenHeaders,signal:AbortSignal.timeout(6000),
-  });
-  if(!userResponse.ok)return false;
-  const user=await userResponse.json().catch(()=>null);
-  const userId=String(user?.id||"");
-  if(!/^[a-f0-9-]{36}$/i.test(userId))return false;
-  const profileUrl=base.replace(/\/+$/,"")+"/rest/v1/profiles?select=role&id=eq."+encodeURIComponent(userId)+"&limit=1";
-  const profileResponse=await fetchImpl(profileUrl,{
-    headers:tokenHeaders,signal:AbortSignal.timeout(6000),
-  });
-  if(!profileResponse.ok)return false;
-  const rows=await profileResponse.json().catch(()=>[]);
-  return Array.isArray(rows)&&rows.length===1&&rows[0]?.role==="admin";
+  if(!base||!key) return null;
+  const result=await verifyAdminSession({authorization:header,base,key,fetcher:fetchImpl});
+  return result.ok ? (result.actorId || "admin") : null;
+}
+export async function isVerifiedAdmin(request,env,fetchImpl) {
+  return (await verifiedAdmin(request,env,fetchImpl)) !== null;
 }
 
 export async function readScanBody(request) {
@@ -233,10 +223,13 @@ export async function handleWebsiteStreamScan(request,env,{fetchImpl=fetch,allow
   if (allowRequest && !await allowRequest(request, env, "admin-scan-verification", 30)) {
     return json({error:"Scan limit reached. Try again later."},429);
   }
-  let admin=false;
-  try {admin=await isVerifiedAdmin(request,env,fetchImpl);}
+  let admin=null;
+  try {admin=await verifiedAdmin(request,env,fetchImpl);}
   catch {return json({error:"Could not verify Admin session."},503);}
   if(!admin)return json({error:"A verified Admin session is required."},403);
+  if(allowRequest && !(await allowRequest(request,env,"admin-website-scan-admin",8,admin))) {
+    return json({error:"Scan limit reached. Try again later."},429);
+  }
   if(allowRequest && !(await allowRequest(request,env,"admin-website-scan",8))) {
     return json({error:"Scan limit reached. Try again later."},429);
   }

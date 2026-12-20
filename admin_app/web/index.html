@@ -15,8 +15,9 @@
   <link rel="icon" type="image/png" href="favicon.png">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
   <link rel="manifest" href="manifest.json">
-  <link rel="preload" href="flutter_bootstrap.js" as="script" fetchpriority="high">
   <link rel="preload" href="main.dart.js" as="script" fetchpriority="high">
+  <link rel="preconnect" href="https://football-api.nyeinchanaung.us.ci" crossorigin>
+  <link rel="preconnect" href="https://woggzixprvyjnfjzsglz.supabase.co" crossorigin>
   <title>NCA Admin</title>
   <style>
     html,body {margin:0;min-height:100%;background:#0A121C;color:#e8f7f2;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif}
@@ -48,7 +49,7 @@
       <div id="nca-startup-spinner" aria-hidden="true"></div>
       <div id="nca-startup-message">Loading Admin website…</div>
       <button id="nca-startup-retry" type="button">Retry loading</button>
-      <div id="nca-startup-detail">Secure Admin login • GitHub Pages</div>
+      <div id="nca-startup-detail">Secure Admin login</div>
     </div>
   </div>
   <script>
@@ -63,31 +64,43 @@
       if (completed) return;
       completed = true;
       if (shell) shell.remove();
-      observer.disconnect();
     }
     function warn(text) {
       if (completed) return;
       message.textContent = text;
       button.style.display = 'block';
     }
-    button.addEventListener('click', function () {
+    if (/^my(?:-|$)/i.test(navigator.language || '')) {
+      document.documentElement.lang = 'my';
+      message.textContent = 'Admin website ဖွင့်နေပါတယ်…';
+      button.textContent = 'ပြန်စမ်းမယ်';
+    }
+    button.addEventListener('click', async function () {
       button.disabled = true;
       message.textContent = 'Retrying Admin website…';
-      window.location.reload();
+      // W-51: cache-busting retry that also drops any service worker /
+      // Cache Storage, so a stale bundle cannot loop.
+      try {
+        var registrations = (navigator.serviceWorker &&
+          await navigator.serviceWorker.getRegistrations()) || [];
+        await Promise.all(registrations.map(function (r) { return r.unregister(); }));
+        if (window.caches) {
+          var keys = await caches.keys();
+          await Promise.all(keys.map(function (k) { return caches.delete(k); }));
+        }
+      } catch (_) {}
+      var url = new URL(window.location.href);
+      url.searchParams.set('reload', Date.now().toString());
+      window.location.replace(url.href);
     });
     window.addEventListener('flutter-first-frame', finish, {once:true});
     document.addEventListener('flutter-first-frame', finish, {once:true});
-    // Old/new Flutter web engines differ in event propagation on Safari.
-    // A real Flutter host with rendered children is a safe secondary signal.
-    var observer = new MutationObserver(function () {
-      if (completed || rendererSeen) return;
-      var flutter = document.querySelector('flutter-view');
-      if (flutter && flutter.children.length > 0) {
-        rendererSeen = true;
-        setTimeout(finish, 1200);
-      }
-    });
-    observer.observe(document.body, {childList:true, subtree:true});
+    // W-51: remove the shell only on a proven first frame. A
+    // flutter-view with children is not proof of paint; removing then
+    // can flash a blank page on slow devices.
+    window.ncaAdminBootFail = function () {
+      warn('The Admin web engine could not load. Check your connection and retry.');
+    };
     window.addEventListener('error', function (event) {
       if (completed) return;
       var filename = String(event.filename || (event.target && event.target.src) || '');
@@ -97,7 +110,7 @@
     }, true);
     setTimeout(function () {
       if (completed) return;
-      message.textContent = 'Still loading. A weak connection may delay the Admin web engine.';
+      warn('Still loading. A weak connection may delay the Admin web engine. You can retry.');
     }, 12000);
     setTimeout(function () {
       if (completed) return;
@@ -105,6 +118,6 @@
     }, 30000);
   })();
   </script>
-  <script src="flutter_bootstrap.js" async></script>
+  <script src="flutter_bootstrap.js" async onerror="window.ncaAdminBootFail && window.ncaAdminBootFail()"></script>
 </body>
 </html>

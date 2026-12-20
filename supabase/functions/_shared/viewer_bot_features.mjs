@@ -1,4 +1,5 @@
 import { sameSecretDigest, secretAttemptAllowed, noteSecretFailure } from './secret_compare.mjs';
+import { readLimitedBytes, readLimitedJson } from './limited_body.mjs';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const clean = value => String(value||'').replace(/[\u0000-\u001f]/g,' ').slice(0,90);
 
@@ -10,8 +11,10 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
       method,headers:{...headers,Prefer:prefer},
       ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(8000),
     });
-    if (!response.ok) throw new Error('Viewer data unavailable');
-    return response.status===204 ? [] : response.json();
+    if (!response.ok) { await response.body?.cancel().catch(() => {}); throw new Error('Viewer data unavailable'); }
+    if (response.status===204) return [];
+    return JSON.parse(new TextDecoder().decode(
+      await readLimitedBytes(response, { limit: 1024 * 1024 })));
   }
   async function match(id) {
     if (!UUID.test(id)) return null;
@@ -108,8 +111,11 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
       now.toISOString()+'&or=(retry_after.is.null,retry_after.lt.'+now.toISOString()+')&order=due_at.asc&limit=20');
     let delivered=0;
     const started=performance.now();
-    for (const r of rows) {
-      if (performance.now()-started>35000) break;
+    const queue=[...rows];
+    const workers=Array.from({length:Math.min(4,queue.length)},async()=>{
+    while(queue.length){
+      const r=queue.shift();
+      if (performance.now()-started>35000) return;
       const path='nca_viewer_reminders?chat_id=eq.'+r.chat_id+'&match_id=eq.'+r.match_id;
       // Claim a short delivery lease so overlapping scheduler calls cannot send twice.
       const claim=await db(path+'&delivered_at=is.null&or=(retry_after.is.null,retry_after.lt.'+now.toISOString()+')','PATCH',
@@ -130,12 +136,14 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
             '\n'+new Date(fixture.kickoff_at).toLocaleString('en-GB',{timeZone:'Asia/Yangon'})+' MMT',
             reply_markup:{inline_keyboard:[[{text:'Watch match',url:site+'?match='+r.match_id}]]}}),
         });
-        const json=await result.json();
+        const json=await readLimitedJson(result,{limit:262144,fallback:null});
         if (result.status===403) {await db('nca_viewer_reminders?chat_id=eq.'+r.chat_id,'DELETE');continue;}
         if (!result.ok || !json.ok) throw new Error('Retry delivery');
         await db(path,'PATCH',{delivered_at:clock().toISOString()});delivered++;
       } catch (_) { /* Lease permits a bounded retry on a later pulse. */ }
     }
+    });
+    await Promise.all(workers);
     return Response.json({ok:true,delivered});
   }
   return {handle,pulse};

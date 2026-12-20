@@ -1,5 +1,6 @@
 import { sendProjectBackup } from './telegram_project_backup.mjs';
-import { readLimitedJson } from './limited_body.mjs';
+import { readLimitedJson, readLimitedBytes } from './limited_body.mjs';
+import { allowRate } from './rate_limit.mjs';
 import { probeStreamFirstChunk } from "./stream_probe.mjs";
 import { withTelegramUpdateDedup } from './telegram_update_dedup.mjs';
 import { sendTelegramReleaseApk, ReleaseDeliveryError } from './telegram_apk_delivery.mjs';
@@ -95,8 +96,8 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       error.code = "telegram_http_" + String(response.status);
       throw error;
     }
-    const data = await response.json();
-    if (data.ok !== true) {
+    const data = await readLimitedJson(response, { limit: 262144, fallback: null });
+    if (data?.ok !== true) {
       const error = new Error("Telegram rejected message");
       error.code = "telegram_rejected";
       throw error;
@@ -113,8 +114,9 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
         Accept: "application/json",
       },
     });
-    if (!response.ok) throw new Error("Database metadata unavailable");
-    const rows = await response.json();
+    if (!response.ok) { await response.body?.cancel().catch(() => {}); throw new Error("Database metadata unavailable"); }
+    const rows = JSON.parse(new TextDecoder().decode(
+      await readLimitedBytes(response, { limit: 4 * 1024 * 1024 })));
     if (!Array.isArray(rows)) throw new Error("Invalid database metadata");
     return rows;
   }
@@ -257,9 +259,29 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       return null;
     }
   }
+  async function databaseAll(path, env, maxRows = 5000) {
+    const rows = [];
+    const separator = path.includes("?") ? "&" : "?";
+    for (let offset = 0; offset < maxRows; offset += 500) {
+      const page = await database(path + separator + "limit=500&offset=" + offset, env);
+      rows.push(...page);
+      if (page.length < 500) break;
+    }
+    return rows;
+  }
+  let channelCache = null, channelInflight = null;
+  let buildsCache = null, buildsInflight = null;
   async function channelList(env, onlyBein) {
-    const rows = await database("channels?select=id,name,category,epg_id,epg_source" +
-      "&is_active=eq.true&order=name.asc&limit=250", env);
+    if (!channelCache || Date.now() - channelCache.at >= 60000) {
+      if (!channelInflight) {
+        channelInflight = databaseAll("channels?select=id,name,category,epg_id,epg_source" +
+          "&is_active=eq.true&order=name.asc,id.asc", env)
+          .then(rows => { channelCache = { at: Date.now(), rows }; return rows; })
+          .finally(() => { channelInflight = null; });
+      }
+      await channelInflight;
+    }
+    const rows = channelCache.rows;
     return onlyBein ? rows.filter(r => /bein/i.test(r.name || "") || /bein/i.test(r.category || "")) : rows;
   }
   async function channelDetails(id, env) {
@@ -292,9 +314,11 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
           (expectRows?"return=representation":"return=minimal"),
       },
       ...(body === undefined ? {} : {body:JSON.stringify(body)}),
+      signal: AbortSignal.timeout(10000),
     });
-    if(!res.ok) throw Error("Database update failed (HTTP " + res.status + ")");
-    return expectRows ? res.json() : [];
+    if(!res.ok) { await res.body?.cancel().catch(() => {}); throw Error("Database update failed (HTTP " + res.status + ")"); }
+    return expectRows ? JSON.parse(new TextDecoder().decode(
+      await readLimitedBytes(res, { limit: 1024 * 1024 }))) : [];
   }
   async function audit(chatId, actor, action, target="") {
     await writeDb("nca_bot_audit","POST",{chat_id:chatId,actor_id:actor,action,target_id:String(target).slice(0,150)});
@@ -324,19 +348,19 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     "/alerts on|off  /monitor on|off  /football on|off";
   }
   async function allChannels(){
-    return database("channels?select=id,name,category,is_active,epg_id,epg_source&order=name.asc&limit=500",env);
+    return databaseAll("channels?select=id,name,category,is_active,epg_id,epg_source&order=name.asc,id.asc",env);
   }
   async function lineStatuses(){
-    return database("channel_lines?select=id,channel_id,label,stream_type,health_status,last_checked_at,is_active&limit=500",env);
+    return databaseAll("channel_lines?select=id,channel_id,label,stream_type,health_status,last_checked_at,is_active&order=id.asc",env);
   }
   async function fixtures(){
     return database("matches?select=id,league,home_team,away_team,kickoff_at,is_live,is_finished,is_featured,home_score,away_score,status_short,is_active,publish_state&is_active=eq.true&publish_state=eq.published&deleted_at=is.null&order=kickoff_at.asc&limit=300",env);
   }
   async function mappings(){
     const [links,manual,epg]=await Promise.all([
-      database("stream_links?select=match_id,channel_id&is_active=eq.true&channel_id=not.is.null&limit=500",env),
-      database("nca_bot_match_channels?select=match_id,channel_id&limit=500",env),
-      database("nca_epg_auto_match_channels?select=match_id,channel_id,last_verified_at&limit=500",env)
+      databaseAll("stream_links?select=match_id,channel_id&is_active=eq.true&channel_id=not.is.null&order=id.asc",env),
+      databaseAll("nca_bot_match_channels?select=match_id,channel_id&order=match_id.asc,channel_id.asc",env),
+      databaseAll("nca_epg_auto_match_channels?select=match_id,channel_id,last_verified_at&order=match_id.asc,channel_id.asc",env)
     ]);
     // Auto TV guide assignments must have a recent schedule verification.
     const cutoff=clock().getTime()-36*3600000;
@@ -708,8 +732,8 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
 
   async function health(env) {
     const [channels, lines] = await Promise.all([
-      database("channels?select=id&is_active=eq.true&limit=250", env),
-      database("channel_lines?select=health_status,telegram_probe_status,playback_status&is_active=eq.true&limit=500", env),
+      databaseAll("channels?select=id&is_active=eq.true&order=id.asc", env),
+      databaseAll("channel_lines?select=health_status,telegram_probe_status,playback_status&is_active=eq.true&order=id.asc", env),
     ]);
     const counts = { healthy: 0, slow: 0, failed: 0, unknown: 0 };
     const botProbes = { healthy: 0, slow: 0, failed: 0, unknown: 0 };
@@ -731,11 +755,21 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       "\n\nBot HTTP checks do not prove or disprove video playback.";
   }
   async function builds() {
+    if (buildsCache && Date.now() - buildsCache.at < 120000) return buildsCache.text;
+    if (buildsInflight) return buildsInflight;
+    buildsInflight = buildsOnce().then(text => {
+      buildsCache = { at: Date.now(), text }; return text;
+    }).finally(() => { buildsInflight = null; });
+    return buildsInflight;
+  }
+  async function buildsOnce() {
     const response = await fetcher("https://api.github.com/repos/nyeinchanaung75299-eng/football-stream-app/actions/runs?branch=main&per_page=20", {
       headers: { Accept: "application/vnd.github+json", "User-Agent": "NCA-Telegram-Admin" },
+      signal: AbortSignal.timeout(8000),
     });
-    if (!response.ok) throw new Error("GitHub build status unavailable");
-    const json = await response.json();
+    if (!response.ok) { await response.body?.cancel().catch(() => {}); throw new Error("GitHub build status unavailable"); }
+    const json = await readLimitedJson(response, { limit: 1024 * 1024, fallback: null });
+    if (!json) throw new Error("GitHub build status unavailable");
     const recent = (json.workflow_runs || []).filter(r =>
       ["Build and Deploy Web Viewer", "Build Android V9.8 APKs"].includes(r.name)).slice(0, 2);
     if (!recent.length) return "No recent tracked Web/APK runs.";
@@ -829,6 +863,9 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
         }
         return reply({ ok: true });
       }
+    }
+    if (!allowRate("telegram-private-admin", String(chat.id), 60)) {
+      return reply({ ok: true, rate_limited: true });
     }
     if (callback && callback.id) await telegram("answerCallbackQuery", token, { callback_query_id: callback.id });
     let responseText, keyboard, documentSent = false;

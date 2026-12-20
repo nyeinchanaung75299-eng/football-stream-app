@@ -9,10 +9,8 @@ const env={
   BROWSER:{},
 };
 function authFetch(address){
-  if(String(address).endsWith("/auth/v1/user"))
-    return Response.json({id:"12345678-1234-1234-1234-1234567890ab"});
-  if(String(address).includes("/rest/v1/profiles?"))
-    return Response.json([{role:"admin"}]);
+  if(String(address).endsWith("/rest/v1/rpc/check_source_match_admin_session"))
+    return Response.json("admin");
   throw Error("Unmocked auth request");
 }
 function request(body={url:"https://video.example.org/watch",authorized:true},auth=true){

@@ -83,3 +83,102 @@ test('source-specific access denial does not block unrelated metadata or pretend
  await assert.rejects(()=>readRepositoryTrees([first],{now,fetcher,allowMissing:true}),e=>e.code==='repository_http_403'&&e.deferred===true);
  assert.equal(apiCalls,3);
 });
+
+// --- B2-36 publisher tests (scripts/publish_repository_trees.mjs) ---
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  publishRepositoryTrees, readBoundedJson, PREVIOUS_MIRROR_URL,
+} from './publish_repository_trees.mjs';
+const publishNow = Date.parse('2026-12-20T12:00:00Z');
+const publishTree = sha => ({ sha, truncated: false, tree: [{ type: 'blob', path: 'api/events.json', sha: 'b'.repeat(40), size: 10 }] });
+const silent = { log() {}, warn() {} };
+const noSleep = async () => {};
+
+async function publishTarget() {
+  return join(await mkdtemp(join(tmpdir(), 'repo-trees-')), 'repository-trees.json');
+}
+
+test('B2-36 bounded JSON read rejects oversized bodies', async () => {
+  await assert.rejects(
+    () => readBoundedJson(new Response('x'.repeat(2048)), 1024),
+    /exceeds size limit/);
+  assert.deepEqual(await readBoundedJson(Response.json({ ok: true }), 1024), { ok: true });
+});
+
+test('B2-36 403/429 are retried with backoff before succeeding', async () => {
+  const sleeps = [];
+  let apiCalls = 0;
+  const fetcher = async url => {
+    if (url === PREVIOUS_MIRROR_URL) return new Response('', { status: 404 });
+    apiCalls++;
+    if (apiCalls === 1) return new Response('', { status: 403, headers: { 'retry-after': '2' } });
+    if (apiCalls === 2) return new Response('', { status: 429 });
+    return Response.json(publishTree('a'.repeat(40)));
+  };
+  const metadata = await publishRepositoryTrees({
+    target: await publishTarget(), sources: ['owner/repo'], fetcher, now: publishNow,
+    sleep: async ms => sleeps.push(ms), log: silent,
+  });
+  assert.equal(apiCalls, 3);
+  assert.deepEqual(sleeps, [2000, 700]);
+  assert.equal(metadata.partial, false);
+  assert.equal(metadata.repositories['owner/repo'].sha, 'a'.repeat(40));
+});
+
+test('B2-36 partial run retains the previous tree and marks itself partial', async () => {
+  const previous = {
+    fetched_at: new Date(publishNow - 30 * 60000).toISOString(),
+    repositories: { 'owner/bad': publishTree('c'.repeat(40)), 'owner/good': publishTree('d'.repeat(40)) },
+  };
+  const fetcher = async url => {
+    if (url === PREVIOUS_MIRROR_URL) return Response.json(previous);
+    if (url.includes('/owner/bad/')) return new Response('', { status: 503 });
+    return Response.json(publishTree('a'.repeat(40)));
+  };
+  const path = await publishTarget();
+  const metadata = await publishRepositoryTrees({
+    target: path, sources: ['owner/good', 'owner/bad'], fetcher, now: publishNow, sleep: noSleep, log: silent,
+  });
+  assert.equal(metadata.partial, true);
+  assert.deepEqual(metadata.failures, [{ repository: 'owner/bad', status: 503, retained: true }]);
+  assert.equal(metadata.repositories['owner/bad'].sha, 'c'.repeat(40));
+  assert.equal(metadata.repositories['owner/bad'].stale, true);
+  assert.equal(metadata.repositories['owner/bad'].retained_from, previous.fetched_at);
+  assert.equal(metadata.repositories['owner/good'].sha, 'a'.repeat(40));
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), metadata);
+});
+
+test('B2-36 partial result is refused when the previous mirror cannot be read', async () => {
+  const path = await publishTarget();
+  await writeFile(path, 'previous-good-mirror');
+  const fetcher = async url => {
+    if (url === PREVIOUS_MIRROR_URL) throw Error('network down');
+    if (url.includes('/owner/bad/')) return new Response('', { status: 500 });
+    return Response.json(publishTree('a'.repeat(40)));
+  };
+  await assert.rejects(
+    () => publishRepositoryTrees({
+      target: path, sources: ['owner/good', 'owner/bad'], fetcher, now: publishNow, sleep: noSleep, log: silent,
+    }),
+    /keeping existing mirror/);
+  assert.equal(await readFile(path, 'utf8'), 'previous-good-mirror');
+});
+
+test('B2-36 expired retained trees are not republished as fresh', async () => {
+  const previous = {
+    fetched_at: new Date(publishNow - 7 * 60 * 60000).toISOString(),
+    repositories: { 'owner/bad': publishTree('c'.repeat(40)) },
+  };
+  const fetcher = async url => {
+    if (url === PREVIOUS_MIRROR_URL) return Response.json(previous);
+    if (url.includes('/owner/bad/')) return new Response('', { status: 503 });
+    return Response.json(publishTree('a'.repeat(40)));
+  };
+  const metadata = await publishRepositoryTrees({
+    target: await publishTarget(), sources: ['owner/good', 'owner/bad'], fetcher, now: publishNow, sleep: noSleep, log: silent,
+  });
+  assert.equal(metadata.partial, true);
+  assert.deepEqual(metadata.repositories['owner/bad'], { status: 503 });
+});

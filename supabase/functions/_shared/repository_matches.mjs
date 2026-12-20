@@ -4,6 +4,7 @@ import {readRepositoryTrees} from './repository_trees.mjs';
 import {mpdIdentity,MPD_REPOSITORIES} from './repository_mpd.mjs';
 import {englishFootballName} from './football_names.mjs';
 import {NEW_GITHUB_SOURCES,readGithubDocuments} from './github_source_formats.mjs';
+import {readLimitedBytes} from './limited_body.mjs';
 const clean=x=>String(x??'').replace(/<[^>]*>/g,' ').replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim();
 // Source names can contain already-corrupted UTF-8 (e.g. BodÃ¸/Glimt).
 // Repair only known mojibake sequences, never try to infer unrelated teams.
@@ -259,7 +260,7 @@ export async function fetchRepositoryMatches({fetcher=fetch,revision=null}={}){
    try{
    const response=await fetcher('https://raw.githubusercontent.com/'+task.repository+'/'+task.revision+'/'+task.source_file,{redirect:'error',signal:controller.signal});
    if(!response.ok){await response.body?.cancel();throw Object.assign(Error('Repository fixture file unavailable'),{code:'repository_file_http_'+response.status});}
-   const bytes=new Uint8Array(await response.arrayBuffer());if(bytes.length>3*1024*1024)throw Error('Repository fixture file too large');
+   const bytes=await readLimitedBytes(response,{limit:3*1024*1024,signal:controller.signal});
    const header=new TextEncoder().encode('blob '+bytes.length+'\0'),blob=new Uint8Array(header.length+bytes.length);blob.set(header);blob.set(bytes,header.length);
    const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-1',blob))].map(b=>b.toString(16).padStart(2,'0')).join('');
    if(hash!==task.blob_sha)throw Error('Repository file did not match its published Git blob');

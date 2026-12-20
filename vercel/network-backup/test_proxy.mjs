@@ -245,11 +245,16 @@ test('Explicit Vercel HLS and DASH fallbacks keep segment URLs on Vercel', async
 });
 
 test('Metadata HEAD works with a GET-only upstream and has no response body', async () => {
+  const methods = [];
   await withFetch(async (_, init) => {
-    assert.equal(init.method, 'GET');
+    methods.push(init.method);
+    // W-32: HEAD is forwarded as HEAD first; a GET-only upstream 405s
+    // and the relay retries once as GET, cancelling the body.
+    if (init.method === 'HEAD') return new Response(null, { status: 405 });
     return Response.json({ ok: true });
   }, async () => {
     const response = await proxy(new Request(origin + '/health', { method: 'HEAD' }));
+    assert.deepEqual(methods, ['HEAD', 'GET']);
     assert.equal(response.status, 200);
     assert.equal(await response.text(), '');
   });
@@ -285,6 +290,7 @@ test('Password sign-in accepts a healthy Supabase response after 20 seconds', as
       method: 'POST',
       body: '{}',
     }));
+    await new Promise(resolve => setImmediate(resolve));
     t.mock.timers.tick(24500);
     const response = await pending;
     assert.equal(response.status, 200);
@@ -300,7 +306,7 @@ test('Metadata body stalls time out and public service probes cannot claim an OA
     start(controller) { init.signal.addEventListener('abort', () => controller.error(new DOMException('fixture-token', 'AbortError'))); },
   }), { headers: { 'Content-Type': 'application/json' } }), async () => {
     const pending = proxy(new Request(origin + '/matches'));
-    await Promise.resolve(); await Promise.resolve();
+    await new Promise(resolve => setImmediate(resolve));
     t.mock.timers.tick(20000);
     const response = await pending;
     assert.equal(response.status, 504);
@@ -314,8 +320,9 @@ test('Metadata body stalls time out and public service probes cannot claim an OA
     const response = await proxy(new Request(origin + '/service-health'));
     const result = await response.json();
     assert.equal(result.scope, 'service-reachability-via-vercel');
-    assert.equal(result.results.find(row => row.service === 'google-drive').http, 401);
-    assert.equal(targets.length, 4);
+    // W-33: irrelevant PostHog/Google Drive probes are gone.
+    assert.equal(result.results.some(row => row.service === 'google-drive'), false);
+    assert.equal(targets.length, 3);
     assert.equal(JSON.stringify(result).includes('connected'), false);
   });
 });
@@ -439,4 +446,65 @@ test('ClearKey license POST passes through the relay; other public POSTs stay bl
     { path: '/p/test-token/clearkey', method: 'POST', body: '{"kids":["fixture"],"type":"temporary"}' },
     { path: '/p/test-token/clearkey', method: 'GET', body: null },
   ]);
+});
+
+test('W-26/W-28 credentialed CORS covers web entries and caches preflight', async () => {
+  for (const webOrigin of ['https://nca25-web.vercel.app', 'https://nca.nyeinchanaung.us.ci']) {
+    const preflight = await proxy(new Request(origin + '/auth/v1/token', {
+      method: 'OPTIONS', headers: { Origin: webOrigin },
+    }));
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), webOrigin);
+    assert.equal(preflight.headers.get('Access-Control-Max-Age'), '86400');
+  }
+  const blocked = await proxy(new Request(origin + '/auth/v1/token', {
+    method: 'OPTIONS', headers: { Origin: 'https://evil.example' },
+  }));
+  assert.equal(blocked.headers.get('Access-Control-Allow-Origin'), null);
+});
+
+test('W-29 public metadata strips cache-busting query and sends SWR', async () => {
+  await withFetch(async (url) => {
+    assert.equal(String(url), worker + '/matches');
+    return Response.json({ ok: true });
+  }, async () => {
+    const response = await proxy(new Request(origin + '/matches?x=random&cb=123'));
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('Cache-Control'), /stale-while-revalidate=60/);
+    assert.match(response.headers.get('Vercel-CDN-Cache-Control'), /s-maxage=15/);
+    await response.text();
+  });
+});
+
+test('W-31 chunked request body over cap is rejected by byte count', async () => {
+  let called = false;
+  await withFetch(async () => { called = true; return Response.json({}); }, async () => {
+    const response = await proxy(new Request(origin + '/sources/soco/streams', {
+      method: 'POST', body: 'x'.repeat(70 * 1024),
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    assert.equal(response.status, 413);
+    assert.equal(called, false);
+  });
+});
+
+test('W-35 manifest children on either Cloudflare origin stay on the relay', async () => {
+  await withFetch(async () => new Response(
+    '#EXTM3U\nhttps://football-api.nyeinchanaung.ccwu.cc/p/tok/seg1.ts\n' +
+    'https:\\/\\/football-api.nyeinchanaung.us.ci\\/p\\/tok\\/seg2.ts\n',
+    { headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } }), async () => {
+    const response = await proxy(new Request(origin + '/p/tok/index.m3u8'));
+    const text = await response.text();
+    assert.ok(text.includes(origin + '/p/tok/seg1.ts'));
+    assert.ok(!text.includes('ccwu.cc'));
+    assert.ok(!text.includes('us.ci'));
+  });
+});
+
+test('W-36 channel logo HEAD/OPTIONS and negative cache', async () => {
+  const { HEAD: logoHead, OPTIONS: logoOptions } = await import('./api/channel-logo.js');
+  assert.equal((await logoOptions()).status, 204);
+  const missing = await logoHead(new Request(origin + '/api/channel-logo?id=bad'));
+  assert.equal(missing.status, 404);
+  assert.match(missing.headers.get('Vercel-CDN-Cache-Control'), /s-maxage=300/);
 });

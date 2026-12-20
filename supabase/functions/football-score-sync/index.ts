@@ -2,6 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { probeStreamFirstChunk } from "../_shared/stream_probe.mjs";
 import { readLimitedJson } from "../_shared/limited_body.mjs";
+import { verifyAdminSession } from "../_shared/admin_session.mjs";
 import { sameSecret, secretAttemptAllowed, noteSecretFailure } from "../_shared/secret_compare.mjs";
 
 let maintenanceRunning = false;
@@ -33,29 +34,19 @@ Deno.serve(async (req) => {
 
     let adminAuthorized = false;
     if (!cronAuthorized && anonKey && authHeader.startsWith("Bearer ")) {
-      const userClient = createClient(supabaseUrl, anonKey, {
-        global: { headers: { Authorization: authHeader } },
+      const verified = await verifyAdminSession({
+        authorization: authHeader, base: supabaseUrl, key: anonKey,
       });
-      const {
-        data: { user },
-        error: userError,
-      } = await userClient.auth.getUser();
-
-      if (!userError && user) {
-        const { data: profile } = await userClient
-          .from("profiles")
-          .select("role")
-          .eq("id", user.id)
-          .single();
-        adminAuthorized = profile?.role === "admin";
-      }
+      adminAuthorized = verified.ok;
     }
 
     if (!cronAuthorized && !adminAuthorized) {
       return json({ error: "Unauthorized" }, 401);
     }
 
-    const body = await readLimitedJson(req, { limit: 16384, fallback: {} });
+    let body;
+    try { body = await readLimitedJson(req, { limit: 16384, strict: true, allowEmpty: true, fallback: {} }); }
+    catch (error: any) { return json({ error: "Invalid maintenance request." }, error?.status || 400); }
     const force = adminAuthorized && body?.force === true;
 
     if (maintenanceRunning) {
@@ -190,9 +181,14 @@ async function syncStreamHealth(
   now: Date,
   force: boolean,
 ) {
-  // Ordered window that rotates every 5 minutes so matches beyond the
-  // first 200 are eventually health-checked instead of starved.
-  const windowOffset = (Math.floor(now.getTime() / 300000) % 5) * 200;
+  // Ordered window that rotates across the whole catalogue (B2-29):
+  // window count derives from the actual match count, so matches beyond
+  // the first 1000 are eventually health-checked instead of starved.
+  const { count: matchCount } = await client
+    .from("matches").select("id", { count: "exact", head: true })
+    .eq("is_active", true).eq("publish_state", "published").eq("is_featured", true);
+  const windows = Math.max(1, Math.ceil((matchCount || 0) / 200));
+  const windowOffset = (Math.floor(now.getTime() / 300000) % windows) * 200;
   const { data: matches, error: matchError } = await client
     .from("matches")
     .select("id")

@@ -3,11 +3,20 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 test_container="nca-db-security-test-$$"
 trap 'docker rm -f "$test_container" >/dev/null 2>&1 || true' EXIT
-docker run --rm -d --name "$test_container" -v "$repo_root:/nca-repo:ro" -e POSTGRES_PASSWORD=local-test-only postgres:17 -c wal_level=logical >/dev/null
+# Q2-17: minor-pinned image (was floating postgres:17); override only to
+# test a deliberate upgrade, then update the pin in the same change.
+postgres_image="${POSTGRES_TEST_IMAGE:-postgres:17.6}"
+docker run --rm -d --name "$test_container" -v "$repo_root:/nca-repo:ro" -e POSTGRES_PASSWORD=local-test-only "$postgres_image" -c wal_level=logical >/dev/null
+ready=0
 for attempt in {1..60}; do
-  if docker exec "$test_container" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then break; fi
+  if docker exec "$test_container" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then ready=1; break; fi
   sleep 1
 done
+if [ "$ready" != 1 ]; then
+  echo "Postgres test container ($postgres_image) did not become ready in 60s." >&2
+  docker logs "$test_container" >&2 || true
+  exit 1
+fi
 docker exec "$test_container" createdb -U postgres nca_security_test
 run_sql() { docker exec -i -w /nca-repo/scripts "$test_container" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d nca_security_test "$@"; }
 run_sql <<'SQL'

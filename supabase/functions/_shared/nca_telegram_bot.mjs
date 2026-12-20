@@ -1,7 +1,8 @@
 import { withTelegramUpdateDedup } from './telegram_update_dedup.mjs';
 import { createViewerFeatures } from './viewer_bot_features.mjs';
 import { sendTelegramReleaseApk, ReleaseDeliveryError } from './telegram_apk_delivery.mjs';
-import { readLimitedJson } from './limited_body.mjs';
+import { readLimitedJson, readLimitedBytes } from './limited_body.mjs';
+import { allowRate } from './rate_limit.mjs';
 // NCA Telegram bots: private webhook commands backed by safe Supabase metadata.
 // NO stream URLs, key IDs, key data, DRM, service keys or session tokens in replies.
 export const VIEWER_SITE = "https://nyeinchanaung75299-eng.github.io/football-stream-app/";
@@ -51,9 +52,9 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(10000),
     });
-    if (!response.ok) throw new Error("Telegram API unavailable");
-    const data = await response.json();
-    if (data.ok !== true) throw new Error("Telegram rejected message");
+    if (!response.ok) { await response.body?.cancel().catch(() => {}); throw new Error("Telegram API unavailable"); }
+    const data = await readLimitedJson(response, { limit: 262144, fallback: null });
+    if (data?.ok !== true) throw new Error("Telegram rejected message");
   }
   async function database(path, env) {
     const url = (env.SUPABASE_URL || "").replace(/\/+$/, "") + "/rest/v1/" + path;
@@ -65,11 +66,28 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       },
       signal: AbortSignal.timeout(10000),
     });
-    if (!response.ok) throw new Error("Database metadata unavailable");
-    const rows = await response.json();
+    if (!response.ok) { await response.body?.cancel().catch(() => {}); throw new Error("Database metadata unavailable"); }
+    const rows = JSON.parse(new TextDecoder().decode(
+      await readLimitedBytes(response, { limit: 2 * 1024 * 1024 })));
     if (!Array.isArray(rows)) throw new Error("Invalid database metadata");
     return rows;
   }
+  async function databaseCount(path, env) {
+    // Exact PostgREST count (B2-27): HEAD + count=exact, no row transfer.
+    const url = (env.SUPABASE_URL || "").replace(/\/+$/, "") + "/rest/v1/" + path;
+    const response = await fetcher(url, {
+      method: "HEAD",
+      headers: {apikey:env.SUPABASE_SERVICE_ROLE_KEY,
+Authorization:"Bearer "+env.SUPABASE_SERVICE_ROLE_KEY,
+        Prefer: "count=exact", Range: "0-0" },
+      signal: AbortSignal.timeout(10000),
+    });
+    await response.body?.cancel().catch(() => {});
+    const total = Number(response.headers.get("Content-Range")?.split("/")[1]);
+    return Number.isSafeInteger(total) && total >= 0 ? total : null;
+  }
+  let channelCache = null, channelInflight = null;
+  let buildsCache = null, buildsInflight = null;
   async function matches(command, env, page=0) {
     const today = myanmarDay(clock()), now = clock().valueOf();
     const start = command === '/today' ? new Date(today+'T00:00:00+06:30').toISOString()
@@ -172,8 +190,25 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     }
   }
   async function channelList(env, onlyBein) {
-    const rows = await database("channels?select=id,name,category,epg_id,epg_source" +
-      "&is_active=eq.true&order=name.asc&limit=250", env);
+    // 60s cache + single-flight, paginated to exhaustion (B2-27): counts
+    // and pages are no longer silently truncated at 250.
+    if (!channelCache || Date.now() - channelCache.at >= 60000) {
+      if (!channelInflight) {
+        channelInflight = (async () => {
+          const rows = [];
+          for (let offset = 0; offset < 5000; offset += 500) {
+            const page = await database("channels?select=id,name,category,epg_id,epg_source" +
+              "&is_active=eq.true&order=name.asc,id.asc&limit=500&offset=" + offset, env);
+            rows.push(...page);
+            if (page.length < 500) break;
+          }
+          channelCache = { at: Date.now(), rows };
+          return rows;
+        })().finally(() => { channelInflight = null; });
+      }
+      await channelInflight;
+    }
+    const rows = channelCache.rows;
     return onlyBein ? rows.filter(r => /bein/i.test(r.name || "") || /bein/i.test(r.category || "")) : rows;
   }
   async function channelDetails(id, env) {
@@ -194,10 +229,20 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       "\n\nManage protected playback details in the authenticated NCA Admin:\n" + ADMIN_SITE;
   }
   async function health(env) {
-    const [channels, lines] = await Promise.all([
-      database("channels?select=id&is_active=eq.true&limit=250", env),
-      database("channel_lines?select=health_status&is_active=eq.true&limit=500", env),
+    const [channelTotal, lines] = await Promise.all([
+      databaseCount("channels?select=id&is_active=eq.true", env),
+      (async () => {
+        const rows = [];
+        for (let offset = 0; offset < 5000; offset += 500) {
+          const page = await database("channel_lines?select=health_status&is_active=eq.true" +
+            "&order=id.asc&limit=500&offset=" + offset, env);
+          rows.push(...page);
+          if (page.length < 500) break;
+        }
+        return rows;
+      })(),
     ]);
+    const channels = { length: channelTotal ?? (await channelList(env, false)).length };
     const counts = { healthy: 0, slow: 0, failed: 0, unknown: 0 };
     for (const row of lines) {
       const status = String(row.health_status || "unknown").toLowerCase();
@@ -210,11 +255,22 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       "\n\nHealth indicates reachability, not guaranteed playback.";
   }
   async function builds() {
+    // 120s cache + single-flight + timeout + bounded read (B2-27).
+    if (buildsCache && Date.now() - buildsCache.at < 120000) return buildsCache.text;
+    if (buildsInflight) return buildsInflight;
+    buildsInflight = buildsOnce().then(text => {
+      buildsCache = { at: Date.now(), text }; return text;
+    }).finally(() => { buildsInflight = null; });
+    return buildsInflight;
+  }
+  async function buildsOnce() {
     const response = await fetcher("https://api.github.com/repos/nyeinchanaung75299-eng/football-stream-app/actions/runs?branch=main&per_page=20", {
       headers: { Accept: "application/vnd.github+json", "User-Agent": "NCA-Telegram-Admin" },
+      signal: AbortSignal.timeout(8000),
     });
-    if (!response.ok) throw new Error("GitHub build status unavailable");
-    const json = await response.json();
+    if (!response.ok) { await response.body?.cancel().catch(() => {}); throw new Error("GitHub build status unavailable"); }
+    const json = await readLimitedJson(response, { limit: 1024 * 1024, fallback: null });
+    if (!json) throw new Error("GitHub build status unavailable");
     const recent = (json.workflow_runs || []).filter(r =>
       ["Build and Deploy Web Viewer", "Build Android V9.8 APKs"].includes(r.name)).slice(0, 2);
     if (!recent.length) return "No recent tracked Web/APK runs.";
@@ -254,6 +310,10 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       }
       const allowed = new Set((env.TG_ADMIN_USER_IDS || "").split(",").map(s => s.trim()).filter(Boolean));
       if (!allowed.has(String(from.id))) return reply({ ok: true });
+    }
+    // Per-chat token bucket (B2-27): chat spam must not burn DB/GitHub.
+    if (!allowRate("telegram-" + mode, String(chat.id), mode === "admin" ? 60 : 30)) {
+      return reply({ ok: true, rate_limited: true });
     }
     if (callback && callback.id) await telegram("answerCallbackQuery", token, { callback_query_id: callback.id });
     let responseText, keyboard, documentSent = false;

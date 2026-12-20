@@ -732,7 +732,8 @@ test('Backend-3 license URL supplies ClearKey without inline key_data', async ()
   assert.deepEqual(h.fetches, [licenseUrl]);
   const drm = h.players[0].configurations.find(config => config.drm)?.drm;
   assert.equal(drm.clearKeys[kidHex], keyHex);
-  assert.equal(drm.servers['org.w3.clearkey'], licenseUrl);
+  // W-10: fetched keys are used alone; no second license POST via EME.
+  assert.equal(drm.servers, undefined);
   assert.deepEqual(h.plays, [dash.url]);
   // The fetched key is cached for this open: replaying the same line
   // through the chooser must not refetch the license.
@@ -768,7 +769,7 @@ test('Backend-3 route fallback keeps the license request on the fallback route',
   assert.deepEqual(h.fetches, [primaryLicense, fallbackLicense]);
   assert.deepEqual(h.plays, [dash.routeFallbackUrl]);
   const drm = h.players.at(-1).configurations.find(config => config.drm)?.drm;
-  assert.equal(drm.servers['org.w3.clearkey'], fallbackLicense);
+  assert.equal(drm.servers, undefined); // W-10 single license fetch
   assert.equal(drm.clearKeys[kidHex], keyHex);
 });
 
@@ -1272,7 +1273,10 @@ test('failed engine mirrors can be retried without guessing an HLS-only root cau
   // The harness has no page location, so the runtime tries the two external
   // mirrors. Make both fail once, then let the first mirror succeed on retry.
   const h = createHarness({ engineLoads: ['fail', 'fail', 'success'] });
-  await h.open([dash]);
+  const opening = h.open([dash]);
+  await flush();
+  await h.tick(1300); // W-06 staggered CDN attempt
+  await opening;
   assert.match(h.message.textContent, /No other working line is available/);
   assert.doesNotMatch(h.message.textContent, /HLS line is needed/);
   assert.equal(h.scripts.length, 2);
@@ -1320,10 +1324,10 @@ test('startup and rebuffer telemetry measure elapsed playback time with host-onl
   const started = h.events.find(event => event.name === 'playback started');
   assert.equal(started.properties.startup_ms, 400);
   assert.equal(started.properties.line_id, 'line-123');
-  assert.equal(started.properties.route, 'proxy.example.invalid');
+  assert.equal(started.properties.route, 'direct'); // W-19: no hostname in telemetry
+  // W-19: buffering is coalesced into one summary, not per-episode events.
   let completed = h.events.filter(event => event.name === 'playback buffering ended');
-  assert.equal(completed[0].properties.phase, 'startup');
-  assert.equal(completed[0].properties.buffering_ms, 400);
+  assert.equal(completed.length, 0);
   h.video.currentTime = 1;
   h.video.emit('timeupdate');
   h.video.emit('waiting');
@@ -1334,14 +1338,12 @@ test('startup and rebuffer telemetry measure elapsed playback time with host-onl
   h.video.emit('timeupdate');
   assert.equal(status.textContent, '');
   completed = h.events.filter(event => event.name === 'playback buffering ended');
-  assert.equal(completed.length, 2, 'Duplicate waiting must describe one buffering episode');
-  assert.equal(completed[1].properties.phase, 'rebuffer');
-  assert.equal(completed[1].properties.buffering_ms, 1700);
+  assert.equal(completed.length, 0);
   h.video.emit('waiting');
   h.video.pause();
   await h.tick(60000);
   h.video.emit('playing');
-  assert.equal(h.events.filter(event => event.name === 'playback buffering ended').length, 2, 'User pause must not inflate buffering duration');
+  assert.equal(h.events.filter(event => event.name === 'playback buffering ended').length, 0);
   assert.ok(!JSON.stringify(h.events).includes('SECRET'));
 });
 

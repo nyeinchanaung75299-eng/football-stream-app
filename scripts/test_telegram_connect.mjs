@@ -15,11 +15,10 @@ function fixture({role="admin", tokenValid=true, botMatch=true, envOverrides={}}
   const calls = [];
   const fetcher = async (url, options={}) => {
     calls.push({url:String(url),headers:options.headers || {},method:options.method || "GET",body:options.body});
-    if (url === env.SUPABASE_URL + "/auth/v1/user") {
+    if (url === env.SUPABASE_URL + "/rest/v1/rpc/check_source_match_admin_session") {
       if (!tokenValid) return Response.json({error:"no user"},{status:401});
-      return Response.json({id:userId});
+      return Response.json(role === "admin" ? "admin" : "forbidden");
     }
-    if (String(url).includes("/rest/v1/profiles?")) return Response.json([{role}]);
     const method = String(url).split("/").at(-1);
     if (method === "getMe") {
       const isViewer = String(url).includes("viewer-token-fixture");
@@ -63,7 +62,7 @@ test("registers both BotFather usernames and webhook endpoints under verified Ad
   const submitted=webhooks.map(c=>JSON.parse(c.body));
   assert.notEqual(submitted[0].secret_token,submitted[1].secret_token);
   assert.ok(webhooks.every(c=>c.method==="POST"));
-  assert.equal(f.calls.filter(c=>c.url.includes("/rest/v1/profiles")).length,1);
+  assert.equal(f.calls.filter(c=>c.url.endsWith("/rest/v1/rpc/check_source_match_admin_session")).length,1);
 });
 
 test("no BotFather token is accessed without a valid Supabase bearer token",async()=>{

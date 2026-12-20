@@ -1,5 +1,6 @@
 // Deliver only the published, signed ARM64 NCA release from our fixed GitHub feed.
 // This never accepts arbitrary URLs from a Telegram message or callback.
+import { readLimitedBytes, readLimitedJson } from "./limited_body.mjs";
 const RELEASE_BASE =
   "https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public/releases/";
 const MAX_APK_BYTES = 45 * 1024 * 1024; // Below Telegram's 50 MB Bot API upload limit.
@@ -35,6 +36,11 @@ export class ReleaseDeliveryError extends Error {
 // concurrent 45MB downloads/uploads are capped.
 const apkFileIds = new Map(); // kind:sha256 -> file_id
 const apkLastSent = new Map(); // kind:chatId -> timestamp
+function pruneApkMaps(nowMs) {
+  for (const [key, at] of apkLastSent) if (nowMs - at > APK_CHAT_COOLDOWN_MS) apkLastSent.delete(key);
+  while (apkLastSent.size > 4096) apkLastSent.delete(apkLastSent.keys().next().value);
+  while (apkFileIds.size > 32) apkFileIds.delete(apkFileIds.keys().next().value);
+}
 let apkUploadsInFlight = 0;
 const APK_CHAT_COOLDOWN_MS = 2 * 60 * 1000;
 const APK_MAX_CONCURRENT_UPLOADS = 2;
@@ -43,6 +49,7 @@ export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fe
   const release = RELEASES[kind];
   if (!release || !Number.isSafeInteger(chatId) || !token)
     throw new ReleaseDeliveryError("invalid_request");
+  pruneApkMaps(now());
   const chatKey = kind + ":" + chatId;
   if (now() - (apkLastSent.get(chatKey) || 0) < APK_CHAT_COOLDOWN_MS)
     throw new ReleaseDeliveryError("cooldown");
@@ -53,7 +60,7 @@ export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fe
     signal: AbortSignal.timeout(15000),
   });
   if (!manifestResponse.ok) throw new ReleaseDeliveryError("manifest_unavailable");
-  const manifest = await manifestResponse.json().catch(() => null);
+  const manifest = await readLimitedJson(manifestResponse, { limit: 262144, fallback: null });
   const apkUrl = RELEASE_BASE + release.apk;
   const size = manifest?.size_bytes;
   if (!manifest || manifest.apk_url !== apkUrl ||
@@ -80,7 +87,7 @@ export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fe
       body: JSON.stringify({ chat_id: chatId, caption, document: cachedFileId }),
       signal: AbortSignal.timeout(30000),
     });
-    if (!resent.ok || (await resent.json().catch(() => null))?.ok !== true) {
+    if (!resent.ok || (await readLimitedJson(resent, { limit: 262144, fallback: null }))?.ok !== true) {
       apkFileIds.delete(kind + ":" + manifest.sha256.toLowerCase());
       throw new ReleaseDeliveryError("telegram_upload_failed");
     }
@@ -101,7 +108,11 @@ export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fe
   const reportedSize = Number(apkResponse.headers.get("content-length"));
   if (reportedSize > MAX_APK_BYTES || (reportedSize > 0 && reportedSize !== size))
     throw new ReleaseDeliveryError("size_mismatch");
-  const bytes = await apkResponse.arrayBuffer();
+  // Exact-size streaming read (B2-08): never buffer past the manifest size,
+  // so a chunked/lying-length body cannot OOM the function.
+  let bytes;
+  try { bytes = await readLimitedBytes(apkResponse, { limit: size, signal: AbortSignal.timeout(60000) }); }
+  catch { throw new ReleaseDeliveryError("size_mismatch"); }
   if (bytes.byteLength !== size) throw new ReleaseDeliveryError("size_mismatch");
   const sha = hex(await crypto.subtle.digest("SHA-256", bytes));
   if (sha !== manifest.sha256.toLowerCase())
@@ -121,7 +132,7 @@ export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fe
     body: form,
     signal: AbortSignal.timeout(75000),
   });
-  const sentBody = await sent.json().catch(() => null);
+  const sentBody = await readLimitedJson(sent, { limit: 262144, fallback: null });
   if (!sent.ok || sentBody?.ok !== true)
     throw new ReleaseDeliveryError("telegram_upload_failed");
   const fileId = sentBody?.result?.document?.file_id;

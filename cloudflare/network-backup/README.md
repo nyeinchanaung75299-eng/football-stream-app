@@ -7,10 +7,12 @@ origin stays intact so encrypted playback URLs, manifests and media keep the
 Pages hostname. API credentials and playback secrets remain in the original
 Worker.
 
-The candidate allows only health, match metadata, protected stream metadata
-and existing encrypted `/p/` playback paths. Admin actions, arbitrary proxy
-targets and write methods are rejected. `/backend-health` checks the existing
-Supabase relay through the same service binding.
+The candidate allows the Vercel relay's public surface: health, matches,
+channels, tv-schedule, source matches/streams, logos, protected stream
+metadata, encrypted `/p/` playback and the ClearKey license POST. Admin
+actions and arbitrary proxy targets are rejected. `/backend-health` probes
+the Supabase relay host directly. Deploy config is checked in
+(`wrangler.toml`, `_routes.json`); unit tests: `scripts/test_web_workers.mjs`.
 
 The project was created through the Cloudflare Pages API using `project.json`.
 The Direct Upload deployment uses an empty asset manifest, `_routes.json`

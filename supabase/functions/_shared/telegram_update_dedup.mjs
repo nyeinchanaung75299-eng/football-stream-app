@@ -1,5 +1,5 @@
 // Lease Telegram update IDs durably across independent Edge Function instances.
-import { readLimitedJson } from './limited_body.mjs';
+import { readLimitedJson, readLimitedText } from './limited_body.mjs';
 import { sameSecret } from './secret_compare.mjs';
 export function withTelegramUpdateDedup(handler, {mode, env, fetcher = fetch}) {
   return async (req) => {
@@ -49,9 +49,12 @@ export function withTelegramUpdateDedup(handler, {mode, env, fetcher = fetch}) {
     const path = 'nca_bot_updates?bot=eq.'+mode+'&update_id=eq.'+update.update_id+'&claim=eq.'+claim;
     let claimed = false;
     try {
-      const result = await (await run('rpc/claim_nca_bot_update','POST',{
+      const claimResponse = await run('rpc/claim_nca_bot_update','POST',{
         p_bot:mode,p_update_id:update.update_id,p_claim:claim,
-      })).json();
+      });
+      let result = null;
+      try { result = JSON.parse(await readLimitedText(claimResponse, { limit: 65536 })); }
+      catch { result = null; }
       if (result === 'completed') return Response.json({ok:true,duplicate:true});
       if (result !== 'claimed') return Response.json({error:'Update in progress'}, {status:503});
       claimed = true;
@@ -61,9 +64,9 @@ export function withTelegramUpdateDedup(handler, {mode, env, fetcher = fetch}) {
       return response;
     } catch (_) {
       if (!claimed && readOnlyAdmin) return handler(req);
-      if (claimed) {
-        try {await run(path,'DELETE');} catch (_) { /* Lease expires for retry. */ }
-      }
+      // B2-27: never delete a claimed update on handler failure. The claim
+      // lease expires for retry; deleting it let a Telegram retry repeat a
+      // partially-applied mutation immediately.
       return Response.json({error:'Please retry this update'}, {status:503});
     }
   };

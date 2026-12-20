@@ -27,8 +27,15 @@ OWNED_HOSTS = {
  'fawa59-origin.nyeinchanaung.us.ci':'fawa59',
 
 }
+# B2-40: the buyer export includes the Cloudflare Worker and Vercel relay
+# templates (transformed like everything else), so the full backend can be
+# reproduced; deployment bindings/secrets are never included.
 ALLOWED = ('admin_app/lib/', 'admin_app/web/', 'user_app/lib/', 'user_app/web/',
-           'user_app/assets/', 'user_app/android_patch/', 'scripts/', 'supabase/')
+           'user_app/assets/', 'user_app/android_patch/', 'scripts/', 'supabase/',
+           'cloudflare/', 'vercel/')
+BINARY_EXTENSIONS = {'.png', '.webp', '.jpg', '.jpeg', '.gif', '.ico', '.woff', '.woff2'}
+PRODUCTION_MARKERS = (OLD_OWNER, OLD_PROJECT, OLD_TELEGRAM_HANDLE, OLD_FIREBASE_PROJECT,
+                      'nyeinchanaung', '218156804573')
 
 def load_profile(path):
  p=json.loads(Path(path).read_text())
@@ -101,7 +108,24 @@ def transform(text,p):
   text=text.replace('Color('+original+')','Color(0xFF'+p['primary_color'][1:]+')')
  text=text.replace("'NCA Admin'",json.dumps(p['admin_name'])).replace("'NCA'",json.dumps(p['viewer_name']))
  text=re.sub(r'\bNCA\b',p['id'].upper(),text)
+ # Deployment bindings belong to the production account: a buyer must
+ # create their own KV namespace / account / zone instead of inheriting
+ # production identifiers from the template.
+ text=re.sub(r'(?m)^(\s*(?:id|account_id|zone_id)\s*=\s*")[0-9a-f]{32}(")',
+             r'\1REPLACE_WITH_CUSTOMER_BINDING_ID\2',text)
  return text
+
+def scan_binary(name,data):
+ # Binary assets used to pass through untransformed (B2-40). Only known
+ # image/font types may ship, and none may embed a production identifier.
+ if Path(name).suffix.lower() not in BINARY_EXTENSIONS:
+  raise ValueError('Untransformed binary file is not exportable: '+name)
+ lowered=data.lower()
+ markers=[m.lower().encode() for m in PRODUCTION_MARKERS]
+ markers += [host.encode() for host in OWNED_HOSTS]
+ markers.append(b'phc_')
+ if any(marker in lowered for marker in markers):
+  raise ValueError('Production reference in binary file '+name)
 
 def prepare(profile,output,root=ROOT):
  p=load_profile(profile);out=Path(output).resolve();root=Path(root).resolve()
@@ -109,7 +133,8 @@ def prepare(profile,output,root=ROOT):
  if out.exists():raise ValueError('Output must not exist; existing customer builds are never overwritten')
  files=subprocess.check_output(['git','ls-files','-z'],cwd=root).decode().split('\0')
  selected=[f for f in files if f and (f.startswith(ALLOWED) or f in ('admin_app/pubspec.yaml','admin_app/pubspec.lock','user_app/pubspec.yaml','user_app/pubspec.lock'))
-           and not f.startswith(('scripts/test_', 'supabase/.temp/')) and not any(x in Path(f).parts for x in ('node_modules','build','.dart_tool'))
+           and not f.startswith(('scripts/test_', 'supabase/.temp/')) and not f.endswith('nca_icon.webp')
+           and not any(x in Path(f).parts for x in ('node_modules','build','.dart_tool'))
            and not re.search(r'(\.env(?:\.|$)|\.(?:jks|keystore|pem|p12|pfx)$)',f)]
  rendered={}
  for name in selected:
@@ -138,8 +163,11 @@ def prepare(profile,output,root=ROOT):
       ),'''+text[end:]
    if re.search(r'nyeinchanaung(?:[.]|[0-9])|woggzixprvyjnfjzsglz|phc_[A-Za-z0-9]|nca-admin|218156804573',text,re.I):
     raise ValueError('Unmapped production reference in '+name)
+   if any(host in text for host in OWNED_HOSTS):
+    raise ValueError('Unmapped production host in '+name)
    data=text.encode()
-  except UnicodeDecodeError:pass
+  except UnicodeDecodeError:
+   scan_binary(name,data)
   if name.endswith('pubspec.yaml'):
    lines=data.decode().splitlines();seen=False;clean=[]
    for line in lines:
@@ -162,9 +190,11 @@ def prepare(profile,output,root=ROOT):
  report={'customer':p['id'],'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip(),
   'test_only':p['test_only'],'commercial_release_approved':False,'files':{k:hashlib.sha256(v).hexdigest() for k,v in rendered.items()},
   'viewer_package':p['viewer_package'],'admin_package':p['admin_package'],
+  'backend_templates':['cloudflare/','vercel/','supabase/'],
   'required_gates':['buyer logos','separate backend provisioning','buyer signing certificate enrollment','signed Android builds','real-device A/B isolation and update QA']}
  (out/'customer-build-report.json').write_text(json.dumps(report,indent=2))
  (out/'BUYER_SETUP.txt').write_text('Prepared customer sources only. No backend was provisioned and no release was published.\n'
+  'Cloudflare Worker (cloudflare/) and Vercel relay (vercel/) templates are included with production hosts/identifiers transformed; REPLACE_WITH_CUSTOMER_BINDING_ID placeholders and all secrets must be provisioned on customer-owned accounts. Until then the backend is incomplete.\n'
   'Never copy the NCA keystore, production environment, deployment bindings or release feed.\n'
   'Provide customer-owned logos, configure native Android identities, provision the separate backend, enroll buyer signing keys, and complete device QA before release.\n'
   'Automatic deployment workflows are intentionally not included. Commercial approval is false until every gate is independently verified.\n')
