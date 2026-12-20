@@ -68,31 +68,31 @@ function dedupFixture(handler) {
 test('duplicate Telegram delivery is handled once across independent requests',async()=>{
  let calls=0;
  const bot=dedupFixture(async()=>{calls++;return Response.json({ok:true});});
- assert.equal((await bot(request('/today',77))).status,200);
- assert.equal((await bot(request('/today',77))).status,200);
+ assert.equal((await bot(request('/unsubscribe',77))).status,200);
+ assert.equal((await bot(request('/unsubscribe',77))).status,200);
  assert.equal(calls,1);
 });
 test('a failed delivery keeps its lease until expiry so a retry cannot repeat a partial mutation',async()=>{
  let calls=0;
  const bot=dedupFixture(async()=>{if(++calls===1)throw new Error('network');return Response.json({ok:true});});
- assert.equal((await bot(request('/today',78))).status,503);
+ assert.equal((await bot(request('/unsubscribe',78))).status,503);
  // B2-27: claim is not deleted on failure; immediate Telegram retry is
  // told to retry later (503) and the handler does not run again.
  assert.deepEqual(bot.deletes,[]);
- assert.equal((await bot(request('/today',78))).status,503);
+ assert.equal((await bot(request('/unsubscribe',78))).status,503);
  assert.equal(calls,1);
- // After the DB lease (locked_until, 2 minutes) expires the claim RPC
+ // After the DB lease (locked_until, 10 minutes since T3) expires the claim RPC
  // hands the update out again; simulate that expiry in the fixture.
  bot.rows.delete(78);
- assert.equal((await bot(request('/today',78))).status,200);
+ assert.equal((await bot(request('/unsubscribe',78))).status,200);
  assert.equal(calls,2);
 });
 test('a concurrent in-flight duplicate is retried instead of prematurely acknowledged',async()=>{
  let release;
  const bot=dedupFixture(()=>new Promise(resolve=>{release=()=>resolve(Response.json({ok:true}));}));
- const first=bot(request('/today',79));
+ const first=bot(request('/unsubscribe',79));
  while(!release)await new Promise(r=>setTimeout(r,0));
- assert.equal((await bot(request('/today',79))).status,503);
+ assert.equal((await bot(request('/unsubscribe',79))).status,503);
  release();assert.equal((await first).status,200);
 });
 
@@ -105,6 +105,7 @@ function featuresFixture({missing=false,due=[],kickoff=fixture.kickoff_at}={}) {
   if(url.host==='api.telegram.org')return Response.json({ok:true});
   const table=url.pathname.split('/').pop();
   if(table==='nca_viewer_scheduler')return Response.json([{secret_sha256:createHash('sha256').update(key).digest('hex')}]);
+  if(table==='add_viewer_reminder'||table==='add_viewer_report')return Response.json('ok');
   if(init.method==='PATCH')return Response.json([{chat_id:42,match_id:id}]);
   if(init.method==='DELETE'||init.method==='POST')return Response.json([]);
   if(table==='matches')return Response.json(missing?[]:[{...fixture,kickoff_at:kickoff}]);
@@ -120,9 +121,9 @@ test('reminders require an explicit action and persist only identifiers and time
  const {calls,features}=featuresFixture();
  assert.equal(await features.handle('/start',42),null);assert.equal(calls.length,0);
  const reply=await features.handle('remind:'+id,42);
- const saved=calls.find(c=>c.method==='POST'&&c.url.pathname.endsWith('/nca_viewer_reminders'));
- assert.deepEqual(Object.keys(saved.body).sort(),['chat_id','due_at','match_id']);
- assert.equal(saved.body.due_at,'2026-11-06T12:50:00.000Z');
+ const saved=calls.find(c=>c.method==='POST'&&c.url.pathname.endsWith('/rpc/add_viewer_reminder'));
+ assert.deepEqual(Object.keys(saved.body).sort(),['p_chat_id','p_due_at','p_match_id']);
+ assert.equal(saved.body.p_due_at,'2026-11-06T12:50:00.000Z');
  assert.match(reply.text,/Reminder set/);
  assert.doesNotMatch(JSON.stringify(reply),/fixture-secret|service_role|stream_url/);
 });
@@ -138,8 +139,8 @@ test('broken line reports validate the active line/channel and do not store play
  const {calls,features}=featuresFixture();
  const reply=await features.handle('broken:'+lineId,42);
  assert.match(reply.text,/Report saved/);
- const body=calls.find(c=>c.method==='POST'&&c.url.pathname.endsWith('/nca_viewer_reports')).body;
- assert.deepEqual(body,{chat_id:42,channel_id:id,line_id:lineId});
+ const body=calls.find(c=>c.method==='POST'&&c.url.pathname.endsWith('/rpc/add_viewer_report')).body;
+ assert.deepEqual(body,{p_chat_id:42,p_channel_id:id,p_line_id:lineId});
 });
 test('scheduler rejects unauthorized requests before sending any reminder',async()=>{
  const {features,calls}=featuresFixture();

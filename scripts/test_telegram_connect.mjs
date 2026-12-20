@@ -10,6 +10,7 @@ const env = {
   TG_ADMIN_BOT_TOKEN: "admin-token-fixture",
   TG_VIEWER_WEBHOOK_SECRET: "viewer_secret_123456789012345678901234",
   TG_ADMIN_WEBHOOK_SECRET: "admin_secret_1234567890123456789012345",
+  TG_ADMIN_USER_IDS: "4242",
 };
 function fixture({role="admin", tokenValid=true, botMatch=true, envOverrides={}} = {}) {
   const calls = [];
@@ -27,8 +28,9 @@ function fixture({role="admin", tokenValid=true, botMatch=true, envOverrides={}}
     if (["setWebhook","setMyCommands","setChatMenuButton"].includes(method))
       return Response.json({ok:true,result:true});
     if (method === "getWebhookInfo") return Response.json({ok:true,result:{url:
-      "https://woggzixprvyjnfjzsglz.supabase.co/functions/v1/" +
-      (String(url).includes("viewer-token-fixture") ? "telegram-viewer" : "telegram-admin")}});
+      env.SUPABASE_URL + "/functions/v1/" +
+      (String(url).includes("viewer-token-fixture") ? "telegram-viewer" : "telegram-admin"),
+      pending_update_count: 0}});
     throw new Error("Unexpected request");
   };
   const handler=createTelegramConnect({...env,...envOverrides},fetcher);
@@ -44,9 +46,10 @@ test("registers both BotFather usernames and webhook endpoints under verified Ad
   const f=fixture();
   const response=await f.handler(f.request());
   assert.equal(response.status,200);
-  assert.deepEqual((await response.json()).bots,[
-    {bot:"Viewer",connected:true},{bot:"Admin",connected:true},
-  ]);
+  const bots=(await response.json()).bots;
+  assert.deepEqual(bots.map(b=>[b.bot,b.connected,b.webhook_url_ok]),
+    [["Viewer",true,true],["Admin",true,true]]);
+  assert.equal(bots[1].admin_allowlist_configured,true);
   const webhooks=f.calls.filter(c=>c.url.endsWith("/setWebhook"));
   assert.equal(webhooks.length,2);
   const commands=f.calls.filter(c=>c.url.endsWith("/setMyCommands"));

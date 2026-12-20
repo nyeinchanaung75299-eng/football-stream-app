@@ -1,5 +1,7 @@
 // Public BotFather command descriptions only. Never include tokens or credentials.
 // setMyCommands exposes these under Telegram's native /commands menu.
+// T29: single source for native menu + in-bot help; every entry must be
+// implemented by its handler (asserted in scripts/test_telegram_audit2.mjs).
 export const BOT_COMMANDS = Object.freeze({
   viewer: [
     {command:"start",description:"Open NCA Viewer menu"},
@@ -10,7 +12,9 @@ export const BOT_COMMANDS = Object.freeze({
     {command:"channels",description:"Available channels"},
     {command:"reminders",description:"My match reminders"},
     {command:"unsubscribe",description:"Cancel all reminders"},
+    {command:"forgetme",description:"Delete my reminders and reports"},
     {command:"apk",description:"Download verified Viewer APK"},
+    {command:"download",description:"Download verified Viewer APK"},
     {command:"build",description:"Check recent build status"},
     {command:"help",description:"Viewer commands and help"},
   ],
@@ -26,5 +30,32 @@ export const BOT_COMMANDS = Object.freeze({
     {command:"apk",description:"Choose Viewer or Admin APK"},
     {command:"apk_viewer",description:"Download Viewer APK"},
     {command:"apk_admin",description:"Download Admin APK"},
+    {command:"categories",description:"Browse channel categories"},
+    {command:"search",description:"Search channels by name"},
+    {command:"bein",description:"beIN Sports channels"},
+    {command:"filter",description:"Filter channels by type/status"},
+    {command:"details",description:"Channel details by ID"},
+    {command:"manage",description:"Enable/disable channels"},
+    {command:"readiness",description:"Upcoming match readiness"},
+    {command:"matches",description:"Published fixtures"},
+    {command:"broadcasts",description:"Match-channel schedule"},
+    {command:"match",description:"Match details by ID"},
+    {command:"mapmatch",description:"Map a channel to a match"},
+    {command:"unmapmatch",description:"Remove a manual mapping"},
+    {command:"subscribe",description:"Enable all Admin alerts"},
+    {command:"unsubscribe",description:"Disable all Admin alerts"},
+    {command:"alerts",description:"Master alert switch on/off"},
+    {command:"monitor",description:"Stream monitoring alerts on/off"},
+    {command:"football",description:"Football event alerts on/off"},
+    {command:"diagnostics",description:"Bot diagnostics"},
+    {command:"testbot",description:"Test Telegram connection"},
+    {command:"stats",description:"Database statistics"},
+    {command:"logs",description:"Audit and health history"},
+    {command:"reports",description:"Viewer line reports"},
+    {command:"highlights",description:"Direct MP4 highlights"},
+    {command:"backup",description:"Backup readiness report"},
+    {command:"security",description:"Admin security status"},
+    {command:"downloads",description:"Choose Viewer or Admin APK"},
+    {command:"help",description:"Admin commands and help"},
   ],
 });

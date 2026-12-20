@@ -1,6 +1,7 @@
 // Deliver only the published, signed ARM64 NCA release from our fixed GitHub feed.
 // This never accepts arbitrary URLs from a Telegram message or callback.
-import { readLimitedBytes, readLimitedJson } from "./limited_body.mjs";
+import { readLimitedBytes, readLimitedJson, readLimitedText } from "./limited_body.mjs";
+import { telegramApiFetch } from "./telegram_api.mjs";
 const RELEASE_BASE =
   "https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public/releases/";
 const MAX_APK_BYTES = 45 * 1024 * 1024; // Below Telegram's 50 MB Bot API upload limit.
@@ -45,7 +46,53 @@ let apkUploadsInFlight = 0;
 const APK_CHAT_COOLDOWN_MS = 2 * 60 * 1000;
 const APK_MAX_CONCURRENT_UPLOADS = 2;
 
-export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fetch, now = Date.now }) {
+// T7: optional durable controls. When the caller passes env, cooldown is
+// claimed atomically in the DB (cross-isolate) and Telegram file_ids are
+// persisted per release SHA. Any DB failure falls back to the in-isolate
+// controls so delivery still works pre-migration.
+async function durableClaim(env, fetcher, kind, chatId) {
+  if (!env?.SUPABASE_URL || !env?.SUPABASE_SERVICE_ROLE_KEY) return null;
+  try {
+    const response = await fetcher(
+      env.SUPABASE_URL.replace(/\/+$/, "") + "/rest/v1/rpc/claim_bot_delivery", {
+        method: "POST",
+        headers: { "Content-Type": "application/json",
+          apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+          Authorization: "Bearer " + env.SUPABASE_SERVICE_ROLE_KEY },
+        body: JSON.stringify({ p_kind: "apk_" + kind, p_chat_id: chatId,
+          p_cooldown_seconds: APK_CHAT_COOLDOWN_MS / 1000 }),
+        signal: AbortSignal.timeout(8000),
+      });
+    if (!response.ok) { await response.body?.cancel().catch(() => {}); return null; }
+    const claimBody = (await readLimitedText(response, { limit: 4096 })).trim();
+    return claimBody === "true" ? true : claimBody === "false" ? false : null;
+  } catch (_) { return null; }
+}
+async function durableFileId(env, fetcher, kind, sha, fileId) {
+  if (!env?.SUPABASE_URL || !env?.SUPABASE_SERVICE_ROLE_KEY) return null;
+  const base = env.SUPABASE_URL.replace(/\/+$/, "") + "/rest/v1/nca_bot_file_cache";
+  const headers = { "Content-Type": "application/json",
+    apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+    Authorization: "Bearer " + env.SUPABASE_SERVICE_ROLE_KEY };
+  try {
+    if (fileId) {
+      await fetcher(base + "?on_conflict=kind,sha256", { method: "POST",
+        headers: { ...headers, Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: JSON.stringify({ kind: "apk_" + kind, sha256: sha, file_id: fileId,
+          updated_at: new Date().toISOString() }),
+        signal: AbortSignal.timeout(8000) });
+      return fileId;
+    }
+    const response = await fetcher(base + "?select=file_id&kind=eq.apk_" + kind +
+      "&sha256=eq." + sha + "&limit=1", { headers, signal: AbortSignal.timeout(8000) });
+    if (!response.ok) { await response.body?.cancel().catch(() => {}); return null; }
+    const rows = await readLimitedJson(response, { limit: 16384, fallback: null });
+    return Array.isArray(rows) && typeof rows[0]?.file_id === "string"
+      ? rows[0].file_id : null;
+  } catch (_) { return null; }
+}
+
+export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fetch, now = Date.now, env = null }) {
   const release = RELEASES[kind];
   if (!release || !Number.isSafeInteger(chatId) || !token)
     throw new ReleaseDeliveryError("invalid_request");
@@ -53,14 +100,31 @@ export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fe
   const chatKey = kind + ":" + chatId;
   if (now() - (apkLastSent.get(chatKey) || 0) < APK_CHAT_COOLDOWN_MS)
     throw new ReleaseDeliveryError("cooldown");
+  const durable = await durableClaim(env, fetcher, kind, chatId);
+  if (durable === false) throw new ReleaseDeliveryError("cooldown");
+  // Claim the in-isolate cooldown BEFORE any fetch (T7) so parallel
+  // same-chat requests cannot all pass; released on failure below.
+  apkLastSent.set(chatKey, now());
+  try {
+    return await deliverApk({ kind, chatId, token, fetcher, now, env, release, chatKey });
+  } catch (error) {
+    if (apkLastSent.get(chatKey) !== undefined &&
+        !(error instanceof ReleaseDeliveryError && error.code === "cooldown"))
+      apkLastSent.delete(chatKey);
+    throw error;
+  }
+}
+
+async function deliverApk({ kind, chatId, token, fetcher, now, env, release, chatKey }) {
 
   const manifestResponse = await fetcher(RELEASE_BASE + release.manifest, {
     headers: { Accept: "application/json" },
     cache: "no-store",
+    redirect: "error",
     signal: AbortSignal.timeout(15000),
   });
   if (!manifestResponse.ok) throw new ReleaseDeliveryError("manifest_unavailable");
-  const manifest = await readLimitedJson(manifestResponse, { limit: 262144, fallback: null });
+  const manifest = await readLimitedJson(manifestResponse, { limit: 8192, fallback: null });
   const apkUrl = RELEASE_BASE + release.apk;
   const size = manifest?.size_bytes;
   if (!manifest || manifest.apk_url !== apkUrl ||
@@ -75,13 +139,14 @@ export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fe
 
   const caption = "📦 " + release.label + " v" + manifest.version_name +
     "\nARM64 • Build " + manifest.build_number +
-    "\nVerified SHA-256 from NCA release feed.\n" +
+    "\nSHA-256 matches the NCA release feed manifest.\n" +
     "Install over an existing app only when its signing certificate matches.";
   // Reuse Telegram's stored copy for this exact verified release instead
   // of downloading and re-uploading up to 45MB per request.
-  const cachedFileId = apkFileIds.get(kind + ":" + manifest.sha256.toLowerCase());
+  const cachedFileId = apkFileIds.get(kind + ":" + manifest.sha256.toLowerCase()) ||
+    await durableFileId(env, fetcher, kind, manifest.sha256.toLowerCase());
   if (cachedFileId) {
-    const resent = await fetcher("https://api.telegram.org/bot" + token + "/sendDocument", {
+    const resent = await telegramApiFetch(fetcher, token, "sendDocument", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chat_id: chatId, caption, document: cachedFileId }),
@@ -91,6 +156,7 @@ export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fe
       apkFileIds.delete(kind + ":" + manifest.sha256.toLowerCase());
       throw new ReleaseDeliveryError("telegram_upload_failed");
     }
+    apkFileIds.set(kind + ":" + manifest.sha256.toLowerCase(), cachedFileId);
     apkLastSent.set(chatKey, now());
     return { version: manifest.version_name, build: manifest.build_number, reused: true };
   }
@@ -102,6 +168,7 @@ export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fe
   const apkResponse = await fetcher(apkUrl, {
     headers: { Accept: "application/octet-stream" },
     cache: "no-store",
+    redirect: "error",
     signal: AbortSignal.timeout(60000),
   });
   if (!apkResponse.ok) throw new ReleaseDeliveryError("apk_unavailable");
@@ -127,7 +194,7 @@ export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fe
 
   // Sending APK by URL is not supported reliably by Telegram Bot API.
   // Upload multipart bytes instead. Telegram stores the resulting document.
-  const sent = await fetcher("https://api.telegram.org/bot" + token + "/sendDocument", {
+  const sent = await telegramApiFetch(fetcher, token, "sendDocument", {
     method: "POST",
     body: form,
     signal: AbortSignal.timeout(75000),
@@ -136,8 +203,10 @@ export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fe
   if (!sent.ok || sentBody?.ok !== true)
     throw new ReleaseDeliveryError("telegram_upload_failed");
   const fileId = sentBody?.result?.document?.file_id;
-  if (typeof fileId === "string" && fileId)
+  if (typeof fileId === "string" && fileId) {
     apkFileIds.set(kind + ":" + manifest.sha256.toLowerCase(), fileId);
+    await durableFileId(env, fetcher, kind, manifest.sha256.toLowerCase(), fileId);
+  }
   apkLastSent.set(chatKey, now());
   return { version: manifest.version_name, build: manifest.build_number, reused: false };
   } finally {

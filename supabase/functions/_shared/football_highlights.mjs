@@ -5,6 +5,10 @@ export const highlightSources = [
   {id:'dasfootball',name:'DasFootball',url:'https://dasfootball.com/',mode:'feed'},
 ];
 const cache = new Map(), inFlight = new Map(), entryCache=new Map(), searchCache=new Map();
+// Test hook only (T23: bot no longer force-refreshes, so tests reset here).
+export function _resetFootballHighlightsCacheForTest() {
+  cache.clear(); inFlight.clear(); entryCache.clear(); searchCache.clear();
+}
 const normalCacheKey = (id, admin) => admin ? 'admin-normal|'+id : id;
 const clean = value => String(value || '').replace(/<[^>]*>/g,' ').replace(/&amp;/gi,'&')
   .replace(/&quot;/gi,'"').replace(/&#39;|&apos;/gi,"'").replace(/\s+/g,' ').trim();

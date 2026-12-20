@@ -10,12 +10,12 @@ test('verified bytes are uploaded only after fixed manifest/hash/size checks',as
  }});assert.equal(urls.length,3);
 });
 test('wrong hash never reaches Telegram',async()=>{
- let uploads=0;await assert.rejects(sendProjectBackup({chatId:123,token:'fixture-token',fetcher:async url=>{
+ let uploads=0;await assert.rejects(sendProjectBackup({chatId:124,token:'fixture-token',fetcher:async url=>{
   if(url.endsWith('.json'))return Response.json({...manifest,sha256:'0'.repeat(64)});if(url.endsWith('.zip'))return new Response(bytes);uploads++;return Response.json({ok:true});
  }}));assert.equal(uploads,0);
 });
 test('arbitrary filenames cannot turn backup into a URL fetcher',async()=>{
- let calls=0;await assert.rejects(sendProjectBackup({chatId:123,token:'fixture-token',fetcher:async()=>{calls++;return Response.json({...manifest,filename:'https://elsewhere.example/data'});}}));assert.equal(calls,1);
+ let calls=0;await assert.rejects(sendProjectBackup({chatId:125,token:'fixture-token',fetcher:async()=>{calls++;return Response.json({...manifest,filename:'https://elsewhere.example/data'});}}));assert.equal(calls,1);
 });
 import {createTelegramHandler} from '../supabase/functions/_shared/nca_private_admin_bot.mjs';
 test('unpaired users and groups cannot trigger a source download or database call',async()=>{
@@ -68,5 +68,5 @@ test('the private Admin start menu responds when the update store is unavailable
   const replies = sent.length;
   assert.equal((await handler(request('/subscribe'))).status, 503);
   assert.equal(sent.length, replies);
-  assert.equal(databaseCalls, 3);
+  assert.equal(databaseCalls, 2); // T22: read-only /channels skips dedup claim
 });
