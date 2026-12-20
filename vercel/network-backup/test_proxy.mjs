@@ -410,3 +410,33 @@ test('admin surface is per-IP capped at the relay (Backend-18)',async()=>{
   assert.equal(calls,120);
  });
 });
+
+test('ClearKey license POST passes through the relay; other public POSTs stay blocked', async () => {
+  const calls = [];
+  await withFetch(async (url, init) => {
+    calls.push({ path: new URL(url).pathname, method: init.method,
+      body: init.body ? await new Response(init.body).text() : null });
+    return Response.json({ keys: [{ kty: 'oct', kid: 'fixture', k: 'fixture' }] });
+  }, async () => {
+    const license = await proxy(new Request(origin + '/p/test-token/clearkey', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: '{"kids":["fixture"],"type":"temporary"}',
+    }));
+    assert.equal(license.status, 200);
+    await license.body.cancel();
+    const getLicense = await proxy(new Request(origin + '/p/test-token/clearkey'));
+    assert.equal(getLicense.status, 200);
+    await getLicense.body.cancel();
+    for (const path of ['/p/test-token/manifest.mpd', '/p/test-token/clearkey/extra',
+        '/p/test-token', '/matches', '/channels']) {
+      const blocked = await proxy(new Request(origin + path, { method: 'POST', body: '{}' }));
+      assert.equal(blocked.status, 405, path);
+    }
+    const put = await proxy(new Request(origin + '/p/test-token/clearkey', { method: 'PUT', body: '{}' }));
+    assert.equal(put.status, 405);
+  });
+  assert.deepEqual(calls, [
+    { path: '/p/test-token/clearkey', method: 'POST', body: '{"kids":["fixture"],"type":"temporary"}' },
+    { path: '/p/test-token/clearkey', method: 'GET', body: null },
+  ]);
+});
