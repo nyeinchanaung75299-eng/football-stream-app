@@ -1,5 +1,6 @@
 import 'package:intl/intl.dart';
 
+import 'channel_match_search.dart' show burmeseTeamAliases;
 import 'myanmar_time.dart';
 
 typedef SourceMatch = Map<String, dynamic>;
@@ -151,16 +152,30 @@ List<SourceMatch> filterSourceMatches(
         return false;
     }
     if (league != null && match['league']?.toString() != league) return false;
+    // V34/V27: search more fields (incl. original-script names and event
+    // titles), accept non-string values, and share the Burmese alias table
+    // with channel search instead of Tottenham-only.
     final text = [
       match['league'],
       match['home_team'],
       match['away_team'],
+      match['original_league'],
+      match['original_home_team'],
+      match['original_away_team'],
+      match['event_title'],
+      match['title'],
       if ([match['home_team'], match['away_team']].any(
         (name) => name?.toString().toLowerCase().contains('tottenham') ?? false,
       ))
         'Spurs စပါး',
-    ].whereType<String>().join(' ').toLowerCase();
-    return terms.every(text.contains);
+    ].where((value) => value != null).join(' ').toLowerCase();
+    return terms.every((term) {
+      if (text.contains(term)) return true;
+      final alias = burmeseTeamAliases[term];
+      if (alias != null && text.contains(alias)) return true;
+      if (term == 'spurs' && text.contains('tottenham')) return true;
+      return false;
+    });
   }).toList();
 }
 

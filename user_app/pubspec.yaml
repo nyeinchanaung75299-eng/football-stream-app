@@ -1,7 +1,7 @@
 name: football_viewer
 description: NCA Football Viewer - live match schedules, channels and stream playback.
 publish_to: "none"
-version: 9.8.36+25
+version: 9.8.37+26
 
 environment:
   sdk: ">=3.13.0 <4.0.0"
@@ -10,6 +10,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  nca_shared:
+    path: ../packages/nca_shared
   flutter_localizations:
     sdk: flutter
   supabase_flutter: ^2.8.0
@@ -40,14 +42,25 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
-  assets:
-    - assets/nca_icon.png
-    - assets/embedded_player.html
-  # Viewer-3: Myanmar rendering uses the system Noto Sans Myanmar/Padauk
-  # fallback chain in app_theme.dart. A bundled subset font exists locally
-  # (assets/fonts/, OFL) but binary assets cannot be pushed through the
-  # current GitHub connector; re-add the fonts: declaration below once the
-  # .ttf files land in the repo:
+  # V37: no bundled Flutter assets. assets/nca_icon.png (1.2MB) is copied
+  # by CI as the Android drawable/launcher icon, so bundling it again as a
+  # Flutter asset only duplicated it in the APK; the 4KB WebP is not
+  # referenced either. assets/embedded_player.html is generated from
+  # web/index.html for parity checks and is not loaded by Dart/native code
+  # in user_app/; bundling it added 116KB for no consumer. Both files stay
+  # in the repo for CI/generator use.
+  # V41 dependency audit (2026-12-21): every dependency below is imported
+  # by lib/ (supabase, media_kit iOS player, firebase messaging/crashlytics,
+  # posthog, share/file-dialog/open_filex for APK export, uuid, crypto).
+  # ABI splitting and deferred analytics/Firebase are CI/workflow changes
+  # (push-blocked), not pubspec changes.
+  # V30/Q2-36 + Viewer-3: bundled Noto Sans Myanmar (OFL-1.1, see
+  # assets/fonts/OFL.txt) so Myanmar rendering does not depend on
+  # inconsistent device fonts; app_theme.dart lists it first.
+  # BLOCKED on binary push: the .ttf files cannot land through the
+  # GitHub snapshot connector, and declaring missing font assets fails
+  # flutter test/build. Uncomment exactly this block in the same commit
+  # that lands assets/fonts/*.ttf (audit2-workflow-binary.patch):
   # fonts:
   #   - family: Noto Sans Myanmar
   #     fonts:

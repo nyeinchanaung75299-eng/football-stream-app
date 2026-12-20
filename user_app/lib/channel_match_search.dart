@@ -94,7 +94,15 @@ bool channelMatchesProgrammeQuery(Map channel, List<Map<String, dynamic>> progra
     return burmeseTeamAliases[term] ?? term;
   }).toList();
   final metadata = _words('${channel['name'] ?? ''} ${channel['category'] ?? ''}');
+  // V27: word-boundary/prefix matching, not raw substring ('inter' must
+  // not match 'winter'); prefixes still allow partial typing.
+  bool termMatches(String text, String term) {
+    final padded = ' $text ';
+    return padded.contains(' $term ') || padded.contains(' $term');
+  }
+
   bool matches(String text) =>
-      terms.every(text.contains) || expanded.every(text.contains);
+      terms.every((term) => termMatches(text, term)) ||
+      expanded.every((term) => termMatches(text, term));
   return matches(metadata) || programmes.any((p) => matches('$metadata ${_words(programmeSearchText(p))}'));
 }

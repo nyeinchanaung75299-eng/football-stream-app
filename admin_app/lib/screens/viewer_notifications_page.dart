@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
-import '../services/admin_identity.dart';
+import '../services/function_gateway.dart';
 import '../widgets/unsaved_changes_guard.dart';
 import '../widgets/admin_feedback.dart';
 
@@ -36,6 +36,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
   bool _requireTestCode = false;
   String _destination = 'home';
   bool _busy = false;
+  dynamic _lastReport;
   bool _previewing = false;
   String? _status;
 
@@ -57,16 +58,13 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
   }
 
   Future<Map> _invoke(Map<String, dynamic> body) async {
-    final token = await AdminIdentity.accessToken();
-    if (token == null) throw StateError('Admin session unavailable.');
-    final response = await Supabase.instance.client.functions
-        .invoke(
-          'viewer-notify',
-          headers: {'Authorization': 'Bearer ' + token},
-          body: body,
-        )
+    // Through the gateway: VPN-aware routing, single attempt for sends.
+    final data = await FunctionGateway.invoke('viewer-notify', body: body)
         .timeout(const Duration(seconds: 35));
-    return response.data as Map;
+    if (data is! Map) {
+      throw StateError('Notification service returned an invalid response.');
+    }
+    return data;
   }
 
   Future<void> _run(Future<String> Function() work) async {
@@ -78,19 +76,15 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
     try {
       final message = await work();
       if (mounted) setState(() => _status = message);
-    } on FunctionException catch (error) {
-      final details = error.details;
-      if (mounted)
+    } catch (error) {
+      final details = error is FunctionException ? error.details : null;
+      if (mounted) {
         setState(
           () => _status = details is Map && details['error'] is String
               ? details['error'] as String
               : 'Could not confirm the request. Check the report.',
         );
-    } catch (_) {
-      if (mounted)
-        setState(
-          () => _status = 'Could not confirm the request. Check the report.',
-        );
+      }
     } finally {
       if (mounted)
         setState(() {
@@ -182,6 +176,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
                   height: 130,
                   child: Image.network(
                     imageUrl,
+                    cacheWidth: 720,
                     fit: BoxFit.contain,
                     semanticLabel: 'Notification image',
                     errorBuilder: (_, __, ___) => const Center(child: Text('Image preview unavailable.')),
@@ -297,7 +292,8 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
           actions: [
             IconButton(
               tooltip: 'Refresh report',
-              onPressed: () => setState(() => _report = _load()),
+              onPressed:
+                  blocked ? null : () => setState(() => _report = _load()),
               icon: const Icon(Icons.refresh),
             ),
           ],
@@ -376,7 +372,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
                   },
                   decoration: const InputDecoration(
                     labelText: 'Test device code *',
-                    helperText: 'The installation code from the Viewer device. Announcements must be enabled there.',
+                    helperText: 'Paste the installation code shown on the test Viewer device (Settings). Announcements must be enabled there.',
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -425,10 +421,15 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
                 ),
                 FutureBuilder<dynamic>(
                   future: _report,
+                  initialData: _lastReport,
                   builder: (context, snapshot) {
-                    if (snapshot.connectionState != ConnectionState.done)
+                    if (snapshot.hasData && snapshot.data is Map) {
+                      _lastReport = snapshot.data;
+                    }
+                    if (snapshot.connectionState != ConnectionState.done &&
+                        snapshot.data is! Map)
                       return const LinearProgressIndicator();
-                    if (snapshot.hasError || snapshot.data is! Map)
+                    if (snapshot.data is! Map)
                       return ListTile(
                         contentPadding: EdgeInsets.zero,
                         leading: Icon(Icons.cloud_off_outlined,
@@ -443,7 +444,8 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
                       );
                     final data = snapshot.data;
                     final campaigns = (data['campaigns'] as List? ?? const [])
-                        .whereType<Map>();
+                        .whereType<Map>()
+                        .take(50);
                     if (campaigns.isEmpty) {
                       return const Text('No notifications sent yet.');
                     }
@@ -465,7 +467,10 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
                                   ' · Opened ' +
                                   row['opened'].toString() +
                                   ' · ' +
-                                  row['state'].toString(),
+                                  row['state'].toString() +
+                                  (row['created_at'] == null
+                                      ? ''
+                                      : ' · ${row['created_at']}'),
                             ),
                           ),
                       ],

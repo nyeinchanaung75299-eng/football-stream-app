@@ -20,7 +20,7 @@ void main() {
     );
     await service.load(refresh: true);
     expect(requests.last.queryParameters['fresh'], '1');
-    TvScheduleService.invalidateShared();
+    TvScheduleService.invalidateShared(mutated: true);
     await service.loadCatalog();
     expect(requests.last.path, '/channels');
     expect(requests.last.queryParameters['fresh'], '1');

@@ -9,6 +9,7 @@ import '../services/line_share_payload.dart';
 import '../widgets/line_share_sheet.dart';
 import '../widgets/repository_match_card.dart';
 import '../widgets/admin_feedback.dart';
+import '../widgets/secret_text.dart';
 import 'repository_channel_updates_page.dart';
 
 class RepositoryMatchesPage extends StatefulWidget {
@@ -102,20 +103,13 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
               PopupMenuItem(value: pair.key, child: Text('Copy ${pair.value}')),
         ],
       );
-  Future<void> sync({bool imports = false}) async {
+  Future<void> sync() async {
     if (working) return;
     setState(() => working = true);
     try {
-      final result = await (imports
-              ? ConnectedChannelSource(source: 'repository-imports')
-              : source)
-          .request('sync');
+      final result = await source.request('sync');
       if (kIsWeb) widget.onMutated?.call();
-      if (imports) {
-        notice(
-          'Updated ${result['updated_lines'] ?? 0} lines • Checked ${result['probed'] ?? 0} changed configurations • Repaired ${result['repaired'] ?? 0}',
-        );
-      } else {
+      {
         refresh();
         if (result['busy'] == true) {
           notice('Sync is already running. Refresh to see the result.');
@@ -139,7 +133,9 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
     try {
       final data = await source.request('details', {'entry_id': row['id']});
       if (!mounted) return;
-      final lines = ((data['entry'] as Map)['streams'] as List? ?? [])
+      final entry = data['entry'];
+      final lines = ((entry is Map ? entry['streams'] : null) as List? ??
+              const [])
           .whereType<Map>()
           .toList();
       await showModalBottomSheet<void>(
@@ -176,7 +172,7 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
                       ),
                         for (final field in const {'key_id': 'Key ID', 'key_data': 'Key Data'}.entries)
                           if (line[field.key]?.toString().isNotEmpty == true)
-                            SelectableText('${field.value}: ${line[field.key]}'),
+                            SecretText(label: field.value, value: line[field.key].toString()),
                       ]),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -226,7 +222,7 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
             ),
           ],
         ),
-        body: FutureBuilder<Map<String, dynamic>>(
+        body: AdminMaxWidth(child: FutureBuilder<Map<String, dynamic>>(
           future: catalog,
           builder: (context, snapshot) {
             if (snapshot.hasError && !snapshot.hasData)
@@ -238,8 +234,9 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
               );
             if (!snapshot.hasData)
               return const Center(child: CircularProgressIndicator());
-            final data = snapshot.data!, state = data['state'] as Map;
-            final allRows = (data['entries'] as List).whereType<Map>().toList();
+            final data = snapshot.data!;
+            final state = data['state'] is Map ? data['state'] as Map : const {};
+            final allRows = (data['entries'] as List? ?? const []).whereType<Map>().toList();
             allRows.sort(
               (a, b) => ((a['event_meta'] as Map?)?['kickoff_at']?.toString() ??
                       '9999')
@@ -262,11 +259,40 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
                     style: const TextStyle(fontSize: 12),
                   ),
                   value: state['enabled'] == true,
-                  onChanged: (value) async {
-                    await source.request('settings', {'enabled': value});
-                    if (kIsWeb) widget.onMutated?.call();
-                    refresh();
-                  },
+                  onChanged: working
+                      ? null
+                      : (value) async {
+                          final ok = await showDialog<bool>(
+                            context: context,
+                            builder: (dialog) => AlertDialog(
+                              title: Text(value
+                                  ? 'Turn on auto-sync?'
+                                  : 'Turn off auto-sync?'),
+                              actions: [
+                                TextButton(
+                                    onPressed: () =>
+                                        Navigator.pop(dialog, false),
+                                    child: const Text('Cancel')),
+                                FilledButton(
+                                    onPressed: () =>
+                                        Navigator.pop(dialog, true),
+                                    child: const Text('Confirm')),
+                              ],
+                            ),
+                          );
+                          if (ok != true || !mounted) return;
+                          setState(() => working = true);
+                          try {
+                            await source
+                                .request('settings', {'enabled': value});
+                            if (kIsWeb) widget.onMutated?.call();
+                            refresh();
+                          } catch (_) {
+                            notice('Could not change auto-sync. Refresh and retry.');
+                          } finally {
+                            if (mounted) setState(() => working = false);
+                          }
+                        },
                 ),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -356,6 +382,6 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
               ],
             );
           },
-        ),
+        )),
       );
 }

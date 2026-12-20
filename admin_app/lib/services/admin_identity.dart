@@ -3,6 +3,9 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+/// Firebase client options. Keep in sync with
+/// `firebase/google-services.json` (Android) when the Firebase project
+/// changes; rotate by replacing both together (A-79).
 class AdminIdentity {
   static const firebaseEnabled = bool.fromEnvironment('NCA_FIREBASE_ADMIN_AUTH');
 
@@ -30,13 +33,23 @@ class AdminIdentity {
       ? FirebaseAuth.instance.currentUser?.uid
       : Supabase.instance.client.auth.currentUser?.id;
 
-  static Stream<String?> get identityChanges => firebaseEnabled
-      ? FirebaseAuth.instance.authStateChanges().map((user) => user?.uid)
-      : Supabase.instance.client.auth.onAuthStateChange.map(
-          (state) => state.event == AuthChangeEvent.signedOut
-              ? null
-              : Supabase.instance.client.auth.currentSession?.user.id,
-        );
+  static Stream<String?>? _identityChanges;
+  static Stream<String?> get identityChanges => _identityChanges ??=
+      (firebaseEnabled
+              ? FirebaseAuth.instance
+                  .authStateChanges()
+                  .map((user) => user?.uid)
+              : Supabase.instance.client.auth.onAuthStateChange.map(
+                  (state) => state.event == AuthChangeEvent.signedOut
+                      ? null
+                      : Supabase
+                          .instance.client.auth.currentSession?.user.id,
+                ))
+          .asBroadcastStream();
+
+  static Future<void> resetPassword(String email) => firebaseEnabled
+      ? FirebaseAuth.instance.sendPasswordResetEmail(email: email)
+      : Supabase.instance.client.auth.resetPasswordForEmail(email);
 
   static Future<String?> accessToken({bool refresh = false}) async {
     if (firebaseEnabled) {

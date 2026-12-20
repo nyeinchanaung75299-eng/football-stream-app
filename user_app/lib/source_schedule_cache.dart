@@ -8,6 +8,8 @@ class SourceScheduleCache {
   const SourceScheduleCache._();
 
   static final _savedAt = <String, DateTime>{};
+  // V32: last encoded snapshot per source, to skip unchanged writes.
+  static final _lastEncoded = <String, String>{};
 
   static DateTime? savedAt(String source) => _savedAt[source];
 
@@ -56,14 +58,19 @@ class SourceScheduleCache {
     final fetchedAt = DateTime.now().toUtc();
     _savedAt[source] = fetchedAt;
     try {
+      // V32: cap rows/size and skip the write when content is unchanged
+      // (fetched_at alone must not churn SharedPreferences every load).
+      final matches = _safeSourceCacheValue(rows.take(500).toList());
+      final contentKey = jsonEncode(matches);
+      if (_lastEncoded[source] == contentKey) return;
+      final encoded = jsonEncode({
+        'fetched_at': fetchedAt.toIso8601String(),
+        'matches': matches,
+      });
+      if (encoded.length > 1024 * 1024) return;
+      _lastEncoded[source] = contentKey;
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        _cacheKey(source),
-        jsonEncode({
-          'fetched_at': fetchedAt.toIso8601String(),
-          'matches': _safeSourceCacheValue(rows),
-        }),
-      );
+      await prefs.setString(_cacheKey(source), encoded);
     } catch (_) {}
   }
 
@@ -77,7 +84,9 @@ class SourceScheduleCache {
       final fetched = DateTime.tryParse(
         decoded['fetched_at']?.toString() ?? '',
       );
+      // V32: reject future timestamps too.
       if (fetched == null ||
+          fetched.toUtc().isAfter(DateTime.now().toUtc()) ||
           DateTime.now().toUtc().difference(fetched.toUtc()) >
               const Duration(hours: 12)) {
         return null;

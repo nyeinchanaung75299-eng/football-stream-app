@@ -6,7 +6,7 @@ void main() {
   test(
       'public guides avoid Vercel even when the authenticated backend needs it',
       () {
-    final bases = publicDataApiBases(preferVercel: true);
+    final bases = publicDataApiBases();
     expect(bases.first, independentPublicBase);
     expect(bases.last, vercelBackupBase);
     expect(bases.toSet().length, bases.length);

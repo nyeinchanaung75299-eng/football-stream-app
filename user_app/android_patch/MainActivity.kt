@@ -58,6 +58,19 @@ class MainActivity : FlutterActivity() {
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "football_stream/reminders")
             .setMethodCallHandler { call, result ->
+                if (call.method == "cancel") {
+                    // V33: cancel the kickoff alarm for this match id.
+                    val cancelId = call.argument<String>("id").orEmpty()
+                    val cancelIntent = Intent(this, KickoffReminderReceiver::class.java).apply {
+                        data = Uri.Builder().scheme("nca-reminder").authority("match").appendPath(cancelId).build()
+                    }
+                    val pending = PendingIntent.getBroadcast(this, 0, cancelIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                    getSystemService(AlarmManager::class.java).cancel(pending)
+                    pending.cancel()
+                    result.success("cancelled")
+                    return@setMethodCallHandler
+                }
                 if (call.method != "schedule") {
                     result.notImplemented()
                     return@setMethodCallHandler

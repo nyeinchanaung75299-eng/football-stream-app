@@ -11,6 +11,7 @@ import 'package:football_admin/screens/fixture_import_page.dart';
 import 'package:football_admin/screens/live_links_page.dart';
 import 'package:football_admin/screens/soco_import_page.dart';
 import 'package:football_admin/services/admin_web_source_cache.dart';
+import 'package:football_admin/services/function_gateway.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -48,7 +49,10 @@ void main() {
     }));
   });
 
-  setUp(AdminWebSourceCache.clear);
+  setUp(() {
+    AdminWebSourceCache.clear();
+    FunctionGateway.resetForTest();
+  });
   tearDownAll(() async => Supabase.instance.dispose());
 
   http.Response jsonResponse(Object? data) =>

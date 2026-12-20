@@ -103,4 +103,42 @@ void main() {
       operation.dispose();
     },
   );
+
+  test('anchor concurrency is capped and queued anchors stop when enough '
+      'lines exist (V5)', () async {
+    var running = 0;
+    var maxRunning = 0;
+    var started = 0;
+    final gates = List.generate(10, (_) => Completer<SourceLines>());
+    final operation = SourceLineLoader(
+      anchors: [
+        for (var i = 0; i < 10; i++)
+          () async {
+            started++;
+            running++;
+            if (running > maxRunning) maxRunning = running;
+            try {
+              return await gates[i].future;
+            } finally {
+              running--;
+            }
+          },
+      ],
+      compare: (a, b) => 0,
+      maxConcurrent: 3,
+      enoughLines: 1,
+    );
+    operation.start();
+    await Future<void>.delayed(Duration.zero);
+    expect(started, 3);
+    expect(maxRunning, 3);
+    for (var i = 0; i < 3; i++) {
+      gates[i].complete([line('l$i', i)]);
+    }
+    await operation.settled;
+    // Enough lines reached: remaining 7 anchors never started.
+    expect(started, 3);
+    expect(operation.rows.length, 3);
+    operation.dispose();
+  });
 }

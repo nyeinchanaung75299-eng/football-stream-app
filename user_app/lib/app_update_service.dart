@@ -8,9 +8,10 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import 'analytics_service.dart';
 import 'app_update_installer.dart';
+import 'network_endpoints.dart';
 import 'viewer_language.dart';
 
-const _vpnFreeViewerOrigin = 'https://nca.nyeinchanaung.us.ci';
+const _vpnFreeViewerOrigin = vpnFreeViewerOrigin;
 
 @visibleForTesting
 String vpnFreeUpdateUrl(String value) {
@@ -53,23 +54,64 @@ bool validViewerRelease(Map<String, dynamic> release) {
       RegExp(r'^[0-9a-f]{64}$').hasMatch(digest) &&
       RegExp(r'^\d+\.\d+\.\d+$').hasMatch(version) &&
       size > 0 &&
-      size <= 45 * 1024 * 1024 &&
+      // V13: cap raised from 45MB so a legitimately larger future APK does
+      // not silently break the update path; still bounds a corrupt manifest.
+      size <= 64 * 1024 * 1024 &&
       build > 0;
+}
+
+/// V10: mandatory applies only when a newer installable build exists.
+/// A stale/rolled-back manifest with mandatory:true but no newer build
+/// must never soft-lock the app.
+@visibleForTesting
+bool mandatoryUpdateApplies({
+  required bool mandatoryFlag,
+  required int latestBuild,
+  required int currentBuild,
+}) => mandatoryFlag && latestBuild > currentBuild;
+/// V13: a manifest that is otherwise a Viewer release but for another ABI.
+/// Used to tell the user instead of silently never offering an update.
+@visibleForTesting
+bool viewerReleaseAbiMismatch(Map<String, dynamic> release) {
+  final abi = release['abi']?.toString().trim() ?? '';
+  if (abi.isEmpty || abi == 'arm64-v8a') return false;
+  final relaxed = Map<String, dynamic>.from(release)..['abi'] = 'arm64-v8a';
+  // The canonical APK path embeds the ABI; accept any arm64-named path here.
+  final uri = Uri.tryParse(relaxed['apk_url']?.toString() ?? '');
+  if (uri == null) return false;
+  relaxed['apk_url'] = Uri(
+    scheme: 'https',
+    host: 'raw.githubusercontent.com',
+    path: _viewerReleaseApkPath,
+  ).toString();
+  return validViewerRelease(relaxed);
+}
+
+/// V13: release notes are server text shown in a dialog: strip URLs and
+/// cap the length so a bad manifest cannot flood or phish from the dialog.
+@visibleForTesting
+String sanitiseReleaseNotes(String notes) {
+  final cleaned = notes
+      .replaceAll(RegExp(r'https?://\S+'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  return cleaned.length <= 500 ? cleaned : '${cleaned.substring(0, 499)}…';
 }
 
 class AppUpdateService {
   AppUpdateService._();
 
-  static bool _checked = false;
+  static DateTime? _lastCheckAt;
+  static bool _checking = false;
   static bool _downloading = false;
+  // V13: re-check at most every 6 hours per process (e.g. on resume),
+  // instead of once per process forever.
+  static const _recheckInterval = Duration(hours: 6);
 
   // Prefer the release feed written atomically with signed APKs; Pages lags.
   static const _manifestUrls = <String>[
-    'https://raw.githubusercontent.com/'
-        'nyeinchanaung75299-eng/football-stream-app/'
-        'feed/public/releases/latest.json',
-    'https://nyeinchanaung75299-eng.github.io/'
-        'football-stream-app/releases/latest.json',
+    '$rawFeedBase/releases/latest.json',
+    '$githubPagesBase/releases/latest.json',
     '$_vpnFreeViewerOrigin/football-stream-app/releases/latest.json',
   ];
 
@@ -91,55 +133,99 @@ class AppUpdateService {
         return 'Installed $installed';
       }
 
-      final stamp = DateTime.now().millisecondsSinceEpoch;
-      for (final base in _manifestUrls) {
+      final decoded = await _fetchNewestManifest(
+        timeout: const Duration(seconds: 5),
+      );
+      if (decoded == null) {
+        return 'Installed $installed • Latest unavailable';
+      }
+      final latestVersion = decoded['version_name']?.toString().trim() ?? '';
+      final latestBuild = decoded['build_number']?.toString().trim() ?? '';
+      if (latestVersion.isEmpty && latestBuild.isEmpty) {
+        return 'Installed $installed';
+      }
+      final latest = latestBuild.isEmpty
+          ? 'V$latestVersion'
+          : 'V$latestVersion ($latestBuild)';
+      return 'Installed $installed • Latest $latest';
+    } catch (_) {
+      return 'Version unavailable';
+    }
+  }
+
+  static bool _sawAbiMismatch = false;
+
+  /// V13: query every mirror and take the newest valid manifest, so a
+  /// stale first mirror cannot hide a newer release. Mirrors are
+  /// GitHub/Cloudflare only (no Vercel), and checks are throttled.
+  static Future<Map<String, dynamic>?> _fetchNewestManifest({
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    // 5-minute cache bucket instead of a millisecond buster: still fresh
+    // enough for releases, but CDN-cacheable between checks.
+    final bucket = DateTime.now().millisecondsSinceEpoch ~/ 300000;
+    final results = await Future.wait(
+      _manifestUrls.map((base) async {
         try {
           final response = await http
               .get(
-                Uri.parse('$base?t=$stamp'),
+                Uri.parse('$base?t=$bucket'),
                 headers: const {
                   'Accept': 'application/json',
                   'Cache-Control': 'no-cache',
                 },
               )
-              .timeout(const Duration(seconds: 5));
-
+              .timeout(timeout);
           if (response.statusCode < 200 || response.statusCode >= 300) {
-            continue;
+            return null;
           }
-
           final decoded = jsonDecode(response.body);
-          if (decoded is! Map ||
-              !validViewerRelease(Map<String, dynamic>.from(decoded))) {
-            continue;
-          }
-
-          final latestVersion =
-              decoded['version_name']?.toString().trim() ?? '';
-          final latestBuild = decoded['build_number']?.toString().trim() ?? '';
-          if (latestVersion.isEmpty && latestBuild.isEmpty) {
-            return 'Installed $installed';
-          }
-
-          final latest = latestBuild.isEmpty
-              ? 'V$latestVersion'
-              : 'V$latestVersion ($latestBuild)';
-          return 'Installed $installed • Latest $latest';
-        } catch (_) {}
+          if (decoded is! Map) return null;
+          final candidate = Map<String, dynamic>.from(decoded);
+          if (viewerReleaseAbiMismatch(candidate)) _sawAbiMismatch = true;
+          return validViewerRelease(candidate) ? candidate : null;
+        } catch (_) {
+          return null;
+        }
+      }),
+    );
+    Map<String, dynamic>? newest;
+    var newestBuild = -1;
+    for (final candidate in results) {
+      if (candidate == null) continue;
+      final build =
+          int.tryParse(candidate['build_number']?.toString() ?? '') ?? 0;
+      if (build > newestBuild) {
+        newestBuild = build;
+        newest = candidate;
       }
-
-      return 'Installed $installed • Latest unavailable';
-    } catch (_) {
-      return 'Version unavailable';
     }
+    return newest;
   }
 
   static Future<void> check(BuildContext context, {bool force = false}) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
       return;
     }
-    if (_checked && !force) return;
-    _checked = true;
+    if (_checking) return;
+    final last = _lastCheckAt;
+    if (!force &&
+        last != null &&
+        DateTime.now().difference(last) < _recheckInterval) {
+      return;
+    }
+    _checking = true;
+    try {
+      await _check(context, force: force);
+    } finally {
+      _checking = false;
+    }
+  }
+
+  static Future<void> _check(
+    BuildContext context, {
+    required bool force,
+  }) async {
 
     await AnalyticsService.capture(
       'update check',
@@ -149,34 +235,11 @@ class AppUpdateService {
     try {
       final info = await PackageInfo.fromPlatform();
       final currentBuild = int.tryParse(info.buildNumber) ?? 0;
-      final stamp = DateTime.now().millisecondsSinceEpoch;
-      Map<dynamic, dynamic>? data;
-
-      for (final base in _manifestUrls) {
-        try {
-          final response = await http
-              .get(
-                Uri.parse('$base?t=$stamp'),
-                headers: const {
-                  'Accept': 'application/json',
-                  'Cache-Control': 'no-cache',
-                },
-              )
-              .timeout(const Duration(seconds: 8));
-
-          if (response.statusCode < 200 || response.statusCode >= 300) {
-            continue;
-          }
-
-          final decoded = jsonDecode(response.body);
-          if (decoded is Map) {
-            final candidate = Map<String, dynamic>.from(decoded);
-            if (!validViewerRelease(candidate)) continue;
-            data = candidate;
-            break;
-          }
-        } catch (_) {}
-      }
+      _sawAbiMismatch = false;
+      final data = await _fetchNewestManifest();
+      // Only a completed manifest fetch starts the 6h throttle; a failed
+      // check (offline) may retry on the next resume.
+      if (data != null) _lastCheckAt = DateTime.now();
 
       if (data == null) {
         await AnalyticsService.capture(
@@ -186,7 +249,15 @@ class AppUpdateService {
         if (force && context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text(viewerText(context, 'Could not check for updates right now.', 'အခု update စစ်မရပါ။')),
+              content: Text(
+                _sawAbiMismatch
+                    ? viewerText(
+                        context,
+                        'The latest update does not support this phone\u2019s CPU.',
+                        'နောက်ဆုံး update က ဒီဖုန်း CPU ကို မထောက်ပံ့ပါ။',
+                      )
+                    : viewerText(context, 'Could not check for updates right now.', 'အခု update စစ်မရပါ။'),
+              ),
             ),
           );
         }
@@ -202,9 +273,13 @@ class AppUpdateService {
           : 'new version';
       final apkUrl = vpnFreeUpdateUrl(data['apk_url']?.toString().trim() ?? '');
       final apkSha256 = data['sha256']?.toString().trim().toLowerCase() ?? '';
-      final notes = data['notes']?.toString().trim() ?? '';
+      final notes = sanitiseReleaseNotes(data['notes']?.toString() ?? '');
       final sizeBytes = int.tryParse(data['size_bytes']?.toString() ?? '') ?? 0;
-      final mandatory = data['mandatory'] == true;
+      final mandatory = mandatoryUpdateApplies(
+        mandatoryFlag: data['mandatory'] == true,
+        latestBuild: latestBuild,
+        currentBuild: currentBuild,
+      );
       final validHash = RegExp(r'^[0-9a-f]{64}$').hasMatch(apkSha256);
 
       if (apkUrl.isEmpty || !validHash) {
@@ -359,7 +434,11 @@ class AppUpdateService {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  value > 0
+                  value < 0
+                      // V14: unknown total: show bytes instead of a
+                      // stuck "Starting" label.
+                      ? '${(-value / 1048576).toStringAsFixed(1)} MB'
+                      : value > 0
                       ? '${(value * 100).clamp(0, 100).toStringAsFixed(0)}%'
                       : viewerText(context, 'Starting download…', 'ဒေါင်းလုဒ် စတင်နေသည်…'),
                 ),

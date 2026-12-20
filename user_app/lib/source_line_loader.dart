@@ -10,8 +10,17 @@ class SourceLineLoader extends ChangeNotifier {
   SourceLineLoader({
     required List<Future<SourceLines> Function()> anchors,
     required Comparator<Map<String, dynamic>> compare,
+    this.maxConcurrent = 3,
+    this.enoughLines = 8,
   }) : _anchors = anchors,
        _compare = compare;
+
+  /// V5: cap concurrent anchor extraction POSTs; rooms with many anchors
+  /// must not fire an unbounded storm (largely on Vercel for no-VPN users).
+  final int maxConcurrent;
+
+  /// Once this many usable lines exist, queued anchors are not started.
+  final int enoughLines;
 
   final List<Future<SourceLines> Function()> _anchors;
   final Comparator<Map<String, dynamic>> _compare;
@@ -22,6 +31,8 @@ class SourceLineLoader extends ChangeNotifier {
   var _active = true;
   var _started = false;
   var _remaining = 0;
+  var _nextAnchor = 0;
+  var _running = 0;
   var _succeeded = false;
   Object? _lastError;
   StackTrace? _lastStack;
@@ -40,8 +51,25 @@ class SourceLineLoader extends ChangeNotifier {
       _finish();
       return;
     }
-    for (final load in _anchors) {
-      unawaited(_load(load));
+    _pump();
+  }
+
+  void _pump() {
+    if (!_active) return;
+    if (_rows.length >= enoughLines && _nextAnchor < _anchors.length) {
+      // Enough usable lines: do not start queued extraction POSTs.
+      // In-flight anchors still settle normally.
+      _remaining -= _anchors.length - _nextAnchor;
+      _nextAnchor = _anchors.length;
+      if (_remaining == 0) _finish();
+      notifyListeners();
+      return;
+    }
+    while (_active &&
+        _running < maxConcurrent &&
+        _nextAnchor < _anchors.length) {
+      _running++;
+      unawaited(_load(_anchors[_nextAnchor++]));
     }
   }
 
@@ -52,11 +80,22 @@ class SourceLineLoader extends ChangeNotifier {
       _succeeded = true;
       final additions = <Map<String, dynamic>>[];
       for (final row in batch) {
-        final url = row['stream_url']?.toString().trim() ?? '';
+        final url = (row['stream_url'] ?? row['url'])?.toString().trim() ?? '';
         if (url.isEmpty) continue;
-        final id = row['id']?.toString() ?? '';
-        final key = id.isNotEmpty ? 'id:$id' : 'url:$url';
-        if (_seen.add(key)) additions.add(row);
+        // V5: dedupe by normalised URL + quality, not ID alone (same URL
+        // under different IDs duplicated; same ID at another quality was
+        // dropped). Protected /p/<token>/ URLs normalise across route
+        // hosts so Cloudflare/Vercel copies of one line dedupe.
+        final uri = Uri.tryParse(url);
+        final normalised = uri != null && uri.path.startsWith('/p/')
+            ? uri.path
+            : url;
+        final quality =
+            (row['resolution'] ?? row['label'] ?? row['stream_type'] ?? '')
+                .toString()
+                .trim()
+                .toLowerCase();
+        if (_seen.add('url:$normalised|$quality')) additions.add(row);
       }
       additions.sort(_compare);
       _rows.addAll(additions);
@@ -68,9 +107,14 @@ class SourceLineLoader extends ChangeNotifier {
       _lastError = error;
       _lastStack = stack;
     } finally {
+      _running--;
       if (_active) {
         _remaining--;
-        if (_remaining == 0) _finish();
+        if (_remaining == 0) {
+          _finish();
+        } else {
+          _pump();
+        }
         notifyListeners();
       }
     }

@@ -13,7 +13,7 @@ function document(url,top) {
  if(!top)win.flutter_inappwebview={callHandler:(name,data)=>{reports.push({name,data});return Promise.resolve();}};
  const context={window:win,document:{baseURI:url,querySelectorAll:()=>videos,addEventListener:()=>{}},location:{href:url},
   performance:{getEntriesByType:()=>resources},URL,Date,Math,Set,
-  setInterval:()=>1,clearInterval:()=>{},
+  setInterval:()=>1,clearInterval:()=>{},setTimeout:()=>1,clearTimeout:()=>{},
   PerformanceObserver:class{constructor(callback){observers.push(callback);}observe(){}}};
  vm.runInNewContext(source,context);
  return {win,events,observers,resources,videos,reports};

@@ -202,11 +202,12 @@ void main() {
           () async {
             await tester.pumpWidget(const MaterialApp(home: HomePage()));
             await tester.pumpAndSettle();
-            expect(find.text('WATCH LIVE'), findsOneWidget);
-            await tester.tap(find.text('WATCH LIVE'));
+            // V33: not live, so the label is WATCH, not WATCH LIVE.
+            expect(find.text('WATCH'), findsOneWidget);
+            await tester.tap(find.text('WATCH'));
             await tester.pumpAndSettle();
             if (requestFails) {
-              expect(find.text('WATCH LIVE'), findsOneWidget);
+              expect(find.text('WATCH'), findsOneWidget);
               expect(
                 find.text(
                   'Could not load lines. Check your connection and try again.',
@@ -214,7 +215,7 @@ void main() {
                 findsOneWidget,
               );
             } else {
-              expect(find.text('WATCH LIVE'), findsNothing);
+              expect(find.text('WATCH'), findsNothing);
               expect(find.text('NOT READY'), findsOneWidget);
             }
             expect(find.text('Loading lines…'), findsNothing);

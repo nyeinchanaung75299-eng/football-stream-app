@@ -57,6 +57,7 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
     super.dispose();
   }
   int? _day;
+  int _guideLimit = 60;
 
   bool _includes(String text) =>
       _query.split(RegExp(r'\s+')).every(text.toLowerCase().contains);
@@ -120,6 +121,12 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
           'id,league,home_team,away_team,kickoff_at,sort_order,is_live,'
           'is_active,is_featured,publish_state,deleted_at,source,is_finished,status_short',
         )
+        .eq('is_active', true)
+        .eq('publish_state', 'published')
+        .isFilter('deleted_at', null)
+        .or('is_live.eq.true,kickoff_at.gte.${DateTime.now().toUtc().subtract(const Duration(hours: 6)).toIso8601String()}')
+        .order('kickoff_at')
+        .limit(500)
         .timeout(const Duration(seconds: 10));
     final rows = List<Map<String, dynamic>>.from(data)
         .where((row) => row['deleted_at'] == null)
@@ -170,10 +177,13 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
       settings: const RouteSettings(name: '/admin/epg-discrepancies'),
       builder: (_) => const EpgDiscrepanciesPage(),
     ));
-    if (mounted) _refresh();
+    if (mounted) _refresh(force: false);
   }
 
   Widget _epgReportsButton() => TextButton.icon(
+        style: TextButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.symmetric(horizontal: 8)),
         onPressed: _openEpgReports,
         icon: const Icon(Icons.report_problem_outlined, size: 18),
         label: const Text('EPG mismatch reports'),
@@ -189,6 +199,7 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
       _view,
       _query,
       _day,
+      _guideLimit,
       widget.embedded,
       guideClockRevision,
       DateTime.now().millisecondsSinceEpoch ~/ 60000
@@ -292,7 +303,7 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                           row.programme.title, row.programme.start)))
                   .toList(growable: false);
               final visibleGuideListings =
-                  eligibleGuideListings.take(60).toList(growable: false);
+                  eligibleGuideListings.take(_guideLimit).toList(growable: false);
               final header = Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -310,7 +321,7 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                     enableSuggestions: false,
                     textInputAction: TextInputAction.search,
                     onChanged: (value) =>
-                        setState(() => _query = value.trim().toLowerCase()),
+                        setState(() { _query = value.trim().toLowerCase(); _guideLimit = 60; }),
                     decoration: InputDecoration(
                       hintText: 'Search teams, leagues or channels',
                       prefixIcon: const Icon(Icons.search),
@@ -335,7 +346,7 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                       ChoiceChip(
                           label: Text(entry.value),
                           selected: _day == entry.key,
-                          onSelected: (_) => setState(() => _day = entry.key)),
+                          onSelected: (_) => setState(() { _day = entry.key; _guideLimit = 60; })),
                   ]),
                   if (snapshot.hasError && _lastSchedule != null) ...[
                     Card(
@@ -361,27 +372,27 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                       ChoiceChip(
                         label: const Text('Live & upcoming'),
                         selected: _view == 'upcoming',
-                        onSelected: (_) => setState(() => _view = 'upcoming'),
+                        onSelected: (_) => setState(() { _view = 'upcoming'; _guideLimit = 60; }),
                       ),
                       ChoiceChip(
                         label: const Text('Live now'),
                         selected: _view == 'live',
-                        onSelected: (_) => setState(() => _view = 'live'),
+                        onSelected: (_) => setState(() { _view = 'live'; _guideLimit = 60; }),
                       ),
                       ChoiceChip(
                         label: const Text('Not Verified'),
                         selected: showPossible,
                         onSelected: (_) =>
-                            setState(() => _view = 'not_verified'),
+                            setState(() { _view = 'not_verified'; _guideLimit = 60; }),
                       ),
                     ],
                   ),
                   const SizedBox(height: 10),
                   Text(
                     showPossible
-                        ? '${unverified.length} POSSIBLE FOOTBALL AIRINGS'
-                        : '${matches.length} NCA MATCH${matches.length == 1 ? '' : 'ES'}'
-                            ' • ${visibleGuideListings.length} EPG LISTINGS',
+                        ? '${unverified.length} possible football airings'
+                        : '${matches.length} NCA match${matches.length == 1 ? '' : 'es'}'
+                            ' • ${visibleGuideListings.length} EPG listings',
                     style: TextStyle(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                       fontSize: 12,
@@ -454,7 +465,7 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                     if (row == 0)
                       return Padding(
                           padding: const EdgeInsets.only(top: 12, bottom: 6),
-                          child: Text('EPG MATCH LISTINGS • GUIDE ONLY',
+                          child: Text('EPG match listings • guide only',
                               style: TextStyle(
                                   color: Theme.of(context)
                                       .colorScheme
@@ -468,8 +479,15 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                           padding: const EdgeInsets.only(bottom: 6),
                           child: _EpgScheduleCard(
                               listing: visibleGuideListings[row]));
-                    return const Text('Showing the first 60 guide programmes.',
-                        style: TextStyle(fontSize: 12));
+                    return Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        onPressed: () =>
+                            setState(() => _guideLimit += 60),
+                        child: Text(
+                            'Show more guide programmes (${visibleGuideListings.length} of ${eligibleGuideListings.length})'),
+                      ),
+                    );
                   },
                 ),
               );
@@ -478,12 +496,11 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
         },
       );
     }
-    final page = _retainedContent!;
+    final page = AdminMaxWidth(maxWidth: 1100, child: _retainedContent!);
+    final dark = Theme.of(context).brightness == Brightness.dark;
 
     if (widget.embedded) {
-      // Both guide tabs use a dark guide canvas even when the Admin app is
-      // in light mode. Scope text, icons and dropdown colors to that canvas
-      // so black-on-black labels never disappear.
+      if (!dark) return page;
       return Theme(
         data: _guideTheme,
         child: ColoredBox(
@@ -493,7 +510,7 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
       );
     }
     return Scaffold(
-      backgroundColor: FootballGuideColors.background,
+      backgroundColor: dark ? FootballGuideColors.background : null,
       appBar: AppBar(
         title: const Text('TV Schedule'),
         actions: [

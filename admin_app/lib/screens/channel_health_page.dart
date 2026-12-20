@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../services/myanmar_time.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -30,6 +31,9 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
   int scanTotal = 0;
   int scanErrors = 0;
   late Future<List<Map<String, dynamic>>> rows = _load();
+  Object? _derivedKey;
+  Map<String, int> _counts = const {};
+  List<Map<String, dynamic>> _filtered = const [];
 
   @override
   void initState() { super.initState(); _pollJob(); }
@@ -45,16 +49,22 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
     final db = Supabase.instance.client;
     Future<List<Map<String, dynamic>>> allRows(String table, String columns) async {
       final result = <Map<String, dynamic>>[];
-      for (var offset = 0; ; offset += 500) {
+      for (var offset = 0; offset < 10000; offset += 500) {
         final page = await db.from(table).select(columns).order('id')
             .range(offset, offset + 499).timeout(const Duration(seconds: 15));
         result.addAll(List<Map<String, dynamic>>.from(page));
         if (page.length < 500) return result;
       }
+      return result;
     }
-    final channels = await allRows('channels', 'id,name,category,is_active');
-    final lines = await allRows('channel_lines',
-        'id,channel_id,label,stream_type,is_active,configuration_status,health_status,health_latency_ms,health_http_status,last_checked_at,manifest_status,segment_status,drm_status,playback_status,playback_device,last_playback_checked_at,health_detail,telegram_probe_status,telegram_probe_http_status,telegram_probe_checked_at');
+    // Parallel load (A-44), bounded paging.
+    final both = await Future.wait([
+      allRows('channels', 'id,name,category,is_active'),
+      allRows('channel_lines',
+        'id,channel_id,label,stream_type,is_active,configuration_status,health_status,health_latency_ms,health_http_status,last_checked_at,manifest_status,segment_status,drm_status,playback_status,playback_device,last_playback_checked_at,health_detail,telegram_probe_status,telegram_probe_http_status,telegram_probe_checked_at'),
+    ]);
+    final channels = both[0];
+    final lines = both[1];
     final byChannel = <String, List<Map<String, dynamic>>>{};
     for (final line in lines) {
       final id = line['channel_id']?.toString() ?? '';
@@ -95,22 +105,47 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
     try {
       final data=await FunctionGateway.invoke('stream-health',body:const {'action':'job_status'});
       if (!mounted) return;
-      final next=Map<String,dynamic>.from((data as Map)['job'] as Map? ?? {});
-      final changed=next['checked']!=job['checked'];
+      final rawJob = data is Map ? data['job'] : null;
+      final next = rawJob is Map
+          ? Map<String, dynamic>.from(rawJob)
+          : <String, dynamic>{};
+      final wasActive = activeJob;
       setState(() {job=next;scanningAll=job['status']=='running';scanChecked=(job['checked'] as num?)?.toInt() ?? 0;
         scanTotal=(job['total'] as num?)?.toInt() ?? 0;scanErrors=(job['failed'] as num?)?.toInt() ?? 0;});
-      if (changed) _refresh();
+      // A-07: progress comes from the job payload; reload rows once when
+      // the job finishes, not on every checked-count change.
+      if (wasActive && !activeJob) _refresh();
     } catch (_) { /* Keep the last progress while the gateway reconnects. */ }
     finally {
       polling=false;
-      if (mounted && activeJob) {jobTimer?.cancel();jobTimer=Timer(const Duration(seconds:5),_pollJob);}
+      if (mounted && activeJob) {jobTimer?.cancel();jobTimer=Timer(const Duration(seconds:12),_pollJob);}
     }
   }
+  bool _jobBusy = false;
   Future<void> _jobAction(String action,{String mode='all'}) async {
+    if (_jobBusy) return;
+    if (action == 'start_job' || action == 'cancel_job') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text(action == 'start_job' ? 'Start channel scan?' : 'Cancel scan?'),
+          content: Text(action == 'start_job'
+              ? 'This checks stream lines on the server and can take a while.'
+              : 'The running scan will stop.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Back')),
+            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Confirm')),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    _jobBusy = true;
     try {
       await FunctionGateway.invoke('stream-health',body:{'action':action,'mode':mode,if(job['id']!=null)'job_id':job['id']});
       await _pollJob();
     } catch (_) { if(mounted)(ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(content:Text('Could not update the scan. Refresh and retry.'))); }
+    finally { _jobBusy = false; }
   }
 
   Future<void> _check(Map<String, dynamic> channel) async {
@@ -162,18 +197,27 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
         }
         if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
         final data = snapshot.data!;
-        final counts = <String, int>{};
-        for (final c in data) {
-          final status = c['status'].toString();
-          counts[status] = (counts[status] ?? 0) + 1;
+        // Memoize counts/filter per (data, query, status) (A-70).
+        final derivedKey = (identityHashCode(data), search.text, selectedStatus);
+        if (_derivedKey != derivedKey) {
+          _derivedKey = derivedKey;
+          final counts = <String, int>{};
+          for (final c in data) {
+            final status = c['status'].toString();
+            counts[status] = (counts[status] ?? 0) + 1;
+          }
+          _counts = counts;
+          final query = search.text.trim().toLowerCase();
+          _filtered = data.where((c) {
+            final text = '${c['name']} ${c['category']}'.toLowerCase();
+            return text.contains(query) &&
+                (selectedStatus == 'all' || c['status'] == selectedStatus ||
+                 selectedStatus == 'drm' && (c['lines'] as List).any((line)=>line['configuration_status']=='requires_drm') ||
+                 selectedStatus == 'verified' && (c['lines'] as List).any((line)=>line['playback_status']=='verified'));
+          }).toList();
         }
-        final filtered = data.where((c) {
-          final text = '${c['name']} ${c['category']}'.toLowerCase();
-          return text.contains(search.text.trim().toLowerCase()) &&
-              (selectedStatus == 'all' || c['status'] == selectedStatus ||
-               selectedStatus == 'drm' && (c['lines'] as List).any((line)=>line['configuration_status']=='requires_drm') ||
-               selectedStatus == 'verified' && (c['lines'] as List).any((line)=>line['playback_status']=='verified'));
-        }).toList();
+        final counts = _counts;
+        final filtered = _filtered;
         return AdminMaxWidth(child: Column(children: [
           if (snapshot.connectionState == ConnectionState.waiting ||
               snapshot.hasError)
@@ -191,7 +235,7 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
             child: Text(
-              '${data.length} CHANNELS • ${counts['reachable'] ?? 0} REACHABLE • ${counts['partial'] ?? 0} PARTIAL • ${counts['failed'] ?? 0} MEDIA CHECK FAILED • ${counts['stale'] ?? 0} STALE',
+              '${data.length} channels • ${counts['reachable'] ?? 0} reachable • ${counts['partial'] ?? 0} partial • ${counts['failed'] ?? 0} media check failed • ${counts['stale'] ?? 0} stale',
               style: Theme.of(context).textTheme.labelMedium,
             ),
           ),
@@ -208,8 +252,8 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
                   onPressed: activeJob ? null : () => _jobAction('start_job'),
                   icon: const Icon(Icons.fact_check_rounded),
                   label: Text(scanningAll
-                      ? 'CHECKING $scanChecked / $scanTotal'
-                      : 'CHECK ALL ${data.length} CHANNELS'),
+                      ? 'Checking $scanChecked / $scanTotal'
+                      : 'Check all ${data.length} channels'),
                 ),
                 if (!activeJob) Wrap(spacing:8,children:[
                   TextButton(onPressed:()=>_jobAction('start_job',mode:'failed'),child:const Text('Recheck Failed')),
@@ -324,7 +368,7 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
                     : status.toUpperCase();
                 final checked = channel['checked_at'] as DateTime?;
                 final detail = checked == null ? 'Not checked'
-                    : DateFormat('dd MMM, h:mm a').format(checked.toLocal());
+                    : myanmarLabel(checked);
                 return Card(
                   margin: const EdgeInsets.fromLTRB(12, 3, 12, 3),
                   child: ExpansionTile(
@@ -333,7 +377,7 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
                     title: Text(channel['name']?.toString() ?? 'Channel',
                       maxLines: 1, overflow: TextOverflow.ellipsis),
                     subtitle: Text(
-                      'ID ${id.substring(0, 8)} • ${channel['reachable_lines']}/${channel['line_count']} reachable • ${channel['failed_lines']} media check failed\n$statusLabel • $detail',
+                      'ID ${id.length > 8 ? id.substring(0, 8) : id} • ${channel['reachable_lines']}/${channel['line_count']} reachable • ${channel['failed_lines']} media check failed\n$statusLabel • $detail',
                     ),
                     children: [
                       for (final line in (channel['lines'] as List).cast<Map<String, dynamic>>())
@@ -351,7 +395,7 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
                             ' • Segment: ${line['segment_status'] ?? 'not_tested'}'
                             '\nVideo: ${line['playback_status'] == 'verified' ? 'DECODE VERIFIED' : line['playback_status'] == 'failed' ? 'FAILED ON DEVICE' : 'NOT VERIFIED'}'
                             '${line['playback_device']==null?'':' • ${line['playback_device']}'}'
-                            '\n${line['last_checked_at'] == null ? 'HTTP not checked' : DateFormat('dd MMM, h:mm a').format(DateTime.parse(line['last_checked_at'].toString()).toLocal())}'
+                            '\n${line['last_checked_at'] == null ? 'HTTP not checked' : DateFormat('dd MMM, h:mm a').format((DateTime.tryParse(line['last_checked_at'].toString()) ?? DateTime.now()).toLocal())}'
                             '\nA failed server HTTP probe does not prove device video failed.'
                           ),
                           trailing: IconButton(tooltip:line['configuration_status']=='requires_drm'?'Configure DRM':'Test Video',

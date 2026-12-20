@@ -121,7 +121,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
     final uri = Uri.tryParse(logo.trim());
     return Column(children: [
       if (uri != null && uri.scheme == 'https' && uri.host.isNotEmpty && uri.userInfo.isEmpty)
-        Image.network(uri.toString(), height: 40, width: 40,
+        Image.network(uri.toString(), height: 40, width: 40, cacheWidth: 80,
           errorBuilder: (_, __, ___) => const Icon(Icons.sports_soccer)),
       Text(name.trim().isEmpty ? fallback : name.trim(), textAlign: TextAlign.center),
     ]);

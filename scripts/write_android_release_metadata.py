@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 
@@ -34,7 +35,7 @@ RELEASE_NOTES = {
 def release_metadata(label: str, apk: Path, version: str, *, apksigner: str, aapt: str) -> dict:
     if not re.fullmatch(r'\d+\.\d+\.\d+', version):
         raise ValueError('A numeric release version is required.')
-    _, actual_code, _ = apk_identity(apk, apksigner=apksigner, aapt=aapt)
+    _, actual_code, cert_digest = apk_identity(apk, apksigner=apksigner, aapt=aapt)
     payload = apk.read_bytes()
     if not payload:
         raise ValueError('The release APK is empty.')
@@ -48,6 +49,11 @@ def release_metadata(label: str, apk: Path, version: str, *, apksigner: str, aap
         'sha256': hashlib.sha256(payload).hexdigest(),
         'size_bytes': len(payload),
         'mandatory': False,
+        # T9/Q2-15: bind manifest to the APK signing certificate and the
+        # source commit so the Telegram bot can pin the cert and auditors
+        # can trace APK -> commit without feed archaeology.
+        'signing_cert_sha256': cert_digest,
+        'source_commit': os.environ.get('GITHUB_SHA', ''),
         'notes': RELEASE_NOTES.get((label, version), f'NCA {label} {version} update.'),
     }
     if label == 'Admin':

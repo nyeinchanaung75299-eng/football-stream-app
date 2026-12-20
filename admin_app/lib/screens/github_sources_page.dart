@@ -20,6 +20,10 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
     'github_sources',
   );
   bool _busy = false;
+  String _query = '';
+  final _search = TextEditingController();
+  @override
+  void dispose() { _search.dispose(); super.dispose(); }
 
   Future<void> _reload() async {
     final listing = _service.request('github_sources');
@@ -238,14 +242,17 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
       builder: (dialog) => StatefulBuilder(
           builder: (context, update) => AlertDialog(
                 title: Text('Source priority · ${selected.round()}'),
-                content: Slider(
+                content: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const Text('Higher priority lines are preferred first.'),
+                  Slider(
                   value: selected,
                   min: 0,
                   max: 100,
-                  divisions: 20,
+                  divisions: 100,
                   label: '${selected.round()}',
                   onChanged: (value) => update(() => selected = value),
-                ),
+                  ),
+                ]),
                 actions: [
                   TextButton(
                       onPressed: () => Navigator.pop(dialog),
@@ -256,7 +263,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
                 ],
               )),
     );
-    if (priority == null || !mounted) return;
+    if (priority == null || priority == current || !mounted) return;
     await _change('github_priority',
         {'url': 'https://github.com/$repository', 'priority': priority});
   }
@@ -275,8 +282,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
     final displayName = row['display_name']?.toString();
     final enabled = row['enabled'] == true;
     final count = row['entries'] ?? 0;
-    final files = (row['sync_files'] as List? ??
-        (repository == 'darkbyteprojects/iptv_png' ? failedFiles : const []));
+    final files = (row['sync_files'] as List? ?? const []);
     final checked = DateTime.tryParse('${row['sync_checked_at']}')?.toLocal();
     final priority = (row['priority'] as num?)?.toInt() ?? 0;
     final status = !enabled
@@ -299,17 +305,21 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
         'Last check · ${DateFormat.MMMd().add_jm().format(checked)}',
       if (files.isNotEmpty) 'Unreadable · ${files.take(3).join(', ')}',
       if (priority > 0) 'Priority $priority',
-    ].join('\n');
+    ].join(' • ');
     return Card(
       child: Row(
         children: [
           Expanded(
-            child: SwitchListTile(
-              title: Text(displayName ?? repository),
-              subtitle: Text(detail),
-              value: enabled,
-              onChanged:
-                  _busy ? null : (enabled) => _toggle(repository, enabled),
+            child: ListTile(
+              dense: true,
+              title: Text(displayName ?? repository,
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: Text(detail, maxLines: 2, overflow: TextOverflow.ellipsis),
+              trailing: Switch.adaptive(
+                value: enabled,
+                onChanged:
+                    _busy ? null : (enabled) => _toggle(repository, enabled),
+              ),
             ),
           ),
           PopupMenuButton<String>(
@@ -362,7 +372,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
             ),
           ],
         ),
-        body: FutureBuilder<Map<String, dynamic>>(
+        body: AdminMaxWidth(child: FutureBuilder<Map<String, dynamic>>(
           future: _listing,
           builder: (context, snapshot) {
             if (!snapshot.hasData && !snapshot.hasError) {
@@ -417,15 +427,36 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
                       'Latest sync failed. The saved catalogue is still available.',
                     ),
                   if (_busy) const LinearProgressIndicator(),
+                  TextField(
+                    controller: _search,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    textInputAction: TextInputAction.search,
+                    decoration: InputDecoration(
+                      hintText: 'Search sources',
+                      prefixIcon: const Icon(Icons.search),
+                      isDense: true,
+                      suffixIcon: _query.isEmpty ? null : IconButton(
+                        tooltip: 'Clear search',
+                        icon: const Icon(Icons.close),
+                        onPressed: () => setState(() { _search.clear(); _query = ''; }),
+                      ),
+                    ),
+                    onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
+                  ),
+                  const SizedBox(height: 8),
                   for (final row in (data['entries'] as List? ?? const [])
-                      .whereType<Map>())
+                      .whereType<Map>()
+                      .where((row) => _query.isEmpty ||
+                          '${row['repository']} ${row['display_name'] ?? ''}'
+                              .toLowerCase().contains(_query)))
                     _sourceCard(row, failed,
                         state['unavailable_source_files'] as List? ?? const []),
                 ],
               ),
             );
           },
-        ),
+        )),
       );
 }
 
@@ -445,7 +476,11 @@ class _RestoreSourcesDialogState extends State<_RestoreSourcesDialog> {
     super.dispose();
   }
 
-  void _restore() {
+  void _restore() async {
+    if (_text.text.length > 512 * 1024) {
+      setState(() => _error = 'Backup is too large (max 512 KB).');
+      return;
+    }
     try {
       final value = jsonDecode(_text.text);
       if (value is! Map<String, dynamic> ||
@@ -454,7 +489,24 @@ class _RestoreSourcesDialogState extends State<_RestoreSourcesDialog> {
           (value['sources'] as List).isEmpty) {
         throw const FormatException();
       }
-      Navigator.pop(context, value);
+      final count = (value['sources'] as List).length;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text('Restore $count source(s)?'),
+          content: const Text(
+              'Existing entries in the backup will be updated.'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(dialog, false),
+                child: const Text('Cancel')),
+            FilledButton(
+                onPressed: () => Navigator.pop(dialog, true),
+                child: const Text('Restore')),
+          ],
+        ),
+      );
+      if (ok == true && mounted) Navigator.pop(context, value);
     } catch (_) {
       setState(() => _error = 'Paste a valid NCA source backup.');
     }
@@ -572,6 +624,7 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
   };
   late bool _custom = _editing;
   bool _busy = false;
+  final _search = TextEditingController();
   final _form = GlobalKey<FormState>();
   final _urlFocus = FocusNode();
   Map<String, dynamic>? _preview;
@@ -579,6 +632,7 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
 
   @override
   void dispose() {
+    _search.dispose();
     _url.dispose();
     _urlFocus.dispose();
     for (final controller in _fields.values) {
@@ -635,7 +689,7 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
         Row(children: [
           for (final value in [item['home_logo'], item['away_logo']])
             if (value is String && value.startsWith('https://'))
-              Image.network(value,
+              Image.network(value, cacheWidth: 56,
                   height: 24,
                   width: 28,
                   errorBuilder: (_, __, ___) => const SizedBox.shrink()),
@@ -660,8 +714,12 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
     return uri == null ||
             uri.scheme != 'https' ||
             uri.host.toLowerCase() != 'github.com' ||
+            uri.userInfo.isNotEmpty ||
+            uri.hasQuery ||
+            uri.hasFragment ||
             parts == null ||
-            parts.length != 2
+            parts.length != 2 ||
+            parts.last.toLowerCase().endsWith('.git')
         ? 'Enter a public GitHub repository URL (https://github.com/owner/repo).'
         : null;
   }
@@ -816,9 +874,9 @@ class _GithubSourceFormState extends State<_GithubSourceForm> {
                   Text('$count entries · $format'),
                   Text('Repository Matches / Live 2 · $football'),
                   Text('Combat Sports · $combat'),
-                  Text((preview['files'] as List).take(3).join(', ')),
+                  Text(((preview['files'] as List?) ?? const []).take(3).join(', ')),
                   for (final item
-                      in (preview['sample'] as List).whereType<Map>())
+                      in ((preview['sample'] as List?) ?? const []).whereType<Map>())
                     _previewMatch(item),
                 ],
               ],

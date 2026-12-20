@@ -1979,11 +1979,11 @@
               ...(dataSaver()?{restrictions:{maxHeight:connectionInfo().saveData?480:720}}:{})},
             manifest:{
               retryParameters:{
-                maxAttempts:3,
+                maxAttempts:2,
                 baseDelay:iosDash?250:300,
                 backoffFactor:1.45,
                 fuzzFactor:.2,
-                timeout:8000
+                timeout:6000
               },
               dash:{
                 autoCorrectDrift:true
@@ -2005,11 +2005,11 @@
               allowMediaSourceRecoveries:true,
               minTimeBetweenRecoveries:iosDash?2:5,
               retryParameters:{
-                maxAttempts:3,
+                maxAttempts:2,
                 baseDelay:iosDash?250:300,
                 backoffFactor:1.45,
                 fuzzFactor:.2,
-                timeout:8000
+                timeout:6000
               }
             }
           };
@@ -2032,8 +2032,12 @@
           player.configure(shakaConfig);
           const rawKeyId=String(source.keyId||source.key_id||'').trim();
           const rawKeyData=String(source.keyData||source.key_data||'').trim();
-          let keyId=rawKeyId.replace(/[^0-9a-f]/gi,'').toLowerCase();
-          let keyData=rawKeyData.replace(/[^0-9a-f]/gi,'').toLowerCase();
+          // W-11: never silently mutate a key by stripping non-hex chars.
+          // Inline pairs are legacy-only (old APK/backend); a malformed
+          // pair is ignored when a license URL exists, else rejected.
+          const inlineValid=/^[0-9a-f]{32}$/i.test(rawKeyId)&&/^[0-9a-f]{32}$/i.test(rawKeyData);
+          let keyId=inlineValid?rawKeyId.toLowerCase():'';
+          let keyData=inlineValid?rawKeyData.toLowerCase():'';
           const licenseUrl=clearKeyLicenseUrl(source,index);
           let licensedKeys=null;
           if(!(keyId&&keyData)&&licenseUrl){
@@ -2430,11 +2434,14 @@
       if(['input','textarea','select'].includes(targetTag)||
           !menuPanel.classList.contains('hidden'))return;
       const key=String(event.key||'').toLowerCase();
+      // V44: Space/Enter on a focused button keeps native activation
+      // (no double toggle); j/l seek like the skip buttons.
+      if((key===' '||key==='enter')&&targetTag==='button')return;
       if(key===' '||key==='k'){event.preventDefault();playPauseButton.click()}
       else if(key==='f')fullscreenButton.click();
       else if(key==='m'){video.muted=!video.muted;revealControls()}
-      else if(key==='arrowleft')skipBackButton.click();
-      else if(key==='arrowright')skipNextButton.click();
+      else if(key==='arrowleft'||key==='j')skipBackButton.click();
+      else if(key==='arrowright'||key==='l')skipNextButton.click();
     });
     function normalizeIOSPlaybackRate(){
       if(!isIOS())return;

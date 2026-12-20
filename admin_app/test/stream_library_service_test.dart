@@ -74,7 +74,8 @@ void main() {
       safeStreamLocation(
         'https://cdn.example.test/path/master.m3u8?token=do-not-show#part',
       ),
-      'cdn.example.test/path/master.m3u8',
+      // Host only: path/query can carry signed tokens (A-25 masking).
+      'cdn.example.test',
     );
   });
 }

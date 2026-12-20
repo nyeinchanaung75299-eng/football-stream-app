@@ -15,6 +15,10 @@ class SuppressedSourceLinesPage extends StatefulWidget {
 class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
   late Future<List<Map<String, dynamic>>> _rows = _load();
   String? _busyKey;
+  String _query = '';
+  final _search = TextEditingController();
+  @override
+  void dispose() { _search.dispose(); super.dispose(); }
 
   Future<List<Map<String, dynamic>>> _load() async {
     final rows = await Supabase.instance.client
@@ -130,7 +134,7 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
         ),
       ],
     ),
-    body: FutureBuilder<List<Map<String, dynamic>>>(
+    body: AdminMaxWidth(child: FutureBuilder<List<Map<String, dynamic>>>(
       future: _rows,
       builder: (context, snapshot) {
         if (!snapshot.hasData && !snapshot.hasError) {
@@ -143,7 +147,10 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
             retryLabel: 'Retry loading deleted lines',
           );
         }
-        final lines = snapshot.data!;
+        final allLines = snapshot.data!;
+        final lines = _query.isEmpty ? allLines : allLines.where((line) =>
+            '${(line['channels'] as Map?)?['name']} ${(line['channel_source_catalog'] as Map?)?['name']} ${line['source_line_id']}'
+                .toLowerCase().contains(_query)).toList();
         return RefreshIndicator(
           onRefresh: () async { _refresh(); await _rows; },
           child: ListView(
@@ -159,7 +166,31 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
                 'healthy lines continue updating.',
               ),
               const SizedBox(height: 12),
-              if (lines.isEmpty)
+              if (snapshot.hasError)
+                const ListTile(leading: Icon(Icons.cloud_off_outlined),
+                  title: Text('Refresh failed — showing saved list')),
+              TextField(
+                controller: _search,
+                autocorrect: false, enableSuggestions: false,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  hintText: 'Search deleted lines', isDense: true,
+                  prefixIcon: const Icon(Icons.search),
+                  suffixIcon: _query.isEmpty ? null : IconButton(
+                    tooltip: 'Clear search', icon: const Icon(Icons.close),
+                    onPressed: () => setState(() { _search.clear(); _query = ''; })),
+                ),
+                onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
+              ),
+              Padding(padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Semantics(liveRegion: true,
+                  child: Text('${lines.length} of ${allLines.length} deleted lines',
+                      style: const TextStyle(fontSize: 12)))),
+              if (lines.isEmpty && _query.isNotEmpty)
+                ListTile(title: const Text('No matching deleted lines'),
+                  trailing: TextButton(onPressed: () => setState(() { _search.clear(); _query = ''; }),
+                    child: const Text('Clear search'))),
+              if (lines.isEmpty && _query.isEmpty)
                 const ListTile(
                   leading: Icon(Icons.check_circle_outline),
                   title: Text('No suppressed source lines'),
@@ -194,6 +225,6 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
           ),
         );
       },
-    ),
+    )),
   );
 }

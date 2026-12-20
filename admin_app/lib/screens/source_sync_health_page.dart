@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../widgets/admin_feedback.dart';
 
 import '../services/connected_channel_source.dart';
 import '../services/highlights_service.dart';
@@ -96,7 +97,7 @@ class _SourceSyncHealthPageState extends State<SourceSyncHealthPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Source Sync Health')),
-      body: RefreshIndicator(
+      body: AdminMaxWidth(child: RefreshIndicator(
         onRefresh: _refresh,
         child: ListView(
           padding: const EdgeInsets.all(16),
@@ -115,7 +116,7 @@ class _SourceSyncHealthPageState extends State<SourceSyncHealthPage> {
             for (final state in _states) _sourceCard(state),
           ],
         ),
-      ),
+      )),
     );
   }
 

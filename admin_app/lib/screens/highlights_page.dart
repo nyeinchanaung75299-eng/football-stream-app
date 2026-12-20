@@ -1,5 +1,6 @@
 import 'highlight_matches_page.dart';
 import '../widgets/admin_feedback.dart';
+import '../widgets/secret_text.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -36,9 +37,10 @@ class _HighlightsPageState extends State<HighlightsPage> {
     super.initState();
     _scroll.addListener(_loadNearEnd);
     _load();
-    _refreshTimer = Timer.periodic(const Duration(minutes: 5), (_) {
+    _refreshTimer = Timer.periodic(const Duration(minutes: 15), (_) {
       final state = WidgetsBinding.instance.lifecycleState;
       if (state == null || state == AppLifecycleState.resumed) {
+        // Periodic refresh bypasses the 15-minute cache guard.
         _refreshIfVisible(force: true);
       }
     });
@@ -76,12 +78,12 @@ class _HighlightsPageState extends State<HighlightsPage> {
   }
 
   Future<void> _load({bool force = false, bool more = false}) {
-    if (_inFlight != null && more) return _inFlight!;
+    if (_inFlight != null) return _inFlight!; // A-23 dedupe, incl. force
     if (!force &&
         !more &&
         _loadedQuery == _search.text.trim() &&
         _loadedAt != null &&
-        DateTime.now().difference(_loadedAt!) < const Duration(minutes: 5)) {
+        DateTime.now().difference(_loadedAt!) < const Duration(minutes: 15)) {
       return Future.value();
     }
     if (!more) _epoch++;
@@ -271,20 +273,20 @@ class _HighlightsPageState extends State<HighlightsPage> {
                                                       fontWeight:
                                                           FontWeight.bold)),
                                               const SizedBox(height: 6),
-                                              SelectableText(
-                                                  line['stream_url'].toString(),
-                                                  maxLines: 1),
+                                              SecretText(
+                                                  label: 'URL',
+                                                  value: line['stream_url']
+                                                      .toString()),
                                               for (final field in [
                                                 'referer',
                                                 'origin',
                                                 'user_agent'
                                               ])
                                                 if (line[field] != null)
-                                                  SelectableText(
-                                                      '$field: ${line[field]}',
-                                                      style: const TextStyle(
-                                                          fontSize: 12),
-                                                      maxLines: 1),
+                                                  SecretText(
+                                                      label: field,
+                                                      value: line[field]
+                                                          .toString()),
                                               const SizedBox(height: 8),
                                               Text(
                                                   checks[line['id']] ??
@@ -348,10 +350,10 @@ class _HighlightsPageState extends State<HighlightsPage> {
                                                   },
                                             child:
                                                 Text(adding.contains(line['id'])
-                                                    ? 'ADDING…'
+                                                    ? 'Adding…'
                                                     : added.contains(line['id'])
-                                                        ? 'ADDED ✓'
-                                                        : 'ADD')),
+                                                        ? 'Added ✓'
+                                                        : 'Add')),
                                       ]),
                                       Wrap(spacing: 6, children: [
                                         TextButton.icon(
@@ -464,7 +466,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
                   },
             icon: const Icon(Icons.refresh)),
       ]),
-      body: Column(children: [
+      body: AdminMaxWidth(child: Column(children: [
         Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
             child: TextField(
@@ -577,6 +579,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
                                     borderRadius: BorderRadius.circular(8),
                                     child: Image.network(
                                         row['thumbnail_url'].toString(),
+                                        cacheWidth: 128,
                                         width: 64,
                                         height: 48,
                                         fit: BoxFit.cover,
@@ -599,7 +602,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
                             onTap: _opening ? null : () => _details(row)));
                   },
                 ))),
-      ]),
+      ])),
     );
   }
 }
@@ -616,6 +619,7 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
   String? deleting, error;
   bool loading = false, hasMore = true;
   int pageSize = 50;
+  int _visibleSaved = 50;
   @override
   void initState() {
     super.initState();
@@ -705,7 +709,7 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
             tooltip: 'Refresh saved highlights',
             onPressed: loading ? null : reload, icon: const Icon(Icons.refresh))
       ]),
-      body: RefreshIndicator(
+      body: AdminMaxWidth(child: RefreshIndicator(
           onRefresh: reload,
           child: ListView(
               physics: const AlwaysScrollableScrollPhysics(),
@@ -762,8 +766,8 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
                   const Padding(
                       padding: EdgeInsets.all(24),
                       child: Text(
-                          'No saved highlights. Use ADD on a source link.')),
-                for (final row in items)
+                          'No saved highlights. Use Add on a source link.')),
+                for (final row in items.take(_visibleSaved))
                   ListTile(
                       title: Text(row['title']?.toString() ?? 'Highlight'),
                       subtitle: Text(row['video_url']?.toString() ?? '',
@@ -774,9 +778,13 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
                               ? () => remove(row)
                               : null,
                           icon: const Icon(Icons.delete_outline))),
+                if (items.length > _visibleSaved)
+                  OutlinedButton(
+                      onPressed: () => setState(() => _visibleSaved += 50),
+                      child: Text('Show more loaded (${_visibleSaved} of ${items.length})')),
                 if (hasMore && items.isNotEmpty)
                   OutlinedButton(
                       onPressed: loading ? null : () => reload(more: true),
                       child: const Text('Load more highlights')),
-              ])));
+              ]))));
 }

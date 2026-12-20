@@ -105,9 +105,7 @@ Map<String, dynamic> streamLibraryPayload({
 String safeStreamLocation(String value) {
   final uri = Uri.tryParse(value.trim());
   if (uri == null || uri.host.isEmpty) return 'Private HLS stream';
-  final path = uri.path.isEmpty ? '/' : uri.path;
-  final shown = '${uri.host}$path';
-  return shown.length <= 90 ? shown : '${shown.substring(0, 87)}…';
+  return uri.host; // path segments can contain tokens (A-52)
 }
 
 class StreamLibraryService {
@@ -115,12 +113,13 @@ class StreamLibraryService {
 
   final SupabaseClient _client;
 
-  Future<List<StreamLibraryEntry>> list() async {
+  Future<List<StreamLibraryEntry>> list({int limit = 200}) async {
     final rows = await _client
         .from('stream_library')
         .select(_libraryColumns)
         .order('last_used_at', ascending: false, nullsFirst: false)
         .order('updated_at', ascending: false)
+        .limit(limit)
         .timeout(const Duration(seconds: 10));
     return List<Map<String, dynamic>>.from(rows)
         .map(StreamLibraryEntry.fromMap)
@@ -149,18 +148,22 @@ class StreamLibraryService {
   }
 
   Future<void> markUsed(String id) async {
-    await _client
+    final rows = await _client
         .from('stream_library')
         .update({'last_used_at': DateTime.now().toUtc().toIso8601String()})
         .eq('id', id)
+        .select('id')
         .timeout(const Duration(seconds: 10));
+    if (rows.isEmpty) throw StateError('Library entry was not updated.');
   }
 
   Future<void> delete(String id) async {
-    await _client
+    final rows = await _client
         .from('stream_library')
         .delete()
         .eq('id', id)
+        .select('id')
         .timeout(const Duration(seconds: 10));
+    if (rows.isEmpty) throw StateError('Library entry was not deleted.');
   }
 }

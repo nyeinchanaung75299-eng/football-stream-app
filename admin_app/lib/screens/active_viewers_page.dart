@@ -19,10 +19,17 @@ class _ActiveViewersPageState extends State<ActiveViewersPage> {
     final result = await Supabase.instance.client
         .rpc('viewer_activity_report')
         .timeout(const Duration(seconds: 12));
-    return Map<String, dynamic>.from(result as Map);
+    return result is Map ? Map<String, dynamic>.from(result) : <String, dynamic>{};
   }
 
-  void _refresh() => setState(() => _report = _load());
+  bool _refreshing = false;
+  void _refresh() {
+    if (_refreshing) return;
+    _refreshing = true;
+    final next = _load();
+    setState(() => _report = next);
+    next.whenComplete(() => _refreshing = false).ignore();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -40,7 +47,7 @@ class _ActiveViewersPageState extends State<ActiveViewersPage> {
           ),
         ],
       ),
-      body: FutureBuilder<Map<String, dynamic>>(
+      body: AdminMaxWidth(child: FutureBuilder<Map<String, dynamic>>(
         future: _report,
         builder: (context, snapshot) {
           if (!snapshot.hasData && !snapshot.hasError) {
@@ -57,7 +64,7 @@ class _ActiveViewersPageState extends State<ActiveViewersPage> {
           final total = (report['month'] as num?) ?? 0;
           final lastSeen =
               DateTime.tryParse(report['last_seen_at']?.toString() ?? '');
-          final versions = (report['versions'] as List).whereType<Map>();
+          final versions = (report['versions'] as List? ?? const []).whereType<Map>();
           return Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 760),
@@ -95,7 +102,7 @@ class _ActiveViewersPageState extends State<ActiveViewersPage> {
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(format.format(report[key] as num),
+                                  Text(format.format((report[key] as num?) ?? 0),
                                       style: theme.textTheme.headlineSmall
                                           ?.copyWith(
                                               fontWeight: FontWeight.w800)),
@@ -134,12 +141,16 @@ class _ActiveViewersPageState extends State<ActiveViewersPage> {
                                   style: theme.textTheme.titleMedium,
                                 )),
                                 Text(
-                                    '${format.format(row['count'] as num)} · ${((row['count'] as num) * 100 / total).toStringAsFixed(1)}%'),
+                                    '${format.format((row['count'] as num?) ?? 0)} · ${total == 0 ? '0.0' : (((row['count'] as num?) ?? 0) * 100 / total).toStringAsFixed(1)}%'),
                               ],
                             ),
                             const SizedBox(height: 8),
                             LinearProgressIndicator(
-                              value: (row['count'] as num) / total,
+                              value: total == 0
+                                  ? 0
+                                  : (((row['count'] as num?) ?? 0) / total)
+                                      .clamp(0.0, 1.0)
+                                      .toDouble(),
                               borderRadius: BorderRadius.circular(6),
                             ),
                           ],
@@ -151,7 +162,7 @@ class _ActiveViewersPageState extends State<ActiveViewersPage> {
             ),
           );
         },
-      ),
+      )),
     );
   }
 }

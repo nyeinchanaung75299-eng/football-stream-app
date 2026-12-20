@@ -20,7 +20,11 @@ List<Map<String, dynamic>> groupRepositoryFixtures(
 ) {
   final groups = <String, Map<String, dynamic>>{};
   for (final fixture in fixtures) {
-    final ids = (fixture['repository_entry_ids'] as List).cast<String>();
+    final rawIds = fixture['repository_entry_ids'];
+    final ids = rawIds is List
+        ? rawIds.map((e) => e.toString()).where((e) => e.isNotEmpty).toList()
+        : <String>[];
+    if (ids.isEmpty) continue;
     final league = _key(fixture['league_name']);
     // The publish endpoint requires a named competition to reuse a match.
     final hasNamedLeague = !_genericLeagues.contains(
@@ -48,8 +52,10 @@ List<Map<String, dynamic>> groupRepositoryFixtures(
       continue;
     }
 
-    final existingIds = (existing['repository_entry_ids'] as List)
-        .cast<String>();
+    final rawExisting = existing['repository_entry_ids'];
+    final existingIds = rawExisting is List
+        ? rawExisting.map((e) => e.toString()).toList()
+        : <String>[];
     if (existingIds.contains(ids.first)) continue;
     final entry = existing['repository_entry'] as Map;
     final addedEntry = fixture['repository_entry'] as Map;

@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
+import '../services/myanmar_time.dart';
 import '../services/connected_channel_source.dart';
 import 'channels_page.dart';
 import '../widgets/admin_feedback.dart';
@@ -16,8 +16,15 @@ class _RepositoryChannelUpdatesPageState extends State<RepositoryChannelUpdatesP
   static const _backendPageSize=100;
   Future<Map<String,dynamic>> load()=>source.request('updates',{'page':AdminSubPaging.backendPage(page,pageSize,_backendPageSize)});
   void refresh(){if(mounted)setState(()=>data=load());}
-  String time(Object? value){final t=DateTime.tryParse(value?.toString()??'');return t==null?'Not checked':DateFormat('dd MMM, h:mm a').format(t.toLocal());}
+  String time(Object? value){final t=DateTime.tryParse(value?.toString()??'');return t==null?'Not checked':myanmarLabel(t);}
   Future<void> sync()async{
+    if(working)return;
+    final ok=await showDialog<bool>(context:context,builder:(dialog)=>AlertDialog(
+      title:const Text('Check source updates?'),
+      content:const Text('This checks imported channel sources on the server.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(dialog,false),child:const Text('Cancel')),
+        FilledButton(onPressed:()=>Navigator.pop(dialog,true),child:const Text('Check'))]));
+    if(ok!=true||!mounted)return;
     setState(()=>working=true);
     try{
       final result=await source.request('sync');refresh();
@@ -29,15 +36,17 @@ class _RepositoryChannelUpdatesPageState extends State<RepositoryChannelUpdatesP
   @override
   Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Channel source updates'),actions:[
     IconButton(tooltip:'Check source updates',onPressed:working?null:sync,icon:const Icon(Icons.sync)),
-  ]),body:FutureBuilder<Map<String,dynamic>>(future:data,builder:(context,snapshot){
+  ]),body:AdminMaxWidth(child: FutureBuilder<Map<String,dynamic>>(future:data,builder:(context,snapshot){
     if(snapshot.hasError&&!snapshot.hasData)return AdminErrorPanel(message:'Could not load channel source updates. Check your connection and retry.',onRetry:refresh,retryLabel:'Retry source updates');
     if(!snapshot.hasData)return const Center(child:CircularProgressIndicator());
-    final allRows=(snapshot.data!['entries'] as List).whereType<Map>().toList();
+    final allRows=(snapshot.data!['entries'] as List? ?? const []).whereType<Map>().toList();
     final rows=AdminSubPaging.slice(allRows,page,pageSize,_backendPageSize);
     return Column(children:[
-      const Padding(padding:EdgeInsets.all(12),child:Text('Imported channels are checked hourly. Only configurations verified against published media are updated.')),
+      Padding(padding:const EdgeInsets.all(12),child:Text(snapshot.hasError
+        ? 'Refresh failed — showing saved updates. Imported channels are checked hourly.'
+        : '${(snapshot.data!['total'] as num?)?.toInt() ?? allRows.length} imported channels • checked hourly. Only configurations verified against published media are updated.')),
       if(working||snapshot.connectionState==ConnectionState.waiting||snapshot.hasError)const LinearProgressIndicator(),
-      Expanded(child:RefreshIndicator(onRefresh:()async{refresh();await data;},child:ListView.builder(itemCount:rows.length,itemBuilder:(_,i){
+      Expanded(child:RefreshIndicator(onRefresh:()async{refresh();await data;},child:rows.isEmpty?ListView(physics:const AlwaysScrollableScrollPhysics(),children:const [Padding(padding:EdgeInsets.all(24),child:Text('No channel source updates yet. Pull to refresh.'))]):ListView.builder(itemCount:rows.length,itemBuilder:(_,i){
         final row=rows[i];final pending=row['configuration_pending']==true||row['configuration_status']=='requires_drm';
         final missing=row['source_missing']==true;
         return ListTile(title:Text(row['name']?.toString()??row['label']?.toString()??'Channel'),
@@ -52,5 +61,5 @@ class _RepositoryChannelUpdatesPageState extends State<RepositoryChannelUpdatesP
         onPage:(value){final backendChanged=AdminSubPaging.backendPage(value,pageSize,_backendPageSize)!=AdminSubPaging.backendPage(page,pageSize,_backendPageSize);page=value;if(backendChanged){refresh();}else{setState((){});}},
         onPageSize:(value){page=0;pageSize=value;refresh();}),
     ]);
-  }));
+  })));
 }

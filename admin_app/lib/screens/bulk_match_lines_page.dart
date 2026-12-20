@@ -1,3 +1,4 @@
+import '../services/error_logging.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -17,7 +18,12 @@ class BulkMatchLinesPage extends StatefulWidget {
 
 class _BulkMatchLinesPageState extends State<BulkMatchLinesPage> {
   final _exit = FormExitHandle();
-  late final List<Map<String, dynamic>> _rows = [...widget.rows];
+  late final List<Map<String, dynamic>> _rows = [
+    for (final row in {
+      for (final row in widget.rows) row['id'].toString(): row
+    }.values)
+      row
+  ];
   late final Map<String, bool> _active = {
     for (final row in widget.rows)
       row['id'].toString(): row['is_active'] == true,
@@ -53,11 +59,18 @@ class _BulkMatchLinesPageState extends State<BulkMatchLinesPage> {
   }
   String? _error;
 
-  bool _hasChanges() => _rows.indexed.any((entry) {
-        final (index, row) = entry;
-        return row['id'] != widget.rows[index]['id'] ||
-            _active[row['id'].toString()] != (row['is_active'] == true);
-      });
+  bool _hasChanges() {
+    if (_rows.length != widget.rows.length) return true;
+    final original = {
+      for (final row in widget.rows) row['id'].toString(): row
+    };
+    return _rows.indexed.any((entry) {
+      final (index, row) = entry;
+      return widget.rows[index]['id'] != row['id'] ||
+          _active[row['id'].toString()] !=
+              (original[row['id'].toString()]?['is_active'] == true);
+    });
+  }
 
   @override
   void dispose() {
@@ -113,7 +126,8 @@ class _BulkMatchLinesPageState extends State<BulkMatchLinesPage> {
         setState(() => _error = error.code == '40001'
             ? 'These lines changed. Go back, refresh them and try again.'
             : 'Could not save line changes.');
-    } catch (_) {
+    } catch (caught, stack) {
+      logCaughtError('bulk lines save', caught, stack);
       if (mounted)
         setState(() =>
             _error = 'Save could not be confirmed. Refresh before retrying.');
@@ -181,7 +195,9 @@ class _BulkMatchLinesPageState extends State<BulkMatchLinesPage> {
                               .toString()),
                       subtitle: Text(
                           'Position ${index + 1} of ${_rows.length} · '
-                          '${_active[id] == true ? 'Active' : 'Inactive'}'),
+                          '${_active[id] == true ? 'Active' : 'Inactive'} · '
+                          '${row['stream_type'] ?? ''} · '
+                          '${row['health_status'] ?? 'not checked'}'),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -199,19 +215,13 @@ class _BulkMatchLinesPageState extends State<BulkMatchLinesPage> {
                                 : () => _move(index, 1),
                             icon: const Icon(Icons.arrow_downward),
                           ),
-                          Semantics(
-                            container: true,
-                            label: _active[id] == true
-                                ? 'Line is active'
-                                : 'Line is inactive',
-                            child: Switch(
+                          Switch(
                               value: _active[id] == true,
                               onChanged: _saving
                                   ? null
                                   : (value) =>
                                       setState(() => _active[id] = value),
                             ),
-                          ),
                         ],
                       ),
                     );
@@ -232,9 +242,12 @@ class _BulkMatchLinesPageState extends State<BulkMatchLinesPage> {
                 ),
               SafeArea(
                 minimum: const EdgeInsets.all(12),
-                child: FilledButton(
+                child: SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
                   onPressed: _saving || !_hasChanges() ? null : _save,
                   child: Text(_saving ? 'Saving…' : 'Save lines'),
+                  ),
                 ),
               ),
             ],

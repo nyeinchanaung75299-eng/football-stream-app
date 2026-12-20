@@ -503,23 +503,19 @@ final _nonLatin = RegExp(
 final _unsupportedMatchScript = RegExp(
   r'[^\x20-\x7e\u00a0-\u024f\u0300-\u036f\u1000-\u109f\u1e00-\u1eff\u2000-\u206f\uaa60-\uaa7f\ua9e0-\ua9ff]',
 );
-final _aliasPattern = RegExp(
-  (_footballAliases.keys.toList()..sort((a, b) => b.length.compareTo(a.length)))
-      .map(RegExp.escape)
-      .join('|'),
-);
+final _aliasPattern = RegExp((_footballAliases.keys.toList()
+      ..sort((a, b) => b.length.compareTo(a.length)))
+    .map(RegExp.escape)
+    .join('|'));
 
-/// Viewer-7: unknown-alias curation log. Names that still contain an
-/// unsupported script after known-alias translation are recorded locally
-/// (deduped, capped, persisted) so they can be curated into aliases later.
-/// Local only: nothing is uploaded; the list is surfaced in the diagnostics
-/// copy-report. Streamer nicknames are never recorded (privacy).
+/// Viewer-7: unknown-alias curation log (local only, deduped, capped;
+/// surfaced in the diagnostics copy-report; nicknames never recorded).
 class UnknownFootballNames {
   static const _key = 'unknown_football_names_v1';
   static const _cap = 50;
   static final _seen = <String>{};
   static final _entries = <String>[];
-
+  static bool _persistScheduled = false;
   static List<String> get entries => List.unmodifiable(_entries);
 
   static void record(String kind, String original) {
@@ -531,8 +527,17 @@ class UnknownFootballNames {
     while (_entries.length > _cap) {
       _seen.remove(_entries.removeAt(0));
     }
-    debugPrint('[unknown-football-name] $entry');
-    unawaited(_persist());
+    if (kDebugMode) debugPrint('[unknown-football-name] $entry');
+    // V27: batch persistence; no prefs write per build side effect.
+    // A microtask coalesces a build burst without leaving a pending
+    // timer behind (widget tests, app teardown).
+    if (!_persistScheduled) {
+      _persistScheduled = true;
+      scheduleMicrotask(() {
+        _persistScheduled = false;
+        unawaited(_persist());
+      });
+    }
   }
 
   static Future<void> _persist() async {
@@ -562,14 +567,28 @@ class UnknownFootballNames {
 
   @visibleForTesting
   static void resetForTest() {
+    _persistScheduled = false;
     _seen.clear();
     _entries.clear();
+    _translationCache.clear();
   }
 }
+
+// V27: memoised translations; card builds must not rerun the alias regex.
+final _translationCache = <String, String>{};
 
 /// Applies known translations only. Unknown manual names remain untouched.
 String englishFootballName(Object? value, {String kind = 'team'}) {
   final original = _nameCandidates(value).firstOrNull ?? '';
+  final key = '$kind\u0000$original';
+  final cached = _translationCache[key];
+  if (cached != null) return cached;
+  final result = _translateFootballName(original, kind: kind);
+  if (_translationCache.length >= 500) _translationCache.clear();
+  return _translationCache[key] = result;
+}
+
+String _translateFootballName(String original, {String kind = 'team'}) {
   final translated = original
       .replaceAllMapped(_aliasPattern, (m) => _footballAliases[m[0]]!)
       .replaceAll('（', '(')
@@ -600,12 +619,7 @@ Iterable<String> _nameCandidates(Object? value) sync* {
     yield value.trim();
   } else if (value is Map) {
     for (final field in const [
-      'name_en',
-      'en_name',
-      'english_name',
-      'nameEn',
-      'englishName',
-      'en',
+      'name_en', 'en_name', 'english_name', 'nameEn', 'englishName', 'en',
       'name',
     ]) {
       yield* _nameCandidates(value[field]);
@@ -613,12 +627,8 @@ Iterable<String> _nameCandidates(Object? value) sync* {
   }
 }
 
-String _englishCandidate(
-  Iterable<Object?> values,
-  String fallback, {
-  String kind = 'team',
-  bool translateFootball = true,
-}) {
+String _englishCandidate(Iterable<Object?> values, String fallback,
+    {String kind = 'team', bool translateFootball = true}) {
   String? originalName;
   for (final value in values) {
     for (final candidate in _nameCandidates(value)) {
@@ -649,12 +659,7 @@ String _identityToken(Object? value) {
   for (final unit in raw.codeUnits) {
     hash ^= unit;
     // Shift/add keeps the low 32 bits exact in both Dart VM and JavaScript.
-    hash =
-        (hash +
-            (hash << 1) +
-            (hash << 4) +
-            (hash << 7) +
-            (hash << 8) +
+    hash = (hash + (hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) +
             (hash << 24)) &
         0xffffffff;
   }
@@ -668,52 +673,41 @@ String _fallback(String label, Object? id) {
 
 /// Also normalizes old API, mirror and on-device cache rows for YYZB.
 Map<String, dynamic> englishSourceMatch(
-  Map<String, dynamic> row,
-  String source,
-) {
-  if (source.toLowerCase() != 'yyzb') return row;
+    Map<String, dynamic> row, String source) {
+  if (source.toLowerCase() != 'yyzb') {
+    // V27: known-alias translation on every source; unknown stays untouched.
+    final result = Map<String, dynamic>.from(row);
+    for (final field in const ['home_team', 'away_team', 'league']) {
+      final value = result[field];
+      if (value is String && value.trim().isNotEmpty) {
+        result[field] = englishFootballName(value,
+            kind: field == 'league' ? 'league' : 'team');
+      }
+    }
+    return result;
+  }
   final id = row['source_id'] ?? row['schedule_id'] ?? row['id'];
   final result = Map<String, dynamic>.from(row);
   result['original_home_team'] ??= row['home_team'];
   result['original_away_team'] ??= row['away_team'];
   result['original_league'] ??= row['league'];
   result['home_team'] = _englishCandidate([
-    row['home_team_en'],
-    row['original_home_team'],
-    row['homeNameEn'],
-    row['hostNameEn'],
-    row['homeTeamNameEn'],
-    row['home_team'],
-    row['homeName'],
-    row['hostName'],
+    row['home_team_en'], row['original_home_team'], row['homeNameEn'],
+    row['hostNameEn'], row['homeTeamNameEn'], row['home_team'],
+    row['homeName'], row['hostName'],
   ], _fallback('Home team', id));
   result['away_team'] = _englishCandidate([
-    row['away_team_en'],
-    row['original_away_team'],
-    row['awayNameEn'],
-    row['guestNameEn'],
-    row['awayTeamNameEn'],
-    row['away_team'],
-    row['awayName'],
-    row['guestName'],
+    row['away_team_en'], row['original_away_team'], row['awayNameEn'],
+    row['guestNameEn'], row['awayTeamNameEn'], row['away_team'],
+    row['awayName'], row['guestName'],
   ], _fallback('Away team', id));
-  result['league'] = _englishCandidate(
-    [
-      row['league_en'],
-      row['original_league'],
-      row['leagueNameEn'],
-      row['subCateNameEn'],
-      row['competitionNameEn'],
-      row['league'],
-      row['leagueName'],
-      row['subCateName'],
-    ],
-    _fallback(
-      'Football league',
-      row['league_id'] ?? row['subCateId'] ?? row['competition_id'],
-    ),
-    kind: 'league',
-  );
+  result['league'] = _englishCandidate([
+    row['league_en'], row['original_league'], row['leagueNameEn'],
+    row['subCateNameEn'], row['competitionNameEn'], row['league'],
+    row['leagueName'], row['subCateName'],
+  ], _fallback('Football league',
+      row['league_id'] ?? row['subCateId'] ?? row['competition_id']),
+      kind: 'league');
   final rawAnchors = row['anchors'];
   if (rawAnchors is List) {
     result['anchors'] = rawAnchors.asMap().entries.map((entry) {
@@ -746,25 +740,14 @@ String _audioLanguage(String name) {
 
 String englishSourceAnchorName(Map<String, dynamic> anchor, int index) {
   final raw = [
-    anchor['original_nick_name'],
-    anchor['nick_name'],
-    anchor['nickName'],
+    anchor['original_nick_name'], anchor['nick_name'], anchor['nickName'],
     anchor['name'],
   ].expand(_nameCandidates).join(' ');
-  final preferred = _englishCandidate(
-    [
-      anchor['nick_name_en'],
-      anchor['nickNameEn'],
-      anchor['name_en'],
-      anchor['en_name'],
-      anchor['english_name'],
-      anchor['nick_name'],
-      anchor['nickName'],
-      anchor['name'],
-    ],
-    'Streamer ${index + 1}',
-    translateFootball: false,
-  );
+  final preferred = _englishCandidate([
+    anchor['nick_name_en'], anchor['nickNameEn'], anchor['name_en'],
+    anchor['en_name'], anchor['english_name'], anchor['nick_name'],
+    anchor['nickName'], anchor['name'],
+  ], 'Streamer ${index + 1}', translateFootball: false);
   final language = _audioLanguage(raw);
   return language.isEmpty ||
           preferred.toLowerCase().contains(language.toLowerCase())

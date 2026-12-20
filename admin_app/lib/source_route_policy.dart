@@ -42,28 +42,51 @@ class SourceRoutePolicy {
     return _probe ??= _probePrimary().whenComplete(() => _probe = null);
   }
 
+  // W-22: probe BOTH Cloudflare aliases in parallel before spending
+  // Vercel; the ccwu.cc alias may be reachable when us.ci is blocked.
+  Future<bool> _probeBase(http.Client client, String base) async {
+    try {
+      final response = await client
+          .get(Uri.parse('$base/health'),
+              headers: const {'Accept': 'application/json'})
+          .timeout(probeTimeout);
+      if (response.statusCode != 200) return false;
+      final data = jsonDecode(response.body);
+      return data is Map &&
+          (data['ok'] == true ||
+              data['status'] == 'ok' ||
+              data['service'] is String);
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<String> _probePrimary() async {
     final client = _clientFactory();
     var base = vercelBackupBase;
     try {
-      final response = await client.get(
-          Uri.parse('$cloudflarePublicBase/health'),
-          headers: const {'Accept': 'application/json'}).timeout(probeTimeout);
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data is Map &&
-            (data['ok'] == true ||
-                data['status'] == 'ok' ||
-                data['service'] is String)) base = cloudflarePublicBase;
+      final results = await Future.wait([
+        _probeBase(client, cloudflarePublicBase),
+        _probeBase(client, cloudflarePublicBaseAlt),
+      ]);
+      if (results[0]) {
+        base = cloudflarePublicBase;
+      } else if (results[1]) {
+        base = cloudflarePublicBaseAlt;
       }
-    } catch (error) {
-      debugPrint('Cloudflare health probe failed (${error.runtimeType})');
     } finally {
       client.close();
     }
     _base = base;
-    _until = _now().add(const Duration(minutes: 1));
+    _until = _now().add(Duration(minutes: base == vercelBackupBase ? 1 : 1));
     return base;
+  }
+
+  /// W-22: drop the cached route choice on network/VPN change so the
+  /// next read re-probes Cloudflare instead of staying on Vercel.
+  void invalidate() {
+    _base = null;
+    _until = null;
   }
 
   void failed(String base) {

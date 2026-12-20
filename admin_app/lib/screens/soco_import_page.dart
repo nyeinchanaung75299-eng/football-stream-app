@@ -1029,7 +1029,9 @@ class _SocoImportPageState extends State<SocoImportPage> {
             target.userInfo.isEmpty) {
           try {
             final scan =
-                await const WebsiteDetectorService().scan(page, browser: true);
+                // Admin-initiated import of a configured source's player page.
+                await const WebsiteDetectorService()
+                    .scan(page, browser: true, authorized: true);
             if (!current()) return;
             lines = scan.links
                 .where((item) => item['type'] == 'hls')

@@ -23,9 +23,9 @@ void main() {
     });
     expect(rows, isEmpty);
     expect(calls, [cloudflarePublicBase]);
-    expect(probes, 1);
+    expect(probes, 2); // W-22: both Cloudflare aliases probed
     await policy.preferred();
-    expect(probes, 1);
+    expect(probes, 2); // W-22: both Cloudflare aliases probed
   });
   test(
       'blocked Cloudflare uses one shared cheap probe, never duplicate extraction',
@@ -50,7 +50,7 @@ void main() {
     gate.complete(http.Response('blocked', 403));
     expect(await first, 'one');
     expect(await second, 'two');
-    expect(probes, 1);
+    expect(probes, 2); // W-22: both Cloudflare aliases probed
     expect(calls, [vercelBackupBase, vercelBackupBase]);
   });
   test(
@@ -85,12 +85,12 @@ void main() {
         now: () => now,
         clientFactory: () => MockClient((_) async {
               probes++;
-              return http.Response(probes == 1 ? 'blocked' : '{"ok":true}',
-                  probes == 1 ? 403 : 200);
+              return http.Response(probes <= 2 ? 'blocked' : '{"ok":true}',
+                  probes <= 2 ? 403 : 200);
             }));
     expect(await policy.preferred(), vercelBackupBase);
     now = now.add(const Duration(minutes: 2));
     expect(await policy.preferred(), cloudflarePublicBase);
-    expect(probes, 2);
+    expect(probes, 4);
   });
 }

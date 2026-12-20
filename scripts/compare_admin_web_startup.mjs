@@ -151,9 +151,11 @@ try{
   });
   const output={conditions:'Chromium headless, local gzip static host, 8 Mbps, 40ms simulated latency',
     basePath, samplesPerBuild, before:[],after:[]};
-  for(const [index,key] of ['before','after'].entries()){
-    const url='http://127.0.0.1:'+ports[index]+basePath;
-    for(let i=0;i<samplesPerBuild;i++){
+  // Q2-13: interleave before/after samples so runner thermal/order bias
+  // cannot masquerade as a regression or an improvement.
+  for(let i=0;i<samplesPerBuild;i++){
+    for(const [index,key] of ['before','after'].entries()){
+      const url='http://127.0.0.1:'+ports[index]+basePath;
       // Paired navigations use the same document URL. Only the cold run
       // clears the browser cache; the warm run reuses the downloaded assets.
       const sampleUrl=url+'?sample='+i;
@@ -187,6 +189,23 @@ try{
       JSON.stringify(comparison,null,2)+'\n');
   }
   process.stdout.write('STARTUP_COMPARISON='+JSON.stringify(comparison)+'\n');
+  // Q2-13: fail on a clear P50 regression instead of only reporting it.
+  // Threshold is deliberately coarse (P95 of n=10 is noise); tighten via
+  // NCA_BENCHMARK_MAX_REGRESSION_PCT once baselines are stable.
+  const maxRegressionPct=Number(process.env.NCA_BENCHMARK_MAX_REGRESSION_PCT||25);
+  let regressed=false;
+  for(const state of ['cold','warm']){
+    for(const metric of ['firstFrameMs','totalAssetBytes']){
+      const before=result.before[state][metric].p50;
+      const after=result.after[state][metric].p50;
+      if(before&&after&&after>before*(1+maxRegressionPct/100)){
+        process.stderr.write('REGRESSION '+state+' '+metric+' p50 '+before+' -> '+after+
+          ' (>'+maxRegressionPct+'%)\n');
+        regressed=true;
+      }
+    }
+  }
+  if(regressed)process.exitCode=1;
 }finally{
   try{ws?.close()}catch(_){}
   if (chrome) {

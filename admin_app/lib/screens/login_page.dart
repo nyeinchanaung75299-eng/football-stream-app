@@ -1,4 +1,5 @@
 import '../services/admin_identity.dart';
+import '../widgets/admin_feedback.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -27,6 +28,7 @@ class _LoginPageState extends State<LoginPage> {
   String? emailError;
   String? passwordError;
   bool _slowSignIn = false;
+  int _generation = 0;
 
   @override
   void dispose() {
@@ -47,6 +49,7 @@ class _LoginPageState extends State<LoginPage> {
     });
     if (emailError != null || passwordError != null) return;
 
+    final generation = ++_generation;
     setState(() {
       loading = true;
       _slowSignIn = false;
@@ -62,6 +65,12 @@ class _LoginPageState extends State<LoginPage> {
       await AdminIdentity.signIn(address, secret)
           // Allow the Auth relay to finish waiting on Supabase.
           .timeout(const Duration(seconds: 45));
+      if (generation != _generation) {
+        // Cancelled while signing in: do not suddenly enter Dashboard.
+        await AdminIdentity.signOut();
+        return;
+      }
+      password.clear();
       unawaited(
         AnalyticsService.capture(
           'admin password verified',
@@ -73,6 +82,8 @@ class _LoginPageState extends State<LoginPage> {
         ),
       );
     } catch (error) {
+      if (generation != _generation) return;
+      password.clear();
       final issue = classifySignInError(error);
       final status = adminAuthHttpStatus(error);
       unawaited(
@@ -90,7 +101,9 @@ class _LoginPageState extends State<LoginPage> {
       if (mounted) setState(() => signInError = issue.message);
     } finally {
       slow.cancel();
-      if (mounted) setState(() => loading = false);
+      if (mounted && generation == _generation) {
+        setState(() => loading = false);
+      }
     }
   }
 
@@ -100,7 +113,7 @@ class _LoginPageState extends State<LoginPage> {
     final colors = theme.colorScheme;
 
     return Scaffold(
-      body: SafeArea(
+      body: AdminMaxWidth(child: SafeArea(
         child: Stack(
           children: [
             Positioned(top: 8, right: 8, child: const ThemeModeButton()),
@@ -246,14 +259,52 @@ class _LoginPageState extends State<LoginPage> {
                                   : const Icon(Icons.login_rounded),
                               label: Text(
                                 widget.connecting
-                                    ? 'CONNECTING...'
+                                    ? 'Please wait…'
                                     : loading
                                     ? 'SIGNING IN...'
                                     : signInError == null
-                                    ? 'SIGN IN'
+                                    ? 'Sign in'
                                     : 'Try again',
                               ),
                             ),
+                          ),
+                          if (loading)
+                            TextButton(
+                              onPressed: () => setState(() {
+                                _generation++;
+                                loading = false;
+                                _slowSignIn = false;
+                              }),
+                              child: const Text('Cancel sign-in'),
+                            ),
+                          TextButton(
+                            onPressed: loading || widget.connecting
+                                ? null
+                                : () async {
+                                    final address = email.text.trim();
+                                    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                                        .hasMatch(address)) {
+                                      setState(() => emailError =
+                                          'Enter your admin email first.');
+                                      return;
+                                    }
+                                    try {
+                                      await AdminIdentity.resetPassword(
+                                              address)
+                                          .timeout(
+                                              const Duration(seconds: 15));
+                                      if (mounted) {
+                                        setState(() => signInError =
+                                            'Password reset email sent. Check your inbox.');
+                                      }
+                                    } catch (_) {
+                                      if (mounted) {
+                                        setState(() => signInError =
+                                            'Could not send reset email. Try again later.');
+                                      }
+                                    }
+                                  },
+                            child: const Text('Forgot password?'),
                           ),
                           const SizedBox(height: 14),
                           Row(
@@ -283,7 +334,7 @@ class _LoginPageState extends State<LoginPage> {
             ),
           ],
         ),
-      ),
+      )),
     );
   }
 }

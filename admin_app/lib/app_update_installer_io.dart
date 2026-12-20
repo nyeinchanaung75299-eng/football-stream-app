@@ -23,6 +23,7 @@ Future<void> downloadAndInstallApk(
   Future<Directory> Function()? temporaryDirectory,
   Future<void> Function(String, ApkAction)? deliverVerifiedFile,
   void Function(double value)? onProgress,
+  bool Function()? isCancelled,
 }) async {
   final expected = expectedSha256.trim().toLowerCase();
   if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(expected)) {
@@ -36,11 +37,17 @@ Future<void> downloadAndInstallApk(
   const maxBytes = 45 * 1024 * 1024;
   final client = clientFactory?.call() ?? http.Client();
   final dir = await (temporaryDirectory?.call() ?? getTemporaryDirectory());
+  // Partial file is keyed by the expected hash so a later call can resume
+  // the same release but never mixes bytes from another one (A-33).
+  final partial = File('${dir.path}/NCA-admin-update-${expected.substring(0, 12)}.part');
   final file = File('${dir.path}/NCA-admin-update.apk');
-  var received = 0;
+  var received = await partial.exists() ? await partial.length() : 0;
+  if (received > maxBytes) {
+    await partial.delete();
+    received = 0;
+  }
   int? total;
   try {
-    if (await file.exists()) await file.delete();
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
         final request = http.Request('GET', uri);
@@ -55,7 +62,7 @@ Future<void> downloadAndInstallApk(
           // The object could have changed. Re-fetch from byte zero.
           received = 0;
           total = null;
-          if (await file.exists()) await file.delete();
+          if (await partial.exists()) await partial.delete();
           if (attempt == 2) throw StateError('APK range no longer valid.');
           continue;
         }
@@ -81,13 +88,16 @@ Future<void> downloadAndInstallApk(
           throw StateError('APK download size is outside the safe limit.');
         }
 
-        final sink = file.openWrite(
+        final sink = partial.openWrite(
           mode: append ? FileMode.append : FileMode.write,
         );
         try {
           await for (final chunk in response.stream.timeout(
             const Duration(seconds: 20),
           )) {
+            if (isCancelled?.call() == true) {
+              throw StateError('APK download cancelled.');
+            }
             sink.add(chunk);
             received += chunk.length;
             if (received > maxBytes) {
@@ -113,14 +123,22 @@ Future<void> downloadAndInstallApk(
     }
 
     if (received == 0) throw StateError('APK download was empty.');
-    final digest = await sha256.bind(file.openRead()).first;
+    final digest = await sha256.bind(partial.openRead()).first;
     if (digest.toString().toLowerCase() != expected) {
+      await partial.delete();
       throw StateError('Downloaded APK failed SHA-256 verification.');
     }
+    if (await file.exists()) await file.delete();
+    await partial.rename(file.path);
     onProgress?.call(1);
     if (deliverVerifiedFile != null) {
       await deliverVerifiedFile(file.path, action);
       return;
+    }
+    Future<void> cleanup() async {
+      try {
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
     }
     // Export only after hash verification. Android's document picker and
     // FileProvider require no photo/storage permission.
@@ -128,6 +146,7 @@ Future<void> downloadAndInstallApk(
       await FlutterFileDialog.saveFile(
           params: SaveFileDialogParams(
               sourceFilePath: file.path, fileName: 'NCA-admin-update.apk'));
+      await cleanup();
       return;
     }
     if (action == ApkAction.share) {
@@ -136,6 +155,7 @@ Future<void> downloadAndInstallApk(
       ], title: 'NCA-admin APK', sharePositionOrigin: sharePositionOrigin));
       if (result.status == ShareResultStatus.unavailable)
         throw StateError('APK sharing unavailable.');
+      await cleanup();
       return;
     }
     final compatibility = await const MethodChannel('nca/apk_inspector')

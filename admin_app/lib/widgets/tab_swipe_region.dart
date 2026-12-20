@@ -33,6 +33,8 @@ class _TabSwipeRegionState extends State<TabSwipeRegion> {
         if (ModalRoute.of(context)?.isCurrent == false ||
             MediaQuery.viewInsetsOf(context).bottom > 0) return;
         final velocity = event.primaryVelocity ?? 0;
+        // A fling back toward the start cancels the swipe (A-60).
+        if (velocity != 0 && velocity.sign != delta.sign && velocity.abs() > 200) return;
         if (delta.abs() < 48 && (delta.abs() < 18 || velocity.abs() < 420)) return;
         final next = widget.index + (delta < 0 ? 1 : -1);
         if (next >= 0 && next < widget.count) widget.onSelected(next);

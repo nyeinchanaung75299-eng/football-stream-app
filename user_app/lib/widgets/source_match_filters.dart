@@ -49,22 +49,22 @@ class SourceMatchFilters extends StatelessWidget {
       label: Text(viewerText(context, 'Today', 'ဒီနေ့'), style: const TextStyle(fontSize: 12.5)),
       selected: todayOnly,
       onSelected: (_) => onTodayChanged(true),
-      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      materialTapTargetSize: MaterialTapTargetSize.padded,
       visualDensity: VisualDensity.compact,
     );
     final allDates = ChoiceChip(
       label: Text(viewerText(context, 'All dates', 'ရက်အားလုံး'), style: const TextStyle(fontSize: 12.5)),
       selected: !todayOnly,
       onSelected: (_) => onTodayChanged(false),
-      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      materialTapTargetSize: MaterialTapTargetSize.padded,
       visualDensity: VisualDensity.compact,
     );
     final leagueButton = OutlinedButton(
       onPressed: () => _pickLeague(context),
       style: OutlinedButton.styleFrom(
-        minimumSize: const Size(0, 36),
+        minimumSize: const Size(0, 48),
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        tapTargetSize: MaterialTapTargetSize.padded,
       ),
       child: Row(
         children: [
@@ -114,7 +114,7 @@ class SourceMatchFilters extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SizedBox(height: 40, child: TextField(
+          SizedBox(height: 48, child: TextField(
             key: const ValueKey('source-match-search'),
             controller: controller,
             onChanged: onQueryChanged,
@@ -150,8 +150,8 @@ class SourceMatchFilters extends StatelessWidget {
               width: double.infinity,
               child: OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, 36),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  minimumSize: const Size(0, 48),
+                  tapTargetSize: MaterialTapTargetSize.padded,
                   visualDensity: VisualDensity.compact,
                 ),
                 onPressed: () => _pickLeague(context),
@@ -177,7 +177,7 @@ class SourceMatchFilters extends StatelessWidget {
                         style: TextStyle(fontSize: 12)),
                     selected: streamsOnly,
                     onSelected: (_) => onStreamsOnlyChanged?.call(true),
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    materialTapTargetSize: MaterialTapTargetSize.padded,
       visualDensity: VisualDensity.compact,
                   ),
                   ChoiceChip(
@@ -186,7 +186,7 @@ class SourceMatchFilters extends StatelessWidget {
                         style: TextStyle(fontSize: 12)),
                     selected: !streamsOnly,
                     onSelected: (_) => onStreamsOnlyChanged?.call(false),
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    materialTapTargetSize: MaterialTapTargetSize.padded,
       visualDensity: VisualDensity.compact,
                   ),
                 ],
@@ -202,7 +202,7 @@ class SourceMatchFilters extends StatelessWidget {
                 tooltip: viewerText(context, 'Refresh matches', 'ပွဲများ ပြန်ဖွင့်မယ်'),
                 onPressed: onRefresh,
                 icon: const Icon(Icons.refresh_rounded, size: 20),
-                constraints: const BoxConstraints(minHeight: 36, minWidth: 36),
+                constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
               ),
             ],
           ),

@@ -120,7 +120,7 @@ class ChannelSourceService {
 
   Future<List<Map<String, dynamic>>> list() async {
     final rows = <Map<String, dynamic>>[];
-    for (var offset = 0; ; offset += 500) {
+    for (var offset = 0; offset < 5000; offset += 500) {
       final page = await client
         .from('channels')
         .select('id,name,category,image_url,is_active,sort_order')
@@ -133,6 +133,7 @@ class ChannelSourceService {
       rows.addAll(List<Map<String, dynamic>>.from(page));
       if (page.length < 500) return rows;
     }
+    return rows;
   }
 
   /// Load verified EPG channel-to-football associations once for picker search.

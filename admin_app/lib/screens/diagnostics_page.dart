@@ -1,4 +1,6 @@
+import '../services/error_logging.dart';
 import 'dart:convert';
+import '../widgets/admin_feedback.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -39,7 +41,8 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
       await _service.run(onResult: (result) {
         if (mounted) setState(() => _results.add(result));
       });
-    } catch (_) {
+    } catch (caught, stack) {
+      logCaughtError('diagnostics run', caught, stack);
       if (mounted) {
         setState(() => _error = 'Checks could not finish. Try again.');
       }
@@ -64,7 +67,8 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar())
             .showSnackBar(const SnackBar(content: Text('Results copied.')));
       }
-    } catch (_) {
+    } catch (caught, stack) {
+      logCaughtError('diagnostics copy', caught, stack);
       if (mounted) {
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
             const SnackBar(content: Text('Could not copy results.')));
@@ -77,7 +81,7 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
     final theme = Theme.of(context);
     final failed =
         _results.any((result) => result.status == CheckStatus.failed);
-    return ListView(
+    return AdminMaxWidth(child: ListView(
       key: const PageStorageKey('admin-diagnostics'),
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
       children: [
@@ -128,14 +132,15 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
                   'No matches, streams or account settings are changed.'),
             ),
           ),
-        for (final result in _results) _ResultCard(result: result),
+        for (final result in _results)
+          _ResultCard(key: ValueKey(result.title), result: result),
       ],
-    );
+    ));
   }
 }
 
 class _ResultCard extends StatelessWidget {
-  const _ResultCard({required this.result});
+  const _ResultCard({super.key, required this.result});
 
   final DiagnosticResult result;
 

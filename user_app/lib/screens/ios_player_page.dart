@@ -22,6 +22,29 @@ import '../widgets/ios_compact_player_controls.dart';
 /// Android deliberately keeps its Media3 player. Web/Safari keeps the shared
 /// browser player. This page avoids WKWebView for the iOS app so live HLS/DASH
 /// playback uses native decoding, caching and A/V sync.
+/// V20: accept hex, base64 and base64url 16-byte keys. Stripping
+/// non-hex characters mangled base64 keys instead of decoding them.
+String decodeIosCencKey(Object? value) {
+  final raw = (value ?? '').toString().trim();
+  if (raw.isEmpty) return '';
+  final hex = raw.replaceAll(RegExp(r'[\s:-]'), '');
+  if (RegExp(r'^[0-9a-fA-F]{32}$').hasMatch(hex)) return hex.toLowerCase();
+  try {
+    final padded = raw.padRight(
+      raw.length + (4 - raw.length % 4) % 4,
+      '=',
+    );
+    final bytes = base64Url.decode(padded);
+    if (bytes.length != 16) return '';
+    return bytes
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join();
+  } on FormatException {
+    return '';
+  }
+}
+
+
 class IOSPlayerPage extends StatefulWidget {
   const IOSPlayerPage({
     super.key,
@@ -57,9 +80,20 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
   // License JWK key (hex) by license URL, for this player session
   // only. Never persisted and never logged.
   final Map<String, String> _licenseKeyCache = {};
-  bool _hasPendingRoute(int index) =>
-      !_routeOverrides.containsKey(index) &&
-      (widget.sources[index]['routeFallbackUrl'] ?? '').toString().isNotEmpty;
+  bool _hasPendingRoute(int index) {
+    if (_routeOverrides.containsKey(index)) return false;
+    final uri = Uri.tryParse(
+        (widget.sources[index]['routeFallbackUrl'] ?? '').toString());
+    return uri != null &&
+        uri.scheme == 'https' &&
+        const {
+          'football-api.nyeinchanaung.us.ci',
+          'football-api.nyeinchanaung.ccwu.cc',
+          'football-public-api.nyeinchanaung75299-eng.workers.dev',
+          'nca25-live-relay.vercel.app',
+          'nca-network-backup-test.vercel.app',
+        }.contains(uri.host);
+  }
 
   final Set<int> _failedLines = <int>{};
 
@@ -83,6 +117,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
   double _userPlaybackRate = 1.0;
   bool _controlsVisible = true;
   Timer? _controlsTimer;
+  bool _controlsArmScheduled = false;
   String? _switchMessage;
   Timer? _switchTimer;
   bool _showResumePrompt = false;
@@ -136,7 +171,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       configuration: const mk.PlayerConfiguration(
         // Large enough to absorb VPN jitter without forcing a huge startup
         // buffer. Native mpv cache controls below decide when playback begins.
-        bufferSize: 48 * 1024 * 1024,
+        bufferSize: 24 * 1024 * 1024,
       ),
     );
     _videoController = VideoController(
@@ -160,7 +195,13 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
 
 
     _listenToPlayer();
-    unawaited(_openLine(_selectedIndex, userSelected: true));
+    if (widget.sources.isEmpty) {
+      // V20: terminal error instead of an opening overlay forever.
+      _opening = false;
+      _errorText = 'No stream line is available for this match.';
+    } else {
+      unawaited(_openLine(_selectedIndex, userSelected: true));
+    }
   }
 
   void _onSourcesUpdated() {
@@ -175,7 +216,9 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
         if (_disposed) return;
         if (_acceptProgress && (value || _sawPlayingInAttempt)) {
           if (value) _sawPlayingInAttempt = true;
-          _userPaused = !value;
+          // V20: an OS background pause is not a user pause; recording it
+          // as one suppresses the resume prompt on return.
+          if (_foreground) _userPaused = !value;
           _syncProgressSuspension();
         }
         if (value) {
@@ -264,7 +307,9 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     _subscriptions.add(
       _player.stream.completed.listen((completed) {
         if (!_disposed && _acceptProgress && _foreground && completed) {
-          if (_sourceType(widget.sources[_selectedIndex]) == 'mp4') {
+          final finite = _sourceType(widget.sources[_selectedIndex]) == 'mp4' ||
+              widget.sources[_selectedIndex]['viewerTab'] == 'hl';
+          if (finite) {
             // A finite file ending normally is not a failed live stream. Keep
             // the watchdog suspended until the user starts playback again.
             _userPaused = true;
@@ -420,14 +465,8 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     return headers;
   }
 
-  String _normalizedCencKey(Map<String, dynamic> source) {
-    final raw = (source['keyData'] ?? source['key_data'] ?? '')
-        .toString()
-        .trim()
-        .replaceAll(RegExp(r'[^0-9a-fA-F]'), '')
-        .toLowerCase();
-    return raw.length == 32 ? raw : '';
-  }
+  String _normalizedCencKey(Map<String, dynamic> source) =>
+      decodeIosCencKey(source['keyData'] ?? source['key_data']);
 
   /// Backend-3: mpv/FFmpeg needs the raw CENC key, so when the list
   /// no longer carries inline `key_data` the JWK is fetched from the
@@ -446,6 +485,13 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     if (uri == null ||
         uri.scheme != 'https' ||
         uri.userInfo.isNotEmpty ||
+        !const {
+          'football-api.nyeinchanaung.us.ci',
+          'football-api.nyeinchanaung.ccwu.cc',
+          'football-public-api.nyeinchanaung75299-eng.workers.dev',
+          'nca25-live-relay.vercel.app',
+          'nca-network-backup-test.vercel.app',
+        }.contains(uri.host) ||
         uri.pathSegments.length != 3 ||
         uri.pathSegments[0] != 'p' ||
         uri.pathSegments[1].isEmpty ||
@@ -481,11 +527,8 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       if (key.isEmpty) return '';
       // Refuse a license whose key id does not match the line's
       // advertised key id (when that id is a plain 16-byte hex value).
-      final advertisedKid = (source['keyId'] ?? source['key_id'] ?? '')
-          .toString()
-          .trim()
-          .replaceAll(RegExp(r'[^0-9a-fA-F]'), '')
-          .toLowerCase();
+      final advertisedKid =
+          decodeIosCencKey(source['keyId'] ?? source['key_id']);
       final licenseKid = hexOf(jwk['kid']);
       if (advertisedKid.length == 32 &&
           licenseKid.isNotEmpty &&
@@ -539,10 +582,12 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       'cache-pause-wait': '1',
       'cache-pause-initial': 'yes',
       'demuxer-readahead-secs': '8',
-      'demuxer-max-bytes': '48MiB',
+      'demuxer-max-bytes': '24MiB',
       // Never leak format/key options from the previously selected line.
       'demuxer-lavf-format': '',
       'demuxer-lavf-o': '',
+      // V20: never leak the HLS bitrate cap into DASH/MP4 lines.
+      'hls-bitrate': 'no',
     }.entries) {
       if (!await property(entry.key, entry.value)) return false;
     }
@@ -564,7 +609,8 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
           return false;
       }
     }
-    await _player.setRate(1.0);
+    // V20: preserve the user's chosen rate across lines.
+    await _player.setRate(_userPlaybackRate);
     return current();
   }
 
@@ -896,12 +942,18 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     // Viewer-23: true fullscreen in landscape when chrome is hidden.
     final showChrome = !landscape || _controlsVisible || _errorText != null;
     // Rotating into landscape must also auto-hide chrome, not only taps.
+    // V20: arm via post-frame, never as a build side effect.
     if (landscape &&
         _controlsVisible &&
         !_opening &&
         _errorText == null &&
-        _controlsTimer?.isActive != true) {
-      _armControlsAutoHide();
+        _controlsTimer?.isActive != true &&
+        !_controlsArmScheduled) {
+      _controlsArmScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _controlsArmScheduled = false;
+        if (mounted) _armControlsAutoHide();
+      });
     }
     return Scaffold(
       backgroundColor: Colors.black,

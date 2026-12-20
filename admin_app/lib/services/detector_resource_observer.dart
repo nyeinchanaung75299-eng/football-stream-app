@@ -83,7 +83,7 @@ const detectorResourceObserver = r'''
   document.addEventListener('loadedmetadata',scan,true);
   // A child can load a player after the main page's load event. Each frame's
   // local scan retains that route, including cross-origin frames and MSE.
-  const timer=setInterval(scan,1500);
+  const timer=setInterval(scan,4000); setTimeout(()=>clearInterval(timer),90000);
   window.addEventListener('pagehide',()=>clearInterval(timer),{once:true});
   scan();
 })();

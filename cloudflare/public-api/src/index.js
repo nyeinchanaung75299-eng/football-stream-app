@@ -1695,7 +1695,13 @@ async function protectedClientLinks(raw, env, publicOrigin) {
   const nowSeconds = Math.floor(now / 1000);
   // 2h cap (was 3h): long enough for a full match without a list refresh,
   // short enough to bound a leaked bearer session. See Backend-5 note.
-  const maxLifetime = 2 * 60 * 60;
+  // B2-14: operator may shorten via PLAYBACK_SESSION_TTL_SECONDS
+  // (clamped 30m-2h) once player manifest-refresh is verified; default
+  // unchanged so old APKs are not cut mid-match.
+  const configuredTtl = Number(env.PLAYBACK_SESSION_TTL_SECONDS);
+  const maxLifetime = Number.isFinite(configuredTtl) && configuredTtl > 0
+    ? Math.min(2 * 60 * 60, Math.max(30 * 60, Math.floor(configuredTtl)))
+    : 2 * 60 * 60;
   const legacyInlineKey = env.LEGACY_CLEARKEY_INLINE === "1";
   // B2-33: cap the list and encrypt with bounded parallelism so a huge
   // line list cannot slow the stream-list response unboundedly.
@@ -1746,7 +1752,8 @@ async function protectedClientLinks(raw, env, publicOrigin) {
     // Stateless encrypted session: every playback request can validate and
     // decrypt the token locally, so HLS/DASH segment requests no longer read
     // or write Workers KV.
-    const sessionToken = await encryptPlaybackSession(session, backendSecret);
+    const sessionToken = await encryptPlaybackSession(session,
+      playbackSessionSecret(env, backendSecret));
 
     return {
       id: link.id,
@@ -1821,13 +1828,14 @@ function isFawaSession(session) {
 
 async function handleProtectedPlayback(request, sessionToken, childPath, env) {
   const backendSecret = env.PLAYBACK_BACKEND_SECRET?.trim() || "";
-  if (!backendSecret) {
+  if (!backendSecret && !env.PLAYBACK_SESSION_SECRET?.trim()) {
     return json({ error: "Protected playback is unavailable." }, 503);
   }
 
   let session;
   try {
-    session = await decryptPlaybackSession(sessionToken, backendSecret);
+    session = await decryptPlaybackSession(sessionToken,
+      playbackSessionDecryptSecrets(env, backendSecret));
   } catch (_) {
     return json({ error: "Invalid or expired playback session." }, 410, {
       "Cache-Control": "no-store",
@@ -2052,9 +2060,18 @@ function claimPlaybackBudget(request, sessionToken) {
   // changes and relay hops); a hotlinked token hits these quickly.
   const id = sessionToken.slice(0, 22);
   const now = Date.now();
+  // B2-19 (free alternative to paid WAF/DO global limiting): hard-cap
+  // the per-isolate map with expiry + oldest-first eviction. No KV
+  // writes, no paid add-on; limits still multiply across isolates,
+  // which is the accepted free-plan trade-off (owner decision).
   if (PLAYBACK_BUDGETS.size > 4096) {
     for (const [key, value] of PLAYBACK_BUDGETS) {
       if (value.expiresAt <= now && value.active === 0) PLAYBACK_BUDGETS.delete(key);
+    }
+    while (PLAYBACK_BUDGETS.size > 8192) {
+      const oldest = PLAYBACK_BUDGETS.keys().next().value;
+      if (oldest === id) break;
+      PLAYBACK_BUDGETS.delete(oldest);
     }
   }
   let entry = PLAYBACK_BUDGETS.get(id);
@@ -2065,7 +2082,9 @@ function claimPlaybackBudget(request, sessionToken) {
   const ip = request.headers.get("CF-Connecting-IP") || "unknown";
   // Relayed viewers share Vercel egress IPs, so distinct-IP counting only
   // applies to direct clients; concurrency/bytes still bound relay abuse.
-  if (!isRelayedRequest(request)) entry.ips.add(ip);
+  const countsIp = !isRelayedRequest(request);
+  const distinctIps = countsIp && !entry.ips.has(ip)
+    ? entry.ips.size + 1 : entry.ips.size;
   let released = false;
   const release = () => {
     if (released) return;
@@ -2073,10 +2092,14 @@ function claimPlaybackBudget(request, sessionToken) {
     entry.active = Math.max(0, entry.active - 1);
   };
   if (entry.active >= PLAYBACK_MAX_CONCURRENT ||
-      entry.ips.size > PLAYBACK_MAX_DISTINCT_IPS ||
+      distinctIps > PLAYBACK_MAX_DISTINCT_IPS ||
       entry.bytes >= PLAYBACK_MAX_BYTES) {
+    // B2-19: a REJECTED claim must not pollute the budget — the IP is
+    // recorded only after a successful claim, so rejected IPs cannot
+    // block the legitimate viewer who owns the session.
     return { ok: false, entry, release };
   }
+  if (countsIp) entry.ips.add(ip);
   entry.active += 1;
   return { ok: true, entry, release };
 }
@@ -2491,6 +2514,24 @@ async function playbackSessionKey(secret) {
   );
 }
 
+// B2-11: playback sessions get their OWN secret so rotating the gateway
+// read/write secrets no longer invalidates in-flight playback/ClearKey
+// sessions. PLAYBACK_SESSION_SECRET is optional: unset keeps the legacy
+// behaviour (encrypt with the gateway secret). Decrypt accepts, in
+// order, the dedicated secret, the legacy gateway secret (sessions
+// minted before the dedicated secret was set, max 2h), and
+// PLAYBACK_SESSION_SECRET_OLD during a dedicated-secret rotation.
+function playbackSessionSecret(env, backendSecret) {
+  return env?.PLAYBACK_SESSION_SECRET?.trim() || backendSecret;
+}
+function playbackSessionDecryptSecrets(env, backendSecret) {
+  return [...new Set([
+    env?.PLAYBACK_SESSION_SECRET?.trim(),
+    backendSecret,
+    env?.PLAYBACK_SESSION_SECRET_OLD?.trim(),
+  ].filter(Boolean))];
+}
+
 async function encryptPlaybackSession(session, secret) {
   const key = await playbackSessionKey(secret);
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -2511,27 +2552,36 @@ async function encryptPlaybackSession(session, secret) {
   return bytesToBase64Url(combined);
 }
 
-async function decryptPlaybackSession(token, secret) {
+async function decryptPlaybackSession(token, secrets) {
   const combined = base64UrlToBytes(token);
   if (combined.length <= 28) throw new Error("Invalid playback token.");
   const iv = combined.slice(0, 12);
   const ciphertext = combined.slice(12);
-  const key = await playbackSessionKey(secret);
-  const plain = await crypto.subtle.decrypt(
-    {
-      name: "AES-GCM",
-      iv,
-      additionalData: PLAYBACK_SESSION_AAD,
-      tagLength: 128,
-    },
-    key,
-    ciphertext,
-  );
-  const session = JSON.parse(new TextDecoder().decode(plain));
-  if (!session || typeof session !== "object") {
-    throw new Error("Invalid playback session.");
+  const candidates = Array.isArray(secrets) ? secrets : [secrets];
+  let lastError = null;
+  for (const secret of candidates) {
+    try {
+      const key = await playbackSessionKey(secret);
+      const plain = await crypto.subtle.decrypt(
+        {
+          name: "AES-GCM",
+          iv,
+          additionalData: PLAYBACK_SESSION_AAD,
+          tagLength: 128,
+        },
+        key,
+        ciphertext,
+      );
+      const session = JSON.parse(new TextDecoder().decode(plain));
+      if (!session || typeof session !== "object") {
+        throw new Error("Invalid playback session.");
+      }
+      return session;
+    } catch (error) {
+      lastError = error;
+    }
   }
-  return session;
+  throw lastError || new Error("Invalid playback session.");
 }
 
 async function encryptTarget(targetUrl, sessionKey) {

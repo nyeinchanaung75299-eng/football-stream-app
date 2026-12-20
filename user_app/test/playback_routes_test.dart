@@ -15,6 +15,7 @@ void main() {
         'headers': {'Referer': 'https://provider.example/'},
         'keyId': 'test-key-id',
         'keyData': 'test-key-data',
+        'hasClearKey': true,
       };
       final result = playbackSources([original]);
       expect(result, hasLength(1));
@@ -26,8 +27,14 @@ void main() {
         result.single['routeFallbackUrl'],
         '$vercelBackupBase/p/token/manifest.mpd?e=1',
       );
-      for (final field in ['id', 'label', 'headers', 'keyId', 'keyData'])
+      for (final field in ['id', 'label', 'headers'])
         expect(result.single[field], original[field]);
+      // W-11: non-hex inline keys are dropped; the license URL path
+      // carries ClearKey instead of retaining secrets in player state.
+      expect(result.single['keyId'], '');
+      expect(result.single['keyData'], '');
+      expect(result.single['clearkeyLicenseUrl'],
+          '$cloudflarePublicBase/p/token/clearkey');
       expect(
         original['url'],
         'https://football-api.nyeinchanaung.us.ci/p/token/manifest.mpd?e=1',

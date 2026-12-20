@@ -7,6 +7,7 @@ Future<void> downloadAndInstallApk(
   ApkAction action = ApkAction.install,
   Rect? sharePositionOrigin,
   void Function(double value)? onProgress,
+  bool Function()? isCancelled,
 }) async {
   throw UnsupportedError('APK install is only available on Android.');
 }

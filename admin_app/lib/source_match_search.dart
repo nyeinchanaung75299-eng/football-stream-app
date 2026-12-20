@@ -5,8 +5,17 @@ bool sourceMatchMatchesQuery(Map<String, dynamic> match, String query) {
       .toLowerCase();
   final text = [
     match['league'],
+    match['competition'],
+    match['home_team'],
+    match['away_team'],
+    match['source'],
     teams,
     if (teams.contains('tottenham')) 'Spurs စပါး',
+    if (teams.contains('manchester united')) 'Man Utd မန်ယူ',
+    if (teams.contains('manchester city')) 'Man City မန်စီးတီး',
+    if (teams.contains('arsenal')) 'အာဆင်နယ်',
+    if (teams.contains('liverpool')) 'လီဗာပူး',
+    if (teams.contains('chelsea')) 'ချယ်လ်ဆီး',
   ].whereType<String>().join(' ').toLowerCase();
   return query
       .trim()

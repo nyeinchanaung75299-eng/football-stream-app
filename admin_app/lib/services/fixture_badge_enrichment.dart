@@ -17,7 +17,18 @@ String? verifiedBadgeUrl(Object? value) {
   final host = url.host.toLowerCase();
   if (host == 'localhost' || host.endsWith('.internal') || host.endsWith('.local') ||
       host.startsWith('127.') || host.startsWith('10.') ||
-      host.startsWith('192.168.') || host.startsWith('169.254.')) return null;
+      host.startsWith('192.168.') || host.startsWith('169.254.') ||
+      host.startsWith('0.') || host == '::1' || host.startsWith('fe80:') ||
+      host.startsWith('fc') && host.contains(':') ||
+      host.startsWith('fd') && host.contains(':')) return null;
+  final octets = host.split('.').map(int.tryParse).toList();
+  if (octets.length == 4 && octets.every((o) => o != null)) {
+    final a = octets[0]!, b = octets[1]!;
+    // 172.16/12, CGNAT 100.64/10, documentation/benchmark ranges.
+    if ((a == 172 && b >= 16 && b <= 31) ||
+        (a == 100 && b >= 64 && b <= 127) ||
+        a >= 240) return null;
+  }
   return url.toString();
 }
 
@@ -25,6 +36,14 @@ List<Map<String, dynamic>> mergeVerifiedFootballBadges(
   List<Map<String, dynamic>> fixtures,
   List<dynamic> trustedFixtures,
 ) {
+  // Index trusted fixtures by team pair instead of O(fixtures x trusted).
+  final byPair = <String, List<Map>>{};
+  for (final candidate in trustedFixtures) {
+    if (candidate is! Map) continue;
+    final key =
+        '${_teamKey(candidate['home_name'] ?? candidate['home_team'])}|${_teamKey(candidate['away_name'] ?? candidate['away_team'])}';
+    byPair.putIfAbsent(key, () => []).add(candidate);
+  }
   return fixtures.map((fixture) {
     final existingHome = verifiedBadgeUrl(fixture['home_logo']);
     final existingAway = verifiedBadgeUrl(fixture['away_logo']);
@@ -41,8 +60,7 @@ List<Map<String, dynamic>> mergeVerifiedFootballBadges(
     String? homeFallback = verifiedBadgeUrl(fixture['home_logo_fallback']);
     String? awayFallback = verifiedBadgeUrl(fixture['away_logo_fallback']);
     var matched = false;
-    for (final candidate in trustedFixtures) {
-      if (candidate is! Map) continue;
+    for (final candidate in byPair['$home|$away'] ?? const <Map>[]) {
       if (_teamKey(candidate['home_name'] ?? candidate['home_team']) != home ||
           _teamKey(candidate['away_name'] ?? candidate['away_team']) != away) continue;
       final candidateKickoff = DateTime.tryParse(

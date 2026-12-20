@@ -1,3 +1,4 @@
+import '../network_endpoints.dart';
 import '../services/admin_identity.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -30,10 +31,8 @@ class FixtureImportPage extends StatefulWidget {
 }
 
 class _FixtureImportPageState extends State<FixtureImportPage> {
-  static const _pagesColaMirror =
-      'https://nyeinchanaung75299-eng.github.io/football-stream-app/sources/cola.json';
-  static const _rawColaMirror =
-      'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public/sources/cola.json';
+  static const _pagesColaMirror = '$githubPagesBase/sources/cola.json';
+  static const _rawColaMirror = '$rawFeedBase/sources/cola.json';
 
   static final bool _enableNoVpnFallback =
       const String.fromEnvironment(
@@ -60,6 +59,8 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
   }
   bool loading = false;
   bool importing = false;
+  bool _cancelPublish = false;
+  String? _publishProgress;
   String? errorText;
   String? _errorDetails;
   String? _sourceFixtureDiagnostic;
@@ -97,6 +98,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
 
   List<Map<String, dynamic>> fixtures = [];
   final Set<int> selectedIds = {};
+  int _visibleFixtures = 50;
   final Map<String, List<dynamic>> _trustedBadgeFixturesCache = {};
   List<dynamic>? _trustedColaBadgesCache;
   DateTime? _trustedColaBadgesCheckedAt;
@@ -210,8 +212,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       return [];
     }
     final firstPage = combat ? 0 : repositoryPage;
-    final pageCount = combat ? 5 : 1;
-    for (var page = firstPage; page < firstPage + pageCount; page++) {
+    Future<Map<String, dynamic>> fetchPage(int page) async {
       final payload = await hub.request(combat ? 'combat_catalog' : 'catalog', {
         if (!combat) 'kind': 'event',
         if (!combat && repositoryQuery.isNotEmpty) 'query': repositoryQuery,
@@ -219,9 +220,14 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
           'kickoff_day': DateFormat('yyyy-MM-dd').format(requestedDate),
         'page': page,
       });
-      final raw = payload['entries'];
-      if (raw is! List) throw const FormatException('Repository catalog is invalid.');
-      for (final item in raw) {
+      if (payload['entries'] is! List) {
+        throw const FormatException('Repository catalog is invalid.');
+      }
+      return payload;
+    }
+
+    void absorb(Map<String, dynamic> payload) {
+      for (final item in payload['entries'] as List) {
         if (item is Map) entries.add(Map<String, dynamic>.from(item));
       }
       final total = (payload['total'] as num?)?.toInt() ?? entries.length;
@@ -238,9 +244,21 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
         };
         onEmptyDiagnostic?.call(detail);
       }
-      if (raw.isEmpty || entries.length >= total) break;
     }
 
+    final firstPayload = await fetchPage(firstPage);
+    absorb(firstPayload);
+    if (combat) {
+      // Pages 1-4 in parallel with a cap, only when total needs them (A-81).
+      final total =
+          (firstPayload['total'] as num?)?.toInt() ?? entries.length;
+      final extraPages = [
+        for (var page = 1; page < 5 && page * 100 < total; page++) page,
+      ];
+      for (final payload in await Future.wait(extraPages.map(fetchPage))) {
+        absorb(payload);
+      }
+    }
     final rows = <Map<String, dynamic>>[];
     final wanted = DateTime(requestedDate.year, requestedDate.month, requestedDate.day);
     var missingTime = 0;
@@ -450,6 +468,9 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
           _trustedColaBadgesCheckedAt = DateTime.now();
           return trusted;
         } catch (_) {
+          // Cache failures too: no repeated gateway calls per load (A-11).
+          _trustedColaBadgesCache = <dynamic>[];
+          _trustedColaBadgesCheckedAt = DateTime.now();
           return <dynamic>[];
         }
       }
@@ -467,6 +488,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
           _trustedBadgeFixturesCache[fixtureDate] = trusted;
           return trusted;
         } catch (_) {
+          _trustedBadgeFixturesCache[fixtureDate] = <dynamic>[];
           return <dynamic>[];
         }
       }
@@ -574,6 +596,15 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
           fixtureSource == 'repository' || fixtureSource == 'combat' ||
           _myanmarKickoff(row['kickoff_at']) != null).toList();
       if (!current()) return;
+      // 32-bit fixture ids can collide; make selection keys unique (A-22).
+      final seenIds = <int>{};
+      for (final row in timedRows) {
+        var id = row['fixture_id'] as int;
+        while (!seenIds.add(id)) {
+          id++;
+        }
+        row['fixture_id'] = id;
+      }
       setState(() {
         _repositoryPage = page;
         fixtures = nextPage
@@ -648,7 +679,17 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
     final ids = <String>{};
     final client = Supabase.instance.client;
     final userId = AdminIdentity.userId;
+    var index = 0;
     for (final row in chosen) {
+      index++;
+      if (_cancelPublish) {
+        errors.add('Publishing cancelled by operator.');
+        break;
+      }
+      if (mounted) {
+        setState(() =>
+            _publishProgress = 'Publishing $index of ${chosen.length}…');
+      }
       if (!mounted || AdminIdentity.userId != userId) return;
       final entryIds = (row['repository_entry_ids'] as List).cast<String>();
       final title = '${row['home_name']} vs ${row['away_name']}';
@@ -805,7 +846,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
     }
 
     final userId = AdminIdentity.userId;
-    setState(() => importing = true);
+    setState(() { importing = true; _cancelPublish = false; _publishProgress = null; });
 
     try {
       if (!await _confirmPublish(chosen) || !mounted || AdminIdentity.userId != userId) return;
@@ -996,7 +1037,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       showAdminError(context,
           'Publish failed. Check Controls before trying again.', e);
     } finally {
-      if (mounted) setState(() => importing = false);
+      if (mounted) setState(() { importing = false; _publishProgress = null; });
     }
   }
 
@@ -1072,13 +1113,24 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
                       : const Icon(Icons.add_task_rounded),
                   label: Text(
                     importing
-                        ? 'ADDING...'
-                        : 'PUBLISH SELECTED (${selectedIds.length})',
+                        ? 'Adding…'
+                        : 'Publish selected (${selectedIds.length})',
                   ),
                 ),
               ),
             ),
-      body: ListView(
+      body: Column(children: [
+        if (importing && _publishProgress != null)
+          MaterialBanner(
+            content: Text(_publishProgress!),
+            actions: [
+              TextButton(
+                onPressed: () => setState(() => _cancelPublish = true),
+                child: const Text('Cancel'),
+              ),
+            ],
+          ),
+        Expanded(child: AdminMaxWidth(child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
         children: [
           DropdownButtonFormField<String>(
@@ -1181,11 +1233,6 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
                 ),
               ),
             ),
-            if (_repositoryHasMore && !loading && mode != 'live')
-              OutlinedButton(
-                onPressed: importing ? null : () => loadFixtures(nextPage: true),
-                child: const Text('Load more fixtures'),
-              ),
           ],
           if (fixtures.isEmpty && !loading)
             FilledButton.tonalIcon(
@@ -1266,29 +1313,47 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
                 ),
                 const Spacer(),
                 TextButton(
-                  onPressed: () {
+                  onPressed: () async {
+                    if (selectedIds.length == fixtures.length) {
+                      setState(selectedIds.clear);
+                      return;
+                    }
+                    if (fixtures.length > 50) {
+                      final ok = await showDialog<bool>(
+                        context: context,
+                        builder: (dialog) => AlertDialog(
+                          title: Text('Select ${fixtures.length} fixtures?'),
+                          content: const Text(
+                              'Publishing many matches takes a while. You can cancel between matches.'),
+                          actions: [
+                            TextButton(
+                                onPressed: () =>
+                                    Navigator.pop(dialog, false),
+                                child: const Text('Back')),
+                            FilledButton(
+                                onPressed: () => Navigator.pop(dialog, true),
+                                child: const Text('Select all')),
+                          ],
+                        ),
+                      );
+                      if (ok != true || !mounted) return;
+                    }
                     setState(() {
-                      if (selectedIds.length == fixtures.length) {
-                        selectedIds.clear();
-                      } else {
-                        selectedIds
-                          ..clear()
-                          ..addAll(
-                            fixtures.map((e) => e['fixture_id'] as int),
-                          );
-                      }
+                      selectedIds
+                        ..clear()
+                        ..addAll(fixtures.map((e) => e['fixture_id'] as int));
                     });
                   },
                   child: Text(
                     selectedIds.length == fixtures.length
-                        ? 'CLEAR'
-                        : 'SELECT ALL',
+                        ? 'Clear'
+                        : 'Select all',
                   ),
                 ),
               ],
             ),
             const SizedBox(height: 6),
-            ...fixtures.map((f) {
+            ...fixtures.take(_visibleFixtures).map((f) {
               final id = f['fixture_id'] as int;
               final checked = selectedIds.contains(id);
               final kickoff = _myanmarKickoff(f['kickoff_at']);
@@ -1384,9 +1449,20 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
                 ),
               );
             }),
+            if (_repositoryHasMore && !loading && mode != 'live')
+              OutlinedButton(
+                onPressed: importing ? null : () => loadFixtures(nextPage: true),
+                child: const Text('Load more fixtures'),
+              ),
+            if (fixtures.length > _visibleFixtures)
+              OutlinedButton(
+                onPressed: () => setState(() => _visibleFixtures += 50),
+                child: Text('Show more fixtures ($_visibleFixtures of ${fixtures.length})'),
+              ),
           ],
         ],
-      ),
+        ))),
+      ]),
     );
   }
 }

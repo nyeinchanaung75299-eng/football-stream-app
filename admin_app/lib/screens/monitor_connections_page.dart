@@ -12,7 +12,7 @@ class MonitorConnectionsPage extends StatefulWidget {
 }
 
 class _MonitorConnectionsPageState extends State<MonitorConnectionsPage> {
-  final _first = TextEditingController(text: '646885');
+  final _first = TextEditingController();
   final _second = TextEditingController();
   final _secret = TextEditingController();
   final _form = GlobalKey<FormState>();
@@ -36,17 +36,9 @@ class _MonitorConnectionsPageState extends State<MonitorConnectionsPage> {
       _provider = value;
       _secret.clear();
       _message = null;
-      _first.text = switch (value) {
-        'posthog' => '646885',
-        'cloudflare' => 'a072aef61b3053983e84755527ef8f39',
-        'vercel' => 'nca25-live-relay',
-        _ => '',
-      };
-      _second.text = switch (value) {
-        'cloudflare' => 'football-public-api',
-        'vercel' => 'team_ldO4xP4xCfw5N5dSpzfIEgZz',
-        _ => '',
-      };
+      // A-27: account/team/project IDs are not baked into the APK.
+      _first.clear();
+      _second.clear();
     });
   }
 
@@ -70,7 +62,7 @@ class _MonitorConnectionsPageState extends State<MonitorConnectionsPage> {
       _ => {'folderId': _first.text.trim()},
     };
     try {
-      await SystemMonitorService.connect(_provider, config, _secret.text);
+      await SystemMonitorService.connect(_provider, config, _secret.text.trim());
       if (mounted) {
         setState(() {
           _success = true;
@@ -85,10 +77,8 @@ class _MonitorConnectionsPageState extends State<MonitorConnectionsPage> {
                 'read permissions, then return to System Health to check the connection.');
       }
     } finally {
-      if (mounted) {
-        _secret.clear();
-        setState(() => _saving = false);
-      }
+      _secret.clear(); // always, even if the page was closed (A-27)
+      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -100,7 +90,11 @@ class _MonitorConnectionsPageState extends State<MonitorConnectionsPage> {
       _ => 'https://developers.google.com/identity/protocols/oauth2/web-server',
     };
     try {
-      await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      final opened =
+          await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      if (!opened && mounted) {
+        setState(() => _message = 'Could not open setup instructions.');
+      }
     } catch (_) {
       if (mounted) {
         setState(() => _message = 'Could not open setup instructions.');
@@ -208,7 +202,9 @@ class _MonitorConnectionsPageState extends State<MonitorConnectionsPage> {
             TextFormField(
                 controller: _secret,
                 enabled: !_saving,
-                obscureText: true,
+                obscureText: _provider != 'google-drive',
+                maxLines: _provider == 'google-drive' ? 5 : 1,
+                minLines: _provider == 'google-drive' ? 3 : 1,
                 autocorrect: false,
                 enableSuggestions: false,
                 autofillHints: const [],
@@ -218,8 +214,17 @@ class _MonitorConnectionsPageState extends State<MonitorConnectionsPage> {
                         : 'Read API key *',
                     helperText:
                         'Not saved on this device. Cleared after submission.'),
-                validator: (v) =>
-                    v == null || v.trim().isEmpty ? 'Required' : null),
+                validator: (v) {
+                  final text = v?.trim() ?? '';
+                  if (text.isEmpty) return 'Required';
+                  if (_provider == 'google-drive' &&
+                      !(text.startsWith('{') &&
+                          text.contains('client_id') &&
+                          text.contains('refresh_token'))) {
+                    return 'Paste the full OAuth JSON with client_id and refresh_token.';
+                  }
+                  return null;
+                }),
             const SizedBox(height: 16),
             FilledButton.icon(
                 onPressed: _saving ? null : _connect,

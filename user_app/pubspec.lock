@@ -469,6 +469,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.1.0"
+  nca_shared:
+    dependency: "direct main"
+    description:
+      path: "../packages/nca_shared"
+      relative: true
+    source: path
+    version: "0.1.0"
   objective_c:
     dependency: transitive
     description:
@@ -1020,4 +1027,4 @@ packages:
     version: "2.1.1"
 sdks:
   dart: ">=3.13.0 <4.0.0"
-  flutter: ">=3.44.0"
+  flutter: ">=3.50.0"

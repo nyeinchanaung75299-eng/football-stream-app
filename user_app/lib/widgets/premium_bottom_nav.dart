@@ -13,21 +13,46 @@ class ViewerRailScope extends InheritedWidget {
   bool updateShouldNotify(ViewerRailScope oldWidget) => false;
 }
 
-typedef _NavItem = ({IconData icon, IconData selected, String label, String burmese});
+typedef _NavItem = ({
+  IconData icon,
+  IconData selected,
+  String label,
+  String burmese,
+  // Full name for screen readers when the visible label is abbreviated
+  // to fit the single compact row (V29 owner decision: keep one row).
+  String semantic,
+  String semanticBurmese,
+});
 
 const _navItems = <_NavItem>[
-  (icon: Icons.live_tv_outlined, selected: Icons.live_tv, label: 'Live', burmese: 'တိုက်ရိုက်'),
-  (icon: Icons.play_circle_outline, selected: Icons.play_circle, label: 'Live 2', burmese: 'Live 2'),
-  (icon: Icons.sports_soccer_outlined, selected: Icons.sports_soccer, label: 'Soco', burmese: 'Soco'),
-  (icon: Icons.sensors_outlined, selected: Icons.sensors, label: 'YYZB', burmese: 'YYZB'),
-  (icon: Icons.tv_outlined, selected: Icons.tv, label: 'ColaTV', burmese: 'ColaTV'),
-  (icon: Icons.language_outlined, selected: Icons.language, label: 'Fawa', burmese: 'Fawa'),
-  (icon: Icons.tv_outlined, selected: Icons.tv, label: 'Channels', burmese: 'ချန်နယ်များ'),
-  (icon: Icons.video_library_outlined, selected: Icons.video_library, label: 'HL', burmese: 'HL'),
+  (icon: Icons.live_tv_outlined, selected: Icons.live_tv, label: 'Live', burmese: 'တိုက်ရိုက်', semantic: 'Live', semanticBurmese: 'တိုက်ရိုက်'),
+  (icon: Icons.play_circle_outline, selected: Icons.play_circle, label: 'Live 2', burmese: 'Live 2', semantic: 'Live 2', semanticBurmese: 'Live 2'),
+  (icon: Icons.sports_soccer_outlined, selected: Icons.sports_soccer, label: 'Soco', burmese: 'Soco', semantic: 'Soco', semanticBurmese: 'Soco'),
+  (icon: Icons.sensors_outlined, selected: Icons.sensors, label: 'YYZB', burmese: 'YYZB', semantic: 'YYZB', semanticBurmese: 'YYZB'),
+  (icon: Icons.tv_outlined, selected: Icons.tv, label: 'ColaTV', burmese: 'ColaTV', semantic: 'ColaTV', semanticBurmese: 'ColaTV'),
+  (icon: Icons.language_outlined, selected: Icons.language, label: 'Fawa', burmese: 'Fawa', semantic: 'Fawa', semanticBurmese: 'Fawa'),
+  (icon: Icons.tv_outlined, selected: Icons.tv, label: 'Channels', burmese: 'ချန်နယ်များ', semantic: 'Channels', semanticBurmese: 'ချန်နယ်များ'),
+  (icon: Icons.video_library_outlined, selected: Icons.video_library, label: 'HL', burmese: 'HL', semantic: 'Highlights', semanticBurmese: 'အထူးအသားပေးများ'),
 ];
 
+/// Localised destination names (full 'Highlights', not the compact 'HL'
+/// visual label) for announcements/semantics.
+List<String> viewerTabLabels(BuildContext context) => [
+      for (final item in _navItems)
+        viewerText(
+          context,
+          item.label == 'HL' ? 'Highlights' : item.label,
+          item.burmese == 'HL' ? 'အနှစ်ချုပ်' : item.burmese,
+        ),
+    ];
+
 /// All eight routes remain visible in one row at every supported width
-/// (owner preference, 2026-12-19: the two-row Wrap took too much space).
+/// (owner preference, 2026-12-19: the two-row Wrap took too much space;
+/// re-confirmed as the V29 owner decision, 2026-12-21 — see
+/// docs/AUDIT2_OWNER_DECISIONS.md). Accepted trade-off: tap width is
+/// screenWidth/8 (<48dp below 384dp). Mitigations inside the row: short
+/// labels, full semantic names (HL -> Highlights), and height that grows
+/// with the system text scale instead of shrinking labels further.
 class PremiumBottomNav extends StatelessWidget {
   const PremiumBottomNav({
     super.key,
@@ -46,12 +71,15 @@ class PremiumBottomNav extends StatelessWidget {
       return const SizedBox.shrink();
     }
     final colors = Theme.of(context).colorScheme;
+    // Grow with large text instead of clipping/shrinking labels (V29).
+    final textScale = MediaQuery.textScalerOf(context).scale(11) / 11;
+    final navHeight = (64 * textScale.clamp(1.0, 1.35)).toDouble();
     return Material(
       color: colors.surface,
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: 64,
+          height: navHeight,
           child: Row(
             children: List.generate(_navItems.length, (index) {
               final item = _navItems[index];
@@ -59,13 +87,15 @@ class PremiumBottomNav extends StatelessWidget {
               final color =
                   selected ? colors.primary : colors.onSurfaceVariant;
               final label = viewerText(context, item.label, item.burmese);
+              final semanticLabel =
+                  viewerText(context, item.semantic, item.semanticBurmese);
               void select() => onSelected(index);
               return Expanded(
                 key: ValueKey('premium-nav-$index'),
                 child: Semantics(
                   button: true,
                   selected: selected,
-                  label: label,
+                  label: semanticLabel,
                   onTap: select,
                   excludeSemantics: true,
                   child: InkWell(
@@ -145,8 +175,12 @@ class PremiumNavigationRail extends StatelessWidget {
           NavigationRailDestination(
             icon: Icon(_navItems[i].icon),
             selectedIcon: Icon(_navItems[i].selected),
-            label: Text(viewerText(
-                context, _navItems[i].label, _navItems[i].burmese)),
+            label: Semantics(
+              label: viewerText(context, _navItems[i].semantic,
+                  _navItems[i].semanticBurmese),
+              child: Text(viewerText(
+                  context, _navItems[i].label, _navItems[i].burmese)),
+            ),
           ),
       ],
     );

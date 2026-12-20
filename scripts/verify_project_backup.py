@@ -7,7 +7,7 @@ import re
 import stat
 import zipfile
 from pathlib import Path, PurePosixPath
-from project_backup import DENY
+from project_backup import DENY, scan_for_secrets
 
 MAX_UNCOMPRESSED = 200 * 1024 * 1024
 
@@ -40,6 +40,9 @@ def verify_archive(archive_path, extract_to=None):
             if not isinstance(digest,str) or not re.fullmatch(r'[0-9a-f]{64}',digest):
                 raise ValueError('Invalid inventory checksum')
             contents=archive.read(name)
+            # T10: a verified archive must also pass the secret scan, so a
+            # poisoned/legacy archive cannot be restored or republished.
+            scan_for_secrets(name,contents)
             if hashlib.sha256(contents).hexdigest()!=digest:
                 raise ValueError('Backup file checksum mismatch: '+name)
             verified[name]=contents

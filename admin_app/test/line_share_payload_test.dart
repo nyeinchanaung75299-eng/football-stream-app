@@ -22,11 +22,19 @@ void main() {
     expect(payload.text,
         contains('Referer: https://player.example/watch?x=1&y=2'));
     expect(payload.text, isNot(contains('private-')));
-    final uri = payload.telegramUri!;
-    expect(uri.host, 't.me');
-    expect(uri.queryParameters['url'], payload.lines.first['stream_url']);
-    expect(uri.queryParameters['text'], contains('Key Data: example-key'));
-    expect(uri.queryParameters.keys, unorderedEquals(['url', 'text']));
+    // T1: keyed/referer payloads never get a t.me URL.
+    expect(payload.containsSecrets, isTrue);
+    expect(payload.telegramUri, isNull);
+    expect(payload.hasSecrets, isTrue);
+    expect(payload.textWithoutKeys, isNot(contains('example-key')));
+    expect(payload.maskedText, contains('saved (hidden)'));
+    final plain = LineSharePayload('Match', [
+      {'label': 'Plain', 'stream_url': 'https://cdn.example/live.m3u8'}
+    ]);
+    expect(plain.containsSecrets, isFalse);
+    expect(plain.telegramUri!.host, 't.me');
+    expect(plain.telegramUri!.queryParameters.keys,
+        unorderedEquals(['url', 'text']));
   });
   test(
       'whole match retains every line and long payload switches to file export',

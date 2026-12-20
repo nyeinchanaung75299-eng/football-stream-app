@@ -36,13 +36,17 @@ class _StableAdminSessionStorage extends LocalStorage {
   Future<void> initialize() async {
     _preferences = await SharedPreferences.getInstance();
     final current = _preferences.getString(_sessionKey);
-    if (current != null && current.isNotEmpty) return;
-
+    if (current == null || current.isEmpty) {
+      for (final key in _legacyKeys) {
+        final value = _preferences.getString(key);
+        if (value == null || value.isEmpty) continue;
+        await _preferences.setString(_sessionKey, value);
+        break;
+      }
+    }
+    // A-28: never keep duplicate refresh-token copies under legacy keys.
     for (final key in _legacyKeys) {
-      final value = _preferences.getString(key);
-      if (value == null || value.isEmpty) continue;
-      await _preferences.setString(_sessionKey, value);
-      return;
+      await _preferences.remove(key);
     }
   }
 
@@ -71,8 +75,9 @@ class _StableAdminSessionStorage extends LocalStorage {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await VpnRoute.initialize();
+  // A-13: do not block the first frame on the VPN signal.
   runApp(const FootballAdminApp());
+  unawaited(VpnRoute.initialize());
   unawaited(_loadTheme());
   unawaited(AnalyticsService.initialize());
 }
@@ -101,7 +106,7 @@ Future<void> _initializeBackend() =>
 
 Future<void> _initializeBackendOnce() async {
   const directUrl = supabaseDirectBase;
-  const anonKey = 'sb_publishable_ka-rZxHdJUMYng6WJDDQUg_ZcWZJl3O';
+  const anonKey = viewerPublicApiKey; // single source (A-28)
   try {
     await AdminIdentity.initialize();
     if (AdminIdentity.firebaseEnabled && !kIsWeb &&
@@ -119,7 +124,9 @@ Future<void> _initializeBackendOnce() async {
     }
     // Remember only a previously verified Auth route. Each startup still
     // re-probes it; a stale VPN/network path cannot bypass the health check.
-    const routeKey = 'nca_admin_auth_route_v1';
+    await VpnRoute.ready.timeout(const Duration(milliseconds: 400),
+        onTimeout: () {});
+    final routeKey = 'nca_admin_auth_route_${VpnRoute.active}';
     SharedPreferences? preferences;
     String? preferred;
     try {
@@ -168,15 +175,23 @@ class FootballAdminApp extends StatelessWidget {
     return AnimatedBuilder(
       animation: AppThemeController.instance,
       builder: (context, _) {
-        return MaterialApp(
+        return ValueListenableBuilder<bool>(
+          valueListenable: AnalyticsService.readyListenable,
+          builder: (context, analyticsReady, _) => MaterialApp(
           debugShowCheckedModeBanner: false,
           title: 'NCA Admin',
           theme: AppTheme.light(),
           darkTheme: AppTheme.dark(),
           themeMode: AppThemeController.instance.mode,
-          navigatorObservers: [PosthogObserver()],
+          navigatorObservers: analyticsReady ? [PosthogObserver()] : const [],
+          builder: (context, child) => MediaQuery.withClampedTextScaling(
+            minScaleFactor: 0.85,
+            maxScaleFactor: 1.3,
+            child: child ?? const SizedBox.shrink(),
+          ),
           home: const StartupGate(
               initialize: _initializeBackend, child: AuthGate()),
+          ),
         );
       },
     );

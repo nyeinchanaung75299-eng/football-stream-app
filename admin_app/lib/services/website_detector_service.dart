@@ -1,4 +1,5 @@
 import 'admin_identity.dart';
+import 'error_logging.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -28,7 +29,8 @@ class WebsiteScanResult {
 class WebsiteDetectorService {
   const WebsiteDetectorService();
 
-  Future<WebsiteScanResult> scan(String websiteUrl, {bool browser = false}) async {
+  Future<WebsiteScanResult> scan(String websiteUrl, {bool browser = false, required bool authorized}) async {
+    if (!authorized) throw StateError('Confirm you have permission to inspect this page.');
     final token = await AdminIdentity.accessToken();
     if (token == null || token.isEmpty) {
       throw StateError('Please sign in to Admin before scanning.');
@@ -41,37 +43,50 @@ class WebsiteDetectorService {
       final preferred = await sourceRoutePolicy.preferred();
       final bases = <String>{preferred, ...publicApiBases()}.toList();
       final clock = Stopwatch()..start();
+      var refreshed = false;
+      var bearer = token;
       String lastFailure = 'No scanner gateway responded.';
       for (final base in bases) {
-        if (browser && clock.elapsed >= const Duration(seconds: 5)) break;
+        if (clock.elapsed >= Duration(seconds: browser ? 5 : 30)) break;
         try {
           final response = await client.post(
             Uri.parse(base + (browser
                 ? '/admin/stream-detect-browser'
                 : '/admin/stream-detect')),
             headers: {
-              'Authorization': 'Bearer ' + token,
+              'Authorization': 'Bearer ' + bearer,
               'Content-Type': 'application/json',
               'Accept': 'application/json',
             },
             body: jsonEncode({
               'url': websiteUrl.trim(),
-              'authorized': true,
+              'authorized': authorized,
             }),
-          ).timeout(Duration(seconds: browser ? 23 : 25));
+          ).timeout(Duration(
+              seconds: browser
+                  ? 23
+                  : (30 - clock.elapsed.inSeconds).clamp(5, 25)));
           dynamic payload;
           try {
             payload = jsonDecode(response.body);
           } on FormatException {
             if (response.statusCode == 402 || response.statusCode == 404 || response.statusCode >= 500) {
               lastFailure = 'Gateway returned HTTP ${response.statusCode}.';
-              continue;
+              throw StateError(lastFailure);
             }
             throw const FormatException('Invalid website scanner response.');
           }
+          if (response.statusCode == 401 && !refreshed) {
+            refreshed = true;
+            final next = await AdminIdentity.accessToken(refresh: true);
+            if (next != null && next.isNotEmpty) {
+              bearer = next;
+              continue; // same base is not retried; next base uses new token
+            }
+          }
           if (response.statusCode == 404) {
             lastFailure = 'Scanner route not found on ${Uri.parse(base).host}.';
-            continue;
+            throw StateError(lastFailure);
           }
           if (browser && payload is Map &&
               (payload['code'] == 'browser_disabled' ||
@@ -80,23 +95,15 @@ class WebsiteDetectorService {
                 'Cloudflare Browser Run Free mode is unavailable.');
           }
           if (response.statusCode >= 500) {
-            final message = payload is Map ? payload['error']?.toString() : null;
-            lastFailure = message != null && message.isNotEmpty
-                ? 'Scanner backend: $message'
-                : 'Gateway returned HTTP ${response.statusCode}.';
-            if (browser) {
-              // Do not accidentally launch the same Browser Run session via
-              // another gateway after a backend error.
-              throw StateError(lastFailure);
-            }
-            continue;
+            lastFailure = 'Gateway returned HTTP ${response.statusCode}.';
+            // A-10: a 5xx may mean the scan already ran; never duplicate
+            // it on another gateway. Fail over only on connection errors
+            // (request provably not sent) and 404 route-missing.
+            throw StateError('Website scan failed on the server. Try again once.');
           }
           if (response.statusCode >= 400) {
-            final error = payload is Map ? payload['error'] : null;
-            throw StateError(
-              error?.toString() ??
-                  'Website scan returned HTTP ' + response.statusCode.toString(),
-            );
+              throw StateError(
+                'Website scan was rejected (HTTP ${response.statusCode}). Check the URL and permission.');
           }
           if (payload is! Map || payload['ok'] != true ||
               payload['links'] is! List) {
@@ -139,10 +146,11 @@ class WebsiteDetectorService {
           lastFailure = browser
               ? 'Browser scan timed out. Try again once or use HTML mode.'
               : 'Gateway timed out while scanning the website.';
-          if (browser) break;
+          break; // timeout: scan may still run server-side; do not duplicate
         } on http.ClientException {
           lastFailure = 'Could not reach ${Uri.parse(base).host} from this network.';
-        } catch (_) {
+        } catch (error, stack) {
+          logCaughtError('website detector', error, stack);
           lastFailure = 'Gateway response could not be read.';
         }
       }

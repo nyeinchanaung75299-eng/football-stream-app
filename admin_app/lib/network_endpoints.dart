@@ -15,6 +15,8 @@ const cloudflarePublicBaseAlt = 'https://football-api.nyeinchanaung.ccwu.cc';
 const supabaseDirectBase = 'https://woggzixprvyjnfjzsglz.supabase.co';
 const githubPagesBase =
     'https://nyeinchanaung75299-eng.github.io/football-stream-app';
+const posthogHost = 'https://us.i.posthog.com';
+const vpnFreeViewerOrigin = 'https://nca.nyeinchanaung.us.ci';
 const rawFeedBase =
     'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public';
 
@@ -54,10 +56,14 @@ List<String> publicApiBases({String? primary, bool preferVercel = false, bool fo
 // The independent gateway exposes public catalog/guide/images only. Admin
 // mutations must keep their existing authenticated FunctionGateway routes.
 List<String> publicDataApiBases({bool preferVercel = false}) {
-  // Auth reachability does not determine public guide/catalog reachability.
-  // The independent metadata gateway works even when Auth needs Vercel.
-  if (VpnRoute.active != null) return [...publicApiBases(), independentPublicBase];
-  return <String>{independentPublicBase, ...publicApiBases()}.toList();
+  // A-03: [preferVercel] (the Auth route) must not reorder public data.
+  // VPN on: Cloudflare first. VPN off/unknown: the independent Supabase
+  // gateway first (it works without VPN). Vercel is always last.
+  final cf = <String>[cloudflarePublicBase, cloudflarePublicBaseAlt];
+  if (VpnRoute.active == true) {
+    return <String>{...cf, independentPublicBase, vercelBackupBase}.toList();
+  }
+  return <String>{independentPublicBase, ...cf, vercelBackupBase}.toList();
 }
 
 String? _verifiedCloudflareBase;

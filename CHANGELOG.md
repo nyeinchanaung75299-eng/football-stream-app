@@ -15,6 +15,31 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Viewer 9.8.37 / Admin 2.5.55
+
+- Audit2 APK batch: Cloudflare/independent routes first with Vercel as the
+  gated last fallback (never Vercel-first), bounded retries/deadlines, and
+  ClearKey license POST preserved for no-VPN DASH playback.
+- Viewer: update-check newest-manifest/ABI handling, metadata-only
+  highlights cache, sanitised diagnostics, persistence and compact-layout
+  fixes (V1-V44).
+- Admin: VPN-aware routing and gateway write safety, secret masking and
+  share/copy guards, compact UI, TFlix detector replacing Arena Koora, and
+  line copy menu with Key ID/Key Data.
+- Audit2 workflow/binary batch: Verify Apps PR gate with quality
+  guards/coverage floor/aggregator, Security Scan and Drift Check
+  workflows, job-scoped permissions, signing key decoded after tests,
+  version-free workflow/artifact names, anchored publish tokens,
+  cleanup retention, Dependabot grouping, size budgets, post-deploy
+  smoke checks, manifest signing preparation (T9), bundled Noto Sans
+  Myanmar font, compressed icons, complete Admin web platform,
+  platform configure scripts with generated-tree verification.
+- Earlier quality-gates round: analysis_options, coverage floors,
+  guard/ratchet scripts and docs landed; the workflow wiring above is
+  what actually enforces them. (A previous draft of this section
+  claimed format/info-ratchet/scanner gates before they existed in CI;
+  corrected here.)
+
 ## Viewer 9.8.36 / Admin 2.5.54
 
 - Android reads prefer Vercel on a direct connection and Cloudflare over
@@ -52,24 +77,6 @@ Versioning policy (Quality-6):
   sessions, installation registration, relay-aware rate limits), Viewer
   Myanmar localization/loading/playback recovery, Admin publishing safety
   and usability, CI quality gates. See PR #300.
-
-## Unreleased
-
-- Quality gates round 2 (2026-12-19): apps dart-formatted with blocking
-  format check, info-lint baseline ratchet (admin 307->118, viewer
-  118->47 infos), coverage floors 44% (measured ~48% both apps),
-  ruff/deno/actionlint/node-syntax blocking in Security Scan, all
-  workflow actions SHA-pinned, endpoint literals 56->23, silent
-  catches logged (admin 107->101, viewer 57->53), giant-file splits
-  (guide widgets, GitHub dialogs, saved highlights), lockfile skew
-  zero. Also fixed an auto-match-channels authorization TDZ bug found
-  by deno check.
-
-- Quality gates: `analysis_options.yaml` in both apps, coverage floors,
-  test-wiring and ratchet guards, security scanning workflow
-  (CodeQL/gitleaks/actionlint/shellcheck), PR triggers for deploy
-  workflows (publish steps remain main-only), explicit artifact
-  retention everywhere, version-free workflow/artifact names.
 
 ## Viewer 9.8.31 / Admin 2.5.51
 

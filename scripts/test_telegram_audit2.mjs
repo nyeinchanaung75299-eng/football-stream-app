@@ -158,7 +158,7 @@ test("T4 viewer /build is rate-limited per chat; T25 @OtherBot ignored; callback
   assert.ok(sent.length > sentBefore, "command ran despite ack failure");
 });
 
-test("T7 APK cooldown is claimed before fetch (parallel same-chat rejected)", async () => {
+test("T7 APK cooldown is claimed before download (parallel same-chat rejected)", async () => {
   const apk = new TextEncoder().encode("apk-fixture");
   const sha = createHash("sha256").update(apk).digest("hex");
   let releaseManifest;

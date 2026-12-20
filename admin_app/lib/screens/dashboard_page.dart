@@ -1,3 +1,4 @@
+import '../theme_controller.dart';
 import 'viewer_notifications_page.dart';
 import 'active_viewers_page.dart';
 import '../services/admin_identity.dart';
@@ -66,11 +67,19 @@ class _DashboardPageState extends State<DashboardPage> {
         // No background polling: once when Admin opens, plus the manual button.
         // An update still requires explicit confirmation to install.
         AdminUpdateService.check(context, automatic: true);
+        if (AppThemeController.instance.loadFailed) {
+          AppThemeController.instance.loadFailed = false;
+          showAdminMessage(context,
+              'Saved theme could not be loaded. Using system theme.');
+        }
       }
     });
   }
 
+  bool _pushing = false;
   void open(BuildContext context, Widget page, String section) {
+    if (_pushing) return; // double-tap guard (A-39)
+    _pushing = true;
     AnalyticsService.capture(
       'admin section opened',
       properties: {'section': section},
@@ -83,6 +92,7 @@ class _DashboardPageState extends State<DashboardPage> {
       ),
     )
         .then((_) {
+      _pushing = false;
       if (!mounted) return;
       if (!_mutatingSections.contains(section)) return;
       // Web has explicit success callbacks for the source picker. Do not
@@ -96,7 +106,7 @@ class _DashboardPageState extends State<DashboardPage> {
 
   void _invalidateGuidesAfterEdit() {
     if (!mounted) return;
-    TvScheduleService.invalidateShared();
+    TvScheduleService.invalidateShared(mutated: true);
     setState(() {
       _guideRevision++;
       _visitedTabs.removeAll({3, 4});
@@ -569,17 +579,17 @@ class _ActionCard extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Row(
             children: [
               Container(
-                width: 44,
-                height: 44,
+                width: 36,
+                height: 36,
                 decoration: BoxDecoration(
                   color: iconColor.withValues(alpha: .12),
                   borderRadius: BorderRadius.circular(14),
                 ),
-                child: Icon(icon, color: iconColor, size: 24),
+                child: Icon(icon, color: iconColor, size: 20),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -589,7 +599,7 @@ class _ActionCard extends StatelessWidget {
                     Text(
                       title,
                       style: const TextStyle(
-                        fontSize: 16,
+                        fontSize: 15,
                         fontWeight: FontWeight.w900,
                         height: 1.3,
                       ),

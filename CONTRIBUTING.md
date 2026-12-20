@@ -34,6 +34,9 @@
 
 ## License
 
-No license has been chosen yet for this repository. Until the owner adds
-a `LICENSE` file, all rights are reserved by the owner; do not copy or
-redistribute the code.
+This repository is licensed under the MIT License; see `LICENSE`
+(copyright holder: the repository account `nyeinchanaung75299-eng`).
+Customer builds distributed from this code carry the same MIT terms for
+the source; signing keys, backend credentials, customer profiles and
+operational data are not part of the licensed source and are never
+included. See `docs/AUDIT2_OWNER_DECISIONS.md` (Q2-32).

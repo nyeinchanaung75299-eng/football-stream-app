@@ -1,4 +1,9 @@
 Noto Sans Myanmar (subset: Latin, punctuation, Myanmar blocks)
+Source: googlei18n/noto-fonts via Debian fonts-noto-core
+(/usr/share/fonts/truetype/noto/NotoSansMyanmar-{Regular,Bold}.ttf),
+subset with fontTools to U+0020-007E, U+00A0-00FF, U+2000-206F,
+U+20A0-20BF, U+1000-109F, U+A9E0-A9FF, U+AA60-AA7F, U+25CC, U+FFFD
+(layout features kept, hinting removed). Bundled for V30/Q2-36.
 Copyright 2015-2020 Google LLC
 
  PREAMBLE

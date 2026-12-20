@@ -29,3 +29,13 @@ customer_profiles/private/
 /admin_app/ios/
 /user_app/android/
 /user_app/ios/
+
+# Q2-07: credential/build artefacts that must never be tracked.
+*.pem
+*.p12
+*.mobileprovision
+*.apk
+*.aab
+.vercel/
+supabase/.temp/
+local.properties

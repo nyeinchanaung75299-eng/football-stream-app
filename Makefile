@@ -1,8 +1,8 @@
 FLUTTER ?= flutter
 PYTHON ?= python3
 
-# Q2-34: local/CI parity. CI should call these entry points (workflow
-# wiring pending the .github/workflows push; see docs/QUALITY_GATES.md)
+# Q2-34: local/CI parity. CI calls these entry points (Verify Apps
+# quality-guards job, Security Scan; see docs/QUALITY_GATES.md)
 # so "passes locally, fails CI" cannot come from divergent invocations.
 # Each test target first checks the toolchain it needs (CI pins:
 # Node 24.22.3, Python 3.12, Flutter 3.50.3).
@@ -39,7 +39,8 @@ test-db:
 quality-guards:
 	@status=0; \
 	for guard in check_test_wiring check_quality_ratchets check_docs \
-		check_test_support_parity check_no_live_network_tests; do \
+		check_test_support_parity check_no_live_network_tests \
+		check_workflow_gates check_localisation; do \
 		$(PYTHON) scripts/$$guard.py || status=1; \
 	done; \
 	exit $$status

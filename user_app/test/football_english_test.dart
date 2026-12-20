@@ -135,8 +135,10 @@ void main() {
     final row = <String, dynamic>{'home_team': '未知球队足球', 'league': 'မသိလိဂ်'};
     expect(englishKnownFootballName('未知球队足球'), '未知球队足球');
     expect(englishKnownFootballName('FC Köln'), 'FC Köln');
-    expect(englishSourceMatch(row, 'soco'), same(row));
-    expect(englishSourceMatch(row, 'live'), same(row));
+    // V27: every source gets known-alias translation on a copy;
+    // unknown names stay byte-identical.
+    expect(englishSourceMatch(row, 'soco'), row);
+    expect(englishSourceMatch(row, 'live'), row);
   });
 
   test(
@@ -185,4 +187,39 @@ void main() {
     expect(UnknownFootballNames.entries, ['team: 未知球队']);
     UnknownFootballNames.resetForTest();
   });
+
+  test('V27 known aliases translate on non-YYZB sources, unknown stay', () {
+    final row = englishSourceMatch({
+      'league': '英超',
+      'home_team': '阿仙奴',
+      'away_team': 'Unknown Rovers',
+    }, 'soco');
+    expect(row['league'], 'English Premier League');
+    expect(row['home_team'], 'Arsenal');
+    expect(row['away_team'], 'Unknown Rovers');
+  });
+
+  test('V27/V34 source search shares Burmese aliases and wider fields', () {
+    final rows = [
+      {
+        'league': 'Premier League',
+        'home_team': 'Arsenal',
+        'away_team': 'Chelsea',
+        'event_title': 'London derby',
+      },
+    ];
+    expect(
+      filterSourceMatches(rows, todayOnly: false, query: 'အာဆင်နယ်').length,
+      1,
+    );
+    expect(
+      filterSourceMatches(rows, todayOnly: false, query: 'derby').length,
+      1,
+    );
+    expect(
+      filterSourceMatches(rows, todayOnly: false, query: 'လီဗာပူး'),
+      isEmpty,
+    );
+  });
+
 }

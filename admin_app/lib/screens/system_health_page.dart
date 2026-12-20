@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../widgets/admin_feedback.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -50,7 +51,7 @@ class _SystemHealthPageState extends State<SystemHealthPage>
     _timer?.cancel();
     if (!widget.active || !_foreground) return;
     _refresh();
-    _timer = Timer.periodic(const Duration(minutes: 1), (_) => _refresh());
+    _timer = Timer.periodic(const Duration(minutes: 5), (_) => _refresh());
   }
 
   @override
@@ -108,7 +109,7 @@ class _SystemHealthPageState extends State<SystemHealthPage>
   @override
   Widget build(BuildContext context) {
     final services = _data?['services'] as List? ?? const [];
-    return ListView(
+    return AdminMaxWidth(child: ListView(
       key: const PageStorageKey('system-health'),
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
       children: [
@@ -182,7 +183,7 @@ class _SystemHealthPageState extends State<SystemHealthPage>
         if (_data?['streams'] is Map)
           _StreamsCard(data: Map<String, dynamic>.from(_data!['streams'])),
       ],
-    );
+    ));
   }
 }
 
@@ -218,8 +219,12 @@ Future<void> openMonitorLink(String raw, BuildContext context) async {
     if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
   } catch (_) {}
   if (context.mounted) {
-    (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
-        const SnackBar(content: Text('Could not open the dashboard.')));
+    await Clipboard.setData(ClipboardData(text: raw));
+    if (context.mounted) {
+      (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
+          const SnackBar(
+              content: Text('Could not open the dashboard. Link copied.')));
+    }
   }
 }
 

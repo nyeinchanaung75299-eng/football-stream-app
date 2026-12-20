@@ -105,7 +105,7 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
   void _refresh({bool force = true}) {
     _lastRefreshAt = DateTime.now();
     setState(() => _guide = _load(refresh: force));
-    _loadGroupPositions();
+    if (groupPositions.isEmpty) _loadGroupPositions();
   }
 
   @override
@@ -167,6 +167,7 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
                   .compareTo(groupPositions[b] ?? 100000);
               return rank != 0 ? rank : a.compareTo(b);
             });
+          final groupRanks = {for (var i = 0; i < allGroups.length; i++) allGroups[i]: i};
           final activeGroup =
               counts.containsKey(selectedGroup) ? selectedGroup : 'All';
           final now = DateTime.now().toUtc();
@@ -196,20 +197,14 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
               )
               .toList()
             ..sort((a, b) {
-              final groupOrder = allGroups
-                  .indexOf(categoryOf(a.channel))
-                  .compareTo(allGroups.indexOf(categoryOf(b.channel)));
+              final groupOrder = (groupRanks[categoryOf(a.channel)] ?? 9999)
+                  .compareTo(groupRanks[categoryOf(b.channel)] ?? 9999);
               return groupOrder != 0
                   ? groupOrder
                   : a.channel.name.compareTo(b.channel.name);
             });
 
           // This tab is CHANNEL-first. TV Schedule remains match-first.
-          final epgChannels = guide.channels.where((c) => c.hasGuide).length;
-          final footballChannels = guide.channels
-              .where((c) => listingsByChannel[c.id]!.isNotEmpty)
-              .length;
-
           return RefreshIndicator(
             onRefresh: () async => _refresh(),
             child: CustomScrollView(
@@ -302,70 +297,7 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
                                     child: Text('Not linked')),
                               ]),
                     ]),
-                    SizedBox(
-                      height: 44,
-                      child: ListView(
-                        scrollDirection: Axis.horizontal,
-                        children: [
-                          for (final group in const [
-                            'All',
-                            'beIN Sports',
-                            'TNT Sports',
-                            'Fubo',
-                            'FanCode',
-                            'CazéTV',
-                            'Arena Sports',
-                            'FOX Sports',
-                          ])
-                            if (group == 'All' || counts.containsKey(group))
-                              Padding(
-                                padding: const EdgeInsets.only(right: 7),
-                                child: ChoiceChip(
-                                  label: Text(group == 'All'
-                                      ? 'All (${guide.channels.length})'
-                                      : '$group (${counts[group]})'),
-                                  selected: activeGroup == group,
-                                  onSelected: (_) =>
-                                      setState(() => selectedGroup = group),
-                                ),
-                              ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 9,
-                      runSpacing: 9,
-                      children: [
-                        _GuideStat(
-                            label: 'Your TV Channels',
-                            value: '${guide.channels.length}',
-                            color: FootballGuideColors.mint),
-                        _GuideStat(
-                            label: 'Channels with TV Guide',
-                            value: '$epgChannels / ${guide.channels.length}',
-                            color: const Color(0xFF93BAFF)),
-                        _GuideStat(
-                            label: 'Live / Next Football EPG',
-                            value: '$footballChannels',
-                            color: const Color(0xFFE2D8FF)),
-                        _GuideStat(
-                            label: 'TV Guide Feeds Online',
-                            value:
-                                '${guide.onlineSources}/${guide.totalSources}',
-                            color: const Color(0xFFF5DB91)),
-                      ],
-                    ),
                     const SizedBox(height: 8),
-                    Text(
-                      'EPG coverage is live guide data, not a fixed 92-channel count. '
-                      'Other sports, replays and highlights are excluded.',
-                      style: const TextStyle(
-                          color: FootballGuideColors.muted,
-                          fontSize: 12,
-                          height: 1.5),
-                    ),
-                    const SizedBox(height: 14),
                     if (_focusedChannel != null)
                       TextButton(
                           onPressed: () =>
@@ -398,20 +330,11 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
                               () => _channelQuery = value.trim().toLowerCase()),
                         ),
                       ),
-                    const Text('📺 YOUR CHANNELS • FOOTBALL EPG',
-                        style: TextStyle(
-                            color: FootballGuideColors.mint,
-                            fontWeight: FontWeight.w900,
-                            fontSize: 12,
-                            letterSpacing: .6)),
-                    const SizedBox(height: 9),
                     Text(
-                      '${channelListings.length} CHANNEL${channelListings.length == 1 ? '' : 'S'} • LIVE & NEXT MATCHES',
+                      '${channelListings.length} channel${channelListings.length == 1 ? '' : 's'} • live & next matches • ${guide.onlineSources}/${guide.totalSources} guide feeds online',
                       style: TextStyle(
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
                         fontSize: 12,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: .65,
                       ),
                     ),
                     const SizedBox(height: 7),
@@ -470,12 +393,12 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
         },
       );
     }
-    final content = _retainedContent!;
+    final content = AdminMaxWidth(maxWidth: 1100, child: _retainedContent!);
 
+    final dark = Theme.of(context).brightness == Brightness.dark;
     if (widget.embedded) {
-      // Both guide tabs use a dark guide canvas even when the Admin app is
-      // in light mode. Scope text, icons and dropdown colors to that canvas
-      // so black-on-black labels never disappear.
+      // Respect the app theme (A-58): dark canvas only in dark mode.
+      if (!dark) return content;
       return Theme(
         data: _guideTheme,
         child: ColoredBox(
@@ -485,7 +408,7 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
       );
     }
     return Scaffold(
-      backgroundColor: FootballGuideColors.background,
+      backgroundColor: dark ? FootballGuideColors.background : null,
       appBar: AppBar(
         title: const Text('My Channels'),
         actions: [
@@ -499,34 +422,6 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
       body: content,
     );
   }
-}
-
-class _GuideStat extends StatelessWidget {
-  const _GuideStat(
-      {required this.label, required this.value, required this.color});
-  final String label;
-  final String value;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) => Container(
-        constraints: const BoxConstraints(minWidth: 144),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          color: FootballGuideColors.surface,
-          border: Border.all(color: FootballGuideColors.border),
-          borderRadius: BorderRadius.circular(15),
-        ),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(label,
-              style: const TextStyle(
-                  color: FootballGuideColors.muted, fontSize: 12)),
-          const SizedBox(height: 6),
-          Text(value,
-              style: TextStyle(
-                  color: color, fontSize: 20, fontWeight: FontWeight.w900)),
-        ]),
-      );
 }
 
 class _GuideHeader extends StatelessWidget {

@@ -1,3 +1,4 @@
+import '../services/error_logging.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/channel_group_order_service.dart';
@@ -31,7 +32,8 @@ class _ChannelGroupOrderPageState extends State<ChannelGroupOrderPage> {
     try {
       final rows = await service.categoriesInOrder();
       if (mounted) setState(() { groups = rows; _original = [...rows]; error = null; });
-    } catch (_) {
+    } catch (caught, stack) {
+      logCaughtError('channel group order load', caught, stack);
       if (mounted) setState(() { error = 'Could not load channel group order.'; });
     }
   }
@@ -55,7 +57,8 @@ class _ChannelGroupOrderPageState extends State<ChannelGroupOrderPage> {
         const SnackBar(content: Text('Channel group order saved.')),
       );
       Navigator.pop(context, true);
-    } catch (_) {
+    } catch (caught, stack) {
+      logCaughtError('channel group order save', caught, stack);
       if (mounted) setState(() { error = 'Saving failed. Please retry.'; });
     } finally {
       if (mounted) setState(() => saving = false);
@@ -63,7 +66,7 @@ class _ChannelGroupOrderPageState extends State<ChannelGroupOrderPage> {
   }
 
   bool get _dirty =>
-      groups != null && groups!.join('\n') != _original.join('\n');
+      groups != null && groups!.join('\u0000') != _original.join('\u0000');
 
   @override
   Widget build(BuildContext context) => UnsavedChangesGuard(

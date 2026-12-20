@@ -6,7 +6,7 @@ const workerPath = fileURLToPath(
   new URL('../cloudflare/public-api/src/index.js', import.meta.url),
 );
 const source = readFileSync(workerPath, 'utf8') +
-  '\nexport { advertisedLinkCount, protectedClientLinks, rewriteDashManifest, rewriteHlsPlaylist, resolveProtectedTarget, workerFetchUrl, isFawaSession, decryptPlaybackSession };\n';
+  '\nexport { advertisedLinkCount, protectedClientLinks, rewriteDashManifest, rewriteHlsPlaylist, resolveProtectedTarget, workerFetchUrl, isFawaSession, decryptPlaybackSession, claimPlaybackBudget };\n';
 const mod = await import(
   'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
 );
@@ -20,6 +20,7 @@ const {
   workerFetchUrl,
   isFawaSession,
   decryptPlaybackSession,
+  claimPlaybackBudget,
 } = mod;
 
 const env = {
@@ -96,6 +97,20 @@ const session = await decryptPlaybackSession(
   env.PLAYBACK_BACKEND_SECRET,
 );
 assert.equal(session.t, 'dash');
+
+// B2-11: with PLAYBACK_SESSION_SECRET set, new sessions are encrypted
+// with the dedicated secret (gateway secret alone cannot decrypt),
+// while the dual-decrypt candidate list still opens legacy sessions.
+const dedicatedEnv = { ...env, PLAYBACK_SESSION_SECRET: 'dedicated-session-secret' };
+const dedicatedRows = await protectedClientLinks(
+  [dashRow], dedicatedEnv, 'https://football-api.example');
+const dedicatedToken = dedicatedRows[0].stream_url.split('/').pop();
+await assert.rejects(
+  decryptPlaybackSession(dedicatedToken, env.PLAYBACK_BACKEND_SECRET));
+assert.equal((await decryptPlaybackSession(dedicatedToken,
+  ['dedicated-session-secret', env.PLAYBACK_BACKEND_SECRET])).t, 'dash');
+assert.equal((await decryptPlaybackSession(sessionToken,
+  ['dedicated-session-secret', env.PLAYBACK_BACKEND_SECRET])).t, 'dash');
 
 const simpleMpd = `<?xml version="1.0"?>
 <MPD type="dynamic">
@@ -331,3 +346,26 @@ try {
 }
 console.log('PASS validated CDN redirect retains protected manifest rewriting');
 console.log('14 protected playback regression checks passed.');
+
+// B2-19: rejected distinct IPs must not pollute the playback budget.
+{
+  const token = 'budget-test-token-0123456789';
+  const req = (ip) => new Request('https://football-api.example/p/x',
+    { headers: { 'CF-Connecting-IP': ip } });
+  const claims = [];
+  for (const ip of ['1.1.1.1', '2.2.2.2', '3.3.3.3', '4.4.4.4']) {
+    const claim = claimPlaybackBudget(req(ip), token);
+    assert.equal(claim.ok, true);
+    claims.push(claim);
+  }
+  for (const ip of ['5.5.5.5', '6.6.6.6', '7.7.7.7']) {
+    assert.equal(claimPlaybackBudget(req(ip), token).ok, false);
+  }
+  // The legitimate viewer's already-recorded IP still works after the
+  // rejected attempts (they were not recorded).
+  const again = claimPlaybackBudget(req('1.1.1.1'), token);
+  assert.equal(again.ok, true);
+  assert.equal(again.entry.ips.size, 4);
+  for (const claim of [...claims, again]) claim.release();
+  console.log('PASS B2-19 rejected IPs do not pollute playback budget');
+}

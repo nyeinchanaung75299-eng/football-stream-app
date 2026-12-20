@@ -36,7 +36,7 @@ class _AdminActivityPageState extends State<AdminActivityPage> {
                 icon: const Icon(Icons.refresh)),
           ],
         ),
-        body: FutureBuilder<List<Map<String, dynamic>>>(
+        body: AdminMaxWidth(child: FutureBuilder<List<Map<String, dynamic>>>(
           future: _items,
           builder: (context, snapshot) {
             if (!snapshot.hasData && !snapshot.hasError) {
@@ -82,6 +82,6 @@ class _AdminActivityPageState extends State<AdminActivityPage> {
             ))),
             ]);
           },
-        ),
+        )),
       );
 }

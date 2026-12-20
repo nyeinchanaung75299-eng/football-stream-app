@@ -10,6 +10,7 @@ analyzer:
     - "**/*.g.dart"
     - "**/*.freezed.dart"
     - build/**
+    - web/**
   errors:
     # Dead code must surface as an error, not accumulate (Quality-21).
     unused_import: error

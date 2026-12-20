@@ -3,6 +3,7 @@
 import argparse,hashlib,json,os,re,shutil,subprocess,xml.etree.ElementTree as ET
 from pathlib import Path
 from customer_profile import prepare,load_profile
+from platform_versions import MEDIA3_ARTIFACTS,MEDIA3_VERSION
 
 def run(args,cwd):
  cmd=[str(x) for x in args]
@@ -50,7 +51,7 @@ def android(app,kind,p,mode):
  gradle=android/'app/build.gradle.kts'
  if not gradle.exists():raise ValueError('This builder requires the Flutter Kotlin Gradle template')
  s=gradle.read_text().replace('minSdk = flutter.minSdkVersion','minSdk = 24')
- if kind=='viewer':s+='\ndependencies {\n'+''.join(f' implementation("androidx.media3:{part}:1.4.1")\n' for part in ['media3-exoplayer','media3-exoplayer-hls','media3-exoplayer-dash','media3-ui'])+'}\n'
+ if kind=='viewer':s+='\ndependencies {\n'+''.join(f' implementation("androidx.media3:{part}:{MEDIA3_VERSION}")\n' for part in MEDIA3_ARTIFACTS)+'}\n'
  if mode=='release':
   prefix='CUSTOMER_'+kind.upper()+'_'
   block='signingConfigs { create("customerRelease") {\n'+f' storeFile = file(System.getenv("{prefix}KEYSTORE"))\n storePassword = System.getenv("{prefix}STORE_PASSWORD")\n keyAlias = System.getenv("{prefix}KEY_ALIAS")\n keyPassword = System.getenv("{prefix}KEY_PASSWORD")\n'+'} }\n'

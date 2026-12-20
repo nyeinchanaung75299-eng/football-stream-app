@@ -73,7 +73,7 @@ class HlsCandidateVerifier {
     final response = await client.send(request);
     if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
       final location = response.headers['location'];
-      await response.stream.take(0).drain<void>();
+      unawaited(response.stream.drain<void>().catchError((Object _) {}));
       if (location == null || redirects >= 2)
         return const HlsCandidateCheck(
             false, 'Playlist redirect could not be verified');
@@ -81,7 +81,7 @@ class HlsCandidateVerifier {
           redirects: redirects + 1);
     }
     if (response.statusCode != 200 && response.statusCode != 206) {
-      await response.stream.take(0).drain<void>();
+      unawaited(response.stream.drain<void>().catchError((Object _) {}));
       return HlsCandidateCheck(
           false, 'HTTP ${response.statusCode} — not verified',
           httpStatus: response.statusCode);
@@ -94,8 +94,16 @@ class HlsCandidateVerifier {
       bytes.addAll(chunk);
     }
     final range = response.headers['content-range'];
+    final rangeTotal =
+        range == null ? null : int.tryParse(range.split('/').last);
     if (response.statusCode == 206 &&
-        (range == null || int.tryParse(range.split('/').last) != bytes.length)) {
+        (range == null ||
+            !range.startsWith('bytes 0-') ||
+            // Truncated below the size cap: the playlist is incomplete.
+            // At the cap, live markers in the first chunk still qualify.
+            (rangeTotal != null &&
+                rangeTotal > bytes.length &&
+                bytes.length < maxBytes))) {
       return const HlsCandidateCheck(false, 'Partial playlist — choose manually');
     }
     final body = utf8
@@ -112,13 +120,24 @@ class HlsCandidateVerifier {
       if (depth >= 2)
         return const HlsCandidateCheck(false, 'Choose the playlist manually');
       final lines = const LineSplitter().convert(body);
+      String? bestChild;
+      var bestBandwidth = -1;
       for (var i = 0; i + 1 < lines.length; i++) {
         if (!lines[i].startsWith('#EXT-X-STREAM-INF:')) continue;
+        final bandwidth = int.tryParse(
+                RegExp(r'BANDWIDTH=(\d+)').firstMatch(lines[i])?.group(1) ??
+                    '') ??
+            0;
         final child = lines.skip(i + 1).map((v) => v.trim()).firstWhere(
             (v) => v.isNotEmpty && !v.startsWith('#'),
             orElse: () => '');
-        if (child.isNotEmpty)
-          return _playlist(client, uri.resolve(child), stream, depth + 1);
+        if (child.isNotEmpty && bandwidth > bestBandwidth) {
+          bestBandwidth = bandwidth;
+          bestChild = child;
+        }
+      }
+      if (bestChild != null) {
+        return _playlist(client, uri.resolve(bestChild), stream, depth + 1);
       }
     }
     final live =

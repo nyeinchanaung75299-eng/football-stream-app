@@ -16,6 +16,7 @@ import '../analytics_service.dart';
 import '../backend_endpoint.dart';
 import '../network_endpoints.dart';
 import '../playback_routes.dart';
+import '../telegram_links.dart';
 import '../native_player.dart';
 import 'source_browser_page.dart';
 import '../viewer_navigation.dart';
@@ -31,9 +32,11 @@ import '../live_feed_controller.dart';
 import '../myanmar_time.dart';
 import '../viewer_connectivity.dart';
 import '../viewer_language.dart';
+import '../viewer_tab_cache.dart';
 import '../viewer_notifications.dart';
 import '../player_loading.dart';
 import '../football_english.dart';
+import '../error_logging.dart';
 
 class _MatchLoadResult {
   const _MatchLoadResult(this.rows, this.label);
@@ -95,6 +98,8 @@ class _HomePageState extends State<HomePage> {
   final Map<String, _StreamCacheEntry> _streamLinkCache = {};
   final Map<String, Future<List<Map<String, dynamic>>>> _streamLinkInflight =
       {};
+  // V33: scheduled kickoff reminders (persisted ids) for state/cancel.
+  final Set<String> _reminderIds = {};
 
   static const _publicApiBase = String.fromEnvironment(
     'PUBLIC_API_BASE',
@@ -145,7 +150,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<T> _hedged<T>(
     List<Future<T> Function()> attempts, {
-    Duration delay = const Duration(milliseconds: 450),
+    Duration delay = const Duration(milliseconds: 1000),
   }) {
     if (attempts.isEmpty) {
       return Future<T>.error(StateError('No fallback source is configured.'));
@@ -222,7 +227,9 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    _feed = LiveFeedController(_loadAndRememberMatches);
+    _feed = LiveFeedController(_loadAndRememberMatches)
+      ..setActive(widget.active);
+    unawaited(_loadReminderIds());
     // The saved public match list paints before a slow VPN/DNS connection
     // finishes; the real authoritative response then replaces it, even [].
     unawaited(_restoreSavedLive());
@@ -327,6 +334,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void didUpdateWidget(covariant HomePage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _feed.setActive(widget.active);
     if (widget.active && !oldWidget.active && _liveNeedsRefresh) {
       unawaited(refresh(silent: true));
     }
@@ -342,7 +350,12 @@ class _HomePageState extends State<HomePage> {
         if (clearStreams) _streamLinkCache.clear();
         _debounce?.cancel();
         _debounce = Timer(const Duration(milliseconds: 350), () {
-          if (mounted && widget.active) refresh(silent: true);
+          // V9: a pushed Combat route covers Home; do not double-refresh.
+          if (mounted &&
+              widget.active &&
+              ModalRoute.of(context)?.isCurrent != false) {
+            refresh(silent: true);
+          }
         });
       }
 
@@ -361,6 +374,30 @@ class _HomePageState extends State<HomePage> {
             callback: (_) => scheduleRefresh(clearStreams: true),
           )
           .subscribe();
+    }
+  }
+
+  Future<void> _loadReminderIds() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final ids = prefs.getStringList('nca_kickoff_reminders_v1') ?? const [];
+      if (mounted && ids.isNotEmpty) {
+        setState(() => _reminderIds.addAll(ids));
+      }
+    } catch (error, stack) {
+      logCaughtError('reminder ids load', error, stack);
+    }
+  }
+
+  Future<void> _persistReminderIds() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(
+        'nca_kickoff_reminders_v1',
+        _reminderIds.take(100).toList(),
+      );
+    } catch (error, stack) {
+      logCaughtError('reminder ids save', error, stack);
     }
   }
 
@@ -439,24 +476,19 @@ class _HomePageState extends State<HomePage> {
     }
 
     // Admin owns Viewer visibility; sorting never auto-hides featured games.
+    // V22: one malformed row must not crash the whole feed; skip non-maps.
     return _sortMatchesChronologically(
-      raw.map((row) => Map<String, dynamic>.from(row as Map)).toList(),
+      raw
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList(),
     );
   }
 
   Future<List<Map<String, dynamic>>> _loadPublicApiFrom(String base) async {
+    // V4: no ms cache-buster / no-cache; let CDN TTL+ETag serve repeats.
     final response = await http
-        .get(
-          Uri.parse('$base/matches').replace(
-            queryParameters: {
-              't': DateTime.now().millisecondsSinceEpoch.toString(),
-            },
-          ),
-          headers: publicApiHeaders(
-            base,
-            extra: const {'Cache-Control': 'no-cache'},
-          ),
-        )
+        .get(Uri.parse('$base/matches'), headers: publicApiHeaders(base))
         .timeout(const Duration(seconds: 5));
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -477,9 +509,10 @@ class _HomePageState extends State<HomePage> {
   Future<List<Map<String, dynamic>>> _loadPublicApi() {
     // These are aliases of the live API. DNS failures should not strand the
     // Viewer on one hostname, even when mirror fallbacks are disabled.
+    // V4: hedge only after a realistic Myanmar-link delay, not 400ms.
     return _hedged(
       _apiJobs(_loadPublicApiFrom),
-      delay: const Duration(milliseconds: 400),
+      delay: const Duration(milliseconds: 1000),
     );
   }
 
@@ -487,23 +520,11 @@ class _HomePageState extends State<HomePage> {
     String base,
     String matchId,
   ) async {
-    final uri =
-        Uri.parse(
-          '$base/matches/${Uri.encodeComponent(matchId)}/streams',
-        ).replace(
-          queryParameters: {
-            't': DateTime.now().millisecondsSinceEpoch.toString(),
-          },
-        );
-
+    final uri = Uri.parse(
+      '$base/matches/${Uri.encodeComponent(matchId)}/streams',
+    );
     final response = await http
-        .get(
-          uri,
-          headers: publicApiHeaders(
-            base,
-            extra: const {'Cache-Control': 'no-cache'},
-          ),
-        )
+        .get(uri, headers: publicApiHeaders(base))
         .timeout(const Duration(seconds: 12));
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -518,12 +539,14 @@ class _HomePageState extends State<HomePage> {
     }
 
     final rows = raw
-        .map((row) => Map<String, dynamic>.from(row as Map))
+        .whereType<Map>()
+        .map((row) => Map<String, dynamic>.from(row))
         .toList();
 
     if (decoded is Map<String, dynamic> && decoded['blocked_streams'] is List) {
       final blocked = (decoded['blocked_streams'] as List)
-          .map((row) => Map<String, dynamic>.from(row as Map))
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
           .map(
             (row) => <String, dynamic>{
               ...row,
@@ -559,9 +582,10 @@ class _HomePageState extends State<HomePage> {
         cached != null &&
         DateTime.now().difference(cached.fetchedAt) <
             const Duration(seconds: 25);
-    final cacheLooksComplete =
-        advertisedCount > 0 && cachedRows.length == advertisedCount;
-    if (cacheIsFresh && cachedRows.isNotEmpty && cacheLooksComplete) {
+    // V33: cache by match with a TTL regardless of advertised-count delta.
+    // Blocked-stream counts may never match the playable count, and the old
+    // equality check refetched streams on every tap (extra Vercel/API load).
+    if (cacheIsFresh && cachedRows.isNotEmpty) {
       return cachedRows;
     }
 
@@ -587,6 +611,11 @@ class _HomePageState extends State<HomePage> {
           playableLinks(match['stream_links']).where((row) {
             final url = (row['stream_url'] ?? '').toString().trim();
             if (url.isEmpty) return false;
+            // W-23: never provisionally show lines the mirror itself
+            // flags deleted/inactive.
+            if (row['is_active'] == false ||
+                row['deleted'] == true ||
+                row['is_deleted'] == true) return false;
             return true;
           }).toList();
 
@@ -614,8 +643,11 @@ class _HomePageState extends State<HomePage> {
           protectedFuture,
           Future<_ProtectedStreamResult>.delayed(
             Duration(
+              // W-23: on web show provisional mirror rows quickly; the
+              // authoritative protected response still replaces the
+              // cache in the background (below) when it lands.
               milliseconds: kIsWeb
-                  ? (mirrorLooksIncomplete ? 4200 : 3200)
+                  ? (mirrorLooksIncomplete ? 1200 : 700)
                   : (mirrorLooksIncomplete ? 3800 : 3000),
             ),
             () => const _ProtectedStreamResult(false, <Map<String, dynamic>>[]),
@@ -663,13 +695,23 @@ class _HomePageState extends State<HomePage> {
     return request;
   }
 
+  String? _lastAuthoritativeEncoded;
+
   Future<void> _saveAuthoritativeCache(List<Map<String, dynamic>> rows) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
+      // V32: cap + skip unchanged snapshot writes.
       final snapshot = rows
+          .take(500)
           .map((row) => Map<String, dynamic>.from(row))
           .toList();
-      await prefs.setString(_authoritativeCacheKey, jsonEncode(snapshot));
+      final encoded = jsonEncode(snapshot);
+      if (encoded == _lastAuthoritativeEncoded ||
+          encoded.length > 1024 * 1024) {
+        return;
+      }
+      _lastAuthoritativeEncoded = encoded;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_authoritativeCacheKey, encoded);
       await prefs.setString(
         _authoritativeCacheFetchedAtKey,
         DateTime.now().toUtc().toIso8601String(),
@@ -692,8 +734,9 @@ class _HomePageState extends State<HomePage> {
       // A sports feed must not survive indefinitely just because all remote
       // transports are blocked. Six hours is enough to bridge VPN/network
       // changes without resurrecting yesterday's LIVE matches.
-      if (DateTime.now().toUtc().difference(fetchedAt) >
-          const Duration(hours: 6)) {
+      if (fetchedAt.isAfter(DateTime.now().toUtc()) ||
+          DateTime.now().toUtc().difference(fetchedAt) >
+              const Duration(hours: 6)) {
         return null;
       }
 
@@ -723,10 +766,7 @@ class _HomePageState extends State<HomePage> {
       final response = await http
           .get(
             uri,
-            headers: const {
-              'Accept': 'application/json',
-              'Cache-Control': 'no-cache',
-            },
+            headers: const {'Accept': 'application/json'},
           )
           .timeout(const Duration(seconds: 3));
       if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -753,10 +793,7 @@ class _HomePageState extends State<HomePage> {
     final response = await http
         .get(
           uri,
-          headers: const {
-            'Accept': 'application/json',
-            'Cache-Control': 'no-cache',
-          },
+          headers: const {'Accept': 'application/json'},
         )
         .timeout(const Duration(seconds: 8));
 
@@ -878,6 +915,7 @@ class _HomePageState extends State<HomePage> {
   Future<List<Map<String, dynamic>>> _loadAndRememberMatches() async {
     final rows = await loadMatches();
     _lastLiveSuccess = DateTime.now();
+    ViewerTabCache.rememberHomeMatches(rows);
     return rows;
   }
 
@@ -885,18 +923,73 @@ class _HomePageState extends State<HomePage> {
     final started = DateTime.now();
 
     if (!_enableNoVpnFallback) {
-      final rows = await _loadPublicApi();
+      List<Map<String, dynamic>> rows;
+      var sourceLabel = 'VPN live API';
+      try {
+        rows = await _loadPublicApi();
+      } catch (_) {
+        // V22: public routes failed. Fall back to the independent Supabase
+        // direct path, then the GitHub mirror (timestamp-compared with the
+        // saved feed) — never extra Vercel. The persisted cache seed is
+        // already on screen; if everything fails, rethrow so the stale
+        // banner and bounded auto-retry still apply.
+        try {
+          rows = await _loadSupabaseMatches();
+          sourceLabel = 'Direct database fallback';
+        } catch (error, stack) {
+          logCaughtError('home supabase fallback', error, stack);
+          final cached = await _loadAuthoritativeCache();
+          final mirrorUpdatedAt = await _loadMirrorUpdatedAt();
+          final mirror = await _loadMirror();
+          final cacheIsNewer = cached != null &&
+              (mirrorUpdatedAt == null ||
+                  cached.fetchedAt.isAfter(
+                    mirrorUpdatedAt.add(const Duration(minutes: 1)),
+                  ));
+          rows = cacheIsNewer
+              ? _mergeMirrorBackupsIntoMatches(cached.rows, mirror)
+              : mirror;
+          sourceLabel = 'Backup feed fallback';
+        }
+      }
+      // V23: /matches only includes combat rows when its source is
+      // Supabase; on the mirror source Combat would be empty. Merge the
+      // combat RPC (Supabase direct, combat tab only) when none arrived.
+      if (widget.combatOnly && !rows.any(_combatMatch)) {
+        final client = _supabaseClientOrNull();
+        if (client != null) {
+          try {
+            final combat = await client
+                .rpc('get_viewer_combat_schedule')
+                .timeout(const Duration(seconds: 5));
+            if (combat is List) {
+              final seen = rows.map((row) => row['id']?.toString()).toSet();
+              rows = _sortMatchesChronologically([
+                ...rows,
+                for (final row in combat.whereType<Map>())
+                  if (!seen.contains(row['id']?.toString()))
+                    Map<String, dynamic>.from(row),
+              ]);
+            }
+          } catch (error, stack) {
+            // Combat merge is best-effort; the feed itself already loaded.
+            logCaughtError('combat merge', error, stack);
+          }
+        }
+      }
       unawaited(
         AnalyticsService.capture(
           'match feed loaded',
           properties: {
-            'source': 'VPN live API',
+            'source': sourceLabel,
             'match_count': rows.length,
             'latency_ms': DateTime.now().difference(started).inMilliseconds,
           },
         ),
       );
-      unawaited(_saveAuthoritativeCache(rows)); // Empty [] is authoritative.
+      if (sourceLabel == 'VPN live API') {
+        unawaited(_saveAuthoritativeCache(rows)); // Empty [] is authoritative.
+      }
       return rows;
     }
 
@@ -918,7 +1011,7 @@ class _HomePageState extends State<HomePage> {
     try {
       result = await _hedged(
         authoritative,
-        delay: const Duration(milliseconds: 500),
+        delay: const Duration(milliseconds: 1000),
       );
 
       // Save the latest authoritative match list before any mirror enrichment.
@@ -1011,17 +1104,19 @@ class _HomePageState extends State<HomePage> {
 
   List<Map<String, dynamic>> playableLinks(dynamic raw) {
     final now = DateTime.now();
-    final rows = List<Map<String, dynamic>>.from(raw ?? const []);
+    // V22: malformed rows/dates must not crash link resolution.
+    final rows = raw is List
+        ? raw
+              .whereType<Map>()
+              .map((row) => Map<String, dynamic>.from(row))
+              .toList()
+        : const <Map<String, dynamic>>[];
     final filtered = rows.where((row) {
       if (row['is_active'] != true) return false;
-      final fromText = row['available_from']?.toString();
-      final expiryText = row['expires_at']?.toString();
-      if (fromText != null && fromText.isNotEmpty) {
-        if (now.isBefore(DateTime.parse(fromText).toLocal())) return false;
-      }
-      if (expiryText != null && expiryText.isNotEmpty) {
-        if (!now.isBefore(DateTime.parse(expiryText).toLocal())) return false;
-      }
+      final from = DateTime.tryParse(row['available_from']?.toString() ?? '');
+      final expiry = DateTime.tryParse(row['expires_at']?.toString() ?? '');
+      if (from != null && now.isBefore(from.toLocal())) return false;
+      if (expiry != null && !now.isBefore(expiry.toLocal())) return false;
       final useWeb = row['use_webview'] == true;
       final url = useWeb
           ? (row['webview_url']?.toString() ?? '')
@@ -1505,7 +1600,9 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _openTelegramContact() async {
     try {
-      final opened = await launchUrl(Uri.https('t.me', '/NyeinCHANAUNG7'),
+      final contactUri = telegramContactUri();
+      if (contactUri == null) return;
+      final opened = await launchUrl(contactUri,
           mode: LaunchMode.externalApplication);
       if (opened) return;
     } catch (_) {
@@ -1661,12 +1758,31 @@ class _HomePageState extends State<HomePage> {
                   ViewerNotifications.instance.openNotificationSettings();
                 },
               ),
+              // V16: analytics opt-out.
+              StatefulBuilder(
+                builder: (context, setSheetState) => SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  secondary: const Icon(Icons.analytics_outlined),
+                  title: Text(
+                    viewerText(sheetContext, 'Usage analytics', 'အသုံးပြုမှု စာရင်း'),
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  subtitle: Text(viewerText(sheetContext,
+                      'Anonymous usage events only. No stream URLs or hostnames.',
+                      'အမည်မဖော်သော အသုံးပြုမှုသာ။ stream URL မပါပါ။')),
+                  value: !AnalyticsService.optedOut,
+                  onChanged: (enabled) async {
+                    await AnalyticsService.setOptedOut(!enabled);
+                    setSheetState(() {});
+                  },
+                ),
+              ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.send_outlined),
                 title: Text(viewerText(sheetContext, 'Contact Telegram', 'Telegram ဆက်သွယ်ရန်'),
                     style: const TextStyle(fontWeight: FontWeight.w800)),
-                subtitle: const Text('@NyeinCHANAUNG7'),
+                subtitle: const Text('@$telegramContactHandle'),
                 trailing: const Icon(Icons.open_in_new_rounded),
                 onTap: _openTelegramContact,
               ),
@@ -1873,12 +1989,12 @@ class _HomePageState extends State<HomePage> {
             timeZoneLabel: 'MMT',
             isLive: _matchLive(m),
             canWatch: canWatch,
+            // V33: label by match state; upcoming/finished are not LIVE.
             actionLabel: canWatch
-                ? (displayCount > 1
-                      ? 'WATCH LIVE  •  ' +
-                            displayCount.toString() +
-                            ' LINES'
-                      : 'WATCH LIVE')
+                ? ((_matchLive(m) ? 'WATCH LIVE' : 'WATCH') +
+                      (displayCount > 1
+                          ? '  •  $displayCount LINES'
+                          : ''))
                 : 'NOT READY',
             onWatch: () => openPlayer(m),
           );
@@ -1907,15 +2023,48 @@ class _HomePageState extends State<HomePage> {
                   ),
                 )
               : matchCard;
+          final reminderSet = _reminderIds.contains(m['id']?.toString());
           final card = canRemind
               ? Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                   highlightedCard,
-                  TextButton.icon(
-                    onPressed: () => _scheduleKickoffReminder(
-                      context, m['id'].toString(), title, kickoff,
+                  // V33: compact affordance with scheduled state + cancel.
+                  SizedBox(
+                    height: 36,
+                    child: TextButton.icon(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: () async {
+                        final id = m['id'].toString();
+                        final done = reminderSet
+                            ? await _cancelKickoffReminder(context, id)
+                            : await _scheduleKickoffReminder(
+                                context, id, title, kickoff,
+                              );
+                        if (!done || !mounted) return;
+                        setState(() {
+                          if (reminderSet) {
+                            _reminderIds.remove(id);
+                          } else {
+                            _reminderIds.add(id);
+                          }
+                        });
+                        unawaited(_persistReminderIds());
+                      },
+                      icon: Icon(
+                        reminderSet
+                            ? Icons.notifications_active_rounded
+                            : Icons.notifications_none,
+                        size: 18,
+                      ),
+                      label: Text(
+                        reminderSet
+                            ? viewerText(context, 'Reminder set · tap to cancel', 'သတိပေးရန် ထားပြီး · ဖျက်ရန် နှိပ်ပါ')
+                            : viewerText(context, 'Remind me', 'သတိပေးပါ'),
+                        style: const TextStyle(fontSize: 12.5),
+                      ),
                     ),
-                    icon: const Icon(Icons.notifications_none),
-                    label: Text(viewerText(context, 'Remind me', 'သတိပေးပါ')),
                   ),
                 ])
               : highlightedCard;
@@ -2299,7 +2448,7 @@ class _StateMessage extends StatelessWidget {
   }
 }
 
-Future<void> _scheduleKickoffReminder(
+Future<bool> _scheduleKickoffReminder(
   BuildContext context, String id, String title, DateTime kickoff,
 ) async {
   String? status;
@@ -2315,13 +2464,34 @@ Future<void> _scheduleKickoffReminder(
   } on MissingPluginException {
     status = null;
   }
-  if (!context.mounted) return;
+  if (!context.mounted) return status == 'scheduled';
+  // V33: localised outcome instead of English-only snackbar.
   final message = switch (status) {
-    'scheduled' => 'Reminder scheduled for near kickoff.',
-    'permission' => 'Allow notifications, then tap Remind me again.',
-    'disabled' => 'Enable notifications in Android settings to use reminders.',
-    'invalid' => 'A reminder is unavailable for this kickoff time.',
-    _ => 'Could not schedule the reminder.',
+    'scheduled' => viewerText(context, 'Reminder scheduled for near kickoff.', 'ပွဲစခါနီး သတိပေးမည်။'),
+    'permission' => viewerText(context, 'Allow notifications, then tap Remind me again.', 'အသိပေးချက် ခွင့်ပြုပြီး ပြန်နှိပ်ပါ။'),
+    'disabled' => viewerText(context, 'Enable notifications in Android settings to use reminders.', 'Android settings တွင် အသိပေးချက် ဖွင့်ပါ။'),
+    'invalid' => viewerText(context, 'A reminder is unavailable for this kickoff time.', 'ဒီအချိန်အတွက် သတိပေးရန် မရပါ။'),
+    _ => viewerText(context, 'Could not schedule the reminder.', 'သတိပေးရန် ထားမရပါ။'),
   };
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  return status == 'scheduled';
+}
+
+Future<bool> _cancelKickoffReminder(BuildContext context, String id) async {
+  String? status;
+  try {
+    status = await const MethodChannel('football_stream/reminders')
+        .invokeMethod<String>('cancel', {'id': id});
+  } on PlatformException {
+    status = null;
+  } on MissingPluginException {
+    status = null;
+  }
+  if (!context.mounted) return status == 'cancelled';
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+    content: Text(status == 'cancelled'
+        ? viewerText(context, 'Reminder cancelled.', 'သတိပေးရန် ဖျက်ပြီး။')
+        : viewerText(context, 'Could not cancel the reminder.', 'ဖျက်မရပါ။')),
+  ));
+  return status == 'cancelled';
 }

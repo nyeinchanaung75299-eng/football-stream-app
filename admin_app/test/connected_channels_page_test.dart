@@ -6,6 +6,8 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:football_admin/screens/connected_channels_page.dart';
+import 'package:football_admin/services/admin_web_source_cache.dart';
+import 'package:football_admin/services/function_gateway.dart';
 import 'package:football_admin/services/gateway_request.dart';
 
 void main() {
@@ -22,6 +24,7 @@ void main() {
     }));
   });
   tearDownAll(() async=>Supabase.instance.dispose());
+  setUp(() { AdminWebSourceCache.clear(); FunctionGateway.resetForTest(); });
   testWidgets('new GitHub sources have named filters and selecting one performs only a catalog read', (tester) async {
     tester.view.physicalSize=const Size(390,844);tester.view.devicePixelRatio=1;
     addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
@@ -110,9 +113,12 @@ void main() {
       await tester.tap(find.byTooltip('Connection settings'));await tester.pumpAndSettle();
       await tester.tap(find.text('Pause updates'));await tester.pumpAndSettle();
       expect(find.textContaining('Paused'),findsOneWidget);
-      await tester.tap(find.text('Sync now'));await tester.pumpAndSettle();expect(imports,1);
+      await tester.tap(find.text('Sync now'));await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm'));await tester.pumpAndSettle();expect(imports,1);
+      await tester.ensureVisible(find.byTooltip('Connection settings'));await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Connection settings'));await tester.pumpAndSettle();
       await tester.tap(find.text('Disconnect and keep saved channel'));await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm'));await tester.pumpAndSettle();
       expect(find.byTooltip('Add to My Channels'),findsOneWidget);expect(imports,1);
       expect(actions,containsAllInOrder(['catalog','import','catalog','follow','catalog','sync','catalog','unlink','catalog']));
       expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());

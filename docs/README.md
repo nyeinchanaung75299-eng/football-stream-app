@@ -15,6 +15,9 @@
 ## Operations and verification
 
 - [Backend ops checklist](BACKEND_OPS_CHECKLIST.md)
+- [Audit-2 remainders status](AUDIT2_REMAINDERS.md)
+- [Audit2 owner decisions](AUDIT2_OWNER_DECISIONS.md) — LICENSE, backup privacy, ops-secret status, branch protection
+- [Rollback runbook](ROLLBACK.md)
 - [Playback routes and cost](PLAYBACK_ROUTE_COST.md)
 - [iOS playback tests](IOS_PLAYBACK_TESTING.md)
 - [System monitor](SYSTEM_MONITOR.md)

@@ -8,7 +8,24 @@ class ChannelPlaybackFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context)=>InAppWebView(
     initialData:InAppWebViewInitialData(data:html,baseUrl:WebUri('https://nyeinchanaung75299-eng.github.io/football-stream-app/admin/')),
-    initialSettings:InAppWebViewSettings(javaScriptEnabled:true,mediaPlaybackRequiresUserGesture:true,allowsInlineMediaPlayback:true),
+    initialSettings:InAppWebViewSettings(
+      javaScriptEnabled:true,
+      mediaPlaybackRequiresUserGesture:true,
+      allowsInlineMediaPlayback:true,
+      allowFileAccess:false,
+      allowContentAccess:false,
+      javaScriptCanOpenWindowsAutomatically:false,
+      supportMultipleWindows:false,
+      useShouldOverrideUrlLoading:true,
+    ),
+    shouldOverrideUrlLoading:(controller,action) async {
+      final url=action.request.url?.toString() ?? '';
+      // Only the generated document and its stream routes may load.
+      return url.startsWith('https://')||url=='about:blank'
+          ? NavigationActionPolicy.ALLOW
+          : NavigationActionPolicy.CANCEL;
+    },
+    onCreateWindow:(controller,action) async => false,
     onWebViewCreated:(controller)=>controller.addJavaScriptHandler(handlerName:'ncaProbe',callback:(args){
       if(args.isNotEmpty&&args.first is Map){final row=Map<String,dynamic>.from(args.first as Map);if(row['nonce']==nonce)onResult(row);}
     }),

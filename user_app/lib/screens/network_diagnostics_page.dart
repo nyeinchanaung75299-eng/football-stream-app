@@ -13,6 +13,7 @@ import '../app_update_service.dart';
 import '../backend_endpoint.dart';
 import '../network_endpoints.dart';
 import '../football_english.dart';
+import '../viewer_connectivity.dart';
 import '../viewer_language.dart';
 
 String? diagnosticMatchId(List current, List mirror) {
@@ -26,6 +27,23 @@ String? diagnosticMatchId(List current, List mirror) {
   return null;
 }
 
+/// V39: strip URLs, hosts, and token-looking values from error text
+/// shown in the UI (the copy-report path already only kept HTTP/ms).
+String sanitiseDiagnosticText(String raw) {
+  var text = raw
+      .replaceAll(RegExp(r'https?://\S+'), '[link]')
+      .replaceAll(
+        RegExp(r'\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|app|dev|ci|cc|tv|me|us)\b',
+            caseSensitive: false),
+        '[host]',
+      )
+      .replaceAll(RegExp(r'\b[A-Za-z0-9_-]{24,}\b'), '[token]')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  return text.length <= 110 ? text : '${text.substring(0, 107)}...';
+}
+
+
 class NetworkDiagnosticsPage extends StatefulWidget {
   const NetworkDiagnosticsPage({super.key});
 
@@ -35,11 +53,12 @@ class NetworkDiagnosticsPage extends StatefulWidget {
 
 class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
   static const _socoUrl = 'https://m.sutbongtv.com/match.html';
+  // V1/V11: independent/Cloudflare first, Vercel last.
   List<String> get _publicApiUrls => [
-    if (VpnRoute.preferRelay) vercelBackupBase,
     cloudflarePublicBase,
+    independentPublicBase,
     cloudflarePublicBaseAlt,
-    if (!VpnRoute.preferRelay) vercelBackupBase,
+    vercelBackupBase,
   ];
   static const _mirrorUrl =
       'https://raw.githubusercontent.com/'
@@ -50,29 +69,45 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
 
   bool _running = false;
   final List<_DiagResult> _results = [];
+  // V11: probes are user-initiated only; opening this page must not spend
+  // Vercel invocations or stream bandwidth. Generation cancels on dispose.
+  int _generation = 0;
+  int _activeGeneration = -1;
 
   @override
-  void initState() {
-    super.initState();
-    _run();
+  void dispose() {
+    _generation++;
+    super.dispose();
   }
 
   Future<void> _run() async {
     if (_running) return;
+    final generation = ++_generation;
+    _activeGeneration = generation;
     setState(() {
       _running = true;
       _results.clear();
     });
-
     try {
-      await Future.wait([_checkSupabase(), _checkSoco(), _checkStreams()]);
+      await Future.wait([_checkSupabase(), _checkSoco(), _checkStreams()])
+          .timeout(const Duration(seconds: 25));
+    } on TimeoutException {
+      if (mounted && generation == _generation) {
+        _add(const _DiagResult(
+          title: 'Connection check',
+          detail: 'Checks timed out on this connection.',
+          status: _DiagStatus.warning,
+        ));
+      }
     } finally {
-      if (mounted) setState(() => _running = false);
+      if (mounted && generation == _generation) {
+        setState(() => _running = false);
+      }
     }
   }
 
   void _add(_DiagResult result) {
-    if (!mounted) return;
+    if (!mounted || _activeGeneration != _generation) return;
     setState(() => _results.add(result));
   }
 
@@ -124,7 +159,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
         final response = await client
             .get(
               Uri.parse('$base/matches'),
-              headers: const {'Accept': 'application/json'},
+              headers: publicApiHeaders(base),
             )
             .timeout(const Duration(seconds: 5));
 
@@ -169,10 +204,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
       final response = await client
           .get(
             _mirrorMatchesUri(),
-            headers: const {
-              'Accept': 'application/json',
-              'Cache-Control': 'no-cache',
-            },
+            headers: const {'Accept': 'application/json'},
           )
           .timeout(const Duration(seconds: 8));
 
@@ -225,24 +257,34 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     final started = DateTime.now();
     final client = http.Client();
     try {
+      // V39: range request only; do not download the full HTML page, and
+      // label it direct-only (the app normally uses its API route, so a
+      // direct failure does not mean Soco is down in the app).
+      final request = http.Request('GET', Uri.parse(_socoUrl))
+        ..headers['Accept'] = 'text/html,*/*'
+        ..headers['Range'] = 'bytes=0-1024';
       final response = await client
-          .get(Uri.parse(_socoUrl), headers: const {'Accept': 'text/html,*/*'})
+          .send(request)
           .timeout(const Duration(seconds: 8));
+      await response.stream.drain<void>().timeout(
+            const Duration(seconds: 2),
+            onTimeout: () {},
+          );
 
       final ok = response.statusCode >= 200 && response.statusCode < 400;
       _add(
         _DiagResult(
-          title: 'Soco source',
+          title: 'Soco source (direct)',
           detail: ok
               ? 'Direct connection OK • HTTP ${response.statusCode} • ${_ms(started)} ms'
-              : 'Host reached but returned HTTP ${response.statusCode}',
+              : 'Host reached but returned HTTP ${response.statusCode} • direct test only',
           status: ok ? _DiagStatus.ok : _DiagStatus.warning,
         ),
       );
     } on TimeoutException {
       _add(
         const _DiagResult(
-          title: 'Soco source',
+          title: 'Soco source (direct)',
           detail: 'Timed out on this network.',
           status: _DiagStatus.fail,
         ),
@@ -250,7 +292,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     } catch (e) {
       _add(
         _DiagResult(
-          title: 'Soco source',
+          title: 'Soco source (direct)',
           detail: kIsWeb
               ? 'Browser could not fetch it directly. This can be CORS or network blocking.'
               : 'Direct connection failed: ${_shortError(e)}',
@@ -299,14 +341,10 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
       try {
         final response = await api
             .get(
-              Uri.parse('$base/matches/$matchId/streams').replace(
-                queryParameters: {
-                  't': DateTime.now().millisecondsSinceEpoch.toString(),
-                },
-              ),
-              headers: const {'Accept': 'application/json'},
+              Uri.parse('$base/matches/$matchId/streams'),
+              headers: publicApiHeaders(base),
             )
-            .timeout(const Duration(seconds: 6));
+            .timeout(const Duration(seconds: 4));
 
         if (response.statusCode < 200 || response.statusCode >= 300) {
           lastError = Exception('HTTP ${response.statusCode}');
@@ -327,7 +365,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
             .where(
               (row) => (row['stream_url'] ?? '').toString().trim().isNotEmpty,
             )
-            .take(3)
+            .take(2)
             .toList();
 
         _add(
@@ -371,7 +409,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
           status: _DiagStatus.ok,
         ),
       );
-      await Future.wait(mirrorBackup.take(3).map(_probeStream));
+      await Future.wait(mirrorBackup.take(2).map(_probeStream));
     }
   }
 
@@ -381,7 +419,9 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     if (uri == null || !uri.hasScheme) return;
 
     final type = _streamType(sample);
-    final label = (sample['label'] ?? 'Line').toString();
+    final label = sanitiseDiagnosticText(
+      (sample['label'] ?? 'Line').toString(),
+    );
     final host = uri.host.isEmpty ? 'stream host' : uri.host;
     final started = DateTime.now();
     final client = http.Client();
@@ -400,7 +440,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
 
       final response = await client
           .send(request)
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 6));
 
       final code = response.statusCode;
       final ok = code == 200 || code == 206 || (code >= 300 && code < 400);
@@ -465,10 +505,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
   int _ms(DateTime started) =>
       DateTime.now().difference(started).inMilliseconds;
 
-  String _shortError(Object e) {
-    final text = e.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
-    return text.length <= 110 ? text : '${text.substring(0, 107)}...';
-  }
+  String _shortError(Object e) => sanitiseDiagnosticText(e.toString());
 
   Future<void> _copyReport() async {
     final info = await PackageInfo.fromPlatform();
@@ -476,7 +513,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     final lines = [
       'NCA Viewer ${info.version} (${info.buildNumber})',
       if (_running) 'Partial report',
-      if (VpnRoute.active != null) VpnRoute.preferRelay ? 'VPN off' : 'VPN on',
+      if (VpnRoute.active != null) VpnRoute.active! ? 'VPN on' : 'VPN off',
       'Checked at ${DateTime.now().toUtc().toIso8601String()}',
       for (final row in _results)
         '${row.title}: ${row.status.name}'
@@ -492,6 +529,29 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
       );
   }
 
+  static const _resultOrder = [
+    'Supabase',
+    'Public API / Cloudflare',
+    'Public API / Vercel',
+    'Public API',
+    'GitHub match mirror',
+    'Soco source (direct)',
+    'Protected stream API',
+    'GitHub stream backup',
+  ];
+
+  List<_DiagResult> _orderedResults() {
+    int rank(_DiagResult result) {
+      final index = _resultOrder.indexOf(result.title);
+      return index < 0 ? _resultOrder.length : index;
+    }
+
+    return [..._results]..sort((a, b) {
+        final byRank = rank(a).compareTo(rank(b));
+        return byRank != 0 ? byRank : a.title.compareTo(b.title);
+      });
+  }
+
   @override
   Widget build(BuildContext context) {
     final hasFailures = _results.any((result) => result.status == _DiagStatus.fail);
@@ -500,7 +560,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     final summary = _running
         ? viewerText(context, 'Testing app connections…', 'ချိတ်ဆက်မှုများ စစ်နေပါတယ်…')
         : _results.isEmpty
-            ? viewerText(context, 'No connection results', 'ရလဒ် မရှိပါ')
+            ? viewerText(context, 'Tap Run checks to test this connection', 'စစ်ရန် နှိပ်ပါ')
             : hasFailures
                 ? viewerText(context, 'Some connection checks failed',
                     'စစ်ဆေးမှု တချို့ မအောင်မြင်ပါ')
@@ -585,14 +645,31 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
               ),
             ),
           ),
+          if (!_running)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: FilledButton.icon(
+                onPressed: _run,
+                icon: const Icon(Icons.network_check_rounded),
+                label: Text(viewerText(
+                    context, 'Run checks', 'ချိတ်ဆက်မှု စစ်မယ်')),
+              ),
+            ),
+          if (viewerConnectivityCached().metered)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(viewerText(context,
+                  'Metered connection: checks use a small amount of mobile data.',
+                  'Mobile data သုံးနေသည်: စစ်ဆေးမှုတွင် data အနည်းငယ် ကုန်မည်။')),
+            ),
           if (_running) ...[
             const SizedBox(height: 10),
             const LinearProgressIndicator(),
           ],
           const SizedBox(height: 10),
-          // Stable order regardless of completion order (Viewer-35).
-          ...([..._results]..sort((a, b) => a.title.compareTo(b.title)))
-                .map((result) => _ResultTile(result: result)),
+          // V39: stable placeholder order regardless of completion order;
+          // rows appear in their final slot instead of jumping around.
+          ..._orderedResults().map((result) => _ResultTile(result: result)),
           const SizedBox(height: 14),
           if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) ...[
             Card(

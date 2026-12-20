@@ -49,6 +49,7 @@ class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
   bool _loading = true;
   bool _refreshing = false;
   Object? _error;
+  int _generation = 0;
 
   @override
   void initState() {
@@ -56,37 +57,47 @@ class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
     _refresh();
   }
 
-  Future<PostgrestList> _load() async {
+  Future<PostgrestList> _load(int generation) async {
     final response = await _client
         .from('highlight_matches')
-        .select('*,highlights(id,title,video_url,stream_type)')
+        .select(
+            'id,league,home_team,away_team,home_logo_url,away_logo_url,home_score,away_score,is_finished,kickoff_at,highlights(id,title,video_url,stream_type)')
         .order('kickoff_at', ascending: false)
         .order('id')
         .range(offset, offset + pageSize - 1)
-        .count(CountOption.exact);
-    _total = response.count;
+        .count(CountOption.exact)
+        .timeout(const Duration(seconds: 12));
+    if (generation == _generation) _total = response.count;
     return response.data;
   }
 
   /// Keep the stale page visible while refreshing (Admin-21).
   Future<void> _refresh() async {
     if (!mounted) return;
+    final generation = ++_generation;
     setState(() {
       _refreshing = _rows != null;
       _loading = _rows == null;
     });
     try {
-      final rows = await _load();
-      if (mounted) {
+      final rows = await _load(generation);
+      if (mounted && generation == _generation) {
+        // Clamp offset after deletions shrink the total (A-41).
+        if (rows.isEmpty && offset > 0) {
+          offset = offset >= pageSize ? offset - pageSize : 0;
+          return await _refresh();
+        }
         setState(() {
           _rows = rows;
           _error = null;
         });
       }
     } catch (error) {
-      if (mounted) setState(() => _error = error);
+      if (mounted && generation == _generation) {
+        setState(() => _error = error);
+      }
     } finally {
-      if (mounted) {
+      if (mounted && generation == _generation) {
         setState(() {
           _loading = false;
           _refreshing = false;
@@ -113,10 +124,13 @@ class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
     );
     if (!mounted || changes == null) return;
     await _write(() async {
-      await _client
+      final saved = await _client
           .from('highlight_matches')
           .update(changes)
-          .eq('id', row['id']);
+          .eq('id', row['id'])
+          .select('id')
+          .timeout(const Duration(seconds: 12));
+      if (saved.isEmpty) throw StateError('Update was not confirmed.');
     });
   }
 
@@ -128,13 +142,20 @@ class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
     if (!mounted || changes == null) return;
     await _write(() async {
       if (line == null) {
-        await _client.from('highlights').insert({
-          ...changes,
-          'match_id': match['id'],
-          'is_active': true,
-        });
+        await _client
+            .from('highlights')
+            .insert({...changes, 'match_id': match['id'], 'is_active': true})
+            .select('id')
+            .single()
+            .timeout(const Duration(seconds: 12));
       } else {
-        await _client.from('highlights').update(changes).eq('id', line['id']);
+        final saved = await _client
+            .from('highlights')
+            .update(changes)
+            .eq('id', line['id'])
+            .select('id')
+            .timeout(const Duration(seconds: 12));
+        if (saved.isEmpty) throw StateError('Update was not confirmed.');
       }
     });
   }
@@ -162,7 +183,9 @@ class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
       // Snapshot (and child lines for a match) so Undo restores exactly.
       final snapshot = await _client
           .from(table)
-          .select()
+          .select(table == 'highlight_matches'
+              ? 'id,league,home_team,away_team,home_logo_url,away_logo_url,home_score,away_score,is_finished,kickoff_at'
+              : 'id,match_id,title,thumbnail_url,video_url,stream_type,referer,origin,user_agent,source_provider,source_entry_id,source_line_id,is_active')
           .eq('id', id)
           .timeout(const Duration(seconds: 12));
       final saved = List<Map<String, dynamic>>.from(snapshot);
@@ -170,12 +193,19 @@ class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
       if (table == 'highlight_matches') {
         final lines = await _client
             .from('highlights')
-            .select()
+            .select(
+                'id,match_id,title,thumbnail_url,video_url,stream_type,referer,origin,user_agent,source_provider,source_entry_id,source_line_id,is_active')
             .eq('match_id', id)
             .timeout(const Duration(seconds: 12));
         savedLines = List<Map<String, dynamic>>.from(lines);
       }
-      await _client.from(table).delete().eq('id', id);
+      final deleted = await _client
+          .from(table)
+          .delete()
+          .eq('id', id)
+          .select('id')
+          .timeout(const Duration(seconds: 12));
+      if (deleted.isEmpty) throw StateError('Delete was not confirmed.');
       if (!mounted) return;
       _refresh();
       showAdminMessage(
@@ -186,9 +216,9 @@ class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
         actionLabel: saved.isEmpty ? null : 'Undo',
         onAction: () async {
           try {
-            await _client.from(table).insert(saved);
+            await _client.from(table).upsert(saved, onConflict: 'id', ignoreDuplicates: true).timeout(const Duration(seconds: 12));
             if (savedLines.isNotEmpty) {
-              await _client.from('highlights').insert(savedLines);
+              await _client.from('highlights').upsert(savedLines, onConflict: 'id', ignoreDuplicates: true).timeout(const Duration(seconds: 12));
             }
             if (mounted) {
               showAdminMessage(context, 'Restored.');
@@ -215,6 +245,7 @@ class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
         child: url == null || url.toString().isEmpty
             ? const Icon(Icons.shield_outlined)
             : Image.network(url.toString(),
+                cacheWidth: 96,
                 errorBuilder: (_, __, ___) =>
                     const Icon(Icons.shield_outlined)),
       );
@@ -247,6 +278,22 @@ class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.all(12),
               children: [
+                AdminPagination(
+                  page: offset ~/ pageSize,
+                  pageSize: pageSize,
+                  total: _total,
+                  shown: rows.length,
+                  pageSizeChoices: const [10, 30, 50],
+                  onPage: (value) {
+                    offset = value * pageSize;
+                    _refresh();
+                  },
+                  onPageSize: (value) {
+                    pageSize = value;
+                    offset = 0;
+                    _refresh();
+                  },
+                ),
                 if (rows.isEmpty) const Text('No matches on this page.'),
                 for (final row in rows)
                   Card(
@@ -366,6 +413,12 @@ class _EditHighlightMatchState extends State<_EditHighlightMatch> {
     }
     if (key.endsWith('_url'))
       return value.isEmpty || _validUrl(value) ? null : 'Enter an HTTP(S) URL';
+    if ((key == 'home_team' || key == 'away_team') &&
+        fields['home_team']!.text.trim().toLowerCase() ==
+            fields['away_team']!.text.trim().toLowerCase() &&
+        value.isNotEmpty) {
+      return 'Home and away teams must be different';
+    }
     return value.isEmpty ? 'Required' : null;
   }
 
@@ -418,7 +471,11 @@ class _EditHighlightMatchState extends State<_EditHighlightMatch> {
         )),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(context),
+              onPressed: () async {
+                if (!_dirty || await confirmDiscard(context)) {
+                  if (context.mounted) Navigator.pop(context);
+                }
+              },
               child: const Text('Cancel')),
           FilledButton(
               onPressed: () {
@@ -509,7 +566,7 @@ class _EditHighlightLineState extends State<_EditHighlightLine> {
             DropdownButtonFormField<String>(
               initialValue: type,
               items: [
-                for (final value in ['auto', 'hls', 'dash', 'mp4'])
+                for (final value in {'auto', 'hls', 'dash', 'mp4', 'flv', type})
                   DropdownMenuItem(
                       value: value, child: Text(value.toUpperCase()))
               ],
@@ -521,7 +578,11 @@ class _EditHighlightLineState extends State<_EditHighlightLine> {
         )),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(context),
+              onPressed: () async {
+                if (!_dirty || await confirmDiscard(context)) {
+                  if (context.mounted) Navigator.pop(context);
+                }
+              },
               child: const Text('Cancel')),
           FilledButton(
               onPressed: () {

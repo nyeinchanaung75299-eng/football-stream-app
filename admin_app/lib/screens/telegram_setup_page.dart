@@ -1,5 +1,7 @@
-import '../services/admin_identity.dart';
+import '../widgets/admin_feedback.dart';
 import 'package:flutter/material.dart';
+
+import '../services/error_logging.dart';
 
 import '../services/function_gateway.dart';
 
@@ -19,11 +21,25 @@ class _TelegramSetupPageState extends State<TelegramSetupPage> {
 
   Future<void> connect() async {
     if (connecting) return;
-    final token = await AdminIdentity.accessToken();
-    if (token == null || token.isEmpty) {
-      setState(() => result = 'Admin session expired. Please sign in again.');
-      return;
-    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Re-register Telegram webhooks?'),
+        content: const Text(
+            'This overwrites the current Viewer and Private Admin webhook registrations.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('Connect')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    // T34: FunctionGateway fetches the session token itself; do not
+    // fetch it here as well.
     setState(() {
       connecting = true;
       result = null;
@@ -45,7 +61,8 @@ class _TelegramSetupPageState extends State<TelegramSetupPage> {
                 'Could not connect both Telegram bots. '
                     'Check that all four Supabase secrets were saved.');
       });
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('telegram setup connect', error, stack);
       if (mounted) {
         setState(() => result =
             'Unable to register Telegram webhooks. Check the network and try again.');
@@ -58,7 +75,7 @@ class _TelegramSetupPageState extends State<TelegramSetupPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: const Text('Telegram Bots')),
-        body: ListView(
+        body: AdminMaxWidth(child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
             Text('Connect NCA Telegram Bots',
@@ -88,7 +105,7 @@ class _TelegramSetupPageState extends State<TelegramSetupPage> {
                       height: 16,
                       child: CircularProgressIndicator(strokeWidth: 2))
                   : const Icon(Icons.link_rounded),
-              label: Text(connecting ? 'CONNECTING…' : 'CONNECT TELEGRAM BOTS'),
+              label: Text(connecting ? 'Connecting…' : 'Connect Telegram bots'),
             ),
             if (result != null) ...[
               const SizedBox(height: 16),
@@ -108,11 +125,12 @@ class _TelegramSetupPageState extends State<TelegramSetupPage> {
                 '4. In Private Admin Bot, send /health or /bein.'),
             const SizedBox(height: 18),
             const Text(
-              'The first version supports on-demand commands. '
-              'Automatic push notifications are not enabled yet.',
+              'Automatic push is live: Viewer match reminders and '
+              'Private Admin live/readiness/probe alerts run from the '
+              'scheduler pulses. Commands: /menu in each bot lists them.',
               style: TextStyle(fontSize: 12),
             ),
           ],
-        ),
+        )),
       );
 }

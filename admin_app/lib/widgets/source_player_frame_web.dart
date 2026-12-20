@@ -14,8 +14,8 @@ class SourcePlayerFrame extends StatelessWidget {
   Widget build(BuildContext context) {
     // "allow-scripts allow-same-origin" is dangerous for a *same-origin*
     // iframe: it can remove its own sandbox. Only embed an external origin.
-    final sameOrigin = sourceUrl.host.toLowerCase() ==
-        web.window.location.hostname.toLowerCase();
+    final sameOrigin = sourceUrl.origin.toLowerCase() ==
+        web.window.location.origin.toLowerCase();
     if (sameOrigin) {
       return const Center(
         child: Text('For safety, this player only embeds external websites.'),
@@ -31,7 +31,7 @@ class SourcePlayerFrame extends StatelessWidget {
         // In particular, never allow popups or top-level redirects.
         frame.setAttribute(
           'sandbox',
-          'allow-scripts allow-same-origin allow-forms allow-presentation',
+          'allow-scripts allow-same-origin allow-presentation',
         );
         frame.setAttribute(
           'allow',

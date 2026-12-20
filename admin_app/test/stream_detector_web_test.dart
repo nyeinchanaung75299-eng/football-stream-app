@@ -48,12 +48,12 @@ void main() {
     await tester.ensureVisible(find.byKey(const Key('web-check-stream')));
     await tester.tap(find.byKey(const Key('web-check-stream')));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(find.text('USE LINE'), 120,
+    await tester.scrollUntilVisible(find.text('Use line'), 120,
         scrollable: find.byType(Scrollable).first);
     expect(find.text('Add to Servers'), findsNothing);
-    await tester.ensureVisible(find.text('USE LINE'));
+    await tester.ensureVisible(find.text('Use line'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('USE LINE'));
+    await tester.tap(find.text('Use line'));
     await tester.pumpAndSettle();
     expect(selected?.url, 'https://cdn.example.org/master.m3u8');
     expect(selected?.type, 'hls');
