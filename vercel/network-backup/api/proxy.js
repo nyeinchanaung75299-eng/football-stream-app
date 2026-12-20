@@ -127,8 +127,15 @@ async function proxy(request) {
   const corsHeaders = corsFor(kind, request);
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders });
   const sourcePost = /^\/sources\/(soco|yyzb|fawa|cola|arena|repository)\/streams$/.test(path);
+  // ClearKey DASH players fetch the license with POST (Media3
+  // HttpMediaDrmCallback). Without this, no-VPN users on the Vercel
+  // fallback get the manifest but the license POST 405s and playback
+  // fails. Allow POST only for the exact license path; the Worker
+  // still validates the session token and rate-limits per token.
+  const clearkeyPost = /^\/p\/[A-Za-z0-9_-]+\/clearkey$/.test(path);
   const methods = kind === "backend" ? ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] :
-    (kind === "admin" || sourcePost ? ["POST"] : ["GET", "HEAD"]);
+    kind === "admin" || sourcePost ? ["POST"] :
+    clearkeyPost ? ["GET", "HEAD", "POST"] : ["GET", "HEAD"];
   if (!methods.includes(request.method)) return failure("Method not allowed.", 405);
   if (kind === "admin" && !/^Bearer \S+$/i.test(request.headers.get("Authorization") || "")) {
     return failure("Admin session is required.", 401);
