@@ -389,3 +389,22 @@ test('TFlix streams resolve enabled embed HLS and skip disabled DRM channels',as
   assert.match(r.lines[0].label,/TFlix • Sky Main 1080p/);
   assert.equal(r.lines[0].referer,'https://kpores.ru/embed/main1');
 });
+
+test('Roxie matches sharing a numbered channel slot are all listed',async()=>{
+ // Roxie reuses /soccer-streams-N slots for several matches; keying by page
+ // alone dropped every later match on the same slot.
+ const row=(slot,home,away,time)=>'<tr><td><a href="/soccer-streams-'+slot+'">'+home+' vs '+away+'</a></td>'+
+  '<td class="event-start-time">'+time+'</td><td>LIVE</td></tr>';
+ const html='<table>'+
+  row(3,'Rayo Vallecano','Malaga','December 20, 2026 5:00 AM')+
+  row(14,'Genoa','Udinese','December 20, 2026 9:00 AM')+
+  row(3,'Deportivo Alaves','Elche','December 20, 2026 9:30 AM')+
+  row(14,'Atalanta','Napoli','December 20, 2026 11:45 AM')+
+  '</table>';
+ const r=await experimentalMatches('roxie',{fetcher:async()=>new Response(html,{headers:{'content-type':'text/html'}})});
+ assert.equal(r.matches.length,4);
+ assert.deepEqual(r.matches.map(m=>m.home_team),
+  ['Rayo Vallecano','Genoa','Deportivo Alaves','Atalanta']);
+ assert.equal(new Set(r.matches.map(m=>m.source_id)).size,4);
+ assert.equal(r.matches[3].match_time,'2026-12-20T19:45:00.000Z');
+});

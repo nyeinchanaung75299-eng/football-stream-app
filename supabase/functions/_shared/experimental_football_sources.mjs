@@ -97,6 +97,14 @@ function sourceId(value) {
   return (hash >>> 0).toString(36);
 }
 
+// A player-page URL is not a fixture identity: Roxie reuses numbered channel
+// slots (/soccer-streams-3, -11, -14, ...) for several different matches on
+// the same catalogue page. Keying rows by page alone silently dropped every
+// later match sharing a slot, so identity includes the team pair.
+function fixtureKey(page, teams) {
+  return [page ?? "", teams.home.toLowerCase(), teams.away.toLowerCase()].join("|");
+}
+
 async function publicHtml(url, fetcher, {withClock = false, now = Date.now, allowedHost = null, timeoutMs = 8000} = {}) {
   const read = await readPublicSource(url, {fetcher, timeoutMs,
     allowedHosts: allowedHost ? [allowedHost] : null});
@@ -361,7 +369,7 @@ export function crichdPublishedWatchLinks(html, page) {
 }
 
 function eventRecord(source, site, page, teams, kickoff, timingSource = "none", badges = {}) {
-  const id = sourceId(page ?? [source, teams.home, teams.away, kickoff].join(":"));
+  const id = sourceId([source, page ?? "", teams.home, teams.away, kickoff ?? ""].join(":"));
   const hasTime = kickoff != null;
   return {
     source, source_id: id, schedule_id: id,
@@ -533,7 +541,8 @@ function publicFixtureJsonRows(html, site, source, clock) {
         const scheduleOnly = !rawLink && recognizedSchema &&
           when.timingSource === "explicit";
         if (page || scheduleOnly) {
-          const key = page ?? ["schedule", source, teams.home, teams.away, when.kickoff].join(":");
+          const key = page ? fixtureKey(page, teams)
+            : ["schedule", source, teams.home, teams.away, when.kickoff].join(":");
           if (!output.has(key)) {
             const row = eventRecord(source,site,page,teams,when.kickoff,when.timingSource,
               {home: fixtureTeamBadge(node, 'home', site),
@@ -683,7 +692,7 @@ export async function experimentalMatches(source, {fetcher = fetch, now = Date.n
     // Football league links contain "vs" too. These are not fixture cards.
     const href = hit[1].match(/\bhref\s*=\s*["']([^"']+)["']/i)?.[1];
     const page = href && allowedPageUrl(href.replace(/&amp;/gi, "&"), site);
-    if (!page || page === site.home || candidates.has(page)) continue;
+    if (!page || page === site.home) continue;
     if (source === 'crichd' &&
         !/^\/events?\/[a-z0-9-]+-vs-[a-z0-9-]+\/?$/i.test(new URL(page).pathname)) continue;
     const card = matchCardMarkup(html, hit);
@@ -693,7 +702,7 @@ export async function experimentalMatches(source, {fetcher = fetch, now = Date.n
     // or cricket card into a football fixture.
     if (cardSport === "other") continue;
     const teams = teamsFromLink(page, hit[2]) ?? structuredCardTeams(card || hit[0]);
-    if (!teams) continue;
+    if (!teams || candidates.has(fixtureKey(page, teams))) continue;
     const footballCatalog = /(?:football|soccer)/i.test(new URL(site.home).pathname);
     if (!footballCatalog && !footballLink && cardSport !== "football") continue;
     // The timestamp must be inside this anchor or immediately preceding it,
@@ -709,7 +718,7 @@ export async function experimentalMatches(source, {fetcher = fetch, now = Date.n
       (card ? countdownKickoff(card, catalog.observedAt, catalog.clockFresh) : null);
     const kickoff = explicit ?? countdown;
     const timingSource = explicit ? "explicit" : countdown ? "countdown" : "none";
-    candidates.set(page, {page, teams, kickoff, timingSource,
+    candidates.set(fixtureKey(page, teams), {page, teams, kickoff, timingSource,
       badges: htmlTeamBadges(card || hit[0], teams, site)});
   }
 
@@ -717,7 +726,7 @@ export async function experimentalMatches(source, {fetcher = fetch, now = Date.n
   // index omits. Bound network work: only 6 pages, at most 3 concurrent.
   const needDetail = [...candidates.values()]
     .filter(candidate => {
-      const existing=embedded.rows.get(candidate.page);
+      const existing=embedded.rows.get(fixtureKey(candidate.page, candidate.teams));
       // CricHD detail pages also contain numbered Watch links. Fetch even
       // when the category already supplied the event's kickoff and badges.
       return source === 'crichd' || !(existing?.match_time||candidate.kickoff)||
@@ -768,13 +777,14 @@ export async function experimentalMatches(source, {fetcher = fetch, now = Date.n
   for (const row of candidates.values()) {
     const publishedAnchors = source === 'crichd' && row.watchLinks?.length
       ? row.watchLinks : null;
-    if (!embedded.rows.has(row.page)) {
+    const key = fixtureKey(row.page, row.teams);
+    if (!embedded.rows.has(key)) {
       const event = eventRecord(source,site,row.page,row.teams,row.kickoff,row.timingSource,row.badges);
       if (publishedAnchors) event.anchors = publishedAnchors;
-      embedded.rows.set(row.page,event);
+      embedded.rows.set(key,event);
     } else {
-      const original = embedded.rows.get(row.page);
-      embedded.rows.set(row.page, {
+      const original = embedded.rows.get(key);
+      embedded.rows.set(key, {
         ...original,
         ...(!original.match_time && row.kickoff ? {
           match_time: row.kickoff,
