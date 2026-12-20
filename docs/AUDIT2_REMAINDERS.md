@@ -68,3 +68,8 @@ rows still work).
   same commit that lands the font binaries.
 - Owner items (secret rotation, MIT LICENSE) were completed by the
   owner outside this branch; LICENSE is in this change set.
+- CI correction (PR #332): customer export now carries
+  `packages/nca_shared` (path dependency of both apps), and the Viewer
+  native restore position uses the Media3 1.4.1
+  `setMediaItem(item, startPositionMs)` overload instead of the
+  non-existent `MediaItem.Builder.setStartPositionMs`.
