@@ -62,7 +62,7 @@ class WebsiteDetectorService {
           dynamic payload;
           try {
             payload = jsonDecode(response.body);
-          } catch (_) {
+          } on FormatException {
             if (response.statusCode == 402 || response.statusCode == 404 || response.statusCode >= 500) {
               lastFailure = 'Gateway returned HTTP ${response.statusCode}.';
               continue;

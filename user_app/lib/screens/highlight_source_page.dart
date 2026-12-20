@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../playback_routes.dart';
 import '../analytics_service.dart';
 import '../highlight_source_service.dart';
 import '../native_player.dart';
@@ -190,7 +191,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
       final lines = (row['lines'] as List? ?? []).whereType<Map>().toList();
       if (lines.isEmpty) throw StateError('No reachable video link');
       if (!mounted) return;
-      final playerLines = <Map<String, dynamic>>[
+      final playerLines = playbackSources(<Map<String, dynamic>>[
           for (final line in lines)
             {
               'id': line['id'],
@@ -207,7 +208,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
                   (line['clearkey_license_url'] ?? '').toString(),
               'viewerTab': 'hl',
             },
-      ];
+      ], preferResponseRoute: true);
       unawaited(
         AnalyticsService.capture(
           'viewer lines resolved',
@@ -221,20 +222,20 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
       );
       NativePlayer.prewarm(sources: playerLines);
       int? selected = 0;
-      if (lines.length > 1)
+      if (playerLines.length > 1)
         selected = await showModalBottomSheet<int>(
           context: context,
           showDragHandle: true,
           builder: (sheet) => ListView(
             shrinkWrap: true,
             children: [
-              for (var i = 0; i < lines.length; i++)
+              for (var i = 0; i < playerLines.length; i++)
                 ListTile(
                   title: Text(
-                    lines[i]['label']?.toString() ?? 'Video ${i + 1}',
+                    playerLines[i]['label']?.toString() ?? 'Video ${i + 1}',
                   ),
                   subtitle: Text(
-                    lines[i]['stream_type'].toString().toUpperCase(),
+                    playerLines[i]['streamType'].toString().toUpperCase(),
                   ),
                   onTap: () => Navigator.pop(sheet, i),
                 ),

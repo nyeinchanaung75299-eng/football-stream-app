@@ -71,6 +71,7 @@ class _StableAdminSessionStorage extends LocalStorage {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await VpnRoute.initialize();
   runApp(const FootballAdminApp());
   unawaited(_loadTheme());
   unawaited(AnalyticsService.initialize());

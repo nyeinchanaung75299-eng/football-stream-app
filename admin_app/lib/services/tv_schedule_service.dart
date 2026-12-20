@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../backend_endpoint.dart';
@@ -412,7 +413,9 @@ class TvScheduleService {
             final json = jsonDecode(response.body);
             if (json is! Map || json['channels'] is! List) continue;
             return TvScheduleGuide.fromJson(Map<String, dynamic>.from(json));
-          } catch (_) {}
+          } catch (error) {
+            debugPrint('Channel catalogue route failed (${error.runtimeType})');
+          }
         }
         throw StateError('Channel catalog is unavailable.');
       } finally {
@@ -459,7 +462,9 @@ class TvScheduleService {
             throw const FormatException('Invalid TV schedule response.');
           }
           return TvScheduleGuide.fromJson(Map<String, dynamic>.from(decoded));
-        } catch (_) {}
+        } catch (error) {
+          debugPrint('TV schedule route failed (${error.runtimeType})');
+        }
       }
       throw StateError('TV schedule is unavailable.');
     } finally {

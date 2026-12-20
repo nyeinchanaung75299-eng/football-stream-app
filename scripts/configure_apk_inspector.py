@@ -30,4 +30,10 @@ else:
 template = Path(__file__).with_name('android').joinpath('NcaApkInspector.kt')
 (directory / 'NcaApkInspector.kt').write_text(
     template.read_text(encoding='utf-8').replace('__NCA_PACKAGE__', package), encoding='utf-8')
+source = source.replace('NcaApkInspector.attach(this, flutterEngine)',
+                        'NcaApkInspector.attach(this, flutterEngine)\n'
+                        '        NcaNetworkRoute.attach(this, flutterEngine)', 1)
+route = template.with_name('NcaNetworkRoute.kt')
+(directory / route.name).write_text(
+    route.read_text(encoding='utf-8').replace('__NCA_PACKAGE__', package), encoding='utf-8')
 activity.write_text(source, encoding='utf-8')

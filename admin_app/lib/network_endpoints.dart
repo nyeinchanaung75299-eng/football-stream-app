@@ -1,3 +1,6 @@
+import 'vpn_route.dart';
+export 'vpn_route.dart';
+
 const vercelBackupBase = 'https://nca25-live-relay.vercel.app';
 const legacyVercelBase = 'https://nca-network-backup-test.vercel.app';
 const cloudflarePublicBase = 'https://football-api.nyeinchanaung.us.ci';
@@ -35,7 +38,8 @@ String independentImageUrl(String path, {String? version}) =>
 
 // Prefer the supported Cloudflare routes. Retain the operator-reachable
 // Vercel route as a last fallback for networks that cannot reach Cloudflare.
-List<String> publicApiBases({String? primary, bool preferVercel = false}) {
+List<String> publicApiBases({String? primary, bool preferVercel = false, bool followVpn = true}) {
+  if (followVpn && VpnRoute.active != null) preferVercel = VpnRoute.preferRelay;
   final first = (primary ?? cloudflarePublicBase)
       .trim()
       .replaceAll(RegExp(r'/+$'), '');
@@ -52,6 +56,7 @@ List<String> publicApiBases({String? primary, bool preferVercel = false}) {
 List<String> publicDataApiBases({bool preferVercel = false}) {
   // Auth reachability does not determine public guide/catalog reachability.
   // The independent metadata gateway works even when Auth needs Vercel.
+  if (VpnRoute.active != null) return [...publicApiBases(), independentPublicBase];
   return <String>{independentPublicBase, ...publicApiBases()}.toList();
 }
 

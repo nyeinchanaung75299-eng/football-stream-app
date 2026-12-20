@@ -300,6 +300,8 @@ class _ChannelsPageState extends State<ChannelsPage>
   }) async {
     final bases = viaVercel
         ? [vercelBackupBase]
+        : VpnRoute.active != null
+        ? publicApiBases()
         : [
             ...publicApiBases().where((base) => base != vercelBackupBase),
             if (expectedChannelList != null) vercelBackupBase,
@@ -559,7 +561,7 @@ class _ChannelsPageState extends State<ChannelsPage>
       final playerLines = playbackSources(
         lines,
         useVercel: viaVercel ? true : null,
-        fallbackForDrmOnly: true,
+        fallbackForDrmOnly: VpnRoute.active == null,
         preferResponseRoute: true,
         viewerTab: 'channels',
       );

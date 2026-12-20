@@ -35,7 +35,7 @@ class FunctionGateway {
   );
   // Prefer Cloudflare for Admin traffic; the operator backup remains available.
   static List<String> get _gatewayBases =>
-      publicApiBases(primary: _publicApiBase, preferVercel: usesVercelBackend);
+      publicApiBases(primary: _publicApiBase, preferVercel: usesVercelBackend, followVpn: false);
 
   static Future<List<String>> _basesFor(
       String functionName, Object? body) async {
@@ -47,6 +47,7 @@ class FunctionGateway {
     // Only read-only functions are replayed and route-optimized. An uncertain
     // write must continue on its original single-first route.
     if (!GatewayRequest.canRetry(functionName, body)) return known;
+    if (VpnRoute.active != null) return publicApiBases(primary: _publicApiBase);
     final when = _lastHealthyReadAt;
     final fresh =
         when != null && DateTime.now().difference(when) < _rememberFor;

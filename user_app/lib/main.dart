@@ -15,6 +15,7 @@ import 'viewer_language.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await VpnRoute.initialize();
   final backendReady = _initializeBackend();
   runApp(FootballViewerApp(backendReady: backendReady));
 

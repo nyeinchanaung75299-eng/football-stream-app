@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'network_endpoints.dart';
 
@@ -27,6 +28,9 @@ class SourceRoutePolicy {
   };
 
   Future<String> preferred() {
+    if (VpnRoute.active != null) {
+      return Future.value(VpnRoute.preferRelay ? vercelBackupBase : cloudflarePublicBase);
+    }
     // A recent successful catalogue/read already proves network reachability.
     final known = _knownPrimary();
     if (_cloudflare.contains(known) &&
@@ -52,8 +56,8 @@ class SourceRoutePolicy {
                 data['status'] == 'ok' ||
                 data['service'] is String)) base = cloudflarePublicBase;
       }
-    } catch (_) {
-      /* Operator fallback remains available without VPN. */
+    } catch (error) {
+      debugPrint('Cloudflare health probe failed (${error.runtimeType})');
     } finally {
       client.close();
     }
@@ -72,8 +76,12 @@ class SourceRoutePolicy {
     final base = await preferred();
     try {
       return await load(base);
-    } catch (_) {
-      if (base == vercelBackupBase) rethrow;
+    } catch (error) {
+      debugPrint('Source read failed (${error.runtimeType})');
+      if (base == vercelBackupBase) {
+        if (VpnRoute.active == null) rethrow;
+        return load(cloudflarePublicBase);
+      }
       failed(base);
       return load(vercelBackupBase);
     }

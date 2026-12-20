@@ -2,6 +2,9 @@ import 'dart:async';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'vpn_route.dart';
+export 'vpn_route.dart';
+
 const vercelBackupBase = 'https://nca25-live-relay.vercel.app';
 const legacyVercelBase = 'https://nca-network-backup-test.vercel.app';
 const cloudflarePublicBase = 'https://football-api.nyeinchanaung.us.ci';
@@ -122,12 +125,13 @@ List<String> _knownPublicApiBases({
 List<String> publicApiBases({String? primary, bool preferVercel = false}) {
   final known = _knownPublicApiBases(
     primary: primary,
-    preferVercel: preferVercel,
+    preferVercel: VpnRoute.active == null ? preferVercel : VpnRoute.preferRelay,
   );
   final now = DateTime.now();
   _unavailableUntil.removeWhere((_, expires) => !expires.isAfter(now));
   final available = known.where((base) => !_unavailableUntil.containsKey(base)).toList();
   final candidates = available.isEmpty ? known : available;
+  if (VpnRoute.active != null) return candidates;
   final last = _lastVerifiedPublicBase;
   final at = _lastVerifiedAt;
   if (last == null ||

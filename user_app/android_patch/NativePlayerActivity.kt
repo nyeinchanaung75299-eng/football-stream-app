@@ -719,6 +719,8 @@ class NativePlayerActivity : Activity() {
             contentDescription = "Retry current line"
             setOnClickListener {
                 autoFallbackTried.clear()
+                routeOverrides.clear()
+                routeLicenseOverrides.clear()
                 terminalActions.visibility = View.GONE
                 playServer(selectedServerIndex)
             }
@@ -1326,6 +1328,8 @@ class NativePlayerActivity : Activity() {
             }
             .setNeutralButton(playerText("Retry", "ပြန်စမ်းမယ်")) { _, _ ->
                 autoFallbackTried.clear()
+                routeOverrides.clear()
+                routeLicenseOverrides.clear()
                 playServer(selectedServerIndex)
                 setControlsVisible(true)
             }

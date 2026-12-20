@@ -84,7 +84,9 @@ List<Map<String, dynamic>> playbackSources(
         _protectedPlaybackHosts.contains(uri.host) &&
         uri.path.startsWith('/p/');
     final relay = useVercel ??
-        (preferResponseRoute && uri?.host == Uri.parse(vercelBackupBase).host);
+        (VpnRoute.active != null
+            ? VpnRoute.preferRelay
+            : preferResponseRoute && uri?.host == Uri.parse(vercelBackupBase).host);
     final url = protected
         ? uri
               .replace(

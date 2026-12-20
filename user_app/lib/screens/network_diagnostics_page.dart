@@ -8,11 +8,23 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../playback_routes.dart';
 import '../app_update_service.dart';
 import '../backend_endpoint.dart';
 import '../network_endpoints.dart';
 import '../football_english.dart';
 import '../viewer_language.dart';
+
+String? diagnosticMatchId(List current, List mirror) {
+  for (final rows in [current, mirror]) {
+    for (final row in rows.whereType<Map>()) {
+      final id = row['id']?.toString().trim() ?? '';
+      final count = int.tryParse(row['stream_count'].toString()) ?? 0;
+      if (count > 0 && RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(id)) return id;
+    }
+  }
+  return null;
+}
 
 class NetworkDiagnosticsPage extends StatefulWidget {
   const NetworkDiagnosticsPage({super.key});
@@ -23,12 +35,11 @@ class NetworkDiagnosticsPage extends StatefulWidget {
 
 class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
   static const _socoUrl = 'https://m.sutbongtv.com/match.html';
-  // Cloudflare first; Vercel (free plan) is probed only as fallback.
-  static const _publicApiUrls = <String>[
-    'https://football-api.nyeinchanaung.us.ci',
-    'https://football-api.nyeinchanaung.ccwu.cc',
-    'https://football-public-api.nyeinchanaung75299-eng.workers.dev',
-    vercelBackupBase,
+  List<String> get _publicApiUrls => [
+    if (VpnRoute.preferRelay) vercelBackupBase,
+    cloudflarePublicBase,
+    cloudflarePublicBaseAlt,
+    if (!VpnRoute.preferRelay) vercelBackupBase,
   ];
   static const _mirrorUrl =
       'https://raw.githubusercontent.com/'
@@ -53,20 +64,16 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
       _results.clear();
     });
 
-    await Future.wait([
-      _checkSupabase(),
-      _checkPublicApi(),
-      _checkMirror(),
-      _checkSoco(),
-      _checkStreams(),
-    ]);
-
-    if (mounted) setState(() => _running = false);
+    try {
+      await Future.wait([_checkSupabase(), _checkSoco(), _checkStreams()]);
+    } finally {
+      if (mounted) setState(() => _running = false);
+    }
   }
 
   void _add(_DiagResult result) {
     if (!mounted) return;
-    _results.add(result);
+    setState(() => _results.add(result));
   }
 
   Future<void> _checkSupabase() async {
@@ -108,7 +115,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     }
   }
 
-  Future<void> _checkPublicApi() async {
+  Future<List> _checkPublicApi() async {
     Object? lastError;
     for (final base in _publicApiUrls) {
       final started = DateTime.now();
@@ -116,22 +123,25 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
       try {
         final response = await client
             .get(
-              Uri.parse('$base/health'),
+              Uri.parse('$base/matches'),
               headers: const {'Accept': 'application/json'},
             )
             .timeout(const Duration(seconds: 5));
 
         if (response.statusCode >= 200 && response.statusCode < 300) {
+          final decoded = jsonDecode(response.body);
+          final rows = decoded is Map ? decoded['matches'] : decoded;
+          if (rows is! List) throw const FormatException('Invalid match feed');
           _add(
             _DiagResult(
-              title: 'Public API / Vercel backup',
+              title: base == vercelBackupBase ? 'Public API / Vercel' : 'Public API / Cloudflare',
               detail:
                   'API connection OK • ${Uri.parse(base).host} • '
                   'HTTP ${response.statusCode} • ${_ms(started)} ms',
               status: _DiagStatus.ok,
             ),
           );
-          return;
+          return rows;
         }
         lastError = Exception('HTTP ${response.statusCode}');
       } catch (e) {
@@ -143,15 +153,16 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
 
     _add(
       _DiagResult(
-        title: 'Public API / Vercel backup',
+        title: 'Public API',
         detail:
             'All API endpoints failed: ${_shortError(lastError ?? 'unavailable')}',
         status: _DiagStatus.fail,
       ),
     );
+    return const [];
   }
 
-  Future<void> _checkMirror() async {
+  Future<List> _checkMirror() async {
     final started = DateTime.now();
     final client = http.Client();
     try {
@@ -165,23 +176,16 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
           )
           .timeout(const Duration(seconds: 8));
 
-      final ok =
-          response.statusCode >= 200 &&
-          response.statusCode < 300 &&
-          response.body.trim().startsWith('[');
-
+      final okStatus = response.statusCode >= 200 && response.statusCode < 300;
+      final decoded = okStatus ? jsonDecode(response.body) : null;
+      final rows = decoded is Map ? decoded['matches'] : decoded;
+      final ok = rows is List;
       var backupLines = 0;
       if (ok) {
-        try {
-          final decoded = jsonDecode(response.body);
-          if (decoded is List) {
-            for (final raw in decoded) {
-              if (raw is! Map) continue;
-              final links = raw['stream_links'];
-              if (links is List) backupLines += links.length;
-            }
-          }
-        } catch (_) {}
+        for (final raw in rows.whereType<Map>()) {
+          final links = raw['stream_links'];
+          if (links is List) backupLines += links.length;
+        }
       }
 
       _add(
@@ -194,6 +198,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
           status: ok ? _DiagStatus.ok : _DiagStatus.fail,
         ),
       );
+      if (ok) return rows;
     } on TimeoutException {
       _add(
         const _DiagResult(
@@ -213,6 +218,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     } finally {
       client.close();
     }
+    return const [];
   }
 
   Future<void> _checkSoco() async {
@@ -257,61 +263,24 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
   }
 
   Future<void> _checkStreams() async {
-    String? matchId;
-    List<Map<String, dynamic>> mirrorBackup = const [];
-
-    // Use the GitHub mirror to discover a current match and safe direct backup.
-    final client = http.Client();
-    try {
-      final response = await client
-          .get(
-            _mirrorMatchesUri().replace(
-              queryParameters: {
-                't': DateTime.now().millisecondsSinceEpoch.toString(),
-              },
-            ),
-            headers: const {
-              'Accept': 'application/json',
-              'Cache-Control': 'no-cache',
-            },
-          )
-          .timeout(const Duration(seconds: 6));
-
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        final decoded = jsonDecode(response.body);
-        final rows = decoded is List
-            ? decoded
-            : (decoded is Map ? decoded['matches'] : null);
-        if (rows is List) {
-          for (final raw in rows) {
-            if (raw is! Map) continue;
-            final count = (raw['stream_count'] as num?)?.toInt() ?? 0;
-            final id = raw['id']?.toString().trim() ?? '';
-            final links = raw['stream_links'];
-            if (count > 0 && id.isNotEmpty) {
-              matchId = id;
-              if (links is List) {
-                mirrorBackup = links
-                    .whereType<Map>()
-                    .map((row) => Map<String, dynamic>.from(row))
-                    .where((row) {
-                      final url = (row['stream_url'] ?? '').toString().trim();
-                      return url.isNotEmpty &&
-                          (!kIsWeb || !url.toLowerCase().startsWith('http://'));
-                    })
-                    .toList();
-              }
-              break;
-            }
-          }
+    // A mirror can contain a retired match. Use the current API's ID and
+    // only associate mirror links that belong to that exact match.
+    final feeds = await Future.wait([_checkPublicApi(), _checkMirror()]);
+    if (!mounted) return;
+    final matchId = diagnosticMatchId(feeds.first, feeds.last);
+    final mirrorBackup = <Map<String, dynamic>>[];
+    for (final row in feeds.last.whereType<Map>()) {
+      if (row['id']?.toString() != matchId) continue;
+      final links = row['stream_links'];
+      if (links is! List) continue;
+      for (final link in links.whereType<Map>()) {
+        final uri = Uri.tryParse(link['stream_url']?.toString() ?? '');
+        if (uri != null && (uri.scheme == 'https' || (!kIsWeb && uri.scheme == 'http'))) {
+          mirrorBackup.add(Map<String, dynamic>.from(link));
         }
       }
-    } catch (_) {
-      // Protected API test below will report the useful failure.
-    } finally {
-      client.close();
+      break;
     }
-
     if (matchId == null) {
       _add(
         const _DiagResult(
@@ -371,9 +340,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
           ),
         );
 
-        for (final sample in samples) {
-          await _probeStream(sample);
-        }
+        await Future.wait(playbackSources(samples, preferResponseRoute: true).map(_probeStream));
         return;
       } catch (e) {
         lastError = e;
@@ -404,9 +371,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
           status: _DiagStatus.ok,
         ),
       );
-      for (final sample in mirrorBackup.take(3)) {
-        await _probeStream(sample);
-      }
+      await Future.wait(mirrorBackup.take(3).map(_probeStream));
     }
   }
 
@@ -510,6 +475,8 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     final unknownNames = await UnknownFootballNames.loadPersisted();
     final lines = [
       'NCA Viewer ${info.version} (${info.buildNumber})',
+      if (_running) 'Partial report',
+      if (VpnRoute.active != null) VpnRoute.preferRelay ? 'VPN off' : 'VPN on',
       'Checked at ${DateTime.now().toUtc().toIso8601String()}',
       for (final row in _results)
         '${row.title}: ${row.status.name}'
@@ -551,7 +518,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
           IconButton(
             tooltip: viewerText(context, 'Copy report', 'အစီရင်ခံစာ ကူးရန်'),
             icon: const Icon(Icons.copy),
-            onPressed: _results.isEmpty || _running ? null : _copyReport,
+            onPressed: _results.isEmpty ? null : _copyReport,
           ),
           IconButton(
             tooltip: viewerText(context, 'Run again', 'ပြန်စမ်းရန်'),
@@ -624,8 +591,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
           ],
           const SizedBox(height: 10),
           // Stable order regardless of completion order (Viewer-35).
-          if (!_running)
-            ...([..._results]..sort((a, b) => a.title.compareTo(b.title)))
+          ...([..._results]..sort((a, b) => a.title.compareTo(b.title)))
                 .map((result) => _ResultTile(result: result)),
           const SizedBox(height: 14),
           if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) ...[

@@ -17,11 +17,11 @@ class PublicHighlightsService {
   final http.Client? client;
   static const pageSize = 25;
 
-  // Vercel is the gated fallback only (free plan): try the independent
-  // route first.
+  // Highlights RPC is supported by Supabase and the relay only.
   List<String> get _bases => [
+        if (VpnRoute.preferRelay) vercelBackupBase,
         Uri.parse(independentPublicBase).origin,
-        vercelBackupBase,
+        if (!VpnRoute.preferRelay) vercelBackupBase,
       ];
 
   Future<List<Map<String, dynamic>>> _rpc(

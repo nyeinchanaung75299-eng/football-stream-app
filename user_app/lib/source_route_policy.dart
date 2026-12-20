@@ -27,6 +27,9 @@ class SourceRoutePolicy {
   };
 
   Future<String> preferred() {
+    if (VpnRoute.active != null) {
+      return Future.value(VpnRoute.preferRelay ? vercelBackupBase : cloudflarePublicBase);
+    }
     // A recent successful catalogue/read already proves network reachability.
     final known = _knownPrimary();
     if (_cloudflare.contains(known) &&
@@ -81,7 +84,10 @@ class SourceRoutePolicy {
     try {
       return await load(base);
     } catch (_) {
-      if (base == vercelBackupBase) rethrow;
+      if (base == vercelBackupBase) {
+        if (VpnRoute.active == null) rethrow;
+        return load(cloudflarePublicBase);
+      }
       failed(base);
       return load(vercelBackupBase);
     }
