@@ -4,7 +4,8 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - "cloudflare/public-api/**"
+      - "cloudflare/**"
+      - "scripts/test_web_workers.mjs"
       - "scripts/test_protected_dash_proxy.mjs"
       - "scripts/test_supabase_relay.mjs"
       - "scripts/test_public_match_feed.mjs"
@@ -22,11 +23,13 @@ permissions:
 
 jobs:
   worker-check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24.22.3"
       - name: Verify source clocks and safe imported-line renewal
@@ -43,6 +46,7 @@ jobs:
           node --test scripts/test_arena_source.mjs scripts/test_website_sources.mjs
           node --test scripts/test_website_stream_scanner.mjs
           node --test scripts/test_browser_stream_scanner.mjs
+          node --test scripts/test_web_workers.mjs
       - name: Dry-run Cloudflare worker bundle
         working-directory: cloudflare/public-api
         run: |

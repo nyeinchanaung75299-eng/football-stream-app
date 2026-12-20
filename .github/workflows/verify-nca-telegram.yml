@@ -1,9 +1,23 @@
 name: Verify NCA Telegram Bots
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/functions/_shared/**'
+      - 'supabase/functions/telegram-*/**'
+      - 'supabase/migrations/**'
+      - 'scripts/test_telegram*.mjs'
+      - 'scripts/register_nca_telegram_webhooks.mjs'
+      - '.github/workflows/verify-nca-telegram.yml'
   pull_request:
     branches: [main]
     paths:
+      - 'supabase/functions/_shared/**'
+      - 'supabase/functions/telegram-*/**'
+      - 'supabase/migrations/**'
+      - 'scripts/test_telegram*.mjs'
+      - 'user_app/lib/screens/channels_page.dart'
       - 'supabase/functions/_shared/nca_telegram_bot.mjs'
       - 'supabase/functions/_shared/telegram_apk_delivery.mjs'
       - 'supabase/functions/_shared/telegram_bot_commands.mjs'
@@ -31,11 +45,13 @@ permissions:
 
 jobs:
   telegram-test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24.22.3"
       - name: Verify bot security and webhook behavior

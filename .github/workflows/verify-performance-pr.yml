@@ -3,7 +3,6 @@ name: Verify NCA performance changes (PR only)
 on:
   pull_request:
     paths:
-      - "user_app/**"
       - "supabase/functions/football-score-sync/**"
       - "supabase/functions/soco-links/**"
       - "scripts/test_fawa_source.mjs"
@@ -22,7 +21,6 @@ on:
       - "scripts/diagnose_public_football_sources.mjs"
       - "supabase/functions/_shared/experimental_football_sources.mjs"
       - "supabase/functions/_shared/public_source_media.mjs"
-      - "admin_app/lib/screens/soco_import_page.dart"
       - ".github/workflows/verify-performance-pr.yml"
 
 concurrency:
@@ -34,11 +32,18 @@ permissions:
 
 jobs:
   performance-safety:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Checkout PR files
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 24
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24.22.3"
 
       - name: Verify source clocks and safe imported-line renewal
         run: node --test scripts/test_imported_source_refresh.mjs scripts/test_fawa_catalog.mjs
@@ -51,6 +56,8 @@ jobs:
           node --test scripts/test_fawa_source.mjs
 
       - name: Compare Soco upstream and API fixture counts (nonblocking diagnostic)
+        continue-on-error: true
+        timeout-minutes: 4
         run: |
           node scripts/diagnose_soco_feed.mjs
           node --test scripts/test_soco_match_catalog.mjs
@@ -68,17 +75,3 @@ jobs:
 
       - name: Verify YYZB fixture names and badge extraction
         run: node --test scripts/test_football_names.mjs
-
-      - name: Set up Flutter
-        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
-        with:
-          channel: stable
-          flutter-version: "3.50.3"
-          cache: true
-
-      - name: Analyze and test Viewer
-        working-directory: user_app
-        run: |
-          flutter pub get
-          flutter analyze --no-fatal-infos
-          flutter test

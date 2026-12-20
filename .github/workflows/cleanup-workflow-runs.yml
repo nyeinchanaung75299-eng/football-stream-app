@@ -1,18 +1,20 @@
 name: Cleanup Old Workflow Runs
 
+# Q2-02: previously triggered by the 5-minute feed sync and deleted
+# nearly all run history, destroying release/audit evidence. Now weekly
+# (or manual), keeps everything younger than 90 days, keeps the latest
+# success per workflow and all open-PR head runs, and caps deletions.
+
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/cleanup-workflow-runs.yml"
-  workflow_run:
-    workflows:
-      - "Build Android V9.8 APKs"
-      - "Build and Deploy Web Viewer"
-      - "Deploy Cloudflare Public API"
-      - "Sync Public Match Feed"
-    types: [completed]
+    inputs:
+      dry_run:
+        description: "Report what would be deleted without deleting"
+        type: boolean
+        required: false
+        default: true
+  schedule:
+    - cron: "41 3 * * 0"
 
 permissions:
   actions: write
@@ -21,76 +23,53 @@ permissions:
 
 concurrency:
   group: workflow-run-cleanup
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   cleanup:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - name: Keep only current and latest useful runs
+      - name: Delete only old completed runs beyond retention
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         with:
           script: |
             const owner = context.repo.owner;
             const repo = context.repo.repo;
-            const currentRunId = context.runId;
-
-            const corePaths = new Set([
+            const dryRun = process.env.DRY_RUN === 'true';
+            const RETAIN_DAYS = 90;
+            const MAX_DELETIONS = 200;
+            const cutoff = Date.now() - RETAIN_DAYS * 24 * 60 * 60 * 1000;
+            // Release/security evidence is kept twice as long.
+            const PROTECTED_PATHS = new Set([
               '.github/workflows/build-apks.yml',
+              '.github/workflows/publish-viewer-apk.yml',
+              '.github/workflows/security-scan.yml',
               '.github/workflows/deploy-web.yml',
               '.github/workflows/deploy-cloudflare-public-api.yml',
-              '.github/workflows/sync-public-feed.yml',
-              '.github/workflows/sync-repository-trees.yml',
             ]);
 
             const runs = await github.paginate(
               github.rest.actions.listWorkflowRunsForRepo,
               { owner, repo, per_page: 100 },
             );
+            runs.sort((a, b) =>
+              new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
-            // Newest first so the first successful completed run for each
-            // production workflow is the one worth retaining.
-            runs.sort(
-              (a, b) =>
-                new Date(b.created_at).getTime() -
-                new Date(a.created_at).getTime(),
-            );
-
-            // Retain verification evidence for the latest head of every open PR.
-            // Production refreshes must not erase tests needed for release review.
             const openPulls = await github.paginate(github.rest.pulls.list, {
               owner, repo, state: 'open', per_page: 100,
             });
             const openHeadShas = new Set(openPulls.map(pr => pr.head.sha));
-            const keep = new Set([currentRunId]);
-            const latestCompletedByPath = new Map();
+            const keep = new Set([context.runId]);
             const latestSuccessByPath = new Map();
-
             for (const run of runs) {
+              if (run.status !== 'completed') keep.add(run.id);
               if (run.event === 'pull_request' && openHeadShas.has(run.head_sha)) {
                 keep.add(run.id);
-                continue;
               }
-              // Never delete queued/in-progress runs.
-              if (run.status !== 'completed') {
-                keep.add(run.id);
-                continue;
-              }
-
-              if (
-                corePaths.has(run.path) &&
-                !latestCompletedByPath.has(run.path)
-              ) {
-                latestCompletedByPath.set(run.path, run.id);
-                keep.add(run.id);
-              }
-
-              if (
-                corePaths.has(run.path) &&
-                run.conclusion === 'success' &&
-                !latestSuccessByPath.has(run.path)
-              ) {
+              if (run.conclusion === 'success' && !latestSuccessByPath.has(run.path)) {
                 latestSuccessByPath.set(run.path, run.id);
                 keep.add(run.id);
               }
@@ -99,49 +78,36 @@ jobs:
             let deleted = 0;
             let kept = 0;
             let failed = 0;
-
             for (const run of runs) {
-              if (keep.has(run.id)) {
+              const created = new Date(run.created_at).getTime();
+              const retainMs = PROTECTED_PATHS.has(run.path)
+                ? RETAIN_DAYS * 2 * 24 * 60 * 60 * 1000
+                : RETAIN_DAYS * 24 * 60 * 60 * 1000;
+              if (keep.has(run.id) || run.status !== 'completed' ||
+                  created > Date.now() - retainMs || deleted >= MAX_DELETIONS) {
                 kept++;
                 continue;
               }
-
-              // Only completed runs are removable. This deletes obsolete
-              // success/cancelled/failure runs from older commits together
-              // with their stale logs/artifacts.
-              if (run.status !== 'completed') {
-                kept++;
+              if (dryRun) {
+                core.info(`[dry-run] would delete ${run.name} #${run.run_number} (${run.created_at})`);
+                deleted++;
                 continue;
               }
-
               try {
                 await github.rest.actions.deleteWorkflowRun({
-                  owner,
-                  repo,
-                  run_id: run.id,
+                  owner, repo, run_id: run.id,
                 });
                 deleted++;
-                core.info(
-                  `Deleted ${run.name} #${run.run_number} ` +
-                  `(${run.conclusion || run.status}) id=${run.id}`,
-                );
               } catch (error) {
                 failed++;
-                core.warning(
-                  `Could not delete run id=${run.id}: ${error.message}`,
-                );
+                core.warning(`Could not delete run id=${run.id}: ${error.message}`);
               }
             }
-
             core.summary
               .addHeading('Workflow run cleanup')
               .addRaw(
-                `Deleted: ${deleted}\n` +
-                `Kept: ${kept}\n` +
-                `Delete failures: ${failed}\n` +
-                `Latest completed production runs retained: ` +
-                `${latestCompletedByPath.size}\n` +
-                `Latest successful production runs retained: ` +
-                `${latestSuccessByPath.size}\n`,
+                `Dry run: ${dryRun}\n` +
+                `Deleted: ${deleted}\nKept: ${kept}\nDelete failures: ${failed}\n` +
+                `Retention: ${RETAIN_DAYS} days (protected workflows ${RETAIN_DAYS * 2})\n`,
               )
               .write();

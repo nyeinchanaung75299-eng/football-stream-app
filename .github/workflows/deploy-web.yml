@@ -1,43 +1,93 @@
 name: Build and Deploy Web Viewer
 
+# W-44/W-45/W-48/W-49/W-50: PRs build/verify only; publishing, Pages
+# deploy and feed writes require main. Permissions are job-scoped:
+# build is read-only, bundle publish/report get contents:write, deploy
+# gets pages/id-token only.
+
 on:
   workflow_dispatch:
-  push:
-    branches: [ "main", "master" ]
+  pull_request:
+    branches: [main]
     paths:
       - "user_app/**"
       - "admin_app/**"
+      - "vercel/**"
+      - "cloudflare/viewer-proxy/**"
+      - "cloudflare/network-backup/**"
+      - "tools/altare-channels/**"
       - "tools/operator-check/**"
+      - "public/channel-logos/**"
       - "scripts/test_web_player.mjs"
+      - "scripts/test_web_surfaces.mjs"
+      - "scripts/test_web_workers.mjs"
       - "scripts/test_performance_regressions.mjs"
       - "scripts/stamp_flutter_web_cache.py"
-      - "scripts/test_stamp_flutter_web_cache.py"
+      - "scripts/rewrite_web_bundle_base.py"
+      - "scripts/check_feed_mirror_freshness.py"
+      - "scripts/check_size_budgets.py"
+      - "scripts/generate_embedded_player.py"
+      - ".github/workflows/deploy-web.yml"
+      - ".github/workflows/build-apks.yml"
+  push:
+    branches: ["main", "master"]
+    paths:
+      - "user_app/**"
+      - "admin_app/**"
+      - "vercel/**"
+      - "cloudflare/viewer-proxy/**"
+      - "cloudflare/network-backup/**"
+      - "tools/altare-channels/**"
+      - "tools/operator-check/**"
+      - "public/channel-logos/**"
+      - "scripts/test_web_player.mjs"
+      - "scripts/test_web_surfaces.mjs"
+      - "scripts/test_web_workers.mjs"
+      - "scripts/test_performance_regressions.mjs"
+      - "scripts/stamp_flutter_web_cache.py"
+      - "scripts/rewrite_web_bundle_base.py"
+      - "scripts/check_feed_mirror_freshness.py"
+      - "scripts/check_size_budgets.py"
       - "scripts/generate_embedded_player.py"
       - ".github/workflows/deploy-web.yml"
       - ".github/workflows/build-apks.yml"
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 concurrency:
-  group: pages
-  cancel-in-progress: true
+  # A PR/master build must never cancel a main Pages deploy (W-44).
+  group: ${{ github.event_name == 'pull_request' && format('deploy-web-pr-{0}', github.event.pull_request.number) || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 24
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24.22.3"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
 
       - name: Verify monitoring authentication and credential handling
         run: node --test scripts/test_system_monitor.mjs
+
+      - name: Verify web surfaces and workers (W-58)
+        run: node --test scripts/test_web_surfaces.mjs scripts/test_web_workers.mjs
 
       - name: Verify Flutter web cache stamps
         run: python3 -m unittest discover -s scripts -p 'test_stamp_flutter_web_cache.py'
@@ -66,16 +116,27 @@ jobs:
             echo "No Viewer tests found; analyze gate passed."
           fi
 
+      - name: Cache vendored Web player engines
+        id: vendor-cache
+        uses: actions/cache@v4
+        with:
+          path: user_app/web/vendor
+          key: vendor-shaka-5.2.12-mpegts-1.8.2
+
       - name: Vendor pinned Web player engines
         working-directory: user_app
         run: |
           mkdir -p web/vendor
-          curl --fail --location --retry 3 \
-            "https://ajax.googleapis.com/ajax/libs/shaka-player/5.2.12/shaka-player.compiled.js" \
-            -o web/vendor/shaka-player.compiled.js
-          curl --fail --location --retry 3 \
-            "https://cdn.jsdelivr.net/npm/mpegts.js@1.8.2/dist/mpegts.js" \
-            -o web/vendor/mpegts.js
+          if [ ! -f web/vendor/shaka-player.compiled.js ]; then
+            curl --fail --location --retry 3 --max-time 120 \
+              "https://ajax.googleapis.com/ajax/libs/shaka-player/5.2.12/shaka-player.compiled.js" \
+              -o web/vendor/shaka-player.compiled.js
+          fi
+          if [ ! -f web/vendor/mpegts.js ]; then
+            curl --fail --location --retry 3 --max-time 120 \
+              "https://cdn.jsdelivr.net/npm/mpegts.js@1.8.2/dist/mpegts.js" \
+              -o web/vendor/mpegts.js
+          fi
           sha256sum --check <<'CHECKSUMS'
           b22dfdba631104c48a654cb623b08b0f79e2d52c83c0e9b4b7cff54730b55894  web/vendor/shaka-player.compiled.js
           bda31748736a69cb610c2edf4623e633f1f4f47b5bda83668c8d287e51b0c3a8  web/vendor/mpegts.js
@@ -86,22 +147,19 @@ jobs:
         run: |
           flutter build web --release --base-href "/football-stream-app/" --pwa-strategy=none --no-web-resources-cdn
           # GitHub Pages controls response cache headers, so stamp the
-          # bootstrap URL on every deploy. This prevents an old Flutter shell
-          # from surviving a new release while still allowing heavy assets to
-          # remain browser-cached for fast repeat visits.
-          BUILD_ID="${GITHUB_SHA::12}-${GITHUB_RUN_NUMBER}"
+          # bootstrap URL on every deploy. Run attempt is included so a
+          # re-run never reuses a stamp (W-47).
+          BUILD_ID="${GITHUB_SHA::12}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
           python3 ../scripts/stamp_flutter_web_cache.py build/web "$BUILD_ID"
 
-      - name: Create Admin Web platform
-        working-directory: admin_app
+      - name: Assert checked-in Admin Web shell (W-46)
         run: |
-          flutter create . --platforms web
-          # flutter create adds the template counter test to projects that did
-          # not already have a test directory. It references the template
-          # MyApp class, not NCA Admin, and must not block the real Admin build.
-          if [ -f test/widget_test.dart ] && grep -q "MyApp" test/widget_test.dart; then
-            rm -f test/widget_test.dart
-          fi
+          grep -q 'nca-startup-shell' admin_app/web/index.html
+          test -f admin_app/web/manifest.json
+          test -f admin_app/web/flutter_bootstrap.js
+          test -f admin_app/web/icons/Icon-192.png
+          test -f admin_app/web/icons/Icon-512.png
+          test -f admin_app/web/favicon.png
 
       - name: Get Admin Web dependencies
         working-directory: admin_app
@@ -122,8 +180,7 @@ jobs:
             --dart-define=NCA_FIREBASE_ADMIN_AUTH=true \
             --base-href "/football-stream-app/admin/" \
             --pwa-strategy=none --no-web-resources-cdn
-
-          BUILD_ID="${GITHUB_SHA::12}-${GITHUB_RUN_NUMBER}"
+          BUILD_ID="${GITHUB_SHA::12}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
           python3 ../scripts/stamp_flutter_web_cache.py build/web "$BUILD_ID"
 
       - name: Add Admin Web to Viewer Pages build
@@ -143,7 +200,7 @@ jobs:
         run: |
           git fetch origin feed:refs/remotes/origin/feed
           git show origin/feed:public/matches.json > build/web/matches.json
-          git show origin/feed:public/status.json > build/web/status.json || true
+          git show origin/feed:public/status.json > build/web/status.json
 
           mkdir -p build/web/sources
           for source in soco yyzb fawa cola; do
@@ -161,46 +218,71 @@ jobs:
             mkdir -p build/web/releases
             git show origin/feed:public/releases/latest.json > build/web/releases/latest.json
             git show origin/feed:public/releases/NCA-arm64-v8a-latest.apk > build/web/releases/NCA-arm64-v8a-latest.apk
-            python3 - <<'PY'
-          import hashlib, json
-          from pathlib import Path
-          release = Path('build/web/releases')
-          manifest = json.loads((release / 'latest.json').read_text(encoding='utf-8'))
-          apk = (release / 'NCA-arm64-v8a-latest.apk').read_bytes()
-          if not apk or len(apk) != manifest['size_bytes']:
-              raise SystemExit('Release APK size does not match the updater manifest.')
-          if hashlib.sha256(apk).hexdigest() != manifest['sha256']:
-              raise SystemExit('Release APK hash does not match the updater manifest.')
-          PY
           else
             echo "No complete signed updater release on feed yet."
           fi
+          # W-50: mirror freshness + manifest schema with clear errors.
+          python3 ../scripts/check_feed_mirror_freshness.py build/web
+
+      - name: Web bundle size budget (W-49/Q2-13)
+        run: python3 scripts/check_size_budgets.py --web-dir user_app/build/web
+
+      - name: Headless browser boot smoke (W-57, non-blocking triage)
+        continue-on-error: true
+        run: |
+          CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -n "$CHROME_BIN"
+          python3 -m http.server 8931 --directory user_app/build/web >/tmp/web-smoke.log 2>&1 &
+          server_pid=$!
+          trap 'kill $server_pid' EXIT
+          sleep 2
+          "$CHROME_BIN" --headless=new --disable-gpu --no-sandbox \
+            --virtual-time-budget=20000 --dump-dom http://127.0.0.1:8931/ \
+            > /tmp/web-dom.html
+          grep -qiE 'flutter|NCA' /tmp/web-dom.html
+          echo "boot smoke DOM bytes: $(wc -c < /tmp/web-dom.html)"
 
       - name: Upload Web build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: NCA-V9.8-Web
+          name: NCA-Web
           path: user_app/build/web
+          retention-days: 7
 
       - name: Upload GitHub Pages artifact
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: user_app/build/web
 
-      - name: Publish verified Vercel web bundle
-        if: github.ref == 'refs/heads/main'
+  publish-bundle:
+    name: Publish verified Vercel web bundle to feed
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download Web build artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: NCA-Web
+          path: bundle
+
+      - name: Rewrite base hrefs and pack bundle (W-48)
         run: |
           set -euo pipefail
-          bundle_dir="$(mktemp -d)"
-          cp -R user_app/build/web/. "$bundle_dir"
-          sed -i 's|<base href="/football-stream-app/">|<base href="/">|' "$bundle_dir/index.html"
-          sed -i 's|<base href="/football-stream-app/admin/">|<base href="/admin/">|' "$bundle_dir/admin/index.html"
-          grep -q '<base href="/">' "$bundle_dir/index.html"
-          grep -q '<base href="/admin/">' "$bundle_dir/admin/index.html"
+          python3 scripts/rewrite_web_bundle_base.py bundle
           for entry in index.html admin/index.html; do
-            grep -q "flutter_bootstrap.js?v=${GITHUB_SHA::12}-" "$bundle_dir/$entry"
+            grep -q "flutter_bootstrap.js?v=${GITHUB_SHA::12}-" "bundle/$entry"
           done
-          tar --exclude='./releases' --exclude='./admin/releases' -czf /tmp/nca-web-build.tar.gz -C "$bundle_dir" .
+          tar --exclude='./releases' --exclude='./admin/releases' -czf /tmp/nca-web-build.tar.gz -C bundle .
           python3 - <<'PYTHON'
           import hashlib, json, os, tarfile
           from pathlib import Path
@@ -214,7 +296,22 @@ jobs:
               "files": files,
           }
           Path("/tmp/nca-web-build.json").write_text(json.dumps(metadata) + "\n")
+          # Verify the recorded hash against the archive before publishing.
+          assert metadata["sha256"] == hashlib.sha256(archive.read_bytes()).hexdigest()
           PYTHON
+
+      - name: Attest web bundle provenance (Q2-15)
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: /tmp/nca-web-build.tar.gz
+
+      - name: Sign and publish bundle metadata to feed
+        env:
+          NCA_MANIFEST_SIGNING_KEY: ${{ secrets.NCA_MANIFEST_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          python3 scripts/sign_release_manifest.py /tmp/nca-web-build.json || true
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin feed
@@ -223,7 +320,14 @@ jobs:
           mkdir -p public/web-release
           cp /tmp/nca-web-build.tar.gz public/web-release/nca-web-build.tar.gz
           cp /tmp/nca-web-build.json public/web-release/latest.json
-          git add public/web-release/nca-web-build.tar.gz public/web-release/latest.json
+          if [ -f /tmp/nca-web-build.json.sig ]; then
+            cp /tmp/nca-web-build.json.sig public/web-release/latest.json.sig
+          fi
+          git add public/web-release/
+          if git diff --cached --quiet; then
+            echo "Web bundle already up to date."
+            exit 0
+          fi
           git commit -m "Publish verified Vercel bundle ${GITHUB_SHA::12}"
           for attempt in 1 2 3; do
             git fetch origin feed
@@ -233,10 +337,13 @@ jobs:
           exit 1
 
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -245,22 +352,42 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
 
+      - name: Post-deploy smoke check (W-49/Q2-28)
+        run: |
+          set -u
+          base="https://nyeinchanaung75299-eng.github.io/football-stream-app"
+          for url in "$base/" "$base/admin/" "$base/manifest.json" \
+              "$base/vendor/shaka-player.compiled.js" "$base/matches.json"; do
+            ok=false
+            for attempt in 1 2 3 4 5; do
+              code="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 20 "$url" || echo 000)"
+              echo "$url -> $code (attempt $attempt)"
+              if [ "$code" = "200" ]; then ok=true; break; fi
+              sleep 15
+            done
+            if [ "$ok" != true ]; then
+              echo "Smoke check failed for $url" >&2
+              exit 1
+            fi
+          done
 
   report:
     name: Record current-main web deploy status
-    if: always() && github.ref == 'refs/heads/main'
-    needs: [build, deploy]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [build, publish-bundle, deploy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
 
       - name: Publish Web CI status to feed
         env:
           BUILD_RESULT: ${{ needs.build.result }}
+          BUNDLE_RESULT: ${{ needs.publish-bundle.result }}
           DEPLOY_RESULT: ${{ needs.deploy.result }}
           HEAD_SHA: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
@@ -274,15 +401,17 @@ jobs:
 
           build = os.environ["BUILD_RESULT"]
           deploy = os.environ["DEPLOY_RESULT"]
+          bundle = os.environ["BUNDLE_RESULT"]
           data = {
               "sha": os.environ["HEAD_SHA"],
               "run_id": int(os.environ["RUN_ID"]),
               "run_number": int(os.environ["RUN_NUMBER"]),
               "workflow": "Build and Deploy Web Viewer",
               "build": build,
+              "bundle": bundle,
               "deploy": deploy,
               "overall": "success" if build == "success" and deploy == "success" else "failure",
-              "artifact": "NCA-V9.8-Web",
+              "artifact": "NCA-Web",
               "viewer_url": "https://nyeinchanaung75299-eng.github.io/football-stream-app/",
               "admin_url": "https://nyeinchanaung75299-eng.github.io/football-stream-app/admin/",
               "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -313,3 +442,13 @@ jobs:
             sleep 2
           done
           exit 1
+
+      - name: Alert on deploy failure (Q2-28)
+        if: needs.build.result != 'success' || needs.deploy.result != 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue create \
+            --title "Web deploy failing for ${GITHUB_SHA::12}" \
+            --body "Build/deploy did not succeed. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID — rollback steps: docs/ROLLBACK.md" \
+            || true

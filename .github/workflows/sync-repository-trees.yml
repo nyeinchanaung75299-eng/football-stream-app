@@ -20,10 +20,13 @@ concurrency:
 
 jobs:
   refresh:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24.22.3"
       - name: Read GitHub source trees
         env:
           GH_TOKEN: ${{ github.token }}
@@ -36,8 +39,24 @@ jobs:
           for attempt in 1 2 3; do
             git fetch origin feed
             git switch --force-create feed FETCH_HEAD
+            unchanged=0
+            python3 - <<'PY' || unchanged=$?
+            import json
+            from pathlib import Path
+            new = json.loads(Path("/tmp/repository-trees.json").read_text())
+            old_path = Path("public/repository-trees.json")
+            if old_path.is_file():
+                old = json.loads(old_path.read_text())
+                strip = lambda d: {k: v for k, v in d.items() if k != "fetched_at"}
+                if strip(old) == strip(new):
+                    print("Repository trees unchanged apart from fetched_at; skipping commit.")
+                    raise SystemExit(3)
+            PY
+            if [ "$unchanged" -eq 3 ]; then exit 0; fi
+            if [ "$unchanged" -ne 0 ]; then exit "$unchanged"; fi
             cp /tmp/repository-trees.json public/repository-trees.json
             git add public/repository-trees.json
+            if git diff --cached --quiet; then exit 0; fi
             git commit -m "Refresh GitHub source metadata"
             if git push origin HEAD:feed; then exit 0; fi
           done
