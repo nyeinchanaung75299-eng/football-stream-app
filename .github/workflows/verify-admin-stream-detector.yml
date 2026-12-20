@@ -173,7 +173,7 @@ jobs:
           # hangs until the timeout; retry the full coverage run up to
           # 3 attempts, but only for a pure tester crash (no real [E]).
           for attempt in 1 2 3; do
-            if timeout --kill-after=20s 5m flutter test --coverage --concurrency=1 --reporter expanded 2>&1 | tee "$test_log"; then
+            if timeout --kill-after=20s 5m flutter test --coverage --reporter expanded 2>&1 | tee "$test_log"; then
               echo 'coverage_collected=true' >> "$GITHUB_OUTPUT"
               exit 0
             else
