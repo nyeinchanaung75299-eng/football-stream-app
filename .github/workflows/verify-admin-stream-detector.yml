@@ -1,49 +1,16 @@
-name: Verify Admin Stream Detector
+name: Verify Apps
+
+# Q2-01/Q2-06/Q2-14/Q2-30: the main PR gate for both apps plus the
+# quality guards. The workflow-level path filter that silently skipped
+# scripts/supabase/cloudflare/vercel/tools changes is gone; a changes
+# job decides which app jobs run, quality-guards always runs, and the
+# all-checks aggregator is the single required status check to enable
+# in branch protection (Q2-24). The admin-web-only fast path is a PR
+# label now, not a title magic string.
 
 on:
   pull_request:
     branches: [main]
-    paths:
-      - 'admin_app/**'
-      - 'user_app/**'
-      - 'supabase/functions/viewer-network-api/**'
-      - 'supabase/functions/viewer-notify/**'
-      - 'supabase/functions/_shared/viewer_network_api.mjs'
-      - 'scripts/test_viewer_network_api.mjs'
-      - 'cloudflare/public-api/src/website_stream_scanner.mjs'
-      - 'cloudflare/public-api/src/browser_stream_scanner.mjs'
-      - 'scripts/test_website_stream_scanner.mjs'
-      - 'scripts/test_browser_stream_scanner.mjs'
-      - 'vercel/network-backup/**'
-      - 'supabase/functions/_shared/arena_source.mjs'
-      - 'supabase/functions/_shared/fawa_schedule_time.mjs'
-      - 'supabase/functions/soco-links/index.ts'
-      - 'supabase/functions/source-match-list/index.ts'
-      - 'scripts/test_fawa_schedule_time.mjs'
-      - 'scripts/test_arena_source.mjs'
-      - 'supabase/functions/_shared/darkbyte_catalog.mjs'
-      - 'supabase/functions/channel-source-sync/**'
-      - 'scripts/test_darkbyte_channel_source.mjs'
-      - 'supabase/functions/_shared/livetv_sports.mjs'
-      - 'scripts/test_livetv_sports.mjs'
-      - 'supabase/functions/_shared/repository_mpd.mjs'
-      - 'scripts/test_repository_mpd.mjs'
-      - 'supabase/functions/_shared/repository_matches.mjs'
-      - 'supabase/functions/_shared/repository_updates.mjs'
-      - 'supabase/functions/_shared/repository_trees.mjs'
-      - 'supabase/functions/_shared/channel_media_probe.mjs'
-      - 'supabase/functions/stream-health/**'
-      - 'scripts/test_repository_matches.mjs'
-      - 'scripts/configure_android_permissions.py'
-      - 'scripts/verify_android_permissions.py'
-      - 'scripts/test_configure_android_permissions.py'
-      - 'scripts/test_detector_resource_observer.mjs'
-      - 'scripts/test_channel_media_probe.mjs'
-      - 'scripts/test_highlight_details_error.mjs'
-      - 'scripts/test_repository_fixture_scope.mjs'
-      - 'scripts/test_repository_mpd_sync.mjs'
-      - 'scripts/test_viewer_notify.mjs'
-      - '.github/workflows/verify-admin-stream-detector.yml'
   workflow_dispatch:
 
 concurrency:
@@ -54,12 +21,78 @@ permissions:
   contents: read
 
 jobs:
-  admin-check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  changes:
+    name: Detect changed surfaces
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      admin: ${{ steps.detect.outputs.admin }}
+      viewer: ${{ steps.detect.outputs.viewer }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Detect changed surfaces
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "admin=true" >> "$GITHUB_OUTPUT"
+            echo "viewer=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+          echo "$files"
+          admin=false
+          viewer=false
+          if echo "$files" | grep -qE '^(admin_app/|scripts/(configure_|verify_generated|platform_versions)|\.github/workflows/verify-admin-stream-detector\.yml)'; then
+            admin=true
+          fi
+          if echo "$files" | grep -qE '^(user_app/|scripts/(configure_|verify_generated|platform_versions|generate_embedded_player)|\.github/workflows/verify-admin-stream-detector\.yml)'; then
+            viewer=true
+          fi
+          echo "admin=$admin" >> "$GITHUB_OUTPUT"
+          echo "viewer=$viewer" >> "$GITHUB_OUTPUT"
+
+  quality-guards:
+    name: Quality guards and backend suites
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Checkout code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Node 24
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24.22.3"
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Set up Java 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Quality guards via Makefile (local/CI parity)
+        run: make quality-guards
+      - name: Python suites
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Previously orphaned Node suites (Q2-01/W-58/T28)
+        run: |
+          node --test scripts/test_backend_hardening.mjs
+          node --test scripts/test_telegram_audit2.mjs
+          node --test scripts/test_web_workers.mjs scripts/test_web_surfaces.mjs
+      - name: Native source session races (Q2-19)
+        run: java scripts/test_native_source_sessions.java
+      - name: Asset size budgets (Q2-13)
+        run: python3 scripts/check_size_budgets.py --assets
       - name: Test website scanner API and network backup
         run: |
           python3 -m unittest discover -s scripts -p 'test_configure_android_permissions.py'
@@ -85,11 +118,26 @@ jobs:
           node --test scripts/test_public_highlights.mjs
           node --test scripts/test_highlight_details_error.mjs scripts/test_repository_fixture_scope.mjs scripts/test_repository_mpd_sync.mjs scripts/test_viewer_notify.mjs
           node --test supabase/functions/_shared/nca_private_admin_bot.test.mjs
-      - name: Set up Java
-        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+  admin-check:
+    name: Admin analyze, test, web and debug APK
+    needs: changes
+    if: needs.changes.outputs.admin == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Java 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            admin_app/pubspec.lock
+            .github/workflows/verify-admin-stream-detector.yml
       - name: Set up Flutter
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
@@ -104,9 +152,15 @@ jobs:
           flutter create --platforms=android .
           python3 ../scripts/configure_gradle_distribution.py android/gradle/wrapper/gradle-wrapper.properties
           if [ "$had_widget_test" = false ]; then rm -f test/widget_test.dart; fi
+          python3 ../scripts/configure_admin_android.py .
+          python3 ../scripts/verify_generated_platform.py admin .
       - name: Install dependencies
         working-directory: admin_app
         run: flutter pub get
+      - name: Format check (non-blocking until format commit lands)
+        continue-on-error: true
+        working-directory: admin_app
+        run: dart format --output=none --set-exit-if-changed lib test
       - name: Analyze and test
         id: admin-tests
         working-directory: admin_app
@@ -127,27 +181,40 @@ jobs:
           if grep -E ' \[E\]$' "$test_log" | grep -vE '^[0-9]{2}:[0-9]{2} .*: loading ' > /dev/null; then
             exit "$test_status"
           fi
-          echo '::warning::Flutter tester crashed during the coverage run. Re-running every Admin test without coverage.'
-          timeout --kill-after=20s 5m flutter test --concurrency=1 --reporter expanded
+          echo '::warning::Flutter tester crashed during the coverage run. Re-running every Admin test with coverage (Q2-08: missing coverage must fail the floor, not skip it).'
+          timeout --kill-after=20s 5m flutter test --coverage --concurrency=1 --reporter expanded
+          echo 'coverage_collected=true' >> "$GITHUB_OUTPUT"
+      - name: Analyzer info ratchet (V45/A-78)
+        continue-on-error: true
+        working-directory: admin_app
+        run: |
+          dart analyze --format=machine > /tmp/admin-analyze.txt || true
+          python3 ../scripts/check_analyzer_infos.py admin_app < /tmp/admin-analyze.txt
+      - name: Coverage floor (fail-closed)
+        run: python3 scripts/check_coverage_floor.py --app admin_app admin_app/coverage/lcov.info
       - name: Upload Admin coverage
         if: steps.admin-tests.outputs.coverage_collected == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nca-admin-test-coverage
           path: admin_app/coverage/lcov.info
           retention-days: 7
           if-no-files-found: error
       - name: Verify Web-only Admin source cache in Chrome
-        if: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.title, '[admin-web-only]') }}
+        if: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'admin-web-only') }}
         working-directory: admin_app
         run: |
           CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
           test -n "$CHROME_BIN"
           CHROME_EXECUTABLE="$CHROME_BIN" flutter test --platform chrome test/admin_web_source_cache_test.dart
-
-      - name: Generate Admin Web platform
-        working-directory: admin_app
-        run: flutter create --platforms=web .
+      - name: Assert checked-in Admin Web shell (W-46)
+        run: |
+          grep -q 'nca-startup-shell' admin_app/web/index.html
+          test -f admin_app/web/manifest.json
+          test -f admin_app/web/flutter_bootstrap.js
+          test -f admin_app/web/icons/Icon-192.png
+          test -f admin_app/web/icons/Icon-512.png
+          test -f admin_app/web/favicon.png
       - name: Compile Admin Web release
         working-directory: admin_app
         run: flutter build web --release --base-href "/football-stream-app/admin/"
@@ -159,31 +226,45 @@ jobs:
           grep -q 'main.dart.js?v=' build/web/flutter_bootstrap.js
           grep -q 'flutter_bootstrap.js?v=' build/web/index.html
       - name: Upload reviewable Admin Web preview
-        if: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.title, '[admin-web-only]') }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'admin-web-only') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: admin-web-preview
           path: admin_app/build/web/
           retention-days: 3
       - name: Compile debug APK
-        # Web-only PRs must not build any APK, even a debug artifact.
-        if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.event.pull_request.title, '[admin-web-only]') }}
+        # Web-only PRs (admin-web-only label) must not build any APK.
+        if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.event.pull_request.labels.*.name, 'admin-web-only') }}
         working-directory: admin_app
         run: bash ../scripts/ci_retry_gradle_429.sh flutter build apk --debug
 
   viewer-check:
-    # These changes touch only Admin Web; skip native Viewer generation/build.
-    if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.event.pull_request.title, '[admin-web-only]') }}
-    runs-on: ubuntu-latest
+    name: Viewer analyze, test and debug APK
+    needs: changes
+    if: >-
+      needs.changes.outputs.viewer == 'true' &&
+      !(github.event_name == 'pull_request' &&
+        contains(github.event.pull_request.labels.*.name, 'admin-web-only'))
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - name: Checkout code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Set up Java
-        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Node 24
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24.22.3"
+      - name: Set up Java 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            user_app/pubspec.lock
+            .github/workflows/verify-admin-stream-detector.yml
       - name: Set up Flutter
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
@@ -203,61 +284,34 @@ jobs:
           python3 scripts/generate_embedded_player.py --check
           node --test scripts/test_android_player_web_parity.mjs
           node scripts/test_web_player.mjs
-      # Compile the ACTUAL Kotlin player used by release builds, not Flutter's
-      # generated default Activity, so native UI changes are checked before merge.
+      # Compile the ACTUAL Kotlin player used by release builds, patched by
+      # the same script release uses (Q2-11/V46 parity), not a PR-only copy.
       - name: Patch Viewer native Media3 player for PR compile
-        working-directory: user_app
         run: |
-          python3 - <<'PY2'
-          from pathlib import Path
-          import shutil
-          gk = Path('android/app/build.gradle.kts')
-          s = gk.read_text().replace('minSdk = flutter.minSdkVersion','minSdk = 24')
-          if 'androidx.media3:media3-exoplayer:' not in s:
-              s += """
-          dependencies {
-              implementation("androidx.media3:media3-exoplayer:1.4.1")
-              implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
-              implementation("androidx.media3:media3-exoplayer-dash:1.4.1")
-              implementation("androidx.media3:media3-ui:1.4.1")
-          }
-          """
-          gk.write_text(s)
-          dest = Path('android/app/src/main/kotlin/com/example/football_viewer')
-          dest.mkdir(parents=True, exist_ok=True)
-          for source in Path('android_patch').glob('*.kt'):
-              shutil.copy2(source, dest / source.name)
-          icon = Path('android/app/src/main/res/drawable/nca_icon.png')
-          icon.parent.mkdir(parents=True, exist_ok=True)
-          shutil.copy2('assets/nca_icon.png', icon)
-          java = Path('android/app/src/main/java/com/example/football_viewer')
-          java.mkdir(parents=True, exist_ok=True)
-          shutil.copy2(Path('android_patch/PlaybackSourceSessions.java'), java / 'PlaybackSourceSessions.java')
-          manifest = Path('android/app/src/main/AndroidManifest.xml')
-          xml = manifest.read_text()
-          if 'NativePlayerActivity' not in xml:
-              xml = xml.replace('    </application>',
-                  '        <activity android:name=".NativePlayerActivity" android:exported="false" />' + chr(10) +
-                  '    </application>')
-          if 'KickoffReminderReceiver' not in xml:
-              xml = xml.replace('    </application>',
-                  '        <receiver android:name=".KickoffReminderReceiver" android:exported="false" />' + chr(10) +
-                  '    </application>')
-          if 'android.permission.POST_NOTIFICATIONS' not in xml:
-              xml = xml.replace('<application',
-                  '<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>' + chr(10) + '    <application', 1)
-          manifest.write_text(xml)
-          PY2
+          python3 scripts/configure_viewer_android.py user_app
+          python3 scripts/verify_generated_platform.py viewer user_app
       - name: Install Viewer dependencies
         working-directory: user_app
         run: flutter pub get
+      - name: Format check (non-blocking until format commit lands)
+        continue-on-error: true
+        working-directory: user_app
+        run: dart format --output=none --set-exit-if-changed lib test
       - name: Analyze and test Viewer
         working-directory: user_app
         run: |
           flutter analyze --no-fatal-infos
           flutter test --coverage
+      - name: Analyzer info ratchet (V45/A-78)
+        continue-on-error: true
+        working-directory: user_app
+        run: |
+          dart analyze --format=machine > /tmp/viewer-analyze.txt || true
+          python3 ../scripts/check_analyzer_infos.py user_app < /tmp/viewer-analyze.txt
+      - name: Coverage floor (fail-closed)
+        run: python3 scripts/check_coverage_floor.py --app user_app user_app/coverage/lcov.info
       - name: Upload Viewer coverage
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nca-viewer-test-coverage
           path: user_app/coverage/lcov.info
@@ -266,3 +320,25 @@ jobs:
       - name: Compile Viewer debug APK
         working-directory: user_app
         run: bash ../scripts/ci_retry_gradle_429.sh flutter build apk --debug
+
+  all-checks:
+    name: All checks
+    needs: [changes, quality-guards, admin-check, viewer-check]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every non-skipped gate to have passed
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          QUALITY_RESULT: ${{ needs.quality-guards.result }}
+          ADMIN_RESULT: ${{ needs.admin-check.result }}
+          VIEWER_RESULT: ${{ needs.viewer-check.result }}
+        run: |
+          echo "changes=$CHANGES_RESULT quality=$QUALITY_RESULT admin=$ADMIN_RESULT viewer=$VIEWER_RESULT"
+          for result in "$CHANGES_RESULT" "$QUALITY_RESULT" "$ADMIN_RESULT" "$VIEWER_RESULT"; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "A required gate did not pass: $result" >&2; exit 1 ;;
+            esac
+          done

@@ -7,6 +7,8 @@ on:
       - 'supabase/schema.sql'
       - 'supabase/migrations/**'
       - 'scripts/test_database_security.*'
+      - 'scripts/test_*.sql'
+      - 'scripts/test_*.sh'
       - 'scripts/test_channel_logo_sync.sql'
       - 'scripts/test_atomic_channel_editor.sql'
       - 'scripts/test_source_import_workflows.sql'
@@ -21,6 +23,8 @@ on:
       - 'supabase/schema.sql'
       - 'supabase/migrations/**'
       - 'scripts/test_database_security.*'
+      - 'scripts/test_*.sql'
+      - 'scripts/test_*.sh'
       - 'scripts/test_channel_logo_sync.sql'
       - 'scripts/test_atomic_channel_editor.sql'
       - 'scripts/test_source_import_workflows.sql'
@@ -36,9 +40,11 @@ permissions:
 
 jobs:
   database:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Replay migrations and check role boundaries
         run: bash scripts/test_database_security.sh

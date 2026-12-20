@@ -2,6 +2,13 @@ name: Deploy Cloudflare Public API
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - "cloudflare/public-api/**"
+      - "scripts/test_*.mjs"
+      - "supabase/functions/_shared/**"
+      - ".github/workflows/deploy-cloudflare-public-api.yml"
   push:
     branches: [ "main" ]
     paths:
@@ -36,28 +43,16 @@ on:
 permissions:
   contents: read
 
-env:
-  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-  CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - name: Check Cloudflare connection
-        id: cloudflare
-        shell: bash
-        run: |
-          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "Cloudflare secrets are not configured; skipping deployment."
-          fi
-
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Node 24
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -98,8 +93,30 @@ jobs:
         run: node --test scripts/test_soco_match_catalog.mjs
 
       - name: Deploy Worker
-        if: steps.cloudflare.outputs.ready == 'true'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         working-directory: cloudflare/public-api
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
+          # Q2-04: missing deploy secrets on main must fail loudly, not
+          # skip green while production silently drifts.
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "Cloudflare deploy secrets are not configured." >&2
+            exit 1
+          fi
           npm ci
           npm run deploy
+
+      - name: Post-deploy health smoke (Q2-28)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if curl --fail --silent --show-error --max-time 20 \
+                https://football-api.nyeinchanaung.us.ci/health; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Cloudflare public API health check failed after deploy." >&2
+          exit 1

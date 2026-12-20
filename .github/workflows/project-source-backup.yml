@@ -11,16 +11,40 @@ concurrency:
   cancel-in-progress: false
 jobs:
   backup:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Create verified source snapshot
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Create and verify source snapshot (secret scan fails closed)
         run: |
           python3 scripts/project_backup.py --output /tmp/project-backup
+          python3 scripts/verify_project_backup.py --archive /tmp/project-backup/NCA-project-source.zip
           python3 -m unittest discover -s scripts -p 'test_project_backup.py'
-      - name: Publish snapshot on the existing feed branch
+      # T10 owner decision: the backup is private. When the Supabase
+      # secrets below are configured (and the private `project-backups`
+      # bucket exists), publish ONLY to authenticated storage and never
+      # to the public feed branch. Until they are configured, the legacy
+      # feed publish keeps /backup_source working; delete the feed copy
+      # and set PROJECT_BACKUP_PRIVATE_ONLY=1 on the function once the
+      # private path is verified (docs/AUDIT2_OWNER_DECISIONS.md).
+      - name: Publish snapshot (private storage preferred)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
+          if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_SERVICE_ROLE_KEY" ]; then
+            for file in NCA-project-source.zip source-latest.json; do
+              curl --fail --silent --show-error \
+                -X POST "$SUPABASE_URL/storage/v1/object/project-backups/$file" \
+                -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+                -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+                -H "x-upsert: true" \
+                --data-binary "@/tmp/project-backup/$file" > /dev/null
+            done
+            echo "Published to private Supabase Storage bucket project-backups."
+            exit 0
+          fi
+          echo "::warning::Private backup storage secrets not configured; publishing legacy public feed copy (T10 migration pending)."
           git fetch origin feed
           git worktree add --detach /tmp/source-feed FETCH_HEAD
           mkdir -p /tmp/source-feed/public/project-backup
@@ -29,6 +53,10 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add public/project-backup
+          if git diff --cached --quiet; then
+            echo "Source backup unchanged; skipping commit."
+            exit 0
+          fi
           git commit -m "Publish verified source snapshot $GITHUB_SHA"
           for attempt in 1 2 3; do
             if git push origin HEAD:feed; then exit 0; fi

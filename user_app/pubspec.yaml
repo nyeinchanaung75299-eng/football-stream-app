@@ -57,14 +57,10 @@ flutter:
   # V30/Q2-36 + Viewer-3: bundled Noto Sans Myanmar (OFL-1.1, see
   # assets/fonts/OFL.txt) so Myanmar rendering does not depend on
   # inconsistent device fonts; app_theme.dart lists it first.
-  # BLOCKED on binary push: the .ttf files cannot land through the
-  # GitHub snapshot connector, and declaring missing font assets fails
-  # flutter test/build. Uncomment exactly this block in the same commit
-  # that lands assets/fonts/*.ttf (audit2-workflow-binary.patch):
-  # fonts:
-  #   - family: Noto Sans Myanmar
-  #     fonts:
-  #       - asset: assets/fonts/NotoSansMyanmar-Regular.ttf
-  #         weight: 400
-  #       - asset: assets/fonts/NotoSansMyanmar-Bold.ttf
-  #         weight: 700
+  fonts:
+    - family: Noto Sans Myanmar
+      fonts:
+        - asset: assets/fonts/NotoSansMyanmar-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/NotoSansMyanmar-Bold.ttf
+          weight: 700
