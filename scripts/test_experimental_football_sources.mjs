@@ -13,7 +13,7 @@ const pages = (records) => async url => new Response(
 );
 
 test('Only configured football providers are enabled',async()=>{
-  assert.deepEqual(Object.keys(experimentalFootballSites),['roxie','crichd']);
+  assert.deepEqual(Object.keys(experimentalFootballSites),['roxie','crichd','tflix']);
   assert.equal(isExperimentalFootballSource('crichd'),true);
   assert.equal(isExperimentalFootballSource('roxie'),true);
   for(const source of [
@@ -346,4 +346,46 @@ test('CricHD redirect retains only published, numbered browser Watch pages', asy
   assert.deepEqual(result.matches[0].anchors.map(
     ({nick_name, watch_url, browser_only}) => [nick_name, watch_url, browser_only],
   ), [['Link 1', watch + '4505', true], ['Link 2', watch + '4506', true]]);
+});
+
+test('TFlix bootstrap yields football only with explicit UTC kickoff',async()=>{
+  const boot={events:[
+    {sport:'Football',competition:'Premier League',home_name:'Arsenal',away_name:'Chelsea',
+     home_logo:'/logos/a.webp',away_logo:'/logos/c.webp',
+     starts_at:'2026-12-20T16:30:00.000Z',status:'live',
+     watch_url:'/watch/arsenal-vs-chelsea-abc123'},
+    {sport:'NBA',home_name:'Lakers',away_name:'Celtics',
+     starts_at:'2026-12-20T16:30:00.000Z',status:'live',watch_url:'/watch/lakers-vs-celtics-def456'},
+    {sport:'Football',home_name:'Evil',away_name:'Away',
+     starts_at:'2026-12-20T16:30:00.000Z',status:'live',watch_url:'https://evil.example/watch/x'},
+  ]};
+  const html='<script id="public-bootstrap" type="application/json">'+JSON.stringify(boot)+'</script>';
+  const r=await experimentalMatches('tflix',{fetcher:pages({['https://tflix.su/']:html})});
+  assert.equal(r.results,1);
+  assert.equal(r.matches[0].home_team,'Arsenal');
+  assert.equal(r.matches[0].league,'Premier League');
+  assert.equal(r.matches[0].match_time,'2026-12-20T16:30:00.000Z');
+  assert.equal(r.matches[0].status,'LIVE');
+  assert.equal(r.matches[0].page_url,'https://tflix.su/watch/arsenal-vs-chelsea-abc123');
+  assert.equal(r.matches[0].home_logo,'https://tflix.su/logos/a.webp');
+});
+
+test('TFlix streams resolve enabled embed HLS and skip disabled DRM channels',async()=>{
+  const boot={events:[{sport:'Football',channels:[
+    {name:'DRM AQ',enabled:0,playbackType:'drm',embed_url:'/player/event-api-abc',quality:'720p'},
+    {name:'Sky Main',enabled:1,playbackType:'embed',embed_url:'https://kpores.ru/embed/main1',quality:'1080p'},
+    {name:'Off',enabled:0,playbackType:'embed',embed_url:'https://kpores.ru/embed/off1',quality:'720p'},
+  ]}]};
+  const watch='<script id="public-bootstrap" type="application/json">'+JSON.stringify(boot)+'</script>';
+  const embed='<script>var src="https://cdn.example.org/tflix/secure/token123/main1.m3u8";</script>';
+  const r=await experimentalStreams('tflix',
+    {page_url:'https://tflix.su/watch/arsenal-vs-chelsea-abc123'},
+    {fetcher:pages({
+      'https://tflix.su/watch/arsenal-vs-chelsea-abc123':watch,
+      'https://kpores.ru/embed/main1':embed,
+    })});
+  assert.equal(r.line_count,1);
+  assert.equal(r.lines[0].stream_type,'hls');
+  assert.match(r.lines[0].label,/TFlix • Sky Main 1080p/);
+  assert.equal(r.lines[0].referer,'https://kpores.ru/embed/main1');
 });

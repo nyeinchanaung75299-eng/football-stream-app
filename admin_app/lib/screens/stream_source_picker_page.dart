@@ -39,7 +39,7 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
     _SourceOption('yyzb', 'YYZB', Icons.sensors_rounded),
     _SourceOption('cola', 'ColaTV', Icons.tv_rounded),
     _SourceOption('fawa', 'Fawa', Icons.live_tv_rounded),
-    _SourceOption('arena', 'Arena Koora', Icons.stadium_rounded),
+    _SourceOption('tflix', 'TFlix', Icons.stadium_rounded),
     _SourceOption('roxie', 'RoxieStreams', Icons.sports_soccer_rounded),
     _SourceOption('crichd', 'CricHD', Icons.sports_soccer_rounded),
     _SourceOption('highlights', 'Highlights', Icons.video_library_outlined),
