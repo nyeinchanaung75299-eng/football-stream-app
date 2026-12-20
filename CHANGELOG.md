@@ -15,6 +15,15 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Admin 2.5.56
+
+- Pop-up Restricted Player now works on Android/iOS: the source page loads
+  in an embedded WebView with pop-ups/new windows denied (previously it
+  showed "available in NCA Admin Web" only). This is the reliable test path
+  for Roxie HLS lines whose Cloudflare-fronted host refuses standalone
+  player requests; the DASH line remains first in the detector list.
+- Test Stream sends a mobile-browser User-Agent with Referer/Origin.
+
 ## Viewer 9.8.37 / Admin 2.5.55
 
 - Audit2 APK batch: Cloudflare/independent routes first with Vercel as the

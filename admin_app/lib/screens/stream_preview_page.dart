@@ -47,6 +47,14 @@ class _StreamPreviewPageState extends State<StreamPreviewPage> {
     final headers = <String, String>{
       if (widget.stream.referer.isNotEmpty) 'Referer': widget.stream.referer,
       if (widget.stream.origin.isNotEmpty) 'Origin': widget.stream.origin,
+      // Some HLS hosts (e.g. Roxie's Cloudflare-fronted domains) refuse the
+      // standalone player's default user agent while serving the publisher's
+      // browser player. Present as that mobile browser, like the embedded
+      // source player does.
+      'User-Agent':
+          'Mozilla/5.0 (Linux; Android 13; Mobile) '
+              'AppleWebKit/537.36 (KHTML, like Gecko) '
+              'Chrome/120.0.0.0 Mobile Safari/537.36',
     };
     _player = VideoPlayerController.networkUrl(
       _valid ? uri! : Uri.parse('https://invalid.example/stream.m3u8'),
