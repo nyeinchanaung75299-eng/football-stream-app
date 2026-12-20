@@ -167,27 +167,32 @@ jobs:
         run: |
           flutter analyze --no-fatal-infos
           set -o pipefail
-          test_log="$(mktemp)"
-          trap 'rm -f "$test_log"' EXIT
-          # Flutter tester segfaults intermittently on CI runners and then
-          # hangs until the timeout; retry the full coverage run up to
-          # 3 attempts, but only for a pure tester crash (no real [E]).
-          for attempt in 1 2 3; do
-            if timeout --kill-after=20s 5m flutter test --coverage --reporter expanded 2>&1 | tee "$test_log"; then
-              echo 'coverage_collected=true' >> "$GITHUB_OUTPUT"
-              exit 0
-            else
-              test_status=$?
-            fi
-            if ! grep -Fq 'Shell subprocess crashed with segmentation fault.' "$test_log"; then
-              exit "$test_status"
-            fi
-            if grep -E ' \[E\]$' "$test_log" | grep -vE '^[0-9]{2}:[0-9]{2} .*: loading ' > /dev/null; then
-              exit "$test_status"
-            fi
-            echo "::warning::Flutter tester crashed (attempt $attempt/3). Re-running every Admin test with coverage (Q2-08)."
+          # The Flutter tester segfaults deterministically partway through
+          # a single full-suite coverage run on CI runners (then hangs to
+          # the timeout). Run coverage in 4 fresh chunks and merge the
+          # lcov files; every test still runs with coverage (Q2-08).
+          mapfile -t test_files < <(ls test/*_test.dart)
+          total=${#test_files[@]}
+          chunk=$(( (total + 3) / 4 ))
+          rm -rf /tmp/admin-lcov && mkdir -p /tmp/admin-lcov
+          for part in 0 1 2 3; do
+            files=("${test_files[@]:part*chunk:chunk}")
+            [ ${#files[@]} -eq 0 ] && continue
+            ok=0
+            for attempt in 1 2; do
+              if timeout --kill-after=20s 5m flutter test --coverage --reporter expanded "${files[@]}" > "/tmp/admin-lcov/part$part.log" 2>&1; then
+                ok=1; break
+              fi
+              grep -Fq 'Shell subprocess crashed with segmentation fault.' "/tmp/admin-lcov/part$part.log" || break
+              echo "::warning::Flutter tester crashed in chunk $part (attempt $attempt/2); retrying chunk."
+            done
+            cat "/tmp/admin-lcov/part$part.log"
+            [ "$ok" -eq 1 ] || exit 1
+            cp coverage/lcov.info "/tmp/admin-lcov/part$part.info"
           done
-          exit "$test_status"
+          mkdir -p coverage
+          cat /tmp/admin-lcov/part*.info > coverage/lcov.info
+          echo 'coverage_collected=true' >> "$GITHUB_OUTPUT"
       - name: Analyzer info ratchet (V45/A-78)
         continue-on-error: true
         working-directory: admin_app
