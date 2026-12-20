@@ -175,20 +175,39 @@ jobs:
           total=${#test_files[@]}
           chunk=$(( (total + 3) / 4 ))
           rm -rf /tmp/admin-lcov && mkdir -p /tmp/admin-lcov
+          # A chunk can still segfault near its end (chunk 3 did, twice).
+          # On a tester segfault, split the chunk in half and run each
+          # half in a fresh tester instead of retrying the same chunk;
+          # a single-file segfault retries once, then fails.
+          run_part() {
+            local label="$1"; shift
+            local files=("$@")
+            local attempt
+            for attempt in 1 2; do
+              if timeout --kill-after=20s 5m flutter test --coverage --reporter expanded "${files[@]}" > "/tmp/admin-lcov/part$label.log" 2>&1; then
+                cat "/tmp/admin-lcov/part$label.log"
+                cp coverage/lcov.info "/tmp/admin-lcov/part$label.info"
+                return 0
+              fi
+              if ! grep -Fq 'Shell subprocess crashed with segmentation fault.' "/tmp/admin-lcov/part$label.log"; then
+                cat "/tmp/admin-lcov/part$label.log"
+                return 1
+              fi
+              echo "::warning::Flutter tester crashed in chunk $label (${#files[@]} files, attempt $attempt)."
+              [ ${#files[@]} -gt 1 ] && break
+            done
+            cat "/tmp/admin-lcov/part$label.log"
+            if [ ${#files[@]} -gt 1 ]; then
+              local mid=$(( (${#files[@]} + 1) / 2 ))
+              run_part "${label}a" "${files[@]:0:mid}" && run_part "${label}b" "${files[@]:mid}"
+              return $?
+            fi
+            return 1
+          }
           for part in 0 1 2 3; do
             files=("${test_files[@]:part*chunk:chunk}")
             [ ${#files[@]} -eq 0 ] && continue
-            ok=0
-            for attempt in 1 2; do
-              if timeout --kill-after=20s 5m flutter test --coverage --reporter expanded "${files[@]}" > "/tmp/admin-lcov/part$part.log" 2>&1; then
-                ok=1; break
-              fi
-              grep -Fq 'Shell subprocess crashed with segmentation fault.' "/tmp/admin-lcov/part$part.log" || break
-              echo "::warning::Flutter tester crashed in chunk $part (attempt $attempt/2); retrying chunk."
-            done
-            cat "/tmp/admin-lcov/part$part.log"
-            [ "$ok" -eq 1 ] || exit 1
-            cp coverage/lcov.info "/tmp/admin-lcov/part$part.info"
+            run_part "$part" "${files[@]}" || exit 1
           done
           mkdir -p coverage
           cat /tmp/admin-lcov/part*.info > coverage/lcov.info
