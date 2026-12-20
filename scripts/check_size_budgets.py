@@ -42,7 +42,13 @@ def main() -> int:
         ok &= check(f"APK {path.name}", path.stat().st_size, BUDGETS["apk_arm64_bytes"])
     if args.web_dir:
         web = Path(args.web_dir)
-        total = sum(p.stat().st_size for p in web.rglob("*") if p.is_file())
+        # releases/ holds APK downloads mirrored from the feed branch;
+        # they are not part of the web bundle a browser loads.
+        total = sum(
+            p.stat().st_size
+            for p in web.rglob("*")
+            if p.is_file() and "releases" not in p.relative_to(web).parts
+        )
         ok &= check("web bundle total", total, BUDGETS["web_bundle_bytes"])
         main_js = web / "main.dart.js"
         if main_js.is_file():
