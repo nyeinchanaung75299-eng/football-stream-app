@@ -11,8 +11,11 @@ import csv
 import gzip
 import io
 import json
+import os
 import re
+import tempfile
 import unicodedata
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections import defaultdict
@@ -20,9 +23,17 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 RAW = 'https://raw.githubusercontent.com/'
-MAX_XML_BYTES = 256 * 1024 * 1024
+# B2-38 memory budgets: per-feed decompressed cap lowered from 256MB and
+# feeds are parsed two at a time, so concurrent decompression stays
+# bounded; retained programmes are capped per channel and in total
+# instead of keeping every programme dict until the end of the feed.
+MAX_XML_BYTES = 96 * 1024 * 1024
 MAX_XML_PROGRAMMES = 1_000_000
 MAX_XML_CHANNELS = 20_000
+MAX_RETAINED_PER_CHANNEL = 240
+MAX_RETAINED_PROGRAMMES = 250_000
+EPG_FEED_WORKERS = 2
+ALLOWED_EPG_HOSTS = {'raw.githubusercontent.com', 'epgshare01.online'}
 CACHE_TTL_SECONDS = 6 * 60 * 60
 CACHE_MAX_STALE_SECONDS = 48 * 60 * 60
 FEEDS = [
@@ -129,12 +140,50 @@ def country_hint(row):
     if source.startswith('IC_'): return source[3:]
     return SOURCE_COUNTRIES.get(source,'')
 
+class _EpgRedirectHandler(urllib.request.HTTPRedirectHandler):
+    # Redirects may only stay on an allowlisted HTTPS EPG host (B2-38).
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urlparse(newurl)
+        if target.scheme != 'https' or (target.hostname or '').lower() not in ALLOWED_EPG_HOSTS:
+            raise ValueError('EPG redirect to a non-allowlisted host')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
 def read_url(url, limit=80*1024*1024):
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != 'https' or (parsed.hostname or '').lower() not in ALLOWED_EPG_HOSTS:
+        raise ValueError('EPG URL host is not allowlisted')
     request = urllib.request.Request(url, headers={'User-Agent':'NCA-Public-EPG/1.0'})
-    with urllib.request.urlopen(request, timeout=35) as response:
+    opener = urllib.request.build_opener(_EpgRedirectHandler())
+    with opener.open(request, timeout=35) as response:
         data=response.read(limit+1)
     if len(data)>limit: raise ValueError('EPG exceeds download budget')
     return data
+
+def write_atomic(path, text):
+    # Temp file in the same directory + fsync + replace, so an interrupted
+    # run never leaves a truncated guide for the publisher to pick up.
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    try:
+        dir_fd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
 
 def official_directory(data):
     ids={}; aliases=defaultdict(set)
@@ -168,7 +217,6 @@ def refresh_cache_file(path, url, now, limit=80*1024*1024):
     # Cache files expire (Backend-35): refetch after the TTL with an
     # atomic replace; fall back to a bounded-stale copy only when the
     # refetch fails, so a dead feed cannot freeze guide data forever.
-    import os, tempfile, time
     if path.exists():
         age = now.timestamp() - path.stat().st_mtime
         if age < CACHE_TTL_SECONDS:
@@ -185,6 +233,8 @@ def refresh_cache_file(path, url, now, limit=80*1024*1024):
     try:
         with os.fdopen(fd, 'wb') as handle:
             handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -205,6 +255,7 @@ def read_feed(spec, cache, now):
     latest=int((now+timedelta(days=8)).timestamp()*1000)
     source=gzip.open(path,'rb') if suffix.endswith('gz') else open(path,'rb')
     programme_count = 0
+    retained_count = 0
     with source:
         iterator=ET.iterparse(XmlBudget(source),events=('start','end'))
         _,root=next(iterator)
@@ -234,7 +285,17 @@ def read_feed(spec, cache, now):
                     not re.fullmatch(r'(?i)(?:off air|no (?:epg|information|programme.*)|tba|not available|to be announced)',title)):
                     record={'start':start,'end':end,'title':title,
                             'subtitle':text(node.findtext('sub-title'),150),'description':text(node.findtext('desc'),240)}
-                    programmes[node.get('channel','')].append(record)
+                    bucket=programmes[node.get('channel','')]
+                    bucket.append(record)
+                    retained_count += 1
+                    if len(bucket) > MAX_RETAINED_PER_CHANNEL:
+                        # Stream-filter: keep only the earliest programmes
+                        # in the window (output publishes at most 60).
+                        bucket.sort(key=lambda p:p['start'])
+                        retained_count -= len(bucket) - MAX_RETAINED_PER_CHANNEL // 2
+                        del bucket[MAX_RETAINED_PER_CHANNEL // 2:]
+                    if retained_count > MAX_RETAINED_PROGRAMMES:
+                        raise ValueError('EPG exceeds retained programme budget')
                 node.clear();root.clear()
     for identity,row in channels.items():
         unique={(p['start'],p['title']):p for p in programmes[identity]}
@@ -322,7 +383,7 @@ def main():
             rows=read_feed(spec,cache,now)
             return rows,{'name':spec[0],'ok':bool(rows),'channels':len(rows)}
         except Exception:return [],{'name':spec[0],'ok':False,'channels':0}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=EPG_FEED_WORKERS) as pool:
         for rows,status in pool.map(load,FEEDS):all_rows.extend(rows);statuses.append(status)
     index=candidate_index(all_rows,official,aliases)
     by_id={(r['feed'],r['id']):r for r in all_rows};output=[];audit=[]
@@ -359,8 +420,8 @@ def main():
     encoded=json.dumps(result,separators=(',',':'),ensure_ascii=False)
     if len(encoded.encode())>2*1024*1024:raise ValueError('Matched public EPG exceeds metadata budget')
     if not output:raise ValueError('No fresh verified channel guide; keep the previous feed')
-    Path(options.out).write_text(encoded)
-    if options.audit:Path(options.audit).write_text(json.dumps(audit,ensure_ascii=False,indent=2))
+    write_atomic(options.out, encoded)
+    if options.audit:write_atomic(options.audit, json.dumps(audit,ensure_ascii=False,indent=2))
     print(json.dumps({'catalog_channels':len(channels),'matched':len(output),'fresh_feed_channels':len(all_rows),'bytes':len(encoded.encode()),'sources':statuses}))
 
 if __name__=='__main__':main()

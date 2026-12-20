@@ -2,9 +2,9 @@
   "name": "NCA",
   "short_name": "NCA",
   "start_url": ".",
-  "display": "standalone",
+  "display": "minimal-ui",
   "background_color": "#f6f8f7",
-  "theme_color": "#0b3d2e",
+  "theme_color": "#f6f8f7",
   "description": "NCA live viewer",
   "icons": [
     {
@@ -13,5 +13,7 @@
       "type": "image/png",
       "purpose": "any maskable"
     }
-  ]
+  ],
+  "lang": "my",
+  "dir": "ltr"
 }

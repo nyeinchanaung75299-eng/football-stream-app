@@ -1,6 +1,25 @@
 -- BOOTSTRAP SUBSET ONLY: production state is schema.sql + every file in
 -- supabase/migrations/ applied in filename order. Provisioning from this
 -- file alone does not reproduce production policies/functions.
+--
+-- B2-30 reapply guard: never run this file again after migrations. The
+-- bootstrap is_admin() below is role-only; migrations replace it with the
+-- live-session check plus the anon immediate-false fast path. Reapplying
+-- schema.sql on a migrated database would silently downgrade that.
+do $guard$
+begin
+  if to_regclass('public.nca_bot_updates') is not null
+     or to_regclass('nca_private.maintenance_leases') is not null
+     or to_regprocedure('public.check_source_match_admin_session()') is not null
+     or exists (
+       select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'public' and p.proname = 'is_admin'
+         and pg_get_functiondef(p.oid) like '%check_source_match_admin_session%'
+     ) then
+    raise exception 'schema.sql is bootstrap-only and must not be reapplied after migrations (B2-30). Restore from a production dump, or apply schema.sql once on an empty database followed by every migration in filename order.';
+  end if;
+end
+$guard$;
 create extension if not exists pgcrypto;
 
 create table if not exists public.profiles (

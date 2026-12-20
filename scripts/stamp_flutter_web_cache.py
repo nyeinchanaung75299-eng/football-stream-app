@@ -6,6 +6,7 @@ old main.dart.js even when flutter_bootstrap.js has changed.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -20,6 +21,12 @@ def stamp_flutter_web(build_dir: Path, build_id: str) -> None:
     bootstrap = build_dir / "flutter_bootstrap.js"
     html = index.read_text(encoding="utf-8")
     js = bootstrap.read_text(encoding="utf-8")
+    # W-47: a CI re-run reuses the run number; suffix a content hash of
+    # the entrypoint so a changed bundle never reuses a cached stamp.
+    main_bundle = build_dir / "main.dart.js"
+    if main_bundle.exists():
+        digest = hashlib.sha256(main_bundle.read_bytes()).hexdigest()[:8]
+        build_id = f"{build_id}-{digest}"
     version = quote(build_id, safe="-_")
 
     # Stamp the bootstrap and, crucially, the dart2js entrypoint itself.
@@ -55,13 +62,46 @@ def stamp_flutter_web(build_dir: Path, build_id: str) -> None:
             "review the generated loader before changing the cache strategy."
         )
 
+    # W-47: stamp the other entry assets the shell references directly
+    # (vendor player JS, CanvasKit, manifest, icons) so a release cannot
+    # mix new HTML with a cached old engine/font/icon.
+    def stamp_asset(match: "re.Match[str]") -> str:
+        quote_char, asset = match.group("q"), match.group("asset")
+        if "?v=" in asset:
+            return match.group(0)
+        return f"{quote_char}{asset}?v={version}{quote_char}"
+
+    asset_pattern = re.compile(
+        r"""(?P<q>['"])(?P<asset>(?:vendor|canvaskit|icons|assets)/[A-Za-z0-9_./-]+"""
+        r"""\.(?:js|wasm|json|png|svg|woff2?|ttf)|manifest\.json)(?P=q)"""
+    )
+    updated_html, asset_count = asset_pattern.subn(stamp_asset, updated_html)
+    updated_js, js_asset_count = asset_pattern.subn(stamp_asset, updated_js)
+
     bootstrap.write_text(updated_js, encoding="utf-8")
     index.write_text(updated_html, encoding="utf-8")
-    # GitHub Pages uses 404.html as a fallback for nested Flutter paths.
-    (build_dir / "404.html").write_text(updated_html, encoding="utf-8")
+    # GitHub Pages uses the root 404.html as fallback for nested paths,
+    # including admin deep links. Inject a shim into the viewer 404 that
+    # sends /admin/* routes to the admin shell instead of booting the
+    # viewer; the admin build's own 404 needs no shim.
+    not_found = updated_html
+    if build_dir.name != "admin":
+        shim = (
+            "<script>(function(){var p=location.pathname;"
+            "var i=p.indexOf('/admin/');"
+            "if(i>=0&&!/\.[a-z0-9]+$/i.test(p)){"
+            "location.replace(p.slice(0,i+7)+location.search+location.hash);"
+            "}})();</script>"
+        )
+        if "</head>" in not_found:
+            not_found = not_found.replace("</head>", shim + "</head>", 1)
+        elif "flutter_bootstrap.js" in not_found:
+            not_found = re.sub(r"(<script[^>]*flutter_bootstrap\.js)",
+                               shim + r"\1", not_found, count=1)
+    (build_dir / "404.html").write_text(not_found, encoding="utf-8")
     print(
         f"Stamped {build_dir}: bootstrap script={html_count}, "
-        f"compiled entrypoint refs={js_count}, build={build_id}"
+        f"compiled entrypoint refs={js_count}, assets={asset_count + js_asset_count}, build={build_id}"
     )
 
 

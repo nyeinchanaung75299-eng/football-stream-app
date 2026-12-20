@@ -1,0 +1,10 @@
+# Checked-in deploy config for the Pages Advanced Mode candidate (W-42).
+# Deploy: wrangler pages deploy . --project-name nca-network-backup
+# (Direct Upload with _routes.json including /* ; see README.md.)
+name = "nca-network-backup"
+compatibility_date = "2026-10-08"
+pages_build_output_dir = "."
+
+[[services]]
+binding = "PUBLIC_API"
+service = "football-public-api"

@@ -23,8 +23,15 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
       } }
     : {
       rpc: (action) => {
-        assert.equal(action, 'viewer_push_audience');
-        return { abortSignal: async () => ({ data: { count: 1, test_token: 'device-token' } }) };
+        // B2-28 maintenance leases: always grant in the fixture.
+        const result = ['claim_maintenance_lease', 'release_maintenance_lease'].includes(action)
+          ? { data: true, error: null }
+          : (assert.equal(action, 'viewer_push_audience'),
+             { data: { count: 1, test_token: 'device-token' }, error: null });
+        return {
+          abortSignal: async () => result,
+          then: (resolve, reject) => Promise.resolve(result).then(resolve, reject),
+        };
       },
       from: (name) => {
         assert.equal(name, 'viewer_notification_campaigns');
@@ -50,6 +57,8 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
       },
     };
   globalThis.fetch = async (url, options) => {
+    if (String(url).includes('/rest/v1/rpc/check_source_match_admin_session'))
+      return Response.json(auth ? 'admin' : 'forbidden');
     fetches++;
     if (url === 'https://oauth2.googleapis.com/token') {
       return Response.json({ access_token: 'fixture-oauth-token' });
@@ -59,7 +68,15 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
     return Response.json({ name: 'fixture-message' });
   };
   try {
-    const source = readFileSync(new URL('../supabase/functions/viewer-notify/index.ts', import.meta.url), 'utf8')
+    const shared = ['limited_body.mjs', 'admin_firebase_identity.mjs', 'admin_session.mjs']
+      .map(name => readFileSync(new URL('../supabase/functions/_shared/' + name, import.meta.url), 'utf8')
+        .replace(/^import .+\r?\n/gm, '')
+        .replace(/^export \{[^}]*\};?\r?\n/gm, '')
+        .replace(/^export /gm, ''))
+      .join('\n')
+      .replace('const PROFILE_ID =', 'const FIREBASE_PROFILE_ID =')
+      .replaceAll('PROFILE_ID.test', 'FIREBASE_PROFILE_ID.test');
+    const source = shared + '\n' + readFileSync(new URL('../supabase/functions/viewer-notify/index.ts', import.meta.url), 'utf8')
       .replace(/^import .+\r?\n/gm, '');
     const fixture = `
       const createClient = globalThis.__ncaNotificationTestClient;
@@ -75,7 +92,7 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
     ` + source;
     await import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(fixture)).toString('base64'));
     const request = (extra = {}) => new Request('https://fixture.invalid/notify', {
-      method: 'POST', headers: { Authorization: 'Bearer test' },
+      method: 'POST', headers: { Authorization: 'Bearer ' + ('header.' + Buffer.from(JSON.stringify({ sub: actor })).toString('base64url') + '.signature') },
       body: JSON.stringify({ id: requestId, title: 'NCA', body: 'Test', destination: 'home', ...extra }),
     });
     assert.equal((await handler(request())).status, 403);

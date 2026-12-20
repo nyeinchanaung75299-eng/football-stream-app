@@ -2,41 +2,42 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "outputDirectory": "public",
-  "redirects": [
+  "rewrites": [
     {
       "source": "/",
-      "destination": "/football-stream-app/",
-      "permanent": false
+      "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/index.html"
     },
     {
       "source": "/admin",
-      "destination": "/football-stream-app/admin/",
-      "permanent": false
+      "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/admin/index.html"
     },
     {
       "source": "/admin/",
-      "destination": "/football-stream-app/admin/",
-      "permanent": false
+      "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/admin/index.html"
     },
     {
       "source": "/football-stream-app",
-      "destination": "/football-stream-app/",
-      "permanent": false
+      "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/index.html"
     },
-    {
-      "source": "/football-stream-app/admin",
-      "destination": "/football-stream-app/admin/",
-      "permanent": false
-    }
-  ],
-  "rewrites": [
     {
       "source": "/football-stream-app/",
       "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/index.html"
     },
     {
+      "source": "/football-stream-app/admin",
+      "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/admin/index.html"
+    },
+    {
       "source": "/football-stream-app/admin/",
       "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/admin/index.html"
+    },
+    {
+      "source": "/football-stream-app/admin/:path([^.]*)",
+      "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/admin/index.html"
+    },
+    {
+      "source": "/football-stream-app/:path([^.]*)",
+      "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/index.html"
     },
     {
       "source": "/football-stream-app/:path*",
@@ -45,11 +46,117 @@
   ],
   "headers": [
     {
-      "source": "/football-stream-app/:path*",
+      "source": "/(.*)",
       "headers": [
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(), geolocation=(), fullscreen=(self), picture-in-picture=(self), autoplay=(self)"
+        },
         {
           "key": "x-vercel-enable-rewrite-caching",
           "value": "1"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "SAMEORIGIN"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "frame-ancestors 'self'"
+        }
+      ]
+    },
+    {
+      "source": "/football-stream-app/admin/(.*)",
+      "headers": [
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "frame-ancestors 'none'"
+        }
+      ]
+    },
+    {
+      "source": "/admin/(.*)",
+      "headers": [
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "frame-ancestors 'none'"
+        }
+      ]
+    },
+    {
+      "source": "/football-stream-app/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, s-maxage=60, stale-while-revalidate=300, stale-if-error=3600"
+        }
+      ]
+    },
+    {
+      "source": "/football-stream-app/(vendor|canvaskit|assets|icons)/:path*",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800, stale-if-error=604800"
+        }
+      ]
+    },
+    {
+      "source": "/football-stream-app/admin/(vendor|canvaskit|assets|icons)/:path*",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800, stale-if-error=604800"
+        }
+      ]
+    },
+    {
+      "source": "/football-stream-app/(.*\\.(?:js|wasm|png|svg|woff2?|ttf))",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800, stale-if-error=604800"
+        }
+      ]
+    },
+    {
+      "source": "/football-stream-app/(.*\\.json)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, s-maxage=60, stale-while-revalidate=300, stale-if-error=3600"
+        }
+      ]
+    },
+    {
+      "source": "/football-stream-app/:path*",
+      "has": [
+        {
+          "type": "query",
+          "key": "v"
+        }
+      ],
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, s-maxage=31536000, immutable"
         }
       ]
     }

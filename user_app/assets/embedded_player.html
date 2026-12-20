@@ -503,12 +503,15 @@
     /* Viewer-20/22/30 final overrides: 44px targets, hidden controls are
        not focusable, visible focus, Myanmar font/line-height, spinner. */
     #football-player-overlay{font-family:system-ui,-apple-system,"Noto Sans Myanmar",Padauk,sans-serif}
-    #football-player-overlay button{min-height:44px}
-    #football-player-overlay .football-control{min-height:44px;min-width:44px}
-    #football-player-close{width:44px!important;min-width:44px!important;min-height:44px!important;flex-basis:44px!important}
+    /* Compact visuals (user preference) with 44px hit areas via ::after. */
+    #football-player-overlay button{min-height:38px;position:relative}
+    #football-player-overlay button::after{content:"";position:absolute;inset:-3px}
+    #football-player-overlay .football-control{min-height:38px;min-width:38px}
+    #football-player-close{width:38px!important;min-width:38px!important;min-height:38px!important;flex-basis:38px!important}
+    #football-player-topbar{padding-top:max(4px,env(safe-area-inset-top))}
     #football-player-overlay:not(.ios-native-mode) .nca-playback-footer button,
     #football-player-overlay:not(.ios-native-mode) #nca-play-pause{
-      flex:0 0 44px;min-width:44px;min-height:44px;width:44px;height:44px}
+      flex:0 0 40px;min-width:40px;min-height:40px;width:40px;height:40px}
     #football-player-overlay:not(.ios-native-mode) #nca-player-time{font-size:11.5px;line-height:1.4}
     #football-player-menu-back,#football-player-menu-close{flex-basis:44px;width:44px;height:44px}
     #football-player-menu.settings-open .football-menu-item{min-height:48px}
@@ -588,7 +591,7 @@
   <script>
   (() => {
     const overlay=document.getElementById('football-player-overlay');
-    const inBurmese=/^my(?:-|$)/i.test(window.navigator?.language||'');
+    const inBurmese=window.ncaShellBurmese??/^my(?:-|$)/i.test(window.navigator?.language||'');
     document.documentElement.lang=inBurmese?'my':'en';
     const playerText=(english,burmese)=>inBurmese?burmese:english;
     const chooseLineTitle=playerText('Choose line','လိုင်းရွေးမယ်');
@@ -637,7 +640,13 @@
       if(!raw)return '';
       try{
         const parsed=new URL(raw);
+        const allowedHosts=new Set(['football-api.nyeinchanaung.us.ci',
+          'football-api.nyeinchanaung.ccwu.cc','nca25-live-relay.vercel.app',
+          'nca-network-backup.pages.dev']);
+        let sameOrigin=false;
+        try{sameOrigin=parsed.origin===location.origin}catch(_){}
         if(parsed.protocol!=='https:'||parsed.username||parsed.password||
+            !(allowedHosts.has(parsed.hostname)||sameOrigin)||
             !/^\/p\/[^/]+\/clearkey$/.test(parsed.pathname))return '';
         return raw;
       }catch(_){return ''}
@@ -669,21 +678,38 @@
       if(clearKeyLicenseCache.has(url))return clearKeyLicenseCache.get(url);
       const request=(async()=>{
         if(typeof fetch!=='function')return null;
-        let timer=null;
+        const controller=typeof AbortController!=='undefined'?new AbortController():null;
+        const timer=setTimeout(()=>{try{controller?.abort()}catch(_){}},6000);
         try{
-          const response=await Promise.race([
-            fetch(url,{headers:{Accept:'application/json'}}),
-            new Promise((_,reject)=>{
-              timer=setTimeout(()=>reject(new Error('license timeout')),6000);
-            })
-          ]);
+          const response=await fetch(url,{headers:{Accept:'application/json'},
+            ...(controller?{signal:controller.signal}:{})});
           if(!response||!response.ok)return null;
-          const data=await response.json();
-          const jwk=Array.isArray(data?.keys)?data.keys[0]:null;
-          const keyId=base64UrlToHex(jwk?.kid),keyData=base64UrlToHex(jwk?.k);
-          return keyId.length===32&&keyData.length===32?{keyId,keyData}:null;
+          let data=null;
+          if(response.body&&typeof response.body.getReader==='function'){
+            const reader=response.body.getReader();const parts=[];let size=0;
+            for(;;){
+              const part=await reader.read();
+              if(part.done)break;
+              size+=part.value.byteLength;
+              if(size>16384){try{await reader.cancel()}catch(_){}return null}
+              parts.push(part.value);
+            }
+            const body=new Uint8Array(size);let offset=0;
+            for(const part of parts){body.set(part,offset);offset+=part.byteLength}
+            data=JSON.parse(new TextDecoder().decode(body));
+          }else{
+            data=await response.json();
+          }
+          // W-10: support multi-key JWKs, not just keys[0].
+          const clearKeys={};
+          for(const jwk of (Array.isArray(data?.keys)?data.keys:[]).slice(0,16)){
+            const keyId=base64UrlToHex(jwk?.kid),keyData=base64UrlToHex(jwk?.k);
+            if(keyId.length===32&&keyData.length===32)clearKeys[keyId]=keyData;
+          }
+          const first=Object.entries(clearKeys)[0];
+          return first?{keyId:first[0],keyData:first[1],clearKeys}:null;
         }catch(_){return null}
-        finally{if(timer!==null)clearTimeout(timer)}
+        finally{clearTimeout(timer)}
       })();
       clearKeyLicenseCache.set(url,request);
       request.then(result=>{
@@ -707,6 +733,14 @@
     const startupTimeoutMs=20000, stallTimeoutMs=15000, engineTimeoutMs=5000;
     const scriptLoads=new Map();
     const warmedMediaRoutes=new Set();
+    function connectionInfo(){
+      try{return navigator.connection||{}}catch(_){return{}}
+    }
+    function dataSaver(){
+      const c=connectionInfo();
+      return c.saveData===true||['slow-2g','2g','3g'].includes(c.effectiveType);
+    }
+    let bufferingEventCount=0, bufferingTotalMs=0;
     const viewerPlaybackTabs=new Set(['live','live2','soco','yyzb','cola','fawa','channels','hl','combat']);
 
     function playbackClock(){
@@ -717,10 +751,12 @@
     function playbackProperties(index=currentSourceIndex){
       const source=sources[index]||{};
       const rawId=String(source.id||source.lineId||source.linkId||'');
+      // W-19: route kind only, never the hostname.
       let route='';
       try{
-        const parsed=new URL(String(routeOverrides.get(index)||source.url||''));
-        if(parsed.protocol==='http:'||parsed.protocol==='https:')route=parsed.hostname;
+        const host=new URL(String(routeOverrides.get(index)||source.url||'')).hostname;
+        route=host==='nca25-live-relay.vercel.app'?'vercel'
+          :/(?:us\.ci|ccwu\.cc)$/.test(host)?'cloudflare':'direct';
       }catch(_){}
       return {
         selected_index:index,
@@ -763,7 +799,8 @@
             'ဆက်လက် ချိတ်ဆက်နေဆဲ။ စောင့်ပါ၊ ပြန်စမ်းပါ သို့မဟုတ် လိုင်းပြောင်းပါ။'),true);
         }
       },5000);
-      capturePlayerEvent('playback buffering',{
+      bufferingEventCount++;
+      if(bufferingEventCount===1)capturePlayerEvent('playback buffering',{
         ...playbackProperties(index),phase:activeBuffering.phase
       });
     }
@@ -774,10 +811,7 @@
       activeBuffering=null;
       if(stillTimer){clearTimeout(stillTimer);stillTimer=null}
       statusEl.textContent='';
-      capturePlayerEvent('playback buffering ended',{
-        ...playbackProperties(index),phase:buffering.phase,
-        buffering_ms:Math.max(0,Math.round(playbackClock()-buffering.startedAt))
-      });
+      bufferingTotalMs+=Math.max(0,Math.round(playbackClock()-buffering.startedAt));
     }
 
     function loadScriptOnce(src,key){
@@ -809,16 +843,30 @@
     }
 
     async function loadScriptFallback(urls,key){
-      let lastError=null;
-      for(const src of urls){
-        try{
-          await loadScriptOnce(src,key);
-          if(window[key]) return;
-        }catch(error){
-          lastError=error;
-        }
-      }
-      throw lastError||new Error('Could not load '+key+' player engine.');
+      if(window[key])return;
+      if(!urls.length)throw new Error('Could not load '+key+' player engine.');
+      // W-06: stagger-race local vs CDN (CDN starts after 1.2s if local
+      // has not won) instead of sequential 5s-per-source waits. A load
+      // token makes late executions from timed-out scripts harmless:
+      // only the first settled winner is honoured.
+      let winner=false, failures=0, lastError=null;
+      await new Promise((resolve,reject)=>{
+        const attempt=(src,delay)=>{
+          const start=()=>{
+            if(winner)return;
+            loadScriptOnce(src,key).then(()=>{
+              if(winner)return;
+              winner=true;resolve();
+            }).catch(error=>{
+              lastError=error;failures++;
+              if(failures>=urls.length&&!winner)reject(lastError);
+            });
+          };
+          if(delay>0)setTimeout(start,delay);else start();
+        };
+        urls.forEach((src,i)=>attempt(src,i===0?0:1200*i));
+      });
+      if(!window[key])throw lastError||new Error('Could not load '+key+' player engine.');
     }
 
     function sameOriginAsset(path){
@@ -843,7 +891,7 @@
         if(type==='hls' && isIOS() &&
             video.canPlayType('application/vnd.apple.mpegurl')) return;
         // iOS needs the 5.2 ClearKey WebCrypto path; bypass older cached bundles.
-        const local=sameOriginAsset('vendor/shaka-player.compiled.js'+(isIOS()?'?v=5.2.12':''));
+        const local=sameOriginAsset('vendor/shaka-player.compiled.js?v=5.2.12');
         await loadScriptFallback([
           ...(local?[local]:[]),
           'https://ajax.googleapis.com/ajax/libs/shaka-player/5.2.12/shaka-player.compiled.js',
@@ -852,9 +900,14 @@
       }
     }
 
+    let controlsReturnFocus=null;
     function hideControls(){
-      // Keep the line/quality controls available while a chooser menu is open.
       if(!menuPanel.classList.contains('hidden'))return;
+      if(document.activeElement&&overlay.contains?.(document.activeElement)&&
+          document.activeElement!==document.body){
+        controlsReturnFocus=document.activeElement;
+        try{document.activeElement.blur?.()}catch(_){}
+      }
       const bar=document.getElementById('football-player-topbar');
       bar.classList.add('controls-hidden');
       lineRail.classList.add('controls-hidden');
@@ -877,6 +930,10 @@
       }
       if(controlsTimer)clearTimeout(controlsTimer);
       controlsTimer=setTimeout(hideControls,7000);
+      if(controlsReturnFocus&&document.contains?.(controlsReturnFocus)){
+        const target=controlsReturnFocus;controlsReturnFocus=null;
+        try{target.focus()}catch(_){}
+      }
     }
 
     function showMessage(text,canRecover=false){
@@ -1140,6 +1197,26 @@
     function sourceSupport(source){
       const type=sourceType(source);
       const keyed=hasClearKey(source);
+      // W-12: browsers cannot set Referer/Origin/User-Agent/Cookie
+      // headers, and plain-HTTP media is mixed content on an HTTPS page.
+      const requiredHeaders=source.headers||source.requiredHeaders||{};
+      const headerNames=Array.isArray(requiredHeaders)
+        ? requiredHeaders.map(h=>String(h?.name||h).toLowerCase())
+        : Object.keys(requiredHeaders).map(h=>h.toLowerCase());
+      if(headerNames.some(h=>['referer','origin','user-agent','cookie'].includes(h))){
+        return {ok:false,reason:'Needs custom headers • use the Android app for this line'};
+      }
+      try{
+        const parsed=new URL(String(source.url||''));
+        if(!['http:','https:'].includes(parsed.protocol)){
+          return {ok:false,reason:'Unsupported stream address for web'};
+        }
+        if(parsed.protocol==='http:'&&location.protocol==='https:'){
+          return {ok:false,reason:'HTTP stream blocked on secure web • use the Android app'};
+        }
+      }catch(_){
+        if(source.url)return {ok:false,reason:'Invalid stream address'};
+      }
 
       if(isIOS() && type==='dash'){
         if(!hasWebKitStreamingEngine()){
@@ -1193,6 +1270,9 @@
       fallbackScheduledToken=token;
       clearPlaybackWatchdogs();
       try{video.pause()}catch(_){}
+      // DRM errors still get the route fallback: the paired relay license
+      // URL is exactly the recovery when the Cloudflare license host is
+      // blocked. Only unsupported-browser skips it.
       if(hasPendingRoute(failedIndex) && reason!=='unsupported_browser'){
         const fallback=String(sources[failedIndex].routeFallbackUrl);
         routeOverrides.set(failedIndex,fallback);
@@ -1216,9 +1296,22 @@
         ...details
       });
 
+      const triedIds=new Set([...autoFallbackTried]
+        .map(i=>String(sources[i]?.id||'').replace(/-(vpn-free|cloudflare-alt)$/,''))
+        .filter(Boolean));
       let candidates=[...sources.keys()]
         .filter(i=>!autoFallbackTried.has(i))
-        .filter(i=>sourceSupport(sources[i]).ok);
+        .filter(i=>sourceSupport(sources[i]).ok)
+        // W-09: skip transport duplicates of already-tried lines.
+        .filter(i=>{
+          const id=String(sources[i]?.id||'').replace(/-(vpn-free|cloudflare-alt)$/,'');
+          return !['vercel-fallback','cloudflare-fallback'].includes(sources[i]?.transport)||
+            !triedIds.has(id);
+        });
+      // W-09: Cloudflare/direct before Vercel transport duplicates.
+      const transportRank=i=>sources[i]?.transport==='vercel-fallback'?2
+        :sources[i]?.transport==='cloudflare-fallback'?1:0;
+      candidates.sort((a,b)=>transportRank(a)-transportRank(b));
       if(isIOS()){
         const rank=(i)=>{
           const source=sources[i]||{};
@@ -1263,6 +1356,7 @@
     }
 
     function closePlayerMenu(){
+      setMenuExpanded(false);
       menuPanel.classList.remove('settings-open');
       menuPanel.classList.add('hidden');
       menuItems.innerHTML='';
@@ -1273,7 +1367,16 @@
       }
       menuReturnFocus=null;
     }
+    for(const button of [serverButton,qualityButton,settingsButton]){
+      button.setAttribute?.('aria-haspopup','dialog');
+      button.setAttribute?.('aria-expanded','false');
+    }
+    function setMenuExpanded(open){
+      for(const button of [serverButton,qualityButton,settingsButton])
+        button.setAttribute?.('aria-expanded',String(open));
+    }
     function openMenuPanel(){
+      setMenuExpanded(true);
       menuReturnFocus=document.activeElement;
       menuPanel.classList.remove('hidden');
       const first=menuItems.querySelector?.('button:not([disabled])');
@@ -1401,7 +1504,7 @@
           qualityButton.textContent=label;
           qualityButton.dataset.mode='manual';
           qualityButton.dataset.trackId=String(track.id);
-          qualityButton.dataset.manualHeight=String(track.height||'');
+          qualityButton.dataset.manualHeight=String(track.height||'');qualityButton.dataset.manualBandwidth=String(track.bandwidth||'');
           capturePlayerEvent('playback quality selected',{quality:label});
           closePlayerMenu();
         });
@@ -1429,28 +1532,54 @@
     const backLiveButton=document.getElementById('nca-back-live');
     const pipButton=document.getElementById('nca-pip');
     backLiveButton.textContent=playerText('Back to live','Live သို့');
-    backLiveButton.addEventListener('click',()=>{
+    function seekRange(){
+      try{
+        const ranges=video.seekable;
+        if(ranges&&ranges.length){
+          const start=ranges.start(ranges.length-1),end=ranges.end(ranges.length-1);
+          if(Number.isFinite(start)&&Number.isFinite(end)&&end>start)return{start,end};
+        }
+      }catch(_){}
       const d=Number(video.duration);
-      if(Number.isFinite(d)&&d>0){try{video.currentTime=d}catch(_){}}
+      return Number.isFinite(d)&&d>0?{start:0,end:d}:null;
+    }
+    backLiveButton.addEventListener('click',()=>{
+      const range=seekRange();
+      // Live edge minus a safety offset; seeking to the very edge stalls.
+      if(range){try{video.currentTime=Math.max(range.start,range.end-4)}catch(_){}}
       Promise.resolve(video.play()).catch(()=>{});
       updatePlaybackControls();revealControls();
     });
-    if(!document.pictureInPictureEnabled || isIOS())pipButton.hidden=true;
+    const webkitPiP=typeof video.webkitSetPresentationMode==='function'&&
+      typeof video.webkitSupportsPresentationMode==='function'&&
+      video.webkitSupportsPresentationMode('picture-in-picture');
+    if(!document.pictureInPictureEnabled && !webkitPiP)pipButton.hidden=true;
+    pipButton.setAttribute('aria-pressed','false');
     pipButton.addEventListener('click',async()=>{
       try{
         if(document.pictureInPictureElement)await document.exitPictureInPicture();
-        else await video.requestPictureInPicture();
-      }catch(_){}
+        else if(video.webkitPresentationMode==='picture-in-picture')
+          video.webkitSetPresentationMode('inline');
+        else if(video.requestPictureInPicture)await video.requestPictureInPicture();
+        else if(webkitPiP)video.webkitSetPresentationMode('picture-in-picture');
+        pipButton.setAttribute('aria-pressed',String(
+          Boolean(document.pictureInPictureElement)||
+          video.webkitPresentationMode==='picture-in-picture'));
+      }catch(_){
+        showMessage(playerText('Picture in picture is not available for this line.',
+          'ဒီလိုင်းအတွက် PiP မရပါ။'),true);
+      }
       revealControls();
     });
     function updatePlaybackControls(){
-      const d=Number(video.duration),at=Number(video.currentTime)||0,finite=Number.isFinite(d)&&d>0;
-      const behind=finite?Math.max(0,d-at):0;
-      timeLabel.textContent=finite?formatPlaybackTime(at)+' / '+formatPlaybackTime(d)+
+      const range=seekRange(),at=Number(video.currentTime)||0,finite=Boolean(range);
+      const span=finite?range.end-range.start:0;
+      const behind=finite?Math.max(0,range.end-at):0;
+      timeLabel.textContent=finite?formatPlaybackTime(at-range.start)+' / '+formatPlaybackTime(span)+
         (behind>30?' · -'+formatPlaybackTime(behind):''):'● LIVE';
       progressInput.disabled=!finite;
       if(document.activeElement!==progressInput)
-        progressInput.value=finite?String(Math.min(1000,Math.round(at/d*1000))):'0';
+        progressInput.value=finite?String(Math.min(1000,Math.max(0,Math.round((at-range.start)/span*1000)))):'0';
       // Viewer-25: skip disabled on non-seekable live, not fake-enabled.
       skipBackButton.disabled=!finite;
       skipNextButton.disabled=!finite;
@@ -1459,12 +1588,13 @@
       playPauseButton.setAttribute('aria-label',video.paused?'Play':'Pause');
     }
     document.getElementById('nca-skip-back').addEventListener('click',()=>{
-      try{video.currentTime=Math.max(0,(Number(video.currentTime)||0)-5)}catch(_){}
+      const range=seekRange();
+      try{video.currentTime=Math.max(range?range.start:0,(Number(video.currentTime)||0)-5)}catch(_){}
       updatePlaybackControls();revealControls();
     });
     document.getElementById('nca-skip-next').addEventListener('click',()=>{
-      const at=Number(video.currentTime)||0,d=Number(video.duration);
-      try{video.currentTime=Number.isFinite(d)&&d>0?Math.min(d,at+15):at+15}catch(_){}
+      const at=Number(video.currentTime)||0,range=seekRange();
+      try{video.currentTime=range?Math.min(range.end-2,at+15):at+15}catch(_){}
       updatePlaybackControls();revealControls();
     });
     playPauseButton.addEventListener('click',()=>{
@@ -1472,17 +1602,16 @@
       updatePlaybackControls();revealControls();
     });
     progressInput.addEventListener('input',()=>{
-      // Scrub preview only; the seek happens on change/release.
-      const d=Number(video.duration);
-      if(Number.isFinite(d)&&d>0){
-        const target=d*Number(progressInput.value)/1000;
-        timeLabel.textContent=formatPlaybackTime(target)+' / '+formatPlaybackTime(d);
-        progressInput.setAttribute('aria-valuetext',formatPlaybackTime(target));
+      const range=seekRange();
+      if(range){
+        const target=range.start+(range.end-range.start)*Number(progressInput.value)/1000;
+        timeLabel.textContent=formatPlaybackTime(target-range.start)+' / '+formatPlaybackTime(range.end-range.start);
+        progressInput.setAttribute('aria-valuetext',formatPlaybackTime(target-range.start));
       }
     });
     progressInput.addEventListener('change',()=>{
-      const d=Number(video.duration);
-      if(Number.isFinite(d)&&d>0)try{video.currentTime=d*Number(progressInput.value)/1000}catch(_){}
+      const range=seekRange();
+      if(range)try{video.currentTime=range.start+(range.end-range.start)*Number(progressInput.value)/1000}catch(_){}
       updatePlaybackControls();revealControls();
     });
     ['timeupdate','durationchange','loadedmetadata','playing','play','pause']
@@ -1522,7 +1651,7 @@
           choice(label,'Video track',qualityButton.dataset.trackId===String(track.id),()=>{
             if(shakaPlayer){shakaPlayer.configure({abr:{enabled:false}});shakaPlayer.selectVariantTrack(track,true)}
             qualityButton.textContent=String(track.height||'Auto')+'p';
-            qualityButton.dataset.mode='manual';qualityButton.dataset.trackId=String(track.id);qualityButton.dataset.manualHeight=String(track.height||'');
+            qualityButton.dataset.mode='manual';qualityButton.dataset.trackId=String(track.id);qualityButton.dataset.manualHeight=String(track.height||'');qualityButton.dataset.manualBandwidth=String(track.bandwidth||'');
             capturePlayerEvent('playback quality selected',{quality:label});
           });
         }
@@ -1532,7 +1661,13 @@
         const languages=[...new Set(currentTracks.map(t=>t.language).filter(Boolean))];
         choice('Auto','Default audio',!video.dataset?.audioLanguage,()=>{
           if(video.dataset)video.dataset.audioLanguage='';
-          if(native)for(let i=0;i<native.length;i++)native[i].enabled=i===0;
+          if(native){
+            let defaultIndex=0;
+            for(let i=0;i<native.length;i++){
+              if(native[i].enabled||/default/i.test(native[i].label||'')){defaultIndex=i;break}
+            }
+            for(let i=0;i<native.length;i++)native[i].enabled=i===defaultIndex;
+          }
         });
         if(native&&native.length)for(let i=0;i<native.length;i++){
           const id=i,track=native[i],label=track.label||track.language||'Audio '+(i+1);
@@ -1565,7 +1700,7 @@
         let subtitleChoices=0;
         if(nativeTracks)for(let i=0;i<nativeTracks.length;i++){
           const id=i,track=nativeTracks[i];
-          const language=String(track.language||'').toLowerCase();
+          const language=[track.language,track.label,track.kind].join('|').toLowerCase();
           if(language&&seenLanguages.has(language))continue;
           if(language)seenLanguages.add(language);
           const label=[track.label||'Subtitles '+(i+1),track.language]
@@ -1578,7 +1713,7 @@
           });
         }
         for(const track of shakaTracks){
-          const language=String(track.language||'').toLowerCase();
+          const language=[track.language,track.label,track.kind||track.roles].join('|').toLowerCase();
           if(language&&seenLanguages.has(language))continue;
           if(language)seenLanguages.add(language);
           const label=[track.label||'Subtitle track',track.language]
@@ -1653,7 +1788,14 @@
       await playbackTeardown;
     }
 
-    function sourceType(source){
+    function sourceType(source,urlOverride){
+      // W-12: derive from the final (route-fallback) URL when it has a
+      // recognisable extension; declared type can describe the original.
+      const finalUrl=String(urlOverride||'').toLowerCase();
+      if(finalUrl.includes('.m3u8'))return 'hls';
+      if(finalUrl.includes('.mpd'))return 'dash';
+      if(finalUrl.includes('.flv'))return 'flv';
+      if(finalUrl.includes('.mp4'))return 'mp4';
       const declared=String(source.streamType||source.stream_type||'auto').toLowerCase();
       if(declared==='m3u8')return 'hls';
       if(declared==='mpd')return 'dash';
@@ -1677,7 +1819,8 @@
       currentTracks.forEach(track=>{
         const h=track.height||0, bw=track.bandwidth||0;
         if(h>0){
-          const key=String(track.width||0)+'x'+h+'@'+bw, old=unique.get(key);
+          const codec=String(track.videoCodec||track.codecs||'').split('.')[0];
+          const key=h+'|'+codec, old=unique.get(key);
           if(!old||bw>(old.bandwidth||0)) unique.set(key,track);
         }
       });
@@ -1685,7 +1828,10 @@
         .sort((a,b)=>(b.height||0)-(a.height||0));
       // Preserve a manual quality across line switches when possible.
       const wanted=Number(qualityButton.dataset.manualHeight)||0;
-      const match=wanted?currentTracks.find(track=>track.height===wanted):null;
+      const wantedBandwidth=Number(qualityButton.dataset.manualBandwidth)||0;
+      const sameHeight=currentTracks.filter(track=>track.height===wanted);
+      const match=wanted?(sameHeight.sort((a,b)=>
+        Math.abs((a.bandwidth||0)-wantedBandwidth)-Math.abs((b.bandwidth||0)-wantedBandwidth))[0]||null):null;
       if(match&&shakaPlayer){
         shakaPlayer.configure({abr:{enabled:false}});
         shakaPlayer.selectVariantTrack(match,true);
@@ -1709,7 +1855,7 @@
       if(!sources.length){showMessage('No stream source.');return}
       if(userSelected){autoFallbackTried.clear();iosRecoveryAttempts.delete(index)}
       index=Math.max(0,Math.min(Number(index)||0,sources.length-1));
-      const source=sources[index], url=String(routeOverrides.get(index)||source.url||'').trim(), type=sourceType(source);
+      const source=sources[index], url=String(routeOverrides.get(index)||source.url||'').trim(), type=sourceType(source,url);
       const support=sourceSupport(source);
       let engineReadyMs=0;
 
@@ -1719,7 +1865,6 @@
       const token=++playbackToken;
       playbackAttemptStartedAt=playbackClock();activeBuffering=null;
       cancelPlaybackTimers();awaitingPlayToken=-1;
-      armStartupWatchdog(index,token);
       await destroyPlayback();
       if(!isCurrentPlayback(token) || fallbackScheduledToken===token)return;
       beginBuffering(index,token);
@@ -1763,6 +1908,10 @@
         const engineStartedAt=playbackClock();
         await ensurePlayerEngine(type,url);
         engineReadyMs=Math.max(0,Math.round(playbackClock()-engineStartedAt));
+        // W-08: route-fallback deadline starts after engine-ready, so a
+        // slow engine download cannot abandon a healthy Cloudflare line
+        // for the Vercel relay before its manifest was requested.
+        armStartupWatchdog(index,token);
         if(!isCurrentPlayback(token) || fallbackScheduledToken===token)return;
         if(type==='flv'){
           if(!window.mpegts||!mpegts.isSupported())throw new Error('FLV is not supported by this browser.');
@@ -1772,10 +1921,12 @@
               enableWorker:true,
               enableWorkerForMSE:isIOS(),
               enableStashBuffer:true,
-              stashInitialSize:384*1024,
+              stashInitialSize:128*1024,
               isLive:true,
-              liveBufferLatencyChasing:false,
-              liveSync:false,
+              liveBufferLatencyChasing:true,
+              liveSync:true,
+              liveBufferLatencyMaxLatency:8,
+              liveBufferLatencyMinRemain:2,
               lazyLoad:false,
               autoCleanupSourceBuffer:true,
               autoCleanupMaxBackwardDuration:30,
@@ -1824,10 +1975,11 @@
           const shakaConfig={
             // Begin on a modest rendition on mobile links. ABR can raise
             // quality after measuring real segment throughput; Auto stays on.
-            abr:{enabled:true, defaultBandwidthEstimate:800000},
+            abr:{enabled:true, defaultBandwidthEstimate:dataSaver()?400000:800000,
+              ...(dataSaver()?{restrictions:{maxHeight:connectionInfo().saveData?480:720}}:{})},
             manifest:{
               retryParameters:{
-                maxAttempts:5,
+                maxAttempts:3,
                 baseDelay:iosDash?250:300,
                 backoffFactor:1.45,
                 fuzzFactor:.2,
@@ -1853,7 +2005,7 @@
               allowMediaSourceRecoveries:true,
               minTimeBetweenRecoveries:iosDash?2:5,
               retryParameters:{
-                maxAttempts:5,
+                maxAttempts:3,
                 baseDelay:iosDash?250:300,
                 backoffFactor:1.45,
                 fuzzFactor:.2,
@@ -1883,29 +2035,31 @@
           let keyId=rawKeyId.replace(/[^0-9a-f]/gi,'').toLowerCase();
           let keyData=rawKeyData.replace(/[^0-9a-f]/gi,'').toLowerCase();
           const licenseUrl=clearKeyLicenseUrl(source,index);
+          let licensedKeys=null;
           if(!(keyId&&keyData)&&licenseUrl){
             const licensed=await fetchClearKeyLicense(licenseUrl);
             if(!isCurrentPlayback(token)||fallbackScheduledToken===token)return;
-            if(licensed){keyId=licensed.keyId;keyData=licensed.keyData}
+            if(licensed){keyId=licensed.keyId;keyData=licensed.keyData;licensedKeys=licensed.clearKeys}
           }
           if((keyId&&keyData)||licenseUrl){
             if(keyId&&keyData&&(keyId.length!==32||keyData.length!==32)){
               throw new Error('Invalid ClearKey format.');
             }
-            const drmConfig={};
+            const drmConfig={retryParameters:{maxAttempts:2,baseDelay:300,backoffFactor:2,fuzzFactor:.2,timeout:6000}};
             if(keyId&&keyData){
-              const clearKeys={};clearKeys[keyId]=keyData;
-              drmConfig.clearKeys=clearKeys;
+              drmConfig.clearKeys=licensedKeys||{[keyId]:keyData};
+            }else if(licenseUrl){
+              // W-10: license server only when the fetched-key path did
+              // not already pay for the license request (no double fetch
+              // through the relay).
+              drmConfig.servers={'org.w3.clearkey':licenseUrl};
             }
-            // License-server config as well as the fetched key: if
-            // the fetch above failed, EME ClearKey can still ask the
-            // session license endpoint directly.
-            if(licenseUrl)drmConfig.servers={'org.w3.clearkey':licenseUrl};
             if(iosDash&&keyId&&keyData){
               const toBase64=hex=>btoa(hex.match(/../g)
                 .map(byte=>String.fromCharCode(parseInt(byte,16))).join(''))
                 .replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-              const softwareKeyId=toBase64(keyId),softwareKeyData=toBase64(keyData);
+              const softwareKeys=Object.entries(licensedKeys||{[keyId]:keyData})
+                .map(([id,data])=>[toBase64(id),toBase64(data)]);
               // Shaka 5.2 rebuilds DrmInfo on live MPD updates without keeping
               // its WebCrypto key map. A reused license session does not fill
               // it again, so restore the supplied key after each MPD update.
@@ -1914,7 +2068,7 @@
                 const drmInfo=player.drmInfo();
                 if(drmInfo && drmInfo.keySystem==='org.w3.clearkey'){
                   if(!drmInfo.clearKeys)drmInfo.clearKeys=new Map();
-                  drmInfo.clearKeys.set(softwareKeyId,softwareKeyData);
+                  for(const [id,data] of softwareKeys)drmInfo.clearKeys.set(id,data);
                 }
               };
               player.addEventListener('manifestupdated',retainSoftwareKey);
@@ -1947,6 +2101,14 @@
           await player.load(url,undefined,manifestMime);
           if(!isCurrentPlayback(token) || fallbackScheduledToken===token)return;
           currentTracks=player.getVariantTracks(); fillQualityOptions();
+          // W-16: keep the Auto label honest across ABR switches.
+          const onAdaptation=()=>{
+            if(qualityButton.dataset.mode==='manual')return;
+            const active=(player.getVariantTracks?.()||[]).find(track=>track.active);
+            if(active?.height)qualityButton.textContent='Auto · '+active.height+'p';
+          };
+          player.addEventListener('adaptation',onAdaptation);
+          player.addEventListener('variantchanged',onAdaptation);
           await requestVideoPlay(index,token);return;
         }
         video.src=url;
@@ -1979,11 +2141,28 @@
       if(menuPanel.classList.contains('hidden')) openQualityMenu();
       else closePlayerMenu();
     });
+    let playerOpener=null, playerHistoryPushed=false;
     closeButton.addEventListener('click',async()=>{
       capturePlayerEvent('playback closed',{
         selected_index:currentSourceIndex,
-        line_count:sources.length
+        line_count:sources.length,
+        buffering_episodes:bufferingEventCount,
+        buffering_total_ms:bufferingTotalMs
       });
+      bufferingEventCount=0;bufferingTotalMs=0;
+      try{
+        if(document.pictureInPictureElement&&document.exitPictureInPicture)
+          await document.exitPictureInPicture();
+        if(video.webkitPresentationMode==='picture-in-picture')
+          video.webkitSetPresentationMode?.('inline');
+      }catch(_){}
+      clearManualRotation();
+      sources=[];clearKeyLicenseCache.clear();routeOverrides.clear();
+      routeLicenseOverrides.clear();autoFallbackTried.clear();
+      if(playerOpener&&document.contains?.(playerOpener)){
+        try{playerOpener.focus()}catch(_){}
+      }
+      playerOpener=null;
       ++playbackToken;cancelPlaybackTimers();awaitingPlayToken=-1;activeBuffering=null;currentSessionId='';
       if(controlsTimer)clearTimeout(controlsTimer);
       try{
@@ -2220,6 +2399,12 @@
     if(typeof window.ResizeObserver==='function'){
       new window.ResizeObserver(layoutVideoFrame).observe(videoWrap);
     }
+    window.addEventListener?.('popstate',()=>{
+      if(playerHistoryPushed&&overlay.classList.contains('open')){
+        playerHistoryPushed=false;
+        closeButton.click();
+      }
+    });
     document.addEventListener('keydown',event=>{
       if(!overlay.classList.contains('open'))return;
       if(event.key==='Escape'&&!document.fullscreenElement){
@@ -2231,12 +2416,25 @@
         const focusable=[...(menuPanel.querySelectorAll?.('button:not([disabled])')||[])];
         if(!focusable.length)return;
         const first=focusable[0],last=focusable[focusable.length-1];
-        if(event.shiftKey&&document.activeElement===first){
+        if(!focusable.includes(document.activeElement)){
+          event.preventDefault();first.focus();
+        }else if(event.shiftKey&&document.activeElement===first){
           event.preventDefault();last.focus();
         }else if(!event.shiftKey&&document.activeElement===last){
           event.preventDefault();first.focus();
         }
+        return;
       }
+      // W-17 keyboard shortcuts (not while typing or in a menu).
+      const targetTag=String(event.target?.tagName||'').toLowerCase();
+      if(['input','textarea','select'].includes(targetTag)||
+          !menuPanel.classList.contains('hidden'))return;
+      const key=String(event.key||'').toLowerCase();
+      if(key===' '||key==='k'){event.preventDefault();playPauseButton.click()}
+      else if(key==='f')fullscreenButton.click();
+      else if(key==='m'){video.muted=!video.muted;revealControls()}
+      else if(key==='arrowleft')skipBackButton.click();
+      else if(key==='arrowright')skipNextButton.click();
     });
     function normalizeIOSPlaybackRate(){
       if(!isIOS())return;
@@ -2282,7 +2480,9 @@
         statusEl.textContent='';
         // Pause cleanly in background unless PiP is showing the video.
         if(overlay.classList.contains('open')&&!video.paused&&
-           !document.pictureInPictureElement){
+           !document.pictureInPictureElement&&
+           video.webkitPresentationMode!=='picture-in-picture'&&
+           !(video.videoHeight===0&&video.readyState>0)){
           pausedForHidden=true;
           try{video.pause()}catch(_){}
         }
@@ -2299,11 +2499,9 @@
         selected_index:currentSourceIndex,
         line_count:sources.length
       });
-      if(isIOSRecoverableSource(currentSourceIndex)){
-        const token=playbackToken,index=currentSourceIndex;
-        if(retryIOSSource(index,token))return;
-        fallbackToNextLine(index,'Live stream ended',token,'stream_ended');
-      }
+      const token=playbackToken,index=currentSourceIndex;
+      if(isIOSRecoverableSource(index)&&retryIOSSource(index,token))return;
+      fallbackToNextLine(index,'Live stream ended',token,'stream_ended');
     });
 
     window.updateFootballPlayerSources=(sourcesJson,sessionId)=>{
@@ -2343,11 +2541,12 @@
         const parsed=JSON.parse(String(sourcesJson||'[]'));
         if(Array.isArray(parsed))incoming=parsed.filter(source=>source&&source.url);
       }catch(_){return}
+      // W-07: never download an engine on metered/data-saver links just
+      // because a chooser opened.
+      if(dataSaver())return;
       if(incoming.length)preconnectMediaRoute(incoming[0].url);
-      const candidate=incoming.find(source=>{
-        const type=sourceType(source);
-        return type==='hls'||type==='dash'||type==='flv';
-      });
+      const playable=source=>['hls','dash','flv'].includes(sourceType(source));
+      const candidate=playable(incoming[0]||{})?incoming[0]:incoming.find(playable);
       if(!candidate)return;
       // Load only the decoder script. No manifest, media URL, headers or key
       // material is requested until the user actually opens a line.
@@ -2357,7 +2556,21 @@
 
     window.openFootballPlayer=async(sourcesJson,selectedIndex,title,matchId,sessionId,tappedAt)=>{
       watchTappedAtMs=Number(tappedAt)||0;firstFrameReported=false;
-      try{const parsed=JSON.parse(String(sourcesJson||'[]'));sources=Array.isArray(parsed)?parsed.filter(x=>x&&x.url):[]}catch(_){sources=[]}
+      bufferingEventCount=0;bufferingTotalMs=0;
+      playerOpener=document.activeElement||null;
+      try{
+        if(!playerHistoryPushed&&window.history?.pushState){
+          window.history.pushState({ncaPlayer:true},'');
+          playerHistoryPushed=true;
+        }
+      }catch(_){}
+      // W-18 input caps: bounded count and URL length.
+      try{
+        const parsed=JSON.parse(String(sourcesJson||'[]').slice(0,262144));
+        sources=Array.isArray(parsed)
+          ? parsed.filter(x=>x&&x.url&&String(x.url).length<=4096).slice(0,64)
+          : [];
+      }catch(_){sources=[]}
       autoFallbackTried.clear();
       routeOverrides.clear();
       routeLicenseOverrides.clear();
@@ -2366,7 +2579,7 @@
       const safeMatchId=String(matchId||'').trim();
       currentMatchId=/^[A-Za-z0-9_:-]{1,128}$/.test(safeMatchId)?safeMatchId:'';
       currentSessionId=String(sessionId||'');
-      titleEl.textContent=String(title||'NCA');
+      titleEl.textContent=String(title||'NCA').slice(0,200);
       let startIndex=Math.max(0,Math.min(Number(selectedIndex)||0,sources.length-1));
       if(isIOS() && sources[startIndex]){
         const iosRank=(source)=>{

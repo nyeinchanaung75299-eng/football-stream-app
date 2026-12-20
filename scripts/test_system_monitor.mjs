@@ -13,22 +13,25 @@ function fixture({role='admin',connections=[],cache=[],providerStatus=200,github
   const fetcher = async (input,options={}) => {
     const url = new URL(input); calls.push({url:url.href,options});
     const json = (data,status=200,headers={}) => Response.json(data,{status,headers});
-    if (url.pathname === '/auth/v1/user') return json(authStatus === 200 ? {id:user} : {},authStatus);
-    if (url.pathname === '/rest/v1/profiles') {
-      assert.equal(options.headers.Authorization,'Bearer valid-session');
-      assert.equal(options.headers.apikey,'public-fixture'); return json([{role}]);
+    if (url.pathname === '/rest/v1/rpc/check_source_match_admin_session') {
+      assert.equal(options.method,'POST');
+      assert.equal(options.headers.apikey,'public-fixture');
+      if (authStatus !== 200 || options.headers.Authorization !== 'Bearer valid-session')
+        return json({},authStatus === 200 ? 401 : authStatus);
+      return json(role === 'admin' ? 'admin' : 'forbidden');
     }
     if (url.pathname.startsWith('/rest/v1/')) {
       assert.equal(options.headers.apikey,'server-only-fixture');
-      if (options.method === 'POST') { writes.push(JSON.parse(options.body)); return new Response(null,{status:204}); }
+      if (options.method === 'POST' && !url.pathname.endsWith('rpc/monitor_stream_line_summary')) { writes.push(JSON.parse(options.body)); return new Response(null,{status:204}); }
       if (url.pathname.endsWith('system_monitor_connections')) return json(connections);
       if (url.pathname.endsWith('system_monitor_cache')) return json(cache);
       if (url.pathname.endsWith('matches')) return json([{id:'match'}],200,{'Content-Range':'0-0/4'});
-      if (url.pathname.endsWith('stream_links')) return json([{
+      // B2-26: hostname-only summary RPC; raw stream_url is never selected.
+      if (url.pathname.endsWith('rpc/monitor_stream_line_summary')) return json({total:1,lines:[{
         label:'Line A',stream_type:'dash',health_status:'failed',health_failure_streak:3,
         health_total_failures:7,last_checked_at:new Date().toISOString(),
-        stream_url:'https://upstream.invalid/private?token=playback-secret',
-        matches:{home_team:'Team A',away_team:'Team B',source:'fixtures'}}],200,{'Content-Range':'0-0/1'});
+        source_host:'upstream.invalid',
+        matches:{home_team:'Team A',away_team:'Team B',source:'fixtures'}}]});
     }
     if (url.host === 'api.github.com') return json({workflow_runs:[{status:'in_progress',conclusion:null,
       head_sha:'abcdef123456789',html_url:'https://github.com/'+user,updated_at:new Date().toISOString()}]},githubStatus);
@@ -53,12 +56,12 @@ test('Missing and rejected sessions cannot start privileged reads',async()=>{
   assert.equal((await f.handler(req({},null))).status,401);
   assert.equal(f.calls.length,0);
   assert.equal((await f.handler(req({},'forged'))).status,401);
-  assert.ok(f.calls.every(c=>c.url.endsWith('/auth/v1/user')));
+  assert.ok(f.calls.every(c=>c.url.endsWith('/rest/v1/rpc/check_source_match_admin_session')));
 });
 test('Current database role is required, even with a valid session',async()=>{
   const f=fixture({role:'viewer'});
   assert.equal((await f.handler(req({action:'connect',provider:'posthog',secret:'should-not-be-used'}))).status,403);
-  assert.equal(f.calls.length,2);assert.equal(f.writes.length,0);
+  assert.equal(f.calls.length,1);assert.equal(f.writes.length,0);
 });
 test('Live Admin summary distinguishes running builds and missing monitoring connections',async()=>{
   const f=fixture();const response=await f.handler(req());assert.equal(response.status,200);

@@ -1,35 +1,40 @@
-import { usesFirebaseAdminIdentity, lookupFirebaseAdmin } from "./admin_firebase_identity.mjs";
+import { verifyAdminSession } from "./admin_session.mjs";
+import { readLimitedJson } from "./limited_body.mjs";
+import { telegramApiFetch } from "./telegram_api.mjs";
+import { allowRate, clientIp } from "./rate_limit.mjs";
 // Telegram webhook registration. Only a verified NCA Supabase Admin can trigger it.
 import { BOT_COMMANDS } from "./telegram_bot_commands.mjs";
 // Secrets are read from the Edge Function's private environment, never from the client.
-const WEB_ORIGIN = "https://nyeinchanaung75299-eng.github.io";
-const PROJECT = "woggzixprvyjnfjzsglz";
+const DEFAULT_WEB_ORIGIN = "https://nyeinchanaung75299-eng.github.io";
 const targets = [
   { label: "Viewer", name: "NCAFootballViewer_bot", slug: "telegram-viewer", token: "TG_VIEWER_BOT_TOKEN", secret: "TG_VIEWER_WEBHOOK_SECRET" },
   { label: "Admin", name: "NCAPrivate_bot", slug: "telegram-admin", token: "TG_ADMIN_BOT_TOKEN", secret: "TG_ADMIN_WEBHOOK_SECRET" },
 ];
-const headers = {
+// T12: CORS origin is configurable; the webhook project is derived from
+// SUPABASE_URL below, never hardcoded, so a staging/customer deploy cannot
+// repoint the production bots.
+const makeHeaders = (env) => ({
   "Content-Type": "application/json",
   "Cache-Control": "no-store",
-  "Access-Control-Allow-Origin": WEB_ORIGIN,
+  "Access-Control-Allow-Origin": env.TELEGRAM_CONNECT_WEB_ORIGIN || DEFAULT_WEB_ORIGIN,
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
-const output = (value, status = 200) => Response.json(value, { status, headers });
+});
 const validWebhookSecret = v => typeof v === "string" && /^[A-Za-z0-9_-]{32,128}$/.test(v);
-const safeFetch = async (fetcher, url, options = {}) =>
-  fetcher(url, { ...options, signal: AbortSignal.timeout(12000) });
+
 
 export function createTelegramConnect(env, fetcher = fetch) {
+  const headers = makeHeaders(env);
+  const output = (value, status = 200) => Response.json(value, { status, headers });
   async function telegram(token, method, body) {
     // Never print request URLs: Telegram's bot token is part of this URL.
-    const url = "https://api.telegram.org/bot" + token + "/" + method;
-    const response = await safeFetch(fetcher, url, {
+    const response = await telegramApiFetch(fetcher, token, method, {
       method: body ? "POST" : "GET",
+      signal: AbortSignal.timeout(12000),
       ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
     });
     if (!response.ok) throw new Error("Telegram API request failed");
-    const result = await response.json();
+    const result = await readLimitedJson(response, { limit: 262144, fallback: null });
     if (result?.ok !== true) throw new Error("Telegram API rejected request");
     return result.result;
   }
@@ -43,32 +48,28 @@ export function createTelegramConnect(env, fetcher = fetch) {
     const auth = req.headers.get("Authorization") || "";
     if (!/^Bearer \S+$/.test(auth)) return output({ error: "Admin session required" }, 401);
 
-    try {
-      if (usesFirebaseAdminIdentity(auth)) {
-        const id = await lookupFirebaseAdmin(auth, backend, apiKey, fetcher);
-        if (!id) return output({ error: "Admin role required" }, 403);
-      } else {
-        const who = await safeFetch(fetcher, backend + "/auth/v1/user", {
-          headers: { "apikey": apiKey, "Authorization": auth, "Accept": "application/json" },
-        });
-        if (!who.ok) return output({ error: "Invalid Admin session" }, 401);
-        const user = await who.json();
-        if (!/^[0-9a-f-]{36}$/i.test(user?.id || "")) return output({ error: "Invalid Admin session" }, 401);
-        // Role comes from protected DB, not user-supplied Telegram ID or JWT metadata.
-        const roles = await safeFetch(fetcher, backend + "/rest/v1/profiles?select=role&id=eq." +
-          encodeURIComponent(user.id) + "&limit=1", {
-          headers: { "apikey": apiKey, "Authorization": auth, "Accept": "application/json" },
-        });
-        if (!roles.ok) return output({ error: "Could not verify Admin access" }, 503);
-        const rows = await roles.json();
-        if (!Array.isArray(rows) || rows[0]?.role !== "admin") {
-          return output({ error: "Admin role required" }, 403);
-        }
-      }
-    } catch {
-      return output({ error: "Could not verify Admin access" }, 503);
+    const verified = await verifyAdminSession({
+      authorization: auth, base: backend, key: apiKey, fetcher,
+    });
+    if (!verified.ok) {
+      return output({ error: verified.status === 401 ? "Invalid Admin session"
+        : verified.status === 503 ? "Could not verify Admin access" : "Admin role required" },
+        verified.status);
     }
 
+    // T12: manual connect is rare; cap it so it cannot be used to churn
+    // webhook registrations (also bounds Vercel-relay fallback use).
+    if (!allowRate("telegram-connect", clientIp(req), 5)) {
+      return output({ error: "Too many connect attempts. Try again in a minute." }, 429);
+    }
+    const projectRef = backend.match(/^https:\/\/([a-z0-9-]+)\.supabase\.co$/)?.[1];
+    if (!projectRef) {
+      return output({ error: "SUPABASE_URL is not a Supabase project URL." }, 503);
+    }
+    if (env.TELEGRAM_EXPECTED_PROJECT_REF &&
+        env.TELEGRAM_EXPECTED_PROJECT_REF !== projectRef) {
+      return output({ error: "SUPABASE_URL project does not match TELEGRAM_EXPECTED_PROJECT_REF." }, 409);
+    }
     const missing = targets.filter(t => !env[t.token] || !validWebhookSecret(env[t.secret]));
     if (missing.length) {
       return output({
@@ -80,42 +81,61 @@ export function createTelegramConnect(env, fetcher = fetch) {
       return output({ error: "Viewer and Admin webhook secrets must be different." }, 409);
     }
 
-    const verified = [];
+    const verifiedTargets = [];
     try {
       for (const target of targets) {
         const who = await telegram(env[target.token], "getMe");
         if (who?.username?.toLowerCase() !== target.name.toLowerCase()) {
           return output({ error: target.label + " token belongs to a different Telegram bot." }, 409);
         }
-        verified.push(target);
+        verifiedTargets.push(target);
       }
     } catch {
       return output({ error: "Could not verify BotFather tokens with Telegram." }, 502);
     }
 
+    const adminAllowlistConfigured =
+      (env.TG_ADMIN_USER_IDS || "").split(",").map(x => x.trim()).filter(Boolean).length > 0;
     const results = [];
-    for (const target of verified) {
-      const url = "https://" + PROJECT + ".supabase.co/functions/v1/" + target.slug;
+    for (const target of verifiedTargets) {
+      const url = backend + "/functions/v1/" + target.slug;
       try {
         await telegram(env[target.token], "setWebhook", {
           url, secret_token: env[target.secret],
-          allowed_updates: ["message", "callback_query"],
+          allowed_updates: ["message", "callback_query", "my_chat_member"],
           drop_pending_updates: false, max_connections: 4,
         });
         await telegram(env[target.token], "setMyCommands", {
           commands: BOT_COMMANDS[target.label.toLowerCase()],
-          scope: { type: "default" },
+          // T12: admin commands are not advertised to every Telegram user.
+          scope: target.label === "Admin"
+            ? { type: "all_private_chats" } : { type: "default" },
         });
         // Ensure Telegram exposes its native commands button at the input bar.
         await telegram(env[target.token], "setChatMenuButton", {
           menu_button: { type: "commands" },
         });
         const status = await telegram(env[target.token], "getWebhookInfo");
-        results.push({ bot: target.label, connected: status?.url === url });
+        const webhookOk = status?.url === url;
+        const lastError = typeof status?.last_error_message === "string" &&
+          status.last_error_message ? "present" : null;
+        const allowlistOk = target.label !== "Admin" || adminAllowlistConfigured;
+        results.push({
+          bot: target.label,
+          connected: webhookOk && allowlistOk,
+          webhook_url_ok: webhookOk,
+          pending_update_count: Number(status?.pending_update_count || 0),
+          last_error: lastError,
+          ...(target.label === "Admin"
+            ? { admin_allowlist_configured: adminAllowlistConfigured } : {}),
+        });
       } catch {
-        results.push({ bot: target.label, connected: false });
+        results.push({ bot: target.label, connected: false, webhook_url_ok: false });
       }
     }
+    // T12/T32: audit trail without secrets (bot labels + outcomes only).
+    console.log(JSON.stringify({ event: "telegram_connect",
+      bots: results.map(r => ({ bot: r.bot, connected: r.connected })) }));
     return output({ bots: results, connected: results.every(r => r.connected) },
       results.every(r => r.connected) ? 200 : 502);
   };

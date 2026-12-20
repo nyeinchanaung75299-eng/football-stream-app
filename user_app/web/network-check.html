@@ -33,7 +33,7 @@
     {label:'Pages backup',base:'https://nca-network-backup.pages.dev',kind:'api'},
     {label:'Current API • us.ci',base:'https://football-api.nyeinchanaung.us.ci',kind:'api'},
     {label:'Current API • ccwu.cc',base:'https://football-api.nyeinchanaung.ccwu.cc',kind:'api'},
-    {label:'Vercel API backup',base:'https://nca-network-backup-test.vercel.app',kind:'api'},
+    {label:'Vercel API backup',base:'https://nca25-live-relay.vercel.app',kind:'api'},
     {label:'Supabase relay • us.ci',base:'https://supabase-api.nyeinchanaung.us.ci',kind:'backend'},
     {label:'Supabase relay • ccwu.cc',base:'https://supabase-api.nyeinchanaung.ccwu.cc',kind:'backend'},
   ];
@@ -48,6 +48,8 @@
     return url.origin===apiBase ||
       (approvedMediaOrigins.has(url.origin) && url.pathname.startsWith('/p/'));
   }
+  let cancelRequested=false;
+  let activeController=null;
   const run=document.getElementById('run'),copy=document.getElementById('copy');
   const status=document.getElementById('status'),list=document.getElementById('results');
   const summary=document.getElementById('summary');
@@ -55,10 +57,11 @@
 
   async function request(url,{sample=false,limit=2*1024*1024}={}){
     const controller=new AbortController(),start=performance.now();
+    activeController=controller;
     const timer=setTimeout(()=>controller.abort(),12000);
     let reader;
     try{
-      const response=await fetch(url,{signal:controller.signal,credentials:'omit',cache:'no-store',
+      const response=await fetch(url,{signal:controller.signal,credentials:'omit',cache:'default',
         headers:sample?{Range:'bytes=0-1023',Accept:'*/*'}:{Accept:'application/json,application/dash+xml,application/vnd.apple.mpegurl,*/*'}});
       if(!response.ok)throw new Error('HTTP '+response.status);
       reader=response.body.getReader();
@@ -67,6 +70,7 @@
         const part=await reader.read();
         if(part.done)break;
         bytes+=part.value.byteLength;
+        if(sample && bytes>64*1024){bytes=64*1024;chunks.push(part.value.subarray(0,64*1024));break;}
         if(bytes>limit)throw new Error('Response too large for this test');
         chunks.push(part.value);
         if(sample && bytes>0)break;
@@ -136,7 +140,7 @@
       const streams=JSON.parse((await step('Stream API',route.base+'/matches/'+encodeURIComponent(match.id)+'/streams')).text);
       const line=streams.streams?.find(x=>['dash','mpd','hls','m3u8'].includes(String(x.stream_type).toLowerCase()) && x.stream_url);
       if(!line)throw new Error('API OK • HLS/DASH စမ်းဖို့ line မရှိပါ');
-      result.line=String(line.label || 'Line').slice(0,80);
+      result.line=String(line.label || 'Line').replace(/https?:\/\/\S+/g,'').replace(/[\u0000-\u001f]/g,' ').trim().slice(0,40);
       const manifestUrl=new URL(line.stream_url);
       if(!isAllowedMediaUrl(manifestUrl,route.base))throw new Error('Stream URL is not an approved playback host');
       let manifest=(await step('Manifest',manifestUrl)).text;
@@ -153,7 +157,14 @@
       }
       const media=await step('Video data',next,{sample:true});
       if(!media.bytes)throw new Error('Media response was empty');
-      result.media=true;result.status='ok';detail.textContent='API + manifest + video data ရပါတယ် • '+result.line;
+      // W-54: a pass must prove media on this same route; canonical
+      // Cloudflare media behind a Vercel/Pages API row is only partial.
+      result.media=next.origin===route.base;
+      result.mediaOrigin=next.origin;
+      result.status=result.media?'ok':'partial';
+      detail.textContent=result.media
+        ?'API + manifest + video data ရပါတယ်'
+        :'API ရပါတယ် • video data က တခြား route က လာပါတယ်';
     }catch(error){
       result.status=result.api?'partial':'fail';
       result.error=error.name==='SyntaxError'?'Invalid JSON response':String(error.message).replace(/https?:\/\/\S+/g,'[URL]').slice(0,160);
@@ -163,34 +174,39 @@
   }
 
   run.addEventListener('click',async()=>{
-    run.disabled=true;copy.disabled=true;list.replaceChildren();summary.hidden=true;
+    if(run.dataset.running==='1'){cancelRequested=true;activeController?.abort();return;}
+    run.dataset.running='1';cancelRequested=false;
+    const runLabel=run.textContent;run.textContent='ရပ်မယ်';
+    copy.disabled=true;list.replaceChildren();summary.hidden=true;
     const provider=document.getElementById('provider').value.trim() || 'Unknown';
     const vpn=document.getElementById('vpn').value;
     document.getElementById('provider').disabled=true;document.getElementById('vpn').disabled=true;
-    status.textContent='စစ်နေပါတယ်…';
-    report={version:1,provider,vpn,time:new Date().toISOString(),results:[]};
-    const pending=routes.map(route=>{
+    status.textContent='စစ်နေပါတယ်… (route တစ်ခုချင်း အစဉ်လိုက်)';
+    report={version:2,provider,vpn,time:new Date().toISOString(),results:[]};
+    // W-54: sequential routes (not six parallel full-cost probes).
+    const mirror=document.createElement('section');mirror.className='card';mirror.textContent='GitHub mirror စစ်နေပါတယ်…';list.append(mirror);
+    try{
+      const response=await request(new URL('matches.json',location.href));
+      const data=JSON.parse(response.text);
+      if(!Array.isArray(data))throw new Error('Invalid feed');
+      mirror.className='card ok';mirror.textContent='GitHub mirror ရပါတယ် • '+response.ms+' ms';
+      report.results.push({route:'GitHub mirror',status:'ok',ms:response.ms,http:response.status});
+    }catch(error){mirror.className='card fail';mirror.textContent='GitHub mirror မရပါ';report.results.push({route:'GitHub mirror',status:'fail',error:error.message});}
+    for(const route of routes){
+      if(cancelRequested)break;
       const row=document.createElement('section');row.className='card';
       const heading=document.createElement('h2');heading.textContent=route.label;
       const host=document.createElement('div');host.className='host';host.textContent=new URL(route.base).host;
       const detail=document.createElement('div');detail.className='detail';
-      row.append(heading,host,detail);list.append(row);return check(route,row);
-    });
-    const mirror=document.createElement('section');mirror.className='card';mirror.textContent='GitHub mirror စစ်နေပါတယ်…';list.prepend(mirror);
-    pending.push((async()=>{
-      try{
-        const response=await request(new URL('matches.json',location.href));
-        const data=JSON.parse(response.text);
-        if(!Array.isArray(data))throw new Error('Invalid feed');
-        mirror.className='card ok';mirror.textContent='GitHub mirror ရပါတယ် • '+response.ms+' ms';
-        return {route:'GitHub mirror',status:'ok',ms:response.ms,http:response.status};
-      }catch(error){mirror.className='card fail';mirror.textContent='GitHub mirror မရပါ';return {route:'GitHub mirror',status:'fail',error:error.message};}
-    })());
-    report.results=await Promise.all(pending);
+      row.append(heading,host,detail);list.append(row);
+      const result=await check(route,row);
+      delete result.line;
+      report.results.push(result);
+    }
     const good=report.results.filter(x=>x.media).map(x=>x.route);
-    status.textContent=good.length?'Video data ရတဲ့ route: '+good.join(', '):'ပြီးပါပြီ။ ရလဒ်ကို Copy လုပ်ပြီး ပြန်ပို့ပါ။';
+    status.textContent=cancelRequested?'ရပ်လိုက်ပါပြီ။':good.length?'Video data ရတဲ့ route: '+good.join(', '):'ပြီးပါပြီ။ ရလဒ်ကို Copy လုပ်ပြီး ပြန်ပို့ပါ။';
     summary.value=JSON.stringify(report,null,2);summary.hidden=false;
-    run.disabled=false;copy.disabled=false;
+    run.dataset.running='';run.textContent=runLabel;copy.disabled=false;
     document.getElementById('provider').disabled=false;document.getElementById('vpn').disabled=false;
   });
   copy.addEventListener('click',async()=>{

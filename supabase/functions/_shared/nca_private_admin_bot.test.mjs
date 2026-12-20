@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createTelegramHandler, ADMIN_INLINE_MENU } from "./nca_private_admin_bot.mjs";
+import { _resetFootballHighlightsCacheForTest } from "./football_highlights.mjs";
+import { _resetRateLimits } from "./rate_limit.mjs";
 
 const mockApk = new TextEncoder().encode("admin-bot-apk-fixture");
 const mockSha = createHash("sha256").update(mockApk).digest("hex");
@@ -438,6 +440,7 @@ test("Unpaired user cannot access any private Admin APK, and no release is fetch
 
 
 test("Private Admin /highlights returns verified public MP4 links, never web pages or HLS",async()=>{
+  _resetFootballHighlightsCacheForTest(); _resetRateLimits(); // T23: no force-refresh
   const page="https://dasfootball.com/team-a-team-b-highlights-2026-11-14/";
   const html='<script type="application/ld+json">'+JSON.stringify({
     '@type':'VideoObject', name:'Team A vs Team B Highlights',
@@ -456,6 +459,7 @@ test("Private Admin /highlights returns verified public MP4 links, never web pag
 });
 
 test("Telegram Highlights Next returns subsequent five matches and final page",async()=>{
+  _resetFootballHighlightsCacheForTest(); _resetRateLimits(); // T23: no force-refresh
   const videos=Array.from({length:12},(_,i)=>({
     '@type':'VideoObject', name:'Football Match '+i+' Highlights',
     url:'https://dasfootball.com/football-match-'+i+'-highlights/',
@@ -488,6 +492,7 @@ test("Telegram Highlights Next returns subsequent five matches and final page",a
 });
 
 test("Telegram Highlights skips unreachable candidates without skipping subsequent matches",async()=>{
+  _resetFootballHighlightsCacheForTest(); _resetRateLimits(); // T23: no force-refresh
   const videos=Array.from({length:9},(_,i)=>({
     '@type':'VideoObject',name:'Fixture '+i+' Highlights',
     url:'https://dasfootball.com/fixture-'+i+'-highlights/',
@@ -506,6 +511,7 @@ test("Telegram Highlights skips unreachable candidates without skipping subseque
 });
 
 test("Telegram Highlights never sends protected, tokenized or invalid MP4 URLs",async()=>{
+  _resetFootballHighlightsCacheForTest(); _resetRateLimits(); // T23: no force-refresh
   const videos=[
     {name:"A vs B Highlights",url:"https://dasfootball.com/a-b-highlights/",
      contentUrl:"https://cdn.example.org/secured.mp4?token=private"},

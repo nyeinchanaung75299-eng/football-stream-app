@@ -99,7 +99,7 @@ test('public metadata keeps canonical static/logo/playback URLs and has CDN TTLs
  await using(async()=>Response.json({channels:[{id,image_url:'https://raw.githubusercontent.com/owner/repo/main/logo.png'}],
   streams:[{url:'https://football-api.nyeinchanaung.us.ci/p/private-session'}]}),async()=>{
   const channels=await proxy(new Request(origin+'/channels'));
-  assert.equal(channels.headers.get('Vercel-CDN-Cache-Control'),'public, s-maxage=30');
+  assert.equal(channels.headers.get('Vercel-CDN-Cache-Control'),'public, s-maxage=30, stale-while-revalidate=60, stale-if-error=300');
   assert.equal((await channels.json()).channels[0].image_url,'https://raw.githubusercontent.com/owner/repo/main/logo.png');
   for(const path of ['/channels?fresh=1','/matches/'+id+'/streams','/auth/v1/user']){
    const r=await proxy(new Request(origin+path));assert.equal(r.headers.get('Cache-Control'),'no-store');
@@ -124,7 +124,7 @@ test('legacy Vercel thumbnails make one cached Worker request, with no catalog d
   return new Response(new Uint8Array([137,80,78,71,13,10,26,10]),{headers:{'Content-Type':'image/png'}});
  },async()=>{
   const r=await logo(new Request(origin+'/api/channel-logo?id='+id));assert.equal(r.status,200);
-  assert.equal(r.headers.get('Vercel-CDN-Cache-Control'),'public, s-maxage=86400');await r.body.cancel();assert.equal(calls,1);
+  assert.equal(r.headers.get('Vercel-CDN-Cache-Control'),'public, s-maxage=86400, stale-while-revalidate=86400');await r.body.cancel();assert.equal(calls,1);
  });
 });
 

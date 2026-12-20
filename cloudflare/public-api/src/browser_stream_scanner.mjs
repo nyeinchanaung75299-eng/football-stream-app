@@ -2,9 +2,25 @@
 // No Puppeteer dependency. Never reads network request headers, cookies,
 // Authorization values, response bodies, DRM keys or browser credentials.
 // It observes only URLs of public media requests while loading authorized pages.
-import { classifyStream, rejectTarget, isVerifiedAdmin, readScanBody } from "./website_stream_scanner.mjs";
+import { classifyStream, rejectTarget, verifiedAdmin, readScanBody } from "./website_stream_scanner.mjs";
 
 const MAX_SCAN_MS = 9500;
+// B2-22: global daily Browser Run budget per isolate (no KV writes).
+// Env BROWSER_DAILY_BUDGET overrides; default is deliberately small.
+let browserBudgetDay = "";
+let browserBudgetUsed = 0;
+function claimBrowserBudget(env) {
+  const day = new Date().toISOString().slice(0, 10);
+  if (day !== browserBudgetDay) { browserBudgetDay = day; browserBudgetUsed = 0; }
+  const cap = Number(env.BROWSER_DAILY_BUDGET) > 0
+    ? Math.min(10000, Math.floor(Number(env.BROWSER_DAILY_BUDGET))) : 100;
+  if (browserBudgetUsed >= cap) {
+    console.warn(JSON.stringify({event:"browser_run_daily_budget_exhausted",day,cap}));
+    return false;
+  }
+  browserBudgetUsed += 1;
+  return true;
+}
 const FIRST_MEDIA_GRACE_MS = 3000;
 const MAX_RESULTS = 30;
 
@@ -287,10 +303,10 @@ export async function handleBrowserStreamScan(request,env,{fetchImpl=fetch,allow
   if (allowRequest && !await allowRequest(request, env, "admin-scan-verification", 30)) {
     return response({error:"Too many browser scans. Please try later."},429);
   }
-  let authorized=false;
-  try { authorized=await isVerifiedAdmin(request,env,fetchImpl); }
+  let admin=null;
+  try { admin=await verifiedAdmin(request,env,fetchImpl); }
   catch{return response({error:"Admin session verification unavailable."},503);}
-  if(!authorized)return response({error:"Verified Admin session required."},403);
+  if(!admin)return response({error:"Verified Admin session required."},403);
   // Free-only mode. This value must be provisioned after confirming the
   // Cloudflare Workers plan is Free. A binding alone does NOT enable scanning.
   if(env.ENABLE_FREE_BROWSER_DETECT!=="true"){
@@ -300,8 +316,14 @@ export async function handleBrowserStreamScan(request,env,{fetchImpl=fetch,allow
     },503);
   }
   if(!env.BROWSER)return response({error:"Browser Run binding is not configured.",code:"browser_unavailable"},503);
+  if(allowRequest && !await allowRequest(request,env,"browser-media-detect-admin",4,admin)){
+    return response({error:"Too many browser scans. Please try later."},429);
+  }
   if(allowRequest && !await allowRequest(request,env,"browser-media-detect",2)){
     return response({error:"Too many browser scans. Please try later."},429);
+  }
+  if(!claimBrowserBudget(env)){
+    return response({error:"Daily browser scan budget reached. Please try tomorrow.",code:"browser_daily_budget"},429);
   }
   let raw;
   try{

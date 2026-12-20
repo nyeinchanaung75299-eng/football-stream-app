@@ -82,17 +82,28 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
   const trees=await readRepositoryTrees(repositories,{fetcher,signal:controller.signal,allowMissing:true,isolateFailures:true,additionalRepositories:extra,githubToken});
   const digest=await sourceHash('catalog-v6-viewer-combat:'+JSON.stringify(repositories.map((repo,i)=>[repo,trees[i]?.sha||'missing',managed(repo)?githubParserVersion(repo):null])));
   let complete=trees.every(Boolean);
-  let partialDarkbytePaths=[],darkbyteFixturesVerified=false;
+  let partialDarkbytePaths=[],darkbyteFixturesVerified=false,darkbyteEncryptedSkipped=0;
   const failedFiles=new Map();
   const failed=new Set(repositories.filter((_,i)=>!trees[i]));
   const fresh=repositories.every((repo,i)=>{const saved=previous.filter(row=>row.event_meta?.source_repository===repo);return saved.length&&saved.every(row=>currentSourceRow(row,repo,trees[i]?.sha,managed(repo)));});
   if(!scopeChanged&&complete&&fresh&&digest===revision)return {revision:digest,unchanged:true,complete:true,entries:[],missingRepositories:[],darkbyteFailedPaths:[],sourceResults:repositories.map(repository=>({repository,status:"ok",files:[]}))};
-  const batches=await Promise.all(repositories.map(async(repo,index)=>{
+  // B2-42: global repository concurrency cap. Per-repo document reads
+  // already fan out internally; running every repository at once could
+  // exhaust the function budget and trigger relay-timeout retries.
+  const batches=new Array(repositories.length);
+  let nextRepository=0;
+  const repositoryWorkers=Array.from(
+    {length:Math.min(3,repositories.length)},async()=>{
+    while(nextRepository<repositories.length){
+     const index=nextRepository++;
+     const repo=repositories[index];
+     batches[index]=await (async()=>{
    const tree=trees[index],old=previous.filter(row=>row.event_meta?.source_repository===repo);
    if(!tree)return old;
    if(old.length&&old.every(row=>currentSourceRow(row,repo,tree.sha,managed(repo))))return old;
    try{if(repo===legacy){
     const snapshot=await fetchDarkbyteCatalog({fetcher,tree,includeHighlights:false});
+    darkbyteEncryptedSkipped=snapshot.encrypted_skipped_files||0;
     if(!snapshot.complete){
      complete=false;
      failed.add(repo);
@@ -119,7 +130,10 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
     console.warn('Published repository data failed',{repository:repo,code:error?.code||error?.name||'invalid_export'});
     complete=false;failed.add(repo);return old;
    }
-  }));
+     })();
+    }
+   });
+  await Promise.all(repositoryWorkers);
   const snapshotRevision=partialDarkbytePaths.length?await sourceHash(digest+':'+partialDarkbytePaths.join(',')):digest;
   const entries=batches.flat();
   // Reuse the Admin grouping ID so imported events always take precedence.
@@ -131,7 +145,7 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
    if(labels.has(row.id))row.event_meta.viewer_combat=labels.get(row.id);
    else if(row.event_meta)delete row.event_meta.viewer_combat;
   }
-  return {revision:scopedHubRevision(snapshotRevision,darkbyteFixturesVerified),unchanged:false,complete,entries,missingRepositories:repositories.filter(repo=>failed.has(repo)),darkbyteFailedPaths:partialDarkbytePaths,
+  return {revision:scopedHubRevision(snapshotRevision,darkbyteFixturesVerified),unchanged:false,complete,entries,missingRepositories:repositories.filter(repo=>failed.has(repo)),darkbyteFailedPaths:partialDarkbytePaths,darkbyteEncryptedSkippedFiles:darkbyteEncryptedSkipped,
    sourceResults:repositories.map((repository,index)=>({
     repository,
     status:failed.has(repository)?repository===legacy&&partialDarkbytePaths.length?'partial':'failed':

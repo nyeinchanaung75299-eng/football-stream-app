@@ -62,8 +62,18 @@ let source=readFileSync(new URL('../supabase/functions/channel-source-sync/index
  .replace('"../_shared/livetv_sports.mjs"',JSON.stringify(new URL('../supabase/functions/_shared/livetv_sports.mjs',import.meta.url).href))
  .replace(/(['"])(\.\.\/_shared\/[^'"]+\.mjs)\1/g,(_,quote,path)=>JSON.stringify(new URL('../supabase/functions/'+path.replace(/^\.\.\//,''),import.meta.url).href));
 const {channelSourceRequest}=await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(source)).toString('base64'));
-globalThis.Deno=oldDeno;
+// B2-05: admin check is the live-session RPC (fetch), not profiles/getUser.
+let sessionRole='admin';
+globalThis.Deno={serve(){},env:{get:name=>({SUPABASE_URL:'https://backend.example.org',SUPABASE_ANON_KEY:'fixture-public'})[name]}};
+const oldFetch=globalThis.fetch;
+globalThis.fetch=async (url,options={})=>{
+ assert(String(url).endsWith('/rest/v1/rpc/check_source_match_admin_session'));
+ if(options.headers?.Authorization!=='Bearer valid')return Response.json({error:'no user'},{status:401});
+ return Response.json(sessionRole==='admin'?'admin':'forbidden');
+};
+test.after(()=>{globalThis.Deno=oldDeno;globalThis.fetch=oldFetch;});
 function client(role='admin'){
+ sessionRole=role;
  const calls=[];
  return {calls,auth:{async getUser(token){return token==='valid'?{data:{user:{id:'user-1',user_metadata:{role:'admin'}}}}:{data:{user:null},error:{}};}},
   from(table){

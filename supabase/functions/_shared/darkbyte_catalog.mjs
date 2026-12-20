@@ -15,7 +15,13 @@ export function publicSourceUrl(value,{httpsOnly=false}={}){
   const u=new URL(value.trim().replace(/&amp;/g,'&'));
   if(!(httpsOnly?u.protocol==='https:':['http:','https:'].includes(u.protocol))||u.username||u.password)return null;
   const host=u.hostname.replace(/^\[|\]$/g,'').toLowerCase();
-  if(host.includes(':')||/(^|\.)(localhost|local|internal|invalid|test)$/.test(host))return null;
+  // B2-21: no single-label/intranet names, pseudo-TLDs, or arbitrary ports.
+  // Only standard web ports plus the media ports these public catalogues
+  // actually use (7059/7060 relays, common streaming 8000/8080/8443/8888).
+  const MEDIA_PORTS=new Set(['','80','443','1935','554','7000','7059','7060','8000','8080','8081','8443','8888']);
+  if(!MEDIA_PORTS.has(u.port))return null;
+  if(host.includes(':')||/(^|\.)(localhost|local|internal|invalid|test|example|onion|lan|home|corp)$/.test(host))return null;
+  if(!/^\d+\.\d+\.\d+\.\d+$/.test(host)&&!host.includes('.'))return null;
   if(/^\d+\.\d+\.\d+\.\d+$/.test(host)){
    const [a,b]=host.split('.').map(Number);
    if(a===0||a===10||a===127||a>=224||a===169&&b===254||a===172&&b>=16&&b<=31||a===192&&b===168||a===100&&b>=64&&b<=127)return null;
@@ -54,14 +60,19 @@ function formats(row){
  const candidates=[row.resolved_streams,row.streams,row.formats];
  return candidates.find(list=>Array.isArray(list)&&list.some(item=>item&&typeof item==='object'&&(item.link||item.url||item.stream_url)))||[];
 }
-export async function parseDarkbyteFile(path,payload){
+export async function parseDarkbyteFile(path,payload,stats=null){
  if(!/^provider_[1-6]\/(?:[a-zA-Z0-9_-]+\.json|categories\/[a-zA-Z0-9_-]+\.json)$/.test(path))
   throw new Error('Invalid published channel data.');
  // The publisher encrypts some exports as {"data":"<ciphertext>"} (e.g.
  // provider_6/live_events.json since 2026-12-19). That file is unreadable
  // by design, not a sync failure: skip it so the rest of the catalog is
  // not reported partial forever. Its stale entries are dropped.
- if(payload&&!Array.isArray(payload)&&typeof payload==='object'&&typeof payload.data==='string')return [];
+ if(payload&&!Array.isArray(payload)&&typeof payload==='object'&&typeof payload.data==='string'){
+  // B2-41: count the expected encrypted skip so an all-encrypted format
+  // change is distinguishable from ordinary stale-entry dropping.
+  if(stats){stats.encrypted_skipped=(stats.encrypted_skipped||0)+1;(stats.encrypted_paths??=[]).push(path);}
+  return [];
+ }
  if(!Array.isArray(payload))throw new Error('Invalid published channel data.');
  const provider=Number(path.match(/^provider_(\d)/)[1]);
  const kind=/highlight/i.test(path)?'video':/live_events/i.test(path)?'event':'channel';
@@ -133,11 +144,12 @@ export async function fetchDarkbyteCatalog({fetcher=fetch,revision=null,tree:pro
    .map(item=>item.path).sort((a,b)=>Number(a.includes('/categories/'))-Number(b.includes('/categories/'))||a.localeCompare(b));
   if(!paths.length||paths.length>250)throw new Error('Invalid channel source file list.');
   const entries=new Map(),files=new Array(paths.length);let next=0;const failedPaths=[];
+  const parseStats={encrypted_skipped:0,encrypted_paths:[]};
   await Promise.all(Array.from({length:5},async()=>{
    while(next<paths.length&&!controller.signal.aborted){const index=next++,path=paths[index];
     try{
      const payload=await readJson(RAW+sha+'/'+path,options);
-     files[index]=await parseDarkbyteFile(path,payload);
+     files[index]=await parseDarkbyteFile(path,payload,parseStats);
     }catch{failedPaths.push(path);}
    }
   }));
@@ -152,8 +164,9 @@ export async function fetchDarkbyteCatalog({fetcher=fetch,revision=null,tree:pro
       }
      }
    }
+  if(parseStats.encrypted_skipped>0)console.warn('Darkbyte encrypted exports skipped',{count:parseStats.encrypted_skipped,paths:parseStats.encrypted_paths});
   if(!entries.size||controller.signal.aborted)throw new Error('Published channel data unavailable.');
   const list=[...entries.values()].sort((a,b)=>a.id.localeCompare(b.id));
-  return {revision:sha,unchanged:false,entries:list,complete:failedPaths.length===0,failed_files:failedPaths.length,failed_paths:failedPaths.sort()};
+  return {revision:sha,unchanged:false,entries:list,complete:failedPaths.length===0,failed_files:failedPaths.length,failed_paths:failedPaths.sort(),encrypted_skipped_files:parseStats.encrypted_skipped,encrypted_skipped_paths:parseStats.encrypted_paths.sort()};
  }finally{clearTimeout(timer);controller.abort();}
 }

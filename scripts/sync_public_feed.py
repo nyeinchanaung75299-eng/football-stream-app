@@ -1,4 +1,11 @@
 #!/usr/bin/env python3
+"""Publish the public match-feed snapshot (B2-37).
+
+The publishable key and optional feed secret are only ever sent to an
+HTTPS Supabase host on the allowlist, redirects may not leave that host,
+and a truncated or count-mismatched backup payload fails the sync so the
+previous snapshot is preserved instead of publishing partial data as ok.
+"""
 import json
 import os
 import sys
@@ -9,12 +16,6 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
-PUBLISHABLE_KEY = os.environ.get("SUPABASE_PUBLISHABLE_KEY", "").strip()
-
-if not SUPABASE_URL or not PUBLISHABLE_KEY:
-    raise SystemExit("SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY are required")
-
 MATCH_SELECT = """
 id,source,league,home_team,away_team,home_logo_url,away_logo_url,
 kickoff_at,is_live,sort_order,home_score,away_score,status_short,
@@ -22,31 +23,76 @@ status_elapsed,is_finished,is_featured,publish_state,
 last_score_sync_at,updated_at
 """.replace("\n", "").replace(" ", "")
 
-headers = {
-    "apikey": PUBLISHABLE_KEY,
-    "Accept": "application/json",
-    "User-Agent": "football-stream-public-feed/5.0",
-}
-# Optional shared secret for public-feed-lines (Backend-7). Set the same
-# value as the FEED_SYNC_SECRET function secret and workflow secret.
-_feed_secret = os.environ.get("FEED_SYNC_SECRET", "").strip()
-if _feed_secret:
-    headers["x-feed-sync-secret"] = _feed_secret
-
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 PAGE_SIZE = 500
 MAX_PAGES = 20
 
 
-def get_json(stage, url):
+def validate_supabase_url(raw_url, environ=None):
+    """Return the normalized base URL or raise SystemExit.
+
+    Only HTTPS on a *.supabase.co host (or an exact host named in
+    SUPABASE_HOST_ALLOWLIST for a custom Supabase domain) may receive the
+    publishable key / feed secret. Credentials, paths, queries and
+    non-standard ports in the configured URL are rejected.
+    """
+    environ = os.environ if environ is None else environ
+    parsed = urllib.parse.urlparse((raw_url or "").strip())
+    host = (parsed.hostname or "").lower()
+    allowlist = {
+        item.strip().lower()
+        for item in environ.get("SUPABASE_HOST_ALLOWLIST", "").split(",")
+        if item.strip()
+    }
+    if (
+        parsed.scheme != "https"
+        or not host
+        or parsed.username
+        or parsed.password
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+        or parsed.port not in (None, 443)
+        or not (host.endswith(".supabase.co") or host in allowlist)
+    ):
+        raise SystemExit(
+            "SUPABASE_URL must be an HTTPS Supabase host "
+            "(*.supabase.co or SUPABASE_HOST_ALLOWLIST)"
+        )
+    return f"https://{host}"
+
+
+class SameHostRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect off the validated Supabase host.
+
+    urllib would otherwise resend the apikey / x-feed-sync-secret headers
+    to whatever host a redirect names.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        original = urllib.parse.urlparse(req.full_url)
+        target = urllib.parse.urlparse(newurl)
+        if target.scheme != "https" or target.netloc.lower() != original.netloc.lower():
+            raise SystemExit(
+                "Public feed: refusing redirect away from the Supabase host"
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def build_opener():
+    return urllib.request.build_opener(SameHostRedirectHandler())
+
+
+def get_json(stage, url, headers, opener=None, sleep=time.sleep):
     # Supabase reads occasionally time out transiently; retry with backoff
     # instead of failing the whole feed sync (and leaving a stale snapshot).
+    opener = build_opener() if opener is None else opener
     last_reason = "connection failed"
     for attempt in range(3):
         started = time.monotonic()
         request = urllib.request.Request(url, headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with opener.open(request, timeout=30) as response:
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
                 if len(raw) > MAX_RESPONSE_BYTES:
                     raise SystemExit(f"Public feed: {stage} exceeded the response size limit")
@@ -69,14 +115,14 @@ def get_json(stage, url):
         elapsed = time.monotonic() - started
         print(f"Public feed: {stage} {last_reason} after {elapsed:.2f}s (attempt {attempt + 1}/3)", file=sys.stderr)
         if attempt < 2:
-            time.sleep(5 * (attempt + 1))
+            sleep(5 * (attempt + 1))
     raise SystemExit(f"Public feed: {stage} {last_reason} after 3 attempts")
 
 
-def get_rows(stage, url):
+def get_rows(stage, url, headers, opener=None):
     rows = []
     for page in range(MAX_PAGES):
-        payload = get_json(stage, f"{url}&limit={PAGE_SIZE}&offset={page * PAGE_SIZE}")
+        payload = get_json(stage, f"{url}&limit={PAGE_SIZE}&offset={page * PAGE_SIZE}", headers, opener)
         if not isinstance(payload, list):
             raise SystemExit(f"Public feed: {stage} did not return a list")
         rows.extend(payload)
@@ -97,115 +143,153 @@ def contains_private_fields(value):
     return False
 
 
-match_params = {
-    "select": MATCH_SELECT,
-    "is_active": "eq.true",
-    "publish_state": "eq.published",
-    "is_featured": "eq.true",
-    "order": "kickoff_at.asc,sort_order.asc,id.asc",
-}
+def validate_backup_lines(backup_lines):
+    """Reconcile the public-feed-lines payload or fail the sync.
 
-match_url = (
-    SUPABASE_URL.rstrip("/")
-    + "/rest/v1/matches?"
-    + urllib.parse.urlencode(match_params)
-)
+    A truncated payload, a count that does not match the line list, an
+    invalid line that would be silently dropped, or a duplicate line id
+    all mean the backup is incomplete/corrupt: preserve the previous
+    snapshot rather than publishing it as ok.
+    """
+    if not isinstance(backup_lines, dict) or backup_lines.get("ok") is not True:
+        raise SystemExit("Safe stream backup function did not return a valid payload")
+    if backup_lines.get("truncated") is True:
+        raise SystemExit(
+            "Safe stream backup is truncated; the existing snapshot was preserved."
+        )
+    if "truncated" not in backup_lines:
+        # Pre-B2-34 backend without the flag; count reconciliation below
+        # still applies. Deploy public-feed-lines to close this gap.
+        print("Public feed: backup payload has no truncation flag", file=sys.stderr)
+    raw_backup_lines = backup_lines.get("lines")
+    if not isinstance(raw_backup_lines, list):
+        raise SystemExit("Safe stream backup function did not return a line list")
+    count = backup_lines.get("count")
+    if not isinstance(count, int) or isinstance(count, bool) or count != len(raw_backup_lines):
+        raise SystemExit(
+            "Safe stream backup count does not match its line list; "
+            "the existing snapshot was preserved."
+        )
+    seen_ids = set()
+    for line in raw_backup_lines:
+        if not isinstance(line, dict):
+            raise SystemExit("Safe stream backup contains an invalid line")
+        if not str(line.get("match_id") or "").strip() or \
+                not str(line.get("stream_url") or "").strip():
+            raise SystemExit("Safe stream backup contains an incomplete line")
+        line_id = str(line.get("id") or "").strip()
+        if line_id:
+            if line_id in seen_ids:
+                raise SystemExit("Safe stream backup contains a duplicate line id")
+            seen_ids.add(line_id)
+    return raw_backup_lines
 
-counts_url = (
-    SUPABASE_URL.rstrip("/")
-    + "/rest/v1/match_stream_counts?"
-    + urllib.parse.urlencode(
-        {
-            "select": "match_id,stream_count",
-            "order": "match_id.asc",
-        }
+
+def main(argv=None, environ=None, opener=None):
+    environ = os.environ if environ is None else environ
+    argv = sys.argv if argv is None else argv
+    supabase_url = validate_supabase_url(environ.get("SUPABASE_URL", ""), environ)
+    publishable_key = environ.get("SUPABASE_PUBLISHABLE_KEY", "").strip()
+    if not publishable_key:
+        raise SystemExit("SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY are required")
+
+    headers = {
+        "apikey": publishable_key,
+        "Accept": "application/json",
+        "User-Agent": "football-stream-public-feed/5.0",
+    }
+    # Optional shared secret for public-feed-lines (Backend-7). Set the same
+    # value as the FEED_SYNC_SECRET function secret and workflow secret.
+    feed_secret = environ.get("FEED_SYNC_SECRET", "").strip()
+    if feed_secret:
+        headers["x-feed-sync-secret"] = feed_secret
+
+    match_params = {
+        "select": MATCH_SELECT,
+        "is_active": "eq.true",
+        "publish_state": "eq.published",
+        "is_featured": "eq.true",
+        "order": "kickoff_at.asc,sort_order.asc,id.asc",
+    }
+    match_url = supabase_url + "/rest/v1/matches?" + urllib.parse.urlencode(match_params)
+    counts_url = supabase_url + "/rest/v1/match_stream_counts?" + urllib.parse.urlencode(
+        {"select": "match_id,stream_count", "order": "match_id.asc"}
     )
-)
 
-data = get_rows("featured matches", match_url)
-counts = get_rows("stream counts", counts_url)
+    data = get_rows("featured matches", match_url, headers, opener)
+    counts = get_rows("stream counts", counts_url, headers, opener)
+    backup_lines = get_json(
+        "public-feed-lines", supabase_url + "/functions/v1/public-feed-lines", headers, opener
+    )
+    raw_backup_lines = validate_backup_lines(backup_lines)
 
-backup_lines = get_json(
-    "public-feed-lines",
-    SUPABASE_URL.rstrip("/")
-    + "/functions/v1/public-feed-lines"
-)
+    count_by_match = {}
+    for row in counts:
+        if not isinstance(row, dict):
+            continue
+        match_id = str(row.get("match_id") or "").strip()
+        if not match_id:
+            continue
+        try:
+            count_by_match[match_id] = max(0, int(row.get("stream_count") or 0))
+        except (TypeError, ValueError):
+            count_by_match[match_id] = 0
 
-if not isinstance(backup_lines, dict) or backup_lines.get("ok") is not True:
-    raise SystemExit("Safe stream backup function did not return a valid payload")
+    backup_by_match = {}
+    for line in raw_backup_lines:
+        match_id = str(line.get("match_id") or "").strip()
+        backup_by_match.setdefault(match_id, []).append(line)
 
-raw_backup_lines = backup_lines.get("lines")
-if not isinstance(raw_backup_lines, list):
-    raise SystemExit("Safe stream backup function did not return a line list")
+    safe_data = []
+    for row in data:
+        if not isinstance(row, dict):
+            continue
+        clean = dict(row)
+        match_id = str(clean.get("id") or "").strip()
+        direct_lines = backup_by_match.get(match_id, [])
+        clean["stream_count"] = count_by_match.get(match_id, 0)
+        clean["public_stream_count"] = len(direct_lines)
+        clean["stream_links"] = direct_lines
+        safe_data.append(clean)
 
-count_by_match = {}
-for row in counts:
-    if not isinstance(row, dict):
-        continue
-    match_id = str(row.get("match_id") or "").strip()
-    if not match_id:
-        continue
+    combat_schedule = get_json(
+        "combat schedule", supabase_url + "/rest/v1/rpc/get_viewer_combat_schedule", headers, opener
+    )
+    if not isinstance(combat_schedule, list):
+        raise SystemExit("Combat schedule unavailable")
+    safe_data.extend(combat_schedule)
+
+    out = argv[1] if len(argv) > 1 else "matches.json"
+    if contains_private_fields(safe_data):
+        raise SystemExit("Public feed contains private fields. The existing snapshot was preserved.")
+
+    temporary_output = None
     try:
-        count_by_match[match_id] = max(0, int(row.get("stream_count") or 0))
-    except (TypeError, ValueError):
-        count_by_match[match_id] = 0
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=os.path.dirname(os.path.abspath(out)), delete=False,
+        ) as fh:
+            temporary_output = fh.name
+            json.dump(safe_data, fh, ensure_ascii=False, separators=(",", ":"))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temporary_output, out)
+    finally:
+        if temporary_output and os.path.exists(temporary_output):
+            os.unlink(temporary_output)
 
-backup_by_match = {}
-for line in raw_backup_lines:
-    if not isinstance(line, dict):
-        continue
-    match_id = str(line.get("match_id") or "").strip()
-    stream_url = str(line.get("stream_url") or "").strip()
-    if not match_id or not stream_url:
-        continue
-    backup_by_match.setdefault(match_id, []).append(line)
-
-safe_data = []
-for row in data:
-    if not isinstance(row, dict):
-        continue
-
-    clean = dict(row)
-    match_id = str(clean.get("id") or "").strip()
-    direct_lines = backup_by_match.get(match_id, [])
-    clean["stream_count"] = count_by_match.get(match_id, 0)
-    clean["public_stream_count"] = len(direct_lines)
-    clean["stream_links"] = direct_lines
-    safe_data.append(clean)
-
-combat_schedule = get_json(
-    "combat schedule", SUPABASE_URL.rstrip("/") + "/rest/v1/rpc/get_viewer_combat_schedule"
-)
-if not isinstance(combat_schedule, list):
-    raise SystemExit("Combat schedule unavailable")
-safe_data.extend(combat_schedule)
-
-out = sys.argv[1] if len(sys.argv) > 1 else "matches.json"
-
-if contains_private_fields(safe_data):
-    raise SystemExit("Public feed contains private fields. The existing snapshot was preserved.")
-
-temporary_output = None
-try:
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=os.path.dirname(os.path.abspath(out)), delete=False,
-    ) as fh:
-        temporary_output = fh.name
-        json.dump(safe_data, fh, ensure_ascii=False, separators=(",", ":"))
-    os.replace(temporary_output, out)
-finally:
-    if temporary_output and os.path.exists(temporary_output):
-        os.unlink(temporary_output)
-
-print(
-    json.dumps(
-        {
-            "ok": True,
-            "matches": len(safe_data),
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-            "output": out,
-            "public_feed": "metadata-plus-safe-non-keyed-direct-backups",
-            "backup_lines": sum(len(v) for v in backup_by_match.values()),
-        }
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "matches": len(safe_data),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "output": out,
+                "public_feed": "metadata-plus-safe-non-keyed-direct-backups",
+                "backup_lines": sum(len(v) for v in backup_by_match.values()),
+            }
+        )
     )
-)
+
+
+if __name__ == "__main__":
+    main()

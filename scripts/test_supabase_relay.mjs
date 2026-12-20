@@ -96,10 +96,11 @@ try {
   );
   assert.equal(calls.at(-1).headers.apikey, 'client-key');
   assert.equal(calls.at(-1).headers.authorization, 'Bearer user-token');
-  assert.equal(
-    rest.headers.get('access-control-allow-origin'),
-    'https://viewer.example',
-  );
+  // B2-20: only known web origins are reflected; others get a plain
+  // wildcard with no credentials allowed.
+  assert.equal(rest.headers.get('access-control-allow-origin'), '*');
+  assert.equal(rest.headers.get('access-control-allow-credentials'), null);
+  assert.equal(rest.headers.get('vary'), 'Origin');
 
   const auth = await handleSupabaseRelay(
     new Request(
@@ -140,6 +141,21 @@ try {
   assert.match(
     preflight.headers.get('access-control-allow-methods') || '',
     /PATCH/,
+  );
+  assert.equal(preflight.headers.get('access-control-allow-origin'), '*');
+  const knownPreflight = await handleSupabaseRelay(
+    new Request('https://supabase-api.example/rest/v1/matches', {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://nyeinchanaung75299-eng.github.io',
+        'Access-Control-Request-Headers': 'authorization,apikey',
+      },
+    }),
+    env,
+  );
+  assert.equal(
+    knownPreflight.headers.get('access-control-allow-origin'),
+    'https://nyeinchanaung75299-eng.github.io',
   );
 
   const denied = await handleSupabaseRelay(

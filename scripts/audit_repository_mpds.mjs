@@ -1,6 +1,7 @@
 // Local operator audit. Output files contain private source configurations;
 // stdout deliberately contains counts only. No license or token API is called.
-import {readFileSync,writeFileSync} from 'node:fs';
+import {readFileSync} from 'node:fs';
+import {writePrivateJsonSync} from './private_file.mjs';
 import {publicSourceUrl} from '../supabase/functions/_shared/darkbyte_catalog.mjs';
 const folder=process.argv[2];if(!folder)throw new Error('Private audit directory required');
 const snapshot=JSON.parse(readFileSync(folder+'/snapshot-private.json'));
@@ -32,5 +33,5 @@ await Promise.all(Array.from({length:8},async()=>{
   finally{clearTimeout(timer);controller.abort();}
  }
 }));
-writeFileSync(folder+'/audited-private.json',JSON.stringify(entries),{mode:0o600});
+writePrivateJsonSync(folder+'/audited-private.json',entries);
 console.log(JSON.stringify({audited:entries.length,statuses:entries.reduce((a,r)=>(a[r.manifest_status||'http_failed']=(a[r.manifest_status||'http_failed']||0)+1,a),{}),existingKeyless:entries.filter(r=>r.existing_line_id).map(r=>({id:r.existing_line_id,manifest:r.manifest_status||'http_failed',configuration:r.configuration_status||'unverified',http:r.probe_http||null}))}));

@@ -1,4 +1,4 @@
-import { usesFirebaseAdminIdentity, lookupFirebaseAdmin } from "../_shared/admin_firebase_identity.mjs";
+import { verifyAdminSession } from "../_shared/admin_session.mjs";
 import {githubMapping,githubRepository,inspectGithubSource} from '../_shared/github_source_mapping.mjs';
 import {confirmedRepositoryRemovals,unobservedRepositoryEntries,repositoryFixtureScope} from '../_shared/repository_snapshot_removals.mjs';
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
@@ -20,18 +20,32 @@ const cors={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"au
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{...cors,"Cache-Control":"no-store"}});
 const stateColumns="id,enabled,revision,last_checked_at,last_success_at,status,entry_count,unavailable_repositories,unavailable_source_files,catalog_schema_version";
 const check=async(query:any)=>{const {data,error}=await query;if(error){const failure:any=new Error("Channel source operation failed");failure.code=error.code;throw failure;}return data;};
+// B2-07: paginate deterministically to exhaustion within a total budget;
+// overflow is an explicit failure (saved data kept), never a silent
+// partial snapshot treated as complete.
+async function readAllPages(build:any,{pageSize=1000,maxRows=20000,label='catalog'}={}){
+ const rows:any[]=[];
+ for(let offset=0;;offset+=pageSize){
+  if(offset>=maxRows){
+   const extra=await check(build().range(offset,offset));
+   if(extra.length)throw new Error(label+' exceeds sync budget; partial data not committed');
+   break;
+  }
+  const page=await check(build().range(offset,Math.min(offset+pageSize,maxRows)-1));
+  rows.push(...page);
+  if(page.length<pageSize)break;
+ }
+ return rows;
+}
 async function readStreamHub(client:any){
  // A scheduled refresh can commit between pages. Retry once with a fresh snapshot.
  for(let attempt=0;attempt<2;attempt++){
   const state=await check(client.from('channel_source_state').select(stateColumns).eq('id','darkbyte').single());
   if(state.catalog_schema_version!==3)throw Error('Stream Hub snapshot update required');
-  const entries:any[]=[];
-  for(let page=0;page<15;page++){
-   const rows=await check(client.from('channel_source_catalog')
+  const entries=await readAllPages(()=>client.from('channel_source_catalog')
     .select('id,provider,kind,name,category,image_url,source_file,streams,event_meta')
-    .eq('source_id','darkbyte').eq('kind','event').eq('is_present',true).order('id').range(page*1000,page*1000+999));
-   entries.push(...rows);if(rows.length<1000)break;
-  }
+    .eq('source_id','darkbyte').eq('kind','event').eq('is_present',true).order('id'),
+    {label:'Stream Hub catalogue'});
   const after=await check(client.from('channel_source_state').select('last_checked_at').eq('id','darkbyte').single());
   if(state.last_checked_at===after.last_checked_at)return {entries,state};
  }
@@ -47,15 +61,9 @@ async function access(req:Request,client:any){
  }
  const auth=req.headers.get("authorization")||"";
  if(!/^Bearer \S+$/.test(auth))return null;
- if (usesFirebaseAdminIdentity(auth)) {
-  const id = await lookupFirebaseAdmin(auth, Deno.env.get("SUPABASE_URL"),
-    Deno.env.get("SUPABASE_ANON_KEY") || Deno.env.get("SUPABASE_PUBLISHABLE_KEY"));
-  return id ? "admin" : null;
- }
- const {data,error}=await client.auth.getUser(auth.slice(7));
- if(error||!data?.user?.id)return null;
- const profile=await check(client.from("profiles").select("role").eq("id",data.user.id).maybeSingle());
- return profile?.role==="admin"?"admin":null;
+ const verified=await verifyAdminSession({authorization:auth,
+  base:Deno.env.get("SUPABASE_URL"),key:Deno.env.get("SUPABASE_ANON_KEY")||Deno.env.get("SUPABASE_PUBLISHABLE_KEY")});
+ return verified.ok?"admin":null;
 }
 function githubToken(){return Deno.env.get('GITHUB_SOURCE_TOKEN')?.trim()||undefined;}
 async function synchronize(client:any,force:boolean,source:string){
@@ -64,7 +72,9 @@ async function synchronize(client:any,force:boolean,source:string){
  let stage='snapshot';
  try{
   if(source==='repository-imports'){
-   const imported=await check(client.from('channel_repository_imports').select('repository,source_file,metadata,channel_lines(stream_url,referer,origin,key_id,key_data,configuration_status,channels(name))').limit(5000));
+   const imported=await readAllPages(()=>client.from('channel_repository_imports')
+    .select('repository,source_file,metadata,channel_lines(stream_url,referer,origin,key_id,key_data,configuration_status,channels(name))')
+    .order('fingerprint'),{maxRows:10000,label:'Repository imports'});
    const snapshot=await repositoryChannelUpdates(imported);
    const result=await check(client.rpc('refresh_available_repository_channel_imports',{
     p_entries:snapshot.entries,p_unavailable_repositories:snapshot.missingRepositories,
@@ -80,25 +90,21 @@ async function synchronize(client:any,force:boolean,source:string){
    return {ok:true,...result,...merged,probed:snapshot.probed,repaired:snapshot.repaired,
     complete:snapshot.complete,unavailable_repositories:snapshot.missingRepositories};
   }
-  const channels:any[]=source==='livetv'?await check(client.from('channels').select('id,name,epg_id,epg_source,is_active').eq('is_active',true).limit(1000)):[];
+  const channels:any[]=source==='livetv'?await readAllPages(()=>client.from('channels')
+   .select('id,name,epg_id,epg_source,is_active').eq('is_active',true).order('id'),
+   {maxRows:5000,label:'LiveTV channels'}):[];
   stage='saved-catalog';
   const githubSettings=['darkbyte','repository'].includes(source)
    ?await check(client.from('github_source_settings').select('repository,format,enabled,mapping,priority').order('repository')):null;
   const configuredRepositories=githubSettings?.map((row:any)=>row.repository);
   const activeRepositories=githubSettings?.filter((row:any)=>row.enabled).map((row:any)=>row.repository);
   const priorities=Object.fromEntries((githubSettings||[]).map((row:any)=>[row.repository,row.priority||0]));
-  const previousCatalog:any[]=[];
-  if(source==='darkbyte'){
-   let afterId='';
-   for(let page=0;page<60;page++){
-    const rows=await check(client.from('channel_source_catalog')
+  const previousCatalog:any[]=source==='darkbyte'
+   ?await readAllPages(()=>client.from('channel_source_catalog')
      .select('id,provider,kind,name,category,image_url,source_file,playlist_url,streams,unsupported_count,event_meta')
-     .eq('source_id','darkbyte').eq('is_present',true).gt('id',afterId).order('id').limit(250));
-    previousCatalog.push(...rows);
-    if(rows.length<250)break;
-    afterId=rows[rows.length-1].id;
-   }
-  }
+     .eq('source_id','darkbyte').eq('is_present',true).order('id'),
+     {pageSize:250,maxRows:20000,label:'Previous catalogue'})
+   :[];
   stage='published-snapshot';
   let snapshot:any;
   const previousRepository:any[]=[];
@@ -108,11 +114,10 @@ async function synchronize(client:any,force:boolean,source:string){
    // A failed refresh changes the health status but leaves the committed
    // revision and its source coverage untouched.
    const committedState={...hub.state,status:hub.state.unavailable_repositories.length?'partial':'ok'};
-   for(let page=0;page<15;page++){
-    const rows=await check(client.from('channel_source_catalog')
-     .select('id,streams,event_meta,repository_match_imports(entry_id),channel_source_match_links(entry_id),channel_source_links(entry_id)').eq('source_id','repository').eq('is_present',true).order('id').range(page*1000,page*1000+999));
-    previousRepository.push(...rows);if(rows.length<1000)break;
-   }
+   previousRepository.push(...await readAllPages(()=>client.from('channel_source_catalog')
+     .select('id,streams,event_meta,repository_match_imports(entry_id),channel_source_match_links(entry_id),channel_source_links(entry_id)')
+     .eq('source_id','repository').eq('is_present',true).order('id'),
+     {label:'Previous repository catalogue'}));
    snapshot=await repositoryMatchesFromHub(hub.entries,{revision:activeRepositories?hub.state.revision+':'+JSON.stringify(activeRepositories.map((repo:string)=>[repo,priorities[repo]])):hub.state.revision,
     ...repositoryFixtureScope(committedState),previous:previousRepository,repositories:activeRepositories,useSavedHub:Boolean(githubSettings),priorities});
   }else if(source==='livetv')snapshot=await fetchLiveTvSports({revision:force?null:begun.revision,channels});
@@ -186,7 +191,7 @@ export async function channelSourceRequest(req:Request,client:any){
   body=JSON.parse(await readLimitedText(req,{limit:512*1024})||'{}');
   if(!body||typeof body!=='object'||Array.isArray(body))throw new SyntaxError();
  } catch (error) {
-  return json({error:"Invalid channel-source request"},error instanceof RangeError ? 413 : 400);
+  return json({error:"Invalid channel-source request"},(error as any)?.status || (error instanceof RangeError ? 413 : 400));
  }
  const action=String(body.action||"catalog");
  const source=['livetv','repository','repository-imports'].includes(body.source)?body.source:'darkbyte';

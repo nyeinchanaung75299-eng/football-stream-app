@@ -21,7 +21,7 @@ Google Drive is not configured as an integration in the NCA application.
 
 Metadata requests are bounded; media streams keep running after headers arrive.
 Hobby function duration and transfer quotas still apply. Continuous FLV has a
-300-second function connection ceiling; HLS/DASH use separate short requests.
+180-second function connection ceiling; HLS/DASH use separate short requests.
 Supabase WebSocket Realtime is not relayed by this HTTP proxy. Viewer metadata
 continues to refresh by polling when the selected backend is Vercel.
 

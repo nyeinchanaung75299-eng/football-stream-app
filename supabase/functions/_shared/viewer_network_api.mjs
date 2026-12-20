@@ -46,6 +46,10 @@ export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date
   for(const name of allowed)if(incoming.searchParams.has(name))upstream.searchParams.set(name,incoming.searchParams.get(name));
   const fresh=incoming.searchParams.get('fresh')==='1'||/(?:^|,)\s*no-cache\b/i.test(request.headers.get('Cache-Control')||'');
   const cacheUrl=new URL(upstream);cacheUrl.searchParams.delete('fresh');
+  // B2-35: normalize parameter order so equivalent catalogues share one
+  // cache entry / single-flight fill instead of one per ordering.
+  const sorted=[...cacheUrl.searchParams.entries()].sort((a,b)=>a[0].localeCompare(b[0]));
+  cacheUrl.search='';for(const [name,value] of sorted)cacheUrl.searchParams.append(name,value);
   const cacheKey=cacheUrl.href;
   const reply=(entry)=>new Response(request.method==='HEAD'?null:entry.bytes,{status:200,headers:{...CORS,'Content-Type':entry.type,
    'Cache-Control':spec.ttl&&!fresh?`public, max-age=${spec.ttl}`:'no-store'}});
@@ -55,8 +59,9 @@ export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date
   // a single upstream fill instead of stampeding the Worker/Supabase.
   const pending=inflight.get(cacheKey);
   if(pending&&spec.ttl){try{return reply(await pending);}catch(_){/* fall through to own fill */}}
-  const ip=(request.headers.get('cf-connecting-ip')||request.headers.get('x-real-ip')||
-    (request.headers.get('x-forwarded-for')||'anonymous').split(',')[0]).trim().slice(0,100);
+  // B2-35: platform-set identity only; x-forwarded-for is spoofable on a
+  // direct function call and would let callers rotate limiter buckets.
+  const ip=(request.headers.get('cf-connecting-ip')||request.headers.get('x-real-ip')||'anonymous').trim().slice(0,100);
   let budget=limits.get(ip);if(!budget||budget.until<=now())budget={count:0,until:now()+60000};
   limits.set(ip,budget);if(++budget.count>180)return json({error:'Please retry shortly.'},429);
   // fresh=1 bypasses caches, so it gets its own much smaller budget.
@@ -67,7 +72,7 @@ export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date
    if(++freshBudget.count>12)return json({error:'Please retry shortly.'},429);
   }
   if(limits.size>1000)for(const [key,value] of limits)if(value.until<=now())limits.delete(key);
-  if(limits.size>1000)limits.delete(limits.keys().next().value);
+  while(limits.size>1000)limits.delete(limits.keys().next().value);
   const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),spec.image?8000:15000);
   const fill=(async()=>{
   try {

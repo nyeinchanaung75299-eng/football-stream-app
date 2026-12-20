@@ -67,7 +67,9 @@ Deno.serve(async (req) => {
       return json({ error: "Admin access required." }, 403);
     }
 
-    const body = await readLimitedJson(req, { limit: 262144, fallback: {} });
+    let body;
+    try { body = await readLimitedJson(req, { limit: 262144, strict: true, allowEmpty: true, fallback: {} }); }
+    catch (error: any) { return json({ error: "Invalid source request." }, error?.status || 400); }
     if (body.source === 'highlights') {
       return json(await footballHighlights(body, { includeDateCatalogue: true }));
     }
@@ -113,12 +115,11 @@ Deno.serve(async (req) => {
       url: source === "yyzb" ? YYZB_MATCHES_URL : SOCO_MATCHES_URL,
     });
   } catch (error) {
-    return json(
-      {
-        error: error instanceof Error ? error.message : String(error),
-      },
-      500,
-    );
+    // B2-43: generic error + correlation id; detail stays in server logs.
+    const correlationId = crypto.randomUUID();
+    console.error("source-match-list failed", JSON.stringify({ correlationId,
+      kind: error instanceof Error ? error.name : "unknown" }));
+    return json({ error: "Source list temporarily unavailable.", correlation_id: correlationId }, 500);
   }
 });
 
@@ -144,6 +145,7 @@ async function fallbackFootballMatches(args: { supabaseUrl: string; anonKey: str
       "Content-Type": "application/json",
     },
     body: JSON.stringify({ mode: "all", date }),
+    signal: AbortSignal.timeout(15000),
   });
   if (!response.ok) throw new Error("Football fixture fallback returned HTTP " + response.status + ".");
   const payload = await readLimitedJson(response, { limit: 6 * 1024 * 1024, fallback: {} });
@@ -236,7 +238,7 @@ async function jsonpMatches(args: {
   source: "soco" | "yyzb";
   url: string;
 }) {
-  const payload = args.source==='yyzb'?await loadYyzbFootballCatalogue(fetchText):parseJsonp(await fetchText(`${args.url}?v=${Date.now()}`));
+  const payload = args.source==='yyzb'?await loadYyzbFootballCatalogue(fetchText):parseJsonp(await fetchText(`${args.url}?v=${Math.floor(Date.now()/60000)}`));
   const matches = sourceMatchRows(payload?.data ?? payload,
     (row: any) => isFootballSourceRow(row, { allowUnclassified: args.source === "soco" }))
     .map((row: any) => {
@@ -325,11 +327,24 @@ async function colaMatches() {
   });
 }
 
+let colaCache = null;
+let colaInflight = null;
 async function fetchColaMatchesPayload() {
+  if (colaCache && Date.now() - colaCache.at < 60000) return colaCache.payload;
+  colaInflight ??= fetchColaMatchesPayloadFresh().then((payload) => {
+    colaCache = { at: Date.now(), payload };
+    return payload;
+  }).catch((error) => {
+    if (colaCache && Date.now() - colaCache.at < 900000) return colaCache.payload;
+    throw error;
+  }).finally(() => { colaInflight = null; });
+  return colaInflight;
+}
+async function fetchColaMatchesPayloadFresh() {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
+  const timer = setTimeout(() => controller.abort(), 25000);
   try {
-    const response = await fetch(`${COLA_API}?v=${Date.now()}`, {
+    const response = await fetch(`${COLA_API}?v=${Math.floor(Date.now()/60000)}`, {
       headers: {
         Accept: "application/json",
         "Accept-Language": "en-US,en;q=0.9",

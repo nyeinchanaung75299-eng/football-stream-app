@@ -1,9 +1,20 @@
 #!/usr/bin/env python3
-"""Ratchet guards for Quality-14/15/22/35.
+"""Ratchet guards for Quality-14/15/22/35 (Q2-19).
 
 Each metric in scripts/quality_ratchets.json is a ceiling measured when the
 guard was introduced. CI fails if a count grows; when you fix instances,
 lower the ceiling in the same PR so the improvement is locked in.
+
+Q2-19: `source_text_asserts` counts only asserts on file *contents* --
+variables assigned from readFileSync/readFile/a local read() helper, or
+derived from such a variable (.match/.slice/.replace/...). The previous
+metric counted every assert.match/doesNotMatch, including 76 behaviour
+asserts on HTTP responses, captions, URLs and error messages, so writing
+a good behaviour test could trip the ratchet while a source-text assert
+hidden behind assert.ok(...includes(...)) could not. Behaviour asserts
+are now free to grow; source-text asserts still may only shrink. Keep
+textual asserts only for true textual contracts (manifest/workflow/parity
+markers); convert the rest to behaviour tests importing the module.
 """
 import json
 import pathlib
@@ -11,6 +22,37 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+_READ_ASSIGN = re.compile(
+    r"(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;\n]*"
+    r"(?:readFileSync|readFile|\bread\s*\()[^;\n]*"
+)
+_DERIVED_ASSIGN = re.compile(
+    r"(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
+    r"(?:await\s+)?\(?\s*([A-Za-z_$][\w$]*)"
+)
+_ASSERT_MATCH = re.compile(
+    r"assert\.(?:match|doesNotMatch)\(\s*(?:await\s+)?\(?\s*"
+    r"([A-Za-z_$][\w$]*)?"
+)
+
+
+def source_text_assert_count(text: str) -> int:
+    """Count assert.match/doesNotMatch calls on file-content variables."""
+    source_vars = set(_READ_ASSIGN.findall(text))
+    # Propagate through derivations: const css = html.match(...), etc.
+    for _ in range(4):
+        grown = {
+            name
+            for name, base in _DERIVED_ASSIGN.findall(text)
+            if base in source_vars
+        }
+        if grown <= source_vars:
+            break
+        source_vars |= grown
+    return sum(
+        1 for root in _ASSERT_MATCH.findall(text) if root in source_vars
+    )
 
 
 def count(pattern, paths):
@@ -37,9 +79,9 @@ def metrics():
     return {
         "silent_catch_admin": count(r"catch \(_\)", dart_files("admin_app")),
         "silent_catch_viewer": count(r"catch \(_\)", dart_files("user_app")),
-        "source_text_asserts": count(
-            r"assert\.(?:match|doesNotMatch)",
-            sorted((ROOT / "scripts").glob("test_*.mjs")),
+        "source_text_asserts": sum(
+            source_text_assert_count(p.read_text(errors="ignore"))
+            for p in sorted((ROOT / "scripts").glob("test_*.mjs"))
         ),
         "https_literals_outside_endpoints": https,
         "giant_dart_files_over_800_lines": giant,

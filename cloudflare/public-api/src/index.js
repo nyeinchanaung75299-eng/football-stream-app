@@ -81,7 +81,7 @@ export default {
       for(const key of ['action','offset','query','entry_id','refresh'])if(url.searchParams.has(key))target.searchParams.set(key,url.searchParams.get(key));
       try{
         const {data,status}=await fetchJsonWithTimeout(target.toString(),{method:'GET',headers:{Accept:'application/json'}},12000);
-        return json(data,status,{'Cache-Control':'no-store'});
+        return json(data,status,{'Cache-Control':status===200?'public, max-age=30, s-maxage=60, stale-while-revalidate=120':'no-store'});
       }catch{return json({error:'Highlights unavailable'},503,{'Cache-Control':'no-store'});}
     }
 
@@ -200,9 +200,18 @@ export default {
 };
 
 function bypassPublicCache(request) {
-  return request && (request.headers.has('Authorization') || request.headers.has('Cookie') ||
+  // Public catalogue data is identical for every caller: an Authorization
+  // or Cookie header must not become a cache-bypass amplifier (B2-02).
+  return request && (
     new URL(request.url).searchParams.get('fresh') === '1' ||
     /(?:^|,)\s*no-cache\b/i.test(request.headers.get('Cache-Control') || ''));
+}
+// Anonymous fresh fills get a small separate budget; over-budget fresh
+// requests fall back to the normal cached catalogue instead of erroring,
+// so loading stays fast and Supabase/guide origins are protected.
+async function freshBypassAllowed(request, env, scope) {
+  if (!bypassPublicCache(request)) return false;
+  return allowRequest(request, env, scope + '-fresh', 6);
 }
 
 async function handleChannelLogo(request, id, env) {
@@ -438,11 +447,29 @@ async function handleSupabaseRelay(request, env) {
     // far below these per-IP ceilings, bulk abuse does not.
     const surface = incoming.pathname.split("/")[1] || "relay";
     const write = !["GET", "HEAD"].includes(request.method);
-    const limit = surface === "functions" ? 180 : surface === "realtime" ? 120
+    const isRefresh = request.method === "POST" &&
+      incoming.pathname === "/auth/v1/token" &&
+      incoming.searchParams.get("grant_type") === "refresh_token";
+    const limit = isRefresh ? 120 : surface === "functions" ? 180 : surface === "realtime" ? 120
       : write ? 300 : 900;
-    if (!(await allowRequest(request, env, "relay-" + surface + (write ? "-write" : ""), limit))) {
+    const scope = isRefresh ? "relay-auth-refresh"
+      : "relay-" + surface + (write ? "-write" : "");
+    if (!(await allowRequest(request, env, scope, limit))) {
       return relay429("Too many backend requests. Try again shortly.");
     }
+  }
+
+  // B2-20: route-specific request-body caps. Declared length is checked
+  // here; streamed bytes are counted in the transform below so chunked
+  // bodies cannot bypass the cap. Storage uploads keep their larger cap.
+  const relaySurface = incoming.pathname.split("/")[1] || "";
+  const requestBodyCap = relaySurface === "storage" ? 25 * 1024 * 1024 : 2 * 1024 * 1024;
+  if (!["GET", "HEAD"].includes(request.method) &&
+      Number(request.headers.get("Content-Length") || 0) > requestBodyCap) {
+    return new Response(JSON.stringify({ error: "Request body is too large." }), {
+      status: 413,
+      headers: { ...supabaseCorsHeaders(request), "Content-Type": "application/json", "Cache-Control": "no-store" },
+    });
   }
 
   const headers = new Headers(request.headers);
@@ -456,10 +483,17 @@ async function handleSupabaseRelay(request, env) {
   headers.set("X-Forwarded-Proto", "https");
 
   let upstreamResponse;
+  const isWebSocket =
+    request.headers.get("Upgrade")?.toLowerCase() === "websocket";
+  // Header deadline per surface (B2-20): admin functions and password
+  // sign-in legitimately run long; REST/auth reads must not hang forever.
+  const relayController = new AbortController();
+  const headerTimeoutMs = relaySurface === "functions" ? 60000
+    : relaySurface === "auth" ? 45000
+    : relaySurface === "storage" ? 60000 : 30000;
+  const relayTimer = isWebSocket ? null
+    : setTimeout(() => relayController.abort(), headerTimeoutMs);
   try {
-    const isWebSocket =
-      request.headers.get("Upgrade")?.toLowerCase() === "websocket";
-
     if (isWebSocket) {
       upstreamResponse = await fetch(new Request(upstream.toString(), { headers }));
     } else {
@@ -467,16 +501,38 @@ async function handleSupabaseRelay(request, env) {
         method: request.method,
         headers,
         redirect: "manual",
+        signal: AbortSignal.any([request.signal, relayController.signal]),
       };
-      if (request.method !== "GET" && request.method !== "HEAD") {
-        init.body = request.body;
+      if (request.method !== "GET" && request.method !== "HEAD" && request.body) {
+        if (relaySurface === "storage") {
+          init.body = countRelayBytes(request.body, requestBodyCap, relayController);
+          init.duplex = "half";
+        } else {
+          // Buffer at most the 2MB cap: chunked bodies are counted here
+          // and rejected before any upstream work happens.
+          try {
+            init.body = await readBoundedBytes(request, requestBodyCap,
+              AbortSignal.any([request.signal, relayController.signal]));
+          } catch (error) {
+            if (relayTimer) clearTimeout(relayTimer);
+            const tooLarge = error instanceof RangeError;
+            return new Response(JSON.stringify({
+              error: tooLarge ? "Request body is too large." : "Could not read request body.",
+            }), { status: tooLarge ? 413 : 400, headers: {
+              ...supabaseCorsHeaders(request), "Content-Type": "application/json", "Cache-Control": "no-store",
+            }});
+          }
+        }
       }
       upstreamResponse = await fetch(new Request(upstream.toString(), init));
     }
   } catch (_) {
+    if (relayTimer) clearTimeout(relayTimer);
     return json({
-      error: "Supabase relay upstream is unreachable.",
-    }, 502, { "Cache-Control": "no-store" });
+      error: relayController.signal.aborted
+        ? "Supabase relay upstream timed out."
+        : "Supabase relay upstream is unreachable.",
+    }, relayController.signal.aborted ? 504 : 502, { "Cache-Control": "no-store" });
   }
 
   // WebSocket upgrade responses must pass through untouched.
@@ -506,23 +562,82 @@ async function handleSupabaseRelay(request, env) {
 
   outHeaders.set("Cache-Control", "no-store");
 
-  return new Response(
-    request.method === "HEAD" ? null : upstreamResponse.body,
-    {
+  if (request.method === "HEAD" || !upstreamResponse.body) {
+    if (relayTimer) clearTimeout(relayTimer);
+    await upstreamResponse.body?.cancel().catch(() => {});
+    return new Response(null, {
       status: upstreamResponse.status,
       statusText: upstreamResponse.statusText,
       headers: outHeaders,
-    },
-  );
+    });
+  }
+  // Slow-body deadline: headers arriving does not grant an unbounded
+  // trickle. Storage downloads get the longest window.
+  const bodyDeadlineMs = relaySurface === "storage" ? 180000 : 90000;
+  const body = countRelayBytes(upstreamResponse.body,
+    relaySurface === "storage" ? 64 * 1024 * 1024 : 16 * 1024 * 1024,
+    relayController, Date.now() + bodyDeadlineMs, relayTimer);
+  return new Response(body, {
+    status: upstreamResponse.status,
+    statusText: upstreamResponse.statusText,
+    headers: outHeaders,
+  });
 }
 
+// Counting transform for relay bodies: enforces byte cap and an absolute
+// deadline while streaming (never buffers). On breach it aborts upstream.
+function countRelayBytes(body, cap, controller, deadline = null, timer = null) {
+  const reader = body.getReader();
+  let size = 0;
+  return new ReadableStream({
+    async pull(stream) {
+      try {
+        if (deadline && Date.now() > deadline) throw new Error("Relay body deadline exceeded.");
+        const { done, value } = await reader.read();
+        if (done) {
+          if (timer) clearTimeout(timer);
+          stream.close();
+          return;
+        }
+        size += value.byteLength;
+        if (size > cap) throw new Error("Relay body exceeds size limit.");
+        stream.enqueue(value);
+      } catch (error) {
+        if (timer) clearTimeout(timer);
+        controller?.abort();
+        await reader.cancel().catch(() => {});
+        stream.error(error);
+      }
+    },
+    cancel(reason) {
+      if (timer) clearTimeout(timer);
+      controller?.abort();
+      return reader.cancel(reason).catch(() => {});
+    },
+  });
+}
+
+const RELAY_CORS_ORIGINS = new Set([
+  "https://nyeinchanaung75299-eng.github.io",
+  "https://nca-network-backup-test.vercel.app",
+  "https://football-api.nyeinchanaung.us.ci",
+  "https://supabase-api.nyeinchanaung.us.ci",
+]);
 function supabaseCorsHeaders(request) {
-  const origin = request.headers.get("Origin") || "*";
-  const requestedHeaders =
-    request.headers.get("Access-Control-Request-Headers") ||
-    "Authorization, Content-Type, apikey, x-client-info, x-supabase-api-version, Prefer, Range, Content-Profile, Accept-Profile";
+  // B2-20: reflect only known web origins. Other browser origins get a
+  // plain wildcard (no credentials are ever allowed), so arbitrary sites
+  // cannot drive credentialed relay traffic through visitor browsers.
+  const origin = request.headers.get("Origin") || "";
+  const allowedOrigin = RELAY_CORS_ORIGINS.has(origin) ? origin : "*";
+  const knownHeaders = new Set(["authorization", "content-type", "apikey", "x-client-info",
+    "x-supabase-api-version", "prefer", "range", "content-profile", "accept-profile",
+    "x-upsert", "if-match", "if-none-match", "cache-control"]);
+  const requested = (request.headers.get("Access-Control-Request-Headers") || "")
+    .split(",").map(h => h.trim()).filter(h => knownHeaders.has(h.toLowerCase()));
+  const requestedHeaders = requested.length ? requested.join(", ")
+    : "Authorization, Content-Type, apikey, x-client-info, x-supabase-api-version, Prefer, Range, Content-Profile, Accept-Profile";
   return {
-    "Access-Control-Allow-Origin": origin === "null" ? "*" : origin,
+    "Access-Control-Allow-Origin": allowedOrigin,
     "Access-Control-Allow-Methods":
       "GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS",
     "Access-Control-Allow-Headers": requestedHeaders,
@@ -608,7 +723,10 @@ async function handleMatches(env, request, ctx) {
   // stale-while-revalidate cuts Supabase reads and no-VPN latency. Explicit
   // fresh/no-cache/authenticated requests always bypass it.
   const cache = globalThis.caches?.default;
-  const bypass = bypassPublicCache(request);
+  if (!(await allowRequest(request, env, 'matches-catalog', 90))) {
+    return json({ error: "Too many requests." }, 429, { "Retry-After": "60", "Cache-Control": "no-store" });
+  }
+  const bypass = await freshBypassAllowed(request, env, 'matches-catalog');
   const cacheKey = new Request(
     "https://football-api.nyeinchanaung.us.ci/_matches-catalog/" +
     new URL(env.SUPABASE_URL || "https://unconfigured.invalid").hostname);
@@ -660,7 +778,7 @@ async function invokeViewerSourceFunctionOnce(env, body) {
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 16000);
+  const timer = setTimeout(() => controller.abort(), body.source === 'cola' ? 30000 : 16000);
   try {
     const response = await fetch(
       base.replace(/\/+$/, "") + "/functions/v1/soco-links",
@@ -923,9 +1041,15 @@ async function loadChannelRows(env, {fresh = false} = {}) {
 }
 
 async function handleChannels(env, request) {
+  if (!(await allowRequest(request, env, 'channels-catalog', 90))) {
+    return json({error: "Too many requests."}, 429, {"Retry-After": "60", "Cache-Control": "no-store"});
+  }
+  const fresh = await freshBypassAllowed(request, env, 'channels-catalog');
   try {
-    return publicJson(request, {ok: true, channels: await loadChannelRows(env, {fresh: bypassPublicCache(request)})},
-      {"Cache-Control": bypassPublicCache(request) ? 'no-store' : "public, max-age=15, s-maxage=30, stale-while-revalidate=60"});
+    const channels = await coalesceViewerLookup(env, 'channels:' + (fresh ? 'fresh' : 'cached'),
+      () => loadChannelRows(env, {fresh}));
+    return publicJson(request, {ok: true, channels},
+      {"Cache-Control": fresh ? 'no-store' : "public, max-age=15, s-maxage=30, stale-while-revalidate=60"});
   } catch (_) {
     return json({error: "Channel catalog is unavailable."}, 502);
   }
@@ -939,6 +1063,7 @@ async function handleTvSchedule(request, env, incoming, ctx) {
     });
   }
 
+  const fresh = await freshBypassAllowed(request, env, 'tv-schedule');
   const requestedDate = String(incoming.searchParams.get("date") || "");
   const date = /^\d{4}-\d{2}-\d{2}$/.test(requestedDate)
     ? requestedDate
@@ -953,7 +1078,7 @@ async function handleTvSchedule(request, env, incoming, ctx) {
     const responseUrl = new URL('https://football-api.nyeinchanaung.us.ci/_published-guide-response');
     responseUrl.search = new URLSearchParams({date, days:String(days)}).toString();
     const responseKey = new Request(responseUrl);
-    if (cache && !bypassPublicCache(request)) {
+    if (cache && !fresh) {
       try {
         const hit = await cache.match(responseKey);
         if (hit?.headers.get('X-NCA-Cached-Guide') === '1' && hit.status === 200) {
@@ -976,7 +1101,7 @@ async function handleTvSchedule(request, env, incoming, ctx) {
     // guide deployment. Saved identities are still checked against today's
     // catalog, including after a channel was deleted or rebound.
     const [catalog, publishedEpg] = await Promise.all([
-      loadChannelRows(env, {fresh: bypassPublicCache(request)}).catch(() => null),
+      loadChannelRows(env, {fresh: fresh}).catch(() => null),
       loadPublishedChannelEpg(),
     ]);
     const withCatalog = guide => {
@@ -1001,8 +1126,8 @@ async function handleTvSchedule(request, env, incoming, ctx) {
       const baseline = withCatalog(sanitizeTvSchedule(cached || {}, date, days));
       const guide = withCatalog(sanitizeTvSchedule(mergeTvScheduleSources(baseline,
         [{source:'github-epg', ok:true, data:verified}]), date, days));
-      const response = await publicJson(request, guide, {'Cache-Control': bypassPublicCache(request) ? 'no-store' : 'public, max-age=30'});
-      if (cache && response.status === 200 && !bypassPublicCache(request)) {
+      const response = await publicJson(request, guide, {'Cache-Control': fresh ? 'no-store' : 'public, max-age=30'});
+      if (cache && response.status === 200 && !fresh) {
         const cachedResponse = response.clone();
         cachedResponse.headers.set('X-NCA-Cached-Guide', '1');
         const store = cache.put(responseKey, cachedResponse).catch(() => {});
@@ -1010,7 +1135,7 @@ async function handleTvSchedule(request, env, incoming, ctx) {
       }
       return response;
     }
-    if (cached && catalog !== null && !bypassPublicCache(request)) {
+    if (cached && catalog !== null && !fresh) {
       return publicJson(request, withCatalog(sanitizeTvSchedule(cached, date, days)),
         {'Cache-Control': 'public, max-age=60'});
     }
@@ -1024,7 +1149,7 @@ async function handleTvSchedule(request, env, incoming, ctx) {
     let data;
     try {
       ({data} = await fetchJsonWithTimeout(upstream,
-        {headers: {Accept: "application/json"}}, METADATA_TIMEOUT_MS));
+        {headers: {Accept: "application/json"}, cf: {cacheTtl: 120, cacheEverything: true}}, METADATA_TIMEOUT_MS));
     } catch (error) {
       if (catalog === null) throw error;
 
@@ -1043,7 +1168,7 @@ async function handleTvSchedule(request, env, incoming, ctx) {
       guide.sources = [...(guide.matched_channels ? saved.sources : []),
         {name: "Programme guide", ok: false}];
       return publicJson(request, guide, {
-        "Cache-Control": bypassPublicCache(request) ? "no-store" : "public, max-age=15, s-maxage=30, stale-while-revalidate=60",
+        "Cache-Control": fresh ? "no-store" : "public, max-age=15, s-maxage=30, stale-while-revalidate=60",
       });
     }
     // Seed the guide with the current catalog before applying supplements.
@@ -1085,7 +1210,7 @@ async function handleTvSchedule(request, env, incoming, ctx) {
     return publicJson(request, schedule, {
       // A baseline-only response gets a short TTL so regional enrichment can
       // appear on the next request; full guides stay cacheable for 2 minutes.
-      "Cache-Control": bypassPublicCache(request) ? 'no-store' : schedule.channels.some(channel => channel.name === 'NBC' && channel.matchedEPG) || cached
+      "Cache-Control": fresh ? 'no-store' : schedule.channels.some(channel => channel.name === 'NBC' && channel.matchedEPG) || cached
         ? "public, max-age=120" : "public, max-age=10",
     });
   } catch (_) {
@@ -1121,7 +1246,14 @@ const EXTENDED_TV_GUIDES = [
   { path: "/api/regional", source: "regional" },
   { path: "/api/uk-extended", source: "uk-extended" },
 ];
+const EXTENDED_GUIDE_CACHE = new Map();
 function loadExtendedTvGuide(date, days) {
+  // B2-03: one fan-out per date/days per isolate per 5 minutes, shared by
+  // every concurrent viewer. The 18 Vercel guide calls must not repeat
+  // per uncached/fresh request.
+  const cacheKey = date + ':' + days;
+  const existing = EXTENDED_GUIDE_CACHE.get(cacheKey);
+  if (existing && existing.until > Date.now()) return existing.handle;
   const completed = new Array(EXTENDED_TV_GUIDES.length);
   const jobs = EXTENDED_TV_GUIDES.map(async ({ path, source }, index) => {
     const url = new URL(path, TV_GUIDE_ORIGIN);
@@ -1133,6 +1265,7 @@ function loadExtendedTvGuide(date, days) {
     try {
       const { data } = await fetchJsonWithTimeout(url, {
         headers: { Accept: "application/json" },
+        cf: { cacheTtl: 300, cacheEverything: true },
       }, 8500);
       if (!Array.isArray(data?.channels)) throw Error("Guide had no channels");
       return completed[index] = { source, data, ok: true };
@@ -1140,13 +1273,21 @@ function loadExtendedTvGuide(date, days) {
       return completed[index] = { source, data: null, ok: false };
     }
   });
-  return {
+  const handle = {
     settled: Promise.all(jobs),
     essential: jobs[EXTENDED_TV_GUIDES.findIndex(row => row.source === 'US2')],
     // TSN and other Canadian channels must get an early guide chance too.
     canadian: jobs[EXTENDED_TV_GUIDES.findIndex(row => row.source === 'IC_CA')],
     snapshot: () => completed.filter(Boolean),
   };
+  if (EXTENDED_GUIDE_CACHE.size > 32) {
+    for (const [key, value] of EXTENDED_GUIDE_CACHE) {
+      if (value.until <= Date.now()) EXTENDED_GUIDE_CACHE.delete(key);
+    }
+    while (EXTENDED_GUIDE_CACHE.size > 32) EXTENDED_GUIDE_CACHE.delete(EXTENDED_GUIDE_CACHE.keys().next().value);
+  }
+  EXTENDED_GUIDE_CACHE.set(cacheKey, { until: Date.now() + 5 * 60000, handle });
+  return handle;
 }
 
 function mergeTvScheduleSources(base, supplements) {
@@ -1456,6 +1597,31 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 4000) {
   }
 }
 
+async function readBoundedBytes(response, maxBytes, signal) {
+  const reader = response.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const chunks = []; let total = 0;
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      const { done, value } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) throw new RangeError("Body too large.");
+      chunks.push(value);
+    }
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+    cancel();
+  }
+  const bytes = new Uint8Array(total); let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+  return bytes;
+}
+
 // Only bounded metadata/manifest bodies are buffered. Media is streamed.
 async function readBoundedText(response, maxBytes, signal) {
   const reader = response.body?.getReader();
@@ -1531,24 +1697,25 @@ async function protectedClientLinks(raw, env, publicOrigin) {
   // short enough to bound a leaked bearer session. See Backend-5 note.
   const maxLifetime = 2 * 60 * 60;
   const legacyInlineKey = env.LEGACY_CLEARKEY_INLINE === "1";
-  const output = [];
-
-  for (const link of links) {
-    if (link.is_active !== true || link.use_webview === true) continue;
+  // B2-33: cap the list and encrypt with bounded parallelism so a huge
+  // line list cannot slow the stream-list response unboundedly.
+  const candidates = [...links].sort(compareLinks).slice(0, 300);
+  const processLink = async (link) => {
+    if (link.is_active !== true || link.use_webview === true) return null;
     const availableFrom = Date.parse(String(link.available_from || ""));
-    if (Number.isFinite(availableFrom) && now < availableFrom) continue;
+    if (Number.isFinite(availableFrom) && now < availableFrom) return null;
     const expiresAt = Date.parse(String(link.expires_at || ""));
-    if (Number.isFinite(expiresAt) && now >= expiresAt) continue;
-    if (Number.isFinite(expiresAt) && expiresAt - now <= 30000) continue;
+    if (Number.isFinite(expiresAt) && now >= expiresAt) return null;
+    if (Number.isFinite(expiresAt) && expiresAt - now <= 30000) return null;
 
     const upstreamUrl = String(link.stream_url || "").trim();
-    if (!upstreamUrl) continue;
+    if (!upstreamUrl) return null;
 
     const keyId = String(link.key_id || "").trim();
     const keyData = String(link.key_data || "").trim();
     // A ClearKey source is playable only when Admin supplied the complete
     // Key ID + Key Data pair. Incomplete key configuration is skipped.
-    if ((keyId && !keyData) || (!keyId && keyData)) continue;
+    if ((keyId && !keyData) || (!keyId && keyData)) return null;
 
     const declaredType = String(link.stream_type || "auto").toLowerCase();
     const streamType =
@@ -1561,7 +1728,7 @@ async function protectedClientLinks(raw, env, publicOrigin) {
     const sourceTtl = Number.isFinite(expiresAt)
       ? Math.floor((expiresAt - now) / 1000)
       : maxLifetime;
-    if (sourceTtl <= 0) continue;
+    if (sourceTtl <= 0) return null;
     const maxTtl = Math.min(maxLifetime, sourceTtl);
     const sessionKey = crypto.getRandomValues(new Uint8Array(32));
     const session = {
@@ -1581,7 +1748,7 @@ async function protectedClientLinks(raw, env, publicOrigin) {
     // or write Workers KV.
     const sessionToken = await encryptPlaybackSession(session, backendSecret);
 
-    output.push({
+    return {
       id: link.id,
       label: link.label,
       resolution: link.resolution,
@@ -1607,7 +1774,13 @@ async function protectedClientLinks(raw, env, publicOrigin) {
       expires_at: new Date(session.e * 1000).toISOString(),
       health_status: link.health_status,
       protected_proxy: true,
-    });
+    };
+
+  };
+  const output = [];
+  for (let i = 0; i < candidates.length && output.length < 100; i += 8) {
+    const batch = await Promise.all(candidates.slice(i, i + 8).map(processLink));
+    for (const row of batch) if (row && output.length < 100) output.push(row);
   }
 
   return output.sort(compareLinks);
@@ -1630,9 +1803,11 @@ function workerFetchUrl(value) {
 function publicMediaTarget(value) {
   const target = workerFetchUrl(value);
   const host = target.hostname.toLowerCase().replace(/\.$/, "");
+  const mediaPorts = new Set(["", "80", "443", "1935", "554", "7000", "7059", "7060", "8000", "8080", "8081", "8443", "8888"]);
   if (!["http:", "https:"].includes(target.protocol) || target.username || target.password ||
+      !mediaPorts.has(target.port) ||
       !host.includes(".") || host.includes(":") || /^(?:\d+\.){3}\d+$/.test(host) ||
-      /(?:^|\.)(?:localhost|local|internal)\.?$/.test(host)) {
+      /(?:^|\.)(?:localhost|local|internal|onion|lan|home|corp)\.?$/.test(host)) {
     throw new Error("Invalid upstream media target.");
   }
   return target;
@@ -2030,16 +2205,16 @@ async function rewriteHlsTagUris(
   sessionKey,
   publicOrigin,
 ) {
-  const regex = /URI="([^"]+)"/g;
+  const regex = /URI=(["'])([^"']+)\1/g;
   let match;
   let cursor = 0;
   let result = "";
   while ((match = regex.exec(line)) !== null) {
     result += line.slice(cursor, match.index);
-    const absolute = new URL(match[1], baseUrl).toString();
+    const absolute = new URL(match[2], baseUrl).toString();
     const sealed = await encryptTarget(absolute, sessionKey);
-    result += 'URI="' + publicOrigin.replace(/\/+$/, "") +
-      "/p/" + sessionToken + "/" + sealed + '"';
+    result += 'URI=' + match[1] + publicOrigin.replace(/\/+$/, "") +
+      "/p/" + sessionToken + "/" + sealed + match[1];
     cursor = match.index + match[0].length;
   }
   return result + line.slice(cursor);
@@ -2478,6 +2653,9 @@ async function allowRequest(request, env, scope, limit, identityOverride = null)
       if (!value || value.expiresAt <= now) {
         SOFT_RATE_LIMITS.delete(candidate);
       }
+    }
+    while (SOFT_RATE_LIMITS.size > 8192) {
+      SOFT_RATE_LIMITS.delete(SOFT_RATE_LIMITS.keys().next().value);
     }
   }
 

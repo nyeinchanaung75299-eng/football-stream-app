@@ -1,3 +1,4 @@
+import { readLimitedText } from "./limited_body.mjs";
 const ISSUER = "https://securetoken.google.com/nca-admin";
 const PROFILE_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -31,7 +32,8 @@ export async function lookupFirebaseAdmin(authorization, base, key, fetcher = fe
     body: "{}",
     signal: AbortSignal.timeout(7000),
   });
-  if (!response.ok) return null;
-  const id = await response.json();
+  if (!response.ok) { await response.body?.cancel?.().catch(() => {}); return null; }
+  let id = null;
+  try { id = JSON.parse(await readLimitedText(response, { limit: 4096 })); } catch { return null; }
   return typeof id === "string" && PROFILE_ID.test(id) ? id : null;
 }

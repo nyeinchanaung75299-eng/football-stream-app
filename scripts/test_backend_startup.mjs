@@ -10,7 +10,7 @@ const { default: worker, loadStreamMetadata, protectedClientLinks } = await impo
   'data:text/javascript;base64,' + Buffer.from(source).toString('base64'),
 );
 const env = {
-  SUPABASE_URL: 'https://db.example', SUPABASE_PUBLISHABLE_KEY: 'test-public',
+  SUPABASE_URL: 'https://db.example.com', SUPABASE_PUBLISHABLE_KEY: 'test-public',
   PLAYBACK_BACKEND_SECRET: 'test-gateway-secret',
 };
 const matchId = '00000000-0000-4000-8000-000000000001';
@@ -24,7 +24,7 @@ test('Admin gateway forwards in-budget input with an upstream deadline', async (
     return Response.json({ fixtures: [] });
   };
   try {
-    const result = await worker.fetch(new Request('https://api.example/admin/functions/football-fixtures', {
+    const result = await worker.fetch(new Request('https://api.example.com/admin/functions/football-fixtures', {
       method: 'POST',
       headers: { Authorization: 'Bearer fixture-token', 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: 'today' }),
@@ -41,7 +41,7 @@ test('retired Totalsportek playback never contacts a provider or exposes lines',
   const choices=[{label:'Alternative player',url:'https://player.example.org/event/12345'}];
   globalThis.fetch = async () => Response.json({ok:true,source:'totalsportek',lines:[],external_players:choices});
   try {
-    const result=await worker.fetch(new Request('https://api.example/sources/totalsportek/streams',{
+    const result=await worker.fetch(new Request('https://api.example.com/sources/totalsportek/streams',{
       method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({page_url:'https://totalsportekl.is/Home-vs-Away/12345'})
     }),env);
     assert.equal(result.status,405);
@@ -78,7 +78,7 @@ test('stream metadata is one secret-gated RPC and preserves empty versus missing
     return Response.json({ match_valid: valid, streams: [] });
   };
   try {
-    const request = () => new Request(`https://api.example/matches/${matchId}/streams`);
+    const request = () => new Request(`https://api.example.com/matches/${matchId}/streams`);
     const empty = await worker.fetch(request(), env);
     assert.equal(empty.status, 200);
     assert.deepEqual((await empty.json()).streams, []);
@@ -92,7 +92,7 @@ test('stream metadata is one secret-gated RPC and preserves empty versus missing
 
 test('channel catalog and lines use a secret-gated protected gateway', async () => {
   const channelId = '00000000-0000-4000-8000-000000000002';
-  const upstream = 'https://media.example/live.m3u8';
+  const upstream = 'https://media.example.com/live.m3u8';
   globalThis.fetch = async (url, options) => {
     const path = new URL(url).pathname;
     if (path === '/rest/v1/channels') return Response.json([
@@ -106,16 +106,16 @@ test('channel catalog and lines use a secret-gated protected gateway', async () 
     }]});
   };
   try {
-    const catalog = await worker.fetch(new Request('https://api.example/channels'), env);
+    const catalog = await worker.fetch(new Request('https://api.example.com/channels'), env);
     assert.equal(catalog.status, 200);
     assert.equal((await catalog.json()).channels[0].name, 'Sports');
     const response = await worker.fetch(new Request(
-      `https://api.example/channels/${channelId}/streams`), env);
+      `https://api.example.com/channels/${channelId}/streams`), env);
     assert.equal(response.status, 200);
     const data = await response.json();
     assert.equal(data.stream_count, 1);
     assert.equal(data.streams[0].protected_proxy, true);
-    assert.ok(data.streams[0].stream_url.startsWith('https://api.example/p/'));
+    assert.ok(data.streams[0].stream_url.startsWith('https://api.example.com/p/'));
     assert.equal(JSON.stringify(data).includes(upstream), false);
   } finally { globalThis.fetch = originalFetch; }
 });
@@ -149,8 +149,8 @@ test('stream configuration stops when a successful metadata body stalls', async 
 async function protectedUrl(type) {
   const rows = await protectedClientLinks([{
     id: 'line', label: 'test', is_active: true, stream_type: type,
-    stream_url: `https://media.example/live.${type === 'dash' ? 'mpd' : type}`,
-  }], env, 'https://api.example');
+    stream_url: `https://media.example.com/live.${type === 'dash' ? 'mpd' : type}`,
+  }], env, 'https://api.example.com');
   return rows[0].stream_url;
 }
 
@@ -199,16 +199,16 @@ test('continuous media survives past header deadline, preserves Range, and cance
 test('reachability marks first-chunk timeout, empty body, and body failure as failed', async () => {
   try {
     globalThis.fetch = async (_, { signal }) => stalledResponse(signal);
-    const stalled = await probeStreamFirstChunk('https://media.example', { timeoutMs: 20 });
+    const stalled = await probeStreamFirstChunk('https://media.example.com', { timeoutMs: 20 });
     assert.equal(stalled.status, 'failed');
     assert.equal(stalled.httpStatus, 200);
     assert.match(stalled.detail, /timed out/);
     globalThis.fetch = async () => new Response('');
-    assert.equal((await probeStreamFirstChunk('https://media.example')).status, 'failed');
+    assert.equal((await probeStreamFirstChunk('https://media.example.com')).status, 'failed');
     globalThis.fetch = async () => new Response(new ReadableStream({
       start(controller) { controller.error(new Error('broken body')); },
     }));
-    assert.equal((await probeStreamFirstChunk('https://media.example')).status, 'failed');
+    assert.equal((await probeStreamFirstChunk('https://media.example.com')).status, 'failed');
   } finally { globalThis.fetch = originalFetch; }
 });
 
@@ -217,11 +217,11 @@ test('slow first media byte is measured; rejected protected upstream stays unkno
     globalThis.fetch = async () => new Response(new ReadableStream({
       start(controller) { realTimeout(() => controller.enqueue(new Uint8Array([1])), 20); },
     }));
-    const slow = await probeStreamFirstChunk('https://media.example', { slowMs: 5 });
+    const slow = await probeStreamFirstChunk('https://media.example.com', { slowMs: 5 });
     assert.equal(slow.status, 'slow');
     assert.ok(slow.latencyMs >= 5);
     globalThis.fetch = async () => new Response('', { status: 403 });
-    assert.equal((await probeStreamFirstChunk('https://media.example')).status, 'unknown');
+    assert.equal((await probeStreamFirstChunk('https://media.example.com')).status, 'unknown');
   } finally { globalThis.fetch = originalFetch; }
 });
 
@@ -238,7 +238,7 @@ test('manual and scheduled checks persist a stalled first byte as failed without
       return { update(row) { updates.push(row); return { async eq() { return {}; } }; } };
     },
   };
-  const line = { id: 'test-line', match_id: matchId, stream_url: 'https://media.example/live.mpd' };
+  const line = { id: 'test-line', match_id: matchId, stream_url: 'https://media.example.com/live.mpd' };
   try {
     for (const [file, exportName] of [
       ['stream-health', 'checkLink'], ['football-score-sync', 'probeStreamLink'],
@@ -283,17 +283,17 @@ test('all four source providers skip Viewer probes without claiming healthy; def
     let probeCalls = 0;
     globalThis.fetch = async url => {
       const host = new URL(url).host;
-      if (host === 'media.example') { probeCalls++; return new Response('#EXTM3U\nsegment.ts\n'); }
-      if (host.includes('fawanews.')) return new Response('<video src="https://media.example/live.m3u8"></video>');
+      if (host === 'media.example.com') { probeCalls++; return new Response('#EXTM3U\nsegment.ts\n'); }
+      if (host.includes('fawanews.')) return new Response('<video src="https://media.example.com/live.m3u8"></video>');
       if (host === 'api.cltvlv.com') return Response.json({ code: '0000', data: {
-        game: { matchId: 'room1', sportId: 1, videoUrl: 'https://media.example/live.m3u8' },
+        game: { matchId: 'room1', sportId: 1, videoUrl: 'https://media.example.com/live.m3u8' },
       } });
-      return Response.json({ data: { stream: { m3u8: 'https://media.example/live.m3u8' } } });
+      return Response.json({ data: { stream: { m3u8: 'https://media.example.com/live.m3u8' } } });
     };
     for (const provider of ['soco', 'yyzb', 'fawa', 'cola']) {
       const body = { source: provider, action: 'streams', viewer_public: true,
         room_num: 'room1', page_url: 'http://www.fawanews.sc/game.html', skip_probe: true };
-      const response = await handler(new Request('https://backend.example/soco-links', {
+      const response = await handler(new Request('https://backend.example.com/soco-links', {
         method: 'POST', headers: { 'X-NCA-Playback-Gateway': 'fixture-gateway' }, body: JSON.stringify(body),
       }));
       assert.equal(response.status, 200, provider);
@@ -303,7 +303,7 @@ test('all four source providers skip Viewer probes without claiming healthy; def
       assert.equal(payload.lines[0].health_status, 'unknown');
       assert.equal(payload.lines[0].checked_at, null);
       delete body.skip_probe;
-      const checked = await handler(new Request('https://backend.example/soco-links', {
+      const checked = await handler(new Request('https://backend.example.com/soco-links', {
         method: 'POST', headers: { 'X-NCA-Playback-Gateway': 'fixture-gateway' }, body: JSON.stringify(body),
       }));
       assert.equal((await checked.json()).lines[0].health_status, 'healthy', provider);

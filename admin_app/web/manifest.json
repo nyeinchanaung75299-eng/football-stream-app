@@ -1,0 +1,17 @@
+{
+  "name": "NCA Admin",
+  "short_name": "NCA Admin",
+  "start_url": ".",
+  "display": "minimal-ui",
+  "background_color": "#0A121C",
+  "theme_color": "#0A121C",
+  "description": "Manage live matches and TV channels",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23193a36'/%3E%3Ctext x='50' y='68' font-size='56' font-weight='900' text-anchor='middle' fill='%2354E6C1'%3EN%3C/text%3E%3C/svg%3E",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

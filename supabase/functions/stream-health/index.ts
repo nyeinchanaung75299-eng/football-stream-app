@@ -1,4 +1,4 @@
-import { getCompatibleAdminUser } from "../_shared/admin_firebase_identity.mjs";
+import { verifyAdminSession } from "../_shared/admin_session.mjs";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 // Provided by the Supabase Edge Runtime; not in the JSR type package.
@@ -69,30 +69,11 @@ Deno.serve(async (req) => {
 
     if (!cronAuthorized && anonKey) {
       const authHeader = req.headers.get("Authorization") ?? "";
-
       if (authHeader.startsWith("Bearer ")) {
-        const userClient = createClient(supabaseUrl, anonKey, {
-          global: {
-            headers: {
-              Authorization: authHeader,
-            },
-          },
+        const verified = await verifyAdminSession({
+          authorization: authHeader, base: supabaseUrl, key: anonKey,
         });
-
-        const {
-          data: { user },
-          error: userError,
-        } = await getCompatibleAdminUser(userClient, authHeader);
-
-        if (!userError && user) {
-          const { data: profile } = await userClient
-            .from("profiles")
-            .select("role")
-            .eq("id", user.id)
-            .single();
-
-          adminAuthorized = profile?.role === "admin";
-        }
+        adminAuthorized = verified.ok;
       }
     }
 
@@ -100,7 +81,9 @@ Deno.serve(async (req) => {
       return json({ error: "Admin or cron access required." }, 401);
     }
 
-    const body = await readLimitedJson(req, { limit: 16384, fallback: {} });
+    let body;
+    try { body = await readLimitedJson(req, { limit: 16384, strict: true, allowEmpty: true, fallback: {} }); }
+    catch (error: any) { return json({ error: "Invalid health request." }, error?.status || 400); }
     const linkId = body?.link_id?.toString();
     const matchId = body?.match_id?.toString();
     const channelLineId = body?.channel_line_id?.toString();
@@ -124,10 +107,18 @@ Deno.serve(async (req) => {
         await rpc('finish_channel_health_item',{p_item:item.item_id,p_hash:item.config_hash,p_result:result});
       }}));
       const job=await rpc('channel_health_job_status');
-      if(items.length && job.status==='running'){
+      // B2-29: self-invocation chain is budgeted by count and deadline so
+      // a claim/finish failure cannot create an unbounded cost chain. The
+      // scheduled worker re-kicks a still-running job after the budget.
+      const chain=Math.max(0,Math.min(1000,Number(body.chain)||0));
+      const deadline=Number(body.deadline)||0;
+      const chainDeadline=deadline>Date.now()&&deadline<Date.now()+15*60000
+        ?deadline:Date.now()+10*60000;
+      if(items.length && job.status==='running' && chain<40 && Date.now()<chainDeadline){
         const next=fetch(supabaseUrl+'/functions/v1/stream-health',{method:'POST',
           headers:{'Content-Type':'application/json',...(pulse?{'x-nca-channel-source-key':pulse}:{'x-cron-secret':cronSecret||''})},
-          body:JSON.stringify({action:'work'}),signal:AbortSignal.timeout(55000),
+          body:JSON.stringify({action:'work',chain:chain+1,deadline:chainDeadline}),
+          signal:AbortSignal.timeout(55000),
         }).then(response=>response.body?.cancel()).catch(()=>{});
         EdgeRuntime.waitUntil(next);
       }
@@ -346,35 +337,6 @@ async function checkChannelLine(
     http_status: result.statusCode,
     checked_at: checkedAt,
     manifest_status:media.manifest_status,segment_status:media.segment_status,drm_status:media.drm_status,
-  };
-}
-
-async function probe(
-  url: string | null,
-  referer: string | null,
-  origin: string | null,
-) {
-  if (!url) {
-    return {
-      health: "failed",
-      statusCode: 0,
-      latency: 0,
-      detail: "URL is empty.",
-    };
-  }
-  const headers: Record<string, string> = {
-    "Accept": "*/*",
-    "Range": "bytes=0-4095",
-    "User-Agent": "FootballStreamHealth/1.0",
-  };
-  if (referer) headers["Referer"] = referer;
-  if (origin) headers["Origin"] = origin;
-  const result = await probeStreamFirstChunk(url, { headers });
-  return {
-    health: result.status,
-    statusCode: result.httpStatus,
-    latency: result.latencyMs,
-    detail: result.detail,
   };
 }
 

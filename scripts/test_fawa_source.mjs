@@ -28,7 +28,7 @@ const invokeViewer = async (request) => {
 
 const page = 'http://www.fawanews.sc/Home%20vs%20Away.html';
 const rotation = `<script>
-  var S1 = ["https://one.example/hls/", "https://two.example/hls/"];
+  var S1 = ["https://one.example.com/hls/", "https://two.example.com/hls/"];
   var S2 = "channel";
   var S3 = ".m3u8";
   var looo = [];
@@ -37,7 +37,7 @@ const rotation = `<script>
   var player = new Clappr.Player({source: looo[Math.floor(Math.random() * looo.length)], parentId: '#player'});
 </script>`;
 const concatenation = `<script>
-  var d1 = 'https://cdn.example/live/';
+  var d1 = 'https://cdn.example.com/live/';
   var d2 = 'channel-id';
   var d3 = '.m3u8';
   var VVVV = [d1 + d2 + d3];
@@ -47,19 +47,19 @@ const concatenation = `<script>
 
 test('Fawa rotating origin arrays yield each complete media URL', () => {
   assert.deepEqual([...extractFawaMediaUrls(rotation, page)], [
-    'https://one.example/hls/channel.m3u8', 'https://two.example/hls/channel.m3u8',
+    'https://one.example.com/hls/channel.m3u8', 'https://two.example.com/hls/channel.m3u8',
   ]);
 });
 
 test('Fawa CH 2 literal concatenation resolves the actual source array', () => {
-  assert.deepEqual([...extractFawaMediaUrls(concatenation, page)], ['https://cdn.example/live/channel-id.m3u8']);
+  assert.deepEqual([...extractFawaMediaUrls(concatenation, page)], ['https://cdn.example.com/live/channel-id.m3u8']);
 });
 
 test('literal scalar sources, escapes and duplicate URLs are supported', () => {
-  const html = `<script>const host="https:\\/\\/cdn.example/";
+  const html = `<script>const host="https:\\/\\/cdn.example.com/";
     const id='cha\\x6enel'; const media=host+id+'.m3u8?one=1&amp;two=2';
     const player = new Clappr.Player({source: media, autoPlay:true});</script>`;
-  assert.deepEqual([...extractFawaMediaUrls(html + html, page)], ['https://cdn.example/channel.m3u8?one=1&two=2']);
+  assert.deepEqual([...extractFawaMediaUrls(html + html, page)], ['https://cdn.example.com/channel.m3u8?one=1&two=2']);
 });
 
 test('existing direct media extraction remains available', () => {
@@ -69,7 +69,7 @@ test('existing direct media extraction remains available', () => {
 
 test('page scripts and calls are never executed; unrelated fragments are not sources', () => {
   globalThis.fawaUnexpectedExecution = false;
-  const html = `<script>var prefix='https://cdn.example/'; var ext='.m3u8';
+  const html = `<script>var prefix='https://cdn.example.com/'; var ext='.m3u8';
     var unused=prefix+'unrelated'+ext;
     var bad=(globalThis.fawaUnexpectedExecution=true, prefix+'bad'+ext);
     var player = new Clappr.Player({source: bad, autoPlay:true});</script>`;
@@ -84,8 +84,8 @@ test('unknown variables, unsupported URL protocols and large expansions fail clo
       var player=new Clappr.Player({source:media,autoPlay:true});</script>`;
     assert.deepEqual([...extractFawaMediaUrls(html, page)], []);
   }
-  const origins = Array.from({ length: 17 }, (_, i) => `'https://cdn${i}.example/'`).join(',');
-  const html = rotation.replace('["https://one.example/hls/", "https://two.example/hls/"]', '[' + origins + ']');
+  const origins = Array.from({ length: 17 }, (_, i) => `'https://cdn${i}.example.com/'`).join(',');
+  const html = rotation.replace('["https://one.example.com/hls/", "https://two.example.com/hls/"]', '[' + origins + ']');
   assert.deepEqual([...extractFawaMediaUrls(html, page)], []);
 });
 
@@ -99,7 +99,7 @@ test('Viewer and Admin Fawa extraction use the same assembled URLs and probe sem
   };
   try {
     for (const skip of [true, false]) {
-      const response = await invokeViewer(new Request('https://backend.example/soco-links', {
+      const response = await invokeViewer(new Request('https://backend.example.com/soco-links', {
         method: 'POST', body: JSON.stringify({ viewer_public: true, source: 'fawa', action: 'streams', page_url: page, skip_probe: skip }),
       }));
       const body = await response.json();
@@ -124,7 +124,7 @@ test('Fawa alternate origin is tried after a failed primary without waiting for 
     return new Response('<video src="/live.m3u8"></video>');
   };
   try {
-    const response = await invokeViewer(new Request('https://backend.example/soco-links', {
+    const response = await invokeViewer(new Request('https://backend.example.com/soco-links', {
       method: 'POST',
       body: JSON.stringify({
         viewer_public: true, source: 'fawa', action: 'streams',
@@ -157,7 +157,7 @@ test('Fawa request budget bounds retries and returns sanitized errors and logs',
     throw new Error('Timeout secret-stream-url=https://private.invalid/token=SECRET');
   };
   try {
-    const response = await invokeViewer(new Request('https://backend.example/soco-links', {
+    const response = await invokeViewer(new Request('https://backend.example.com/soco-links', {
       method: 'POST',
       body: JSON.stringify({
         viewer_public: true, source: 'fawa', action: 'streams',

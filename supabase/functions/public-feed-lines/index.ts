@@ -8,11 +8,15 @@ import { sameSecret, secretAttemptAllowed, noteSecretFailure } from "../_shared/
 let cachedFeed: { at: number; body: string } | null = null;
 const feedLimits = new Map<string, { count: number; until: number }>();
 function allowFeed(req: Request): boolean {
+  // Platform-set identity only (B2-34): x-forwarded-for is spoofable on a
+  // direct function call.
   const ip = (req.headers.get("cf-connecting-ip") ||
-    req.headers.get("x-real-ip") ||
-    (req.headers.get("x-forwarded-for") || "").split(",")[0] || "unknown")
-    .trim().slice(0, 64);
+    req.headers.get("x-real-ip") || "unknown").trim().slice(0, 64);
   const now = Date.now();
+  if (feedLimits.size > 4096) {
+    for (const [key, value] of feedLimits) if (value.until <= now) feedLimits.delete(key);
+    while (feedLimits.size > 4096) feedLimits.delete(feedLimits.keys().next().value);
+  }
   const entry = feedLimits.get(ip);
   if (!entry || entry.until <= now) {
     feedLimits.set(ip, { count: 1, until: now + 60000 });
@@ -78,40 +82,49 @@ Deno.serve(async (req) => {
 
     const admin = createClient(supabaseUrl, serviceRole);
 
-    const { data: matches, error: matchError } = await admin
-      .from("matches")
-      .select("id")
-      .eq("is_active", true)
-      .eq("is_featured", true)
-      .eq("publish_state", "published")
-      .is("deleted_at", null)
-      .limit(250);
-
-    if (matchError) throw matchError;
-
-    const matchIds = ((matches ?? []) as MatchRow[])
-      .map((row) => row.id)
-      .filter(Boolean);
+    // Deterministic pagination with explicit truncation flags (B2-34):
+    // a partial feed is labelled, never silently published as complete.
+    const matches: MatchRow[] = [];
+    let matchesTruncated = false;
+    for (let offset = 0; ; offset += 500) {
+      if (offset >= 2000) { matchesTruncated = true; break; }
+      const { data: page, error: pageError } = await admin
+        .from("matches").select("id")
+        .eq("is_active", true).eq("is_featured", true)
+        .eq("publish_state", "published").is("deleted_at", null)
+        .order("kickoff_at", { ascending: true }).order("id", { ascending: true })
+        .range(offset, offset + 499);
+      if (pageError) throw pageError;
+      matches.push(...((page ?? []) as MatchRow[]));
+      if ((page ?? []).length < 500) break;
+    }
+    const matchIds = matches.map((row) => row.id).filter(Boolean);
 
     if (matchIds.length === 0) {
-      return json({ ok: true, lines: [], count: 0 });
+      const body = JSON.stringify({ ok: true, lines: [], count: 0,
+        generated_at: new Date().toISOString(), truncated: false });
+      cachedFeed = { at: Date.now(), body };
+      return new Response(body, { headers: { "Content-Type": "application/json",
+        "Cache-Control": "no-store, max-age=0", "Access-Control-Allow-Origin": "*" } });
     }
 
-    const { data: streams, error: streamError } = await admin
-      .from("stream_links")
-      .select(
-        "id,match_id,label,resolution,stream_type,stream_url,referer,origin,use_webview,is_active,priority,available_from,expires_at,health_status,key_id,key_data",
-      )
-      .in("match_id", matchIds)
-      .eq("is_active", true)
-      .eq("use_webview", false)
-      .order("priority", { ascending: true })
-      .limit(1000);
-
-    if (streamError) throw streamError;
+    const streams: StreamRow[] = [];
+    let streamsTruncated = false;
+    for (let offset = 0; ; offset += 1000) {
+      if (offset >= 5000) { streamsTruncated = true; break; }
+      const { data: page, error: pageError } = await admin
+        .from("stream_links")
+        .select("id,match_id,label,resolution,stream_type,stream_url,referer,origin,use_webview,is_active,priority,available_from,expires_at,health_status,key_id,key_data")
+        .in("match_id", matchIds).eq("is_active", true).eq("use_webview", false)
+        .order("priority", { ascending: true }).order("id", { ascending: true })
+        .range(offset, offset + 999);
+      if (pageError) throw pageError;
+      streams.push(...((page ?? []) as StreamRow[]));
+      if ((page ?? []).length < 1000) break;
+    }
 
     const now = Date.now();
-    const lines = ((streams ?? []) as StreamRow[])
+    const lines = streams
       .filter((row) => {
         if (!row.stream_url?.trim()) return false;
 
@@ -177,6 +190,7 @@ Deno.serve(async (req) => {
       ok: true,
       count: lines.length,
       generated_at: new Date().toISOString(),
+      truncated: matchesTruncated || streamsTruncated,
       lines,
     });
     cachedFeed = { at: Date.now(), body };

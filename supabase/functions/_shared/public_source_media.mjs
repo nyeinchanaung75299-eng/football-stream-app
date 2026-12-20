@@ -1,3 +1,4 @@
+import { readLimitedText } from './limited_body.mjs';
 // Bounded reads of public provider pages. No cookies, credentials, page JS or
 // authentication challenges are executed by this discovery code.
 export function publicSourceUrl(value, base) {
@@ -44,9 +45,9 @@ export async function readPublicSource(value, {fetcher = fetch, timeoutMs = 5000
       }
       if (kind === 'html' && type && !/text\/html|application\/xhtml\+xml/i.test(type)) throw Error('Source page is not HTML');
       if (kind === 'json' && type && !/json/i.test(type)) throw Error('Source did not return public JSON');
-      if (Number(response.headers?.get?.('content-length')) > 1500000) throw Error('Source page exceeds size limit');
-      const text = await response.text();
-      if (text.length > 1500000) throw Error('Source page exceeds size limit');
+      // Stream-count actual bytes (B2-08): a chunked or lying-length
+      // provider body must not be buffered whole before the cap applies.
+      const text = await readLimitedText(response, { limit: 1500000, signal: controller.signal });
       return {text, url: finalUrl, headers: response.headers};
     }
     throw Error('Too many source redirects');

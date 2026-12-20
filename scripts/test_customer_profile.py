@@ -1,6 +1,6 @@
 import json,tempfile,unittest
 from pathlib import Path
-from customer_profile import ROOT,load_profile,prepare
+from customer_profile import ROOT,load_profile,prepare,scan_binary
 class ProfileTests(unittest.TestCase):
  def test_two_customers_export_without_production_fallback(self):
   with tempfile.TemporaryDirectory() as tmp:
@@ -16,6 +16,16 @@ class ProfileTests(unittest.TestCase):
     self.assertNotIn('nca-admin',identity);self.assertNotIn('218156804573',identity)
     self.assertIn('CUSTOMER_FIREBASE_WEB_API_KEY',identity)
     self.assertFalse((Path(tmp)/name/'.github').exists())
+    # B2-40: Cloudflare/Vercel backend templates ship transformed.
+    self.assertEqual(report['backend_templates'],['cloudflare/','vercel/','supabase/'])
+    for template in ('cloudflare/public-api/src/index.js',
+                     'cloudflare/network-backup/_worker.js',
+                     'vercel/network-backup/api/proxy.js'):
+     text=(Path(tmp)/name/template).read_text()
+     self.assertNotIn('nyeinchanaung',text);self.assertNotIn('woggzixprvyjnfjzsglz',text)
+    wrangler=(Path(tmp)/name/'cloudflare/public-api/wrangler.toml').read_text()
+    self.assertIn('REPLACE_WITH_CUSTOMER_BINDING_ID',wrangler)
+    self.assertFalse((Path(tmp)/name/'user_app/assets/nca_icon.webp').exists())
     for app in ('admin_app','user_app'):
      pubspec=(Path(tmp)/name/app/'pubspec.yaml').read_text()
      if 'assets/customer_icon.png' in pubspec:
@@ -43,4 +53,8 @@ class ProfileTests(unittest.TestCase):
    for logo in [str(ROOT/'customer_profiles/assets/demo-a.png'),'customer_profiles/../customer_profiles/assets/demo-a.png']:
     p['logo_png']=logo;profile.write_text(json.dumps(p))
     with self.assertRaises(ValueError):load_profile(profile)
+ def test_binary_scan_rejects_production_markers_and_unknown_types(self):
+  with self.assertRaises(ValueError):scan_binary('icon.png',b'\x89PNG woggzixprvyjnfjzsglz')
+  with self.assertRaises(ValueError):scan_binary('payload.bin',b'\x00\x01')
+  scan_binary('icon.png',b'\x89PNG clean')
 if __name__=='__main__':unittest.main()

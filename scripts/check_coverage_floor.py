@@ -1,33 +1,93 @@
 #!/usr/bin/env python3
-"""Quality-12 coverage floor (ratchet).
+"""Q2-08/Quality-12 coverage floor (ratchet), fail-closed.
 
-Usage: check_coverage_floor.py <lcov.info> <floor-percent> [label]
-Fails when line coverage is below the floor. Floors live in
-scripts/coverage_floors.json, start deliberately low, and must only ever
-be raised (ratchet) as tests are added -- never lowered to make CI pass.
+Usage:
+  check_coverage_floor.py <lcov.info> <floor-percent> [label]
+  check_coverage_floor.py --app <admin_app|user_app> <lcov.info>
+
+The --app form reads the floor from scripts/coverage_floors.json so CI and
+`make coverage-floor` cannot drift from the committed floors. Missing,
+empty, or malformed lcov FAILS (exit 1) instead of being skipped: the
+admin segfault fallback that re-runs tests without coverage must not
+silently bypass the floor (wire this into the verify workflow; see
+docs/QUALITY_GATES.md). Floors only ever rise; never lower one to make a
+run pass -- add tests instead.
 """
+import json
 import pathlib
 import sys
 
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+FLOORS = ROOT / "scripts" / "coverage_floors.json"
+
+
+class CoverageError(Exception):
+    pass
+
 
 def line_coverage(lcov: pathlib.Path) -> float:
+    if not lcov.is_file():
+        raise CoverageError(
+            f"{lcov} does not exist; coverage was not collected. "
+            "Failing closed instead of skipping the floor (Q2-08)."
+        )
     found = hit = 0
-    for line in lcov.read_text(errors="ignore").splitlines():
-        if line.startswith("LF:"):
-            found += int(line[3:] or 0)
-        elif line.startswith("LH:"):
-            hit += int(line[3:] or 0)
+    for lineno, line in enumerate(
+        lcov.read_text(errors="ignore").splitlines(), start=1
+    ):
+        for prefix in ("LF:", "LH:"):
+            if line.startswith(prefix):
+                try:
+                    value = int(line[len(prefix):].strip())
+                except ValueError:
+                    raise CoverageError(
+                        f"{lcov}:{lineno}: malformed {prefix} value "
+                        f"{line[len(prefix):]!r}"
+                    ) from None
+                if prefix == "LF:":
+                    found += value
+                else:
+                    hit += value
     if found == 0:
-        raise SystemExit(f"No line data in {lcov}; coverage was not collected.")
+        raise CoverageError(
+            f"No line data in {lcov}; coverage was not collected. "
+            "Failing closed instead of skipping the floor (Q2-08)."
+        )
+    if hit > found:
+        raise CoverageError(
+            f"{lcov}: LH ({hit}) exceeds LF ({found}); malformed lcov."
+        )
     return 100.0 * hit / found
 
 
-def main() -> int:
-    if len(sys.argv) < 3:
-        raise SystemExit(__doc__)
-    lcov, floor = pathlib.Path(sys.argv[1]), float(sys.argv[2])
-    label = sys.argv[3] if len(sys.argv) > 3 else str(lcov)
-    pct = line_coverage(lcov)
+def floor_for_app(app: str) -> float:
+    floors = json.loads(FLOORS.read_text())
+    if app not in floors:
+        known = ", ".join(k for k in floors if not k.startswith("_"))
+        raise CoverageError(f"Unknown app {app!r}; floors defined for: {known}")
+    return float(floors[app])
+
+
+def main(argv: list[str]) -> int:
+    args = argv[1:]
+    try:
+        if args[:1] == ["--app"]:
+            if len(args) != 3:
+                raise CoverageError(__doc__)
+            label = args[1]
+            floor = floor_for_app(args[1])
+            lcov = pathlib.Path(args[2])
+        else:
+            if len(args) < 2:
+                raise CoverageError(__doc__)
+            lcov, floor = pathlib.Path(args[0]), float(args[1])
+            label = args[2] if len(args) > 2 else str(lcov)
+        if not 0.0 <= floor <= 100.0:
+            raise CoverageError(f"Floor {floor} is outside 0-100 percent.")
+        pct = line_coverage(lcov)
+    except (CoverageError, ValueError, OSError, json.JSONDecodeError) as error:
+        print(f"FAIL: {error}")
+        return 1
     print(f"{label} line coverage: {pct:.2f}% (floor {floor:.2f}%)")
     if pct < floor:
         print("Below floor. Add tests; do not lower the floor (ratchet).")
@@ -36,4 +96,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv))
