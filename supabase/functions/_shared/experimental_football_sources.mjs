@@ -723,13 +723,75 @@ export async function experimentalMatches(source, {fetcher = fetch, now = Date.n
   };
 }
 
+// Roxie "Stream 1 (PC)" pages publish a same-host /raw/... iframe whose
+// player config is a plain EPG_LINKS JSON literal: [{u: mpd, k: key_id,
+// y: key_data}]. Parse that literal as data only (never evaluate page JS),
+// validate the ClearKey pair shape, and cap the entries. The raw page
+// redirects home without a Referer, so pass the match page as referer.
+function roxieEpgLinksLiteral(html) {
+  const start = String(html).search(/\bEPG_LINKS\s*=\s*\[/);
+  if (start < 0) return null;
+  const open = String(html).indexOf('[', start);
+  let depth = 0, inString = false, escaped = false;
+  for (let i = open; i < html.length && i - open <= 20000; i++) {
+    const ch = html[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '[' || ch === '{') depth++;
+    else if (ch === ']' || ch === '}') {
+      depth--;
+      if (depth === 0) {
+        try {
+          const value = JSON.parse(html.slice(open, i + 1));
+          return Array.isArray(value) ? value : null;
+        } catch (_) { return null; }
+      }
+    }
+  }
+  return null;
+}
+
+async function roxiePcDashMedia(html, page, {fetcher = fetch} = {}) {
+  const literal = String(html).match(
+    /\bpcStreamUrl\s*=\s*['"]([^'"]{1,200})['"]/i)?.[1];
+  if (!literal) return [];
+  const rawUrl = publicSourceUrl(literal, page);
+  // Same-host only: a publisher page must not point the detector (with its
+  // Referer) at an arbitrary third-party player.
+  if (!rawUrl || new URL(rawUrl).hostname !== new URL(page).hostname) return [];
+  let read;
+  try {
+    read = await readPublicSource(rawUrl, {fetcher, timeoutMs: 2500,
+      allowedHosts: [new URL(page).hostname], referer: page});
+  } catch (_) { return []; }
+  const entries = roxieEpgLinksLiteral(read.text) ?? [];
+  const lines = [];
+  for (const entry of entries.slice(0, 6)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const url = publicSourceUrl(entry.u, read.url);
+    const keyId = String(entry.k ?? '').toLowerCase();
+    const keyData = String(entry.y ?? '').toLowerCase();
+    if (!url || !/\.mpd$/i.test(new URL(url).pathname)) continue;
+    if (!/^[0-9a-f]{32}$/.test(keyId) || !/^[0-9a-f]{32}$/.test(keyData)) continue;
+    lines.push({url, stream_type: 'dash', key_id: keyId, key_data: keyData,
+      referer: read.url, origin: new URL(read.url).origin});
+  }
+  return lines;
+}
+
 // Roxie publishes a small stream-path + host-list player configuration. Read
 // those literal values only; never evaluate its player/advertising JavaScript.
 export async function configuredRoxiePublicMedia(source, html, page, {fetcher = fetch} = {}) {
   if (source!=='roxie') return [];
+  const dash = await roxiePcDashMedia(html, page, {fetcher});
   const root=html.match(/return\s*`https:\/\/\$\{subdomain\}\.([a-z0-9.-]+)\/\$\{streamPath\}`/i)?.[1];
   const fallback=html.match(/function\s+getRandomStream\s*\(\s*streamPath\s*,\s*subdomain\s*=\s*['"]([a-z0-9-]+)['"]/i)?.[1];
-  if (!root||!fallback) return [];
+  if (!root||!fallback) return dash;
   const domains=[root];
   const file=html.match(/fetch\(\s*['"]([^'"]+\.txt)['"]\s*\)/i)?.[1];
   const listUrl=file&&publicSourceUrl(file,page);
@@ -745,7 +807,15 @@ export async function configuredRoxiePublicMedia(source, html, page, {fetcher = 
       if(url)urls.add(url);
     }
   }
-  return [...urls].slice(0,6).map(url=>({url,referer:page,origin:new URL(page).origin}));
+  const hls=[...urls].slice(0,6).map(url=>({url,referer:page,origin:new URL(page).origin}));
+  // DASH (Stream 1 PC) first, then HLS; dedupe by URL + key pair so the
+  // same manifest published with two keys is not collapsed into one line.
+  const merged=new Map();
+  for(const line of [...dash,...hls]) {
+    const identity=[line.url,line.key_id??'',line.key_data??''].join('|');
+    if(!merged.has(identity))merged.set(identity,line);
+  }
+  return [...merged.values()].slice(0,12);
 }
 
 export async function experimentalStreams(source, body, {fetcher = fetch} = {}) {
@@ -806,7 +876,8 @@ export async function experimentalStreams(source, body, {fetcher = fetch} = {}) 
     : await discoverPublicMedia(mediaPage,{fetcher,deadline,
         firstHtml:chosenWatchUrl ? null : firstHtml,
         initialAllowedHosts:[new URL(mediaPage).hostname]});
-  result.lines = [...new Map([...result.lines,...configured].map(line=>[line.url,line])).values()];
+  result.lines = [...new Map([...result.lines,...configured].map(line=>[
+    [line.url,line.key_id??'',line.key_data??''].join('|'),line])).values()];
   if (!result.lines.length && result.failures.some(error=>error.includes('outside configured provider'))) {
     throw Error('Source redirected outside configured provider');
   }
