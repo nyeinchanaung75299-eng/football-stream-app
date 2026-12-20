@@ -903,14 +903,19 @@ export async function configuredRoxiePublicMedia(source, html, page, {fetcher = 
   const root=html.match(/return\s*`https:\/\/\$\{subdomain\}\.([a-z0-9.-]+)\/\$\{streamPath\}`/i)?.[1];
   const fallback=html.match(/function\s+getRandomStream\s*\(\s*streamPath\s*,\s*subdomain\s*=\s*['"]([a-z0-9-]+)['"]/i)?.[1];
   if (!root||!fallback) return dash;
-  const domains=[root];
+  const listed=[];
   const file=html.match(/fetch\(\s*['"]([^'"]+\.txt)['"]\s*\)/i)?.[1];
   const listUrl=file&&publicSourceUrl(file,page);
   if (listUrl&&new URL(listUrl).hostname===new URL(page).hostname) {
     try {const r=await readPublicSource(listUrl,{fetcher,kind:'text',timeoutMs:1200});
-      for(const host of r.text.split(/[\s,]+/))if(/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host))domains.push(host);
+      for(const host of r.text.split(/[\s,]+/))if(/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host))listed.push(host);
     }catch(_){/* The publisher's explicit fallback remains available. */}
   }
+  // Mirror the publisher player: it picks a listed domain and uses the
+  // hardcoded root only when the list is empty. That root can be a parked
+  // domain serving HTML instead of a manifest (shadow-ran.online, Dec 2026),
+  // so never emit it alongside listed domains.
+  const domains=listed.length?listed:[root];
   const urls=new Set();
   for(const m of html.matchAll(/getRandomStream\(\s*['"]([a-z0-9_-]+\.m3u8)['"]\s*(?:,\s*['"]([a-z0-9-]+)['"])?\s*\)/gi)) {
     for(const domain of [...new Set(domains)].slice(0,3)) {

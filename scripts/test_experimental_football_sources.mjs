@@ -79,6 +79,17 @@ test('Roxie literal configuration is read without evaluating player JS',async()=
  assert.equal(r.length,1);assert.equal(r[0].url,'https://admin2.media.example.org/live.m3u8');
  assert.equal((await configuredRoxiePublicMedia('camel',html,'https://www.camel1.tv/')).length,0);
 });
+test('Roxie HLS uses listed domains, never the parked fallback root',async()=>{
+ const html="<button onclick=\"getRandomStream('dep.m3u8', 'admin2')\">Stream 2</button>"+
+ "<script>fetch('domainsz77.txt');function getRandomStream(streamPath, subdomain = 'admin2'){"+
+ "if(domains.length===0){return `https://${subdomain}.parked.example.org/${streamPath}`;}"+
+ "return `https://${subdomain}.${randomDomain}/${streamPath}`;}</script>";
+ const fetcher=pages({'https://roxiestreams.su/domainsz77.txt':'live.example.org\n'});
+ const r=await configuredRoxiePublicMedia('roxie',html,
+  'https://roxiestreams.su/soccer-streams-3',{fetcher});
+ assert.deepEqual(r.map(line=>line.url),
+  ['https://admin2.live.example.org/dep.m3u8']);
+});
 test('Roxie table clock follows published Pacific timezone including daylight saving',async()=>{
  for(const [date,utc] of [['November 13, 2026 9:00 AM','2026-11-13T17:00:00.000Z'],['July 13, 2026 9:00 AM','2026-07-13T16:00:00.000Z']]) {
   const html='<tr><td>Moldova vs Kazakhstan</td><td class="event-start-time">'+date+'</td><td><a href="/soccer/moldova-vs-kazakhstan">Moldova vs Kazakhstan</a></td></tr>';
