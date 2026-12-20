@@ -265,6 +265,62 @@ test('Roxie fast path uses published HLS config without crawling extra players',
   assert.deepEqual(calls,[page]);
 });
 
+test('Roxie Stream 1 (PC) raw page yields DASH lines with key pair plus HLS',async()=>{
+  const page='https://roxiestreams.su/soccer-streams-12';
+  const raw='https://roxiestreams.su/raw/nbceast';
+  const kid='0123456789abcdef0123456789abcdef';
+  const key='fedcba9876543210fedcba9876543210';
+  const html=[
+    "var pcStreamUrl = '/raw/nbceast';",
+    'function getRandomStream(streamPath, subdomain = "admin2") {',
+    '  return `https://${subdomain}.roxiecdn.example.org/${streamPath}`;',
+    '}',
+    "getRandomStream('main.m3u8', 'admin2');",
+  ].join('\n');
+  const rawHtml='<script data-epg-links data-kind="keys">var EPG_LINKS = '+
+    JSON.stringify([
+      {u:'https://cdn.example.org/live/cenc.mpd',k:kid,y:key},
+      {u:'https://cdn.example.org/live/cenc.mpd',k:kid,y:key},
+      {u:'https://cdn.example.org/live/bad.mpd',k:'not-hex',y:key},
+      {u:'https://cdn.example.org/live/notdash.m3u8',k:kid,y:key},
+    ])+';</script>';
+  const seen=[];
+  const fetcher=async (url,options)=>{
+    seen.push([String(url),options?.headers?.Referer??null]);
+    return new Response(String(url)===raw?rawHtml:html,
+      {headers:{'content-type':'text/html'}});
+  };
+  const result=await experimentalStreams('roxie',{page_url:page},{fetcher});
+  assert.equal(result.lines.length,2);
+  const dash=result.lines[0];
+  assert.equal(dash.url,'https://cdn.example.org/live/cenc.mpd');
+  assert.equal(dash.stream_type,'dash');
+  assert.equal(dash.key_id,kid);
+  assert.equal(dash.key_data,key);
+  assert.equal(dash.referer,raw);
+  assert.equal(dash.origin,'https://roxiestreams.su');
+  assert.equal(result.lines[1].stream_type,'hls');
+  // Raw page is fetched same-host with the match page as Referer.
+  assert.deepEqual(seen.filter(([url])=>url===raw),[[raw,page]]);
+});
+
+test('Roxie pcStreamUrl pointing off-host is never fetched',async()=>{
+  const page='https://roxiestreams.su/soccer-streams-99';
+  const html="var pcStreamUrl = 'https://foreign.example.org/raw/x';"+
+    'function getRandomStream(streamPath, subdomain = "admin2") {'+
+    'return `https://${subdomain}.roxiecdn.example.org/${streamPath}`;}'+
+    "getRandomStream('main.m3u8','admin2');";
+  const calls=[];
+  const fetcher=async url=>{
+    calls.push(String(url));
+    return new Response(html,{headers:{'content-type':'text/html'}});
+  };
+  const result=await experimentalStreams('roxie',{page_url:page},{fetcher});
+  assert.equal(result.lines.length,1);
+  assert.equal(result.lines[0].stream_type,'hls');
+  assert.deepEqual(calls,[page]);
+});
+
 test('CricHD redirect retains only published, numbered browser Watch pages', async () => {
   const old = 'https://crichd.pk/sports/soccer-streams';
   const catalog = 'https://footystreams.pk/soccer-streams';
