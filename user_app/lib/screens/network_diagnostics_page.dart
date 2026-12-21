@@ -8,6 +8,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../error_logging.dart';
 import '../playback_routes.dart';
 import '../app_update_service.dart';
 import '../network_endpoints.dart';
@@ -454,7 +455,9 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
       // not video relaying or downloading.
       try {
         await response.stream.first.timeout(const Duration(seconds: 2));
-      } catch (_) {}
+      } catch (error, stack) {
+        logCaughtError('network diagnostics', error, stack);
+      }
 
       _add(
         _DiagResult(

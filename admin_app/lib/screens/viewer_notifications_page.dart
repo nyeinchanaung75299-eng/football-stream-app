@@ -393,7 +393,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
                   },
                   decoration: const InputDecoration(
                     labelText: 'Test device code *',
-                    helperText: 'Paste once — saved on this Admin device. Viewer: Settings shows the installation code; announcements must be enabled there.',
+                    helperText: 'Paste once — saved on this Admin device. Use the test code from your own Viewer device (announcements must be enabled there). If the Viewer does not show a code yet, update the Viewer app first.',
                   ),
                 ),
                 const SizedBox(height: 8),

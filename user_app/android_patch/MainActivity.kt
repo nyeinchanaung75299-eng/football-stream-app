@@ -184,6 +184,11 @@ class MainActivity : FlutterActivity() {
                     putExtra("matchId", call.argument<String>("matchId").orEmpty())
                     putExtra("sessionId", sessionId)
                     putExtra("watchTappedAtMs", call.argument<Number>("watchTappedAtMs")?.toLong() ?: 0L)
+                    putExtra("startPositionSeconds", call.argument<Number>("startPositionSeconds")?.toInt() ?: 0)
+                    putExtra("scoreLabel", call.argument<String>("scoreLabel").orEmpty())
+                    putExtra("sleepTimerMinutes", call.argument<Number>("sleepTimerMinutes")?.toInt() ?: 0)
+                    putExtra("backgroundPlay", call.argument<Boolean>("backgroundPlay") ?: false)
+                    putExtra("statsForNerds", call.argument<Boolean>("statsForNerds") ?: false)
                 })
             } catch (_: Exception) {
                 NativePlayerActivity.cancelOpeningSession(sessionId)

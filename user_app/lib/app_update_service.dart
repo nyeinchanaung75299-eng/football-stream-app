@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'error_logging.dart';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -169,7 +170,8 @@ class AppUpdateService {
           ? 'V$latestVersion'
           : 'V$latestVersion ($latestBuild)';
       return 'Installed $installed • Latest $latest';
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('app_update_service', error, stack);
       return 'Version unavailable';
     }
   }
@@ -205,7 +207,8 @@ class AppUpdateService {
         if (validViewerRelease(candidate)) {
           return (manifest: candidate, abiMismatch: abiMismatch);
         }
-      } catch (_) {
+      } catch (error, stack) {
+      logCaughtError('app_update_service', error, stack);
         continue;
       }
     }
@@ -409,7 +412,8 @@ class AppUpdateService {
             await _download(context, apkUrl, apkSha256, action: chosen!);
         if (!mandatory || installed) break;
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('app_update_service', error, stack);
       await AnalyticsService.capture(
         'update check failed',
         properties: {'manual': force, 'reason': 'unexpected_error'},

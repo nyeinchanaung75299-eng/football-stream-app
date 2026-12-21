@@ -1,12 +1,18 @@
 {
-  "name": "NCA",
+  "name": "NCA Football Live",
   "short_name": "NCA",
   "start_url": ".",
   "display": "standalone",
   "background_color": "#f6f8f7",
   "theme_color": "#f6f8f7",
-  "description": "NCA live viewer",
+  "description": "ဘောလုံးပွဲစဉ်များ တိုက်ရိုက်ကြည့်ရှုရန်",
   "icons": [
+    {
+      "src": "icons/Icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
     {
       "src": "icons/Icon-512.png",
       "sizes": "512x512",
@@ -23,5 +29,9 @@
   "lang": "my",
   "dir": "ltr",
   "scope": ".",
-  "id": "."
+  "id": ".",
+  "categories": [
+    "sports",
+    "entertainment"
+  ]
 }

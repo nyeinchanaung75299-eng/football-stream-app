@@ -104,7 +104,11 @@ jobs:
 
   relay:
     # W3-21: the relay's own test suite gates every run, including
-    # vercel-only changes that skip the Flutter build.
+    # vercel-only changes that skip the Flutter build. Q3-6: on
+    # non-vercel PRs Verify Apps quality-guards already ran
+    # test_proxy.mjs, so do not run it a second time here.
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.vercel_only == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

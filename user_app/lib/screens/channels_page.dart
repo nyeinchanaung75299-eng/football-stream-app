@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../error_logging.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -24,6 +25,8 @@ import '../viewer_navigation.dart';
 import '../live_feed_controller.dart';
 import '../viewer_tab_cache.dart';
 import '../viewer_language.dart';
+import '../viewer_helpers.dart';
+import '../viewer_preferences.dart';
 
 class ChannelsPage extends StatefulWidget {
   const ChannelsPage({super.key, this.active = true, this.onTabSelected});
@@ -61,6 +64,7 @@ class _ChannelsPageState extends State<ChannelsPage>
   bool guideLoaded = false;
   final library = ChannelLibrary.instance;
   String libraryFilter = 'all';
+  String _sortMode = 'default'; // F2#52 default|az|recent
   // V25: debounced search + memoised per-channel search results.
   Timer? _searchDebounce;
   String _appliedSearch = '';
@@ -131,7 +135,8 @@ class _ChannelsPageState extends State<ChannelsPage>
       _guideRows = data['channels'] as List? ?? const [];
       _epgLoadedAt = DateTime.now();
       _rebuildGuide();
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
       // Keep channel grid interactive when guide or relay is offline.
     }
   }
@@ -259,7 +264,8 @@ class _ChannelsPageState extends State<ChannelsPage>
           }
         });
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
       /* Channel and team search remain usable without fixtures. */
     }
   }
@@ -285,7 +291,8 @@ class _ChannelsPageState extends State<ChannelsPage>
       };
       ViewerTabCache.rememberChannelGroups(positions);
       if (mounted) setState(() => groupPositions = positions);
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
       // Keep default category order when its metadata can't be loaded.
     }
   }
@@ -344,8 +351,13 @@ class _ChannelsPageState extends State<ChannelsPage>
     // V1: Cloudflare/independent first, Vercel gated last (and only for
     // catalog/stream lists). A recently verified Vercel route may lead.
     final ordered = publicApiBases();
+    // IMP-A7: a retry must not jump straight to Vercel. Vercel stays
+    // gated last behind every regular route (pending check below).
     final bases = viaVercel
-        ? [vercelBackupBase]
+        ? [
+            ...ordered.where((base) => base != vercelBackupBase),
+            vercelBackupBase,
+          ]
         : expectedChannelList != null
         ? ordered
         : ordered.where((base) => base != vercelBackupBase).toList();
@@ -440,7 +452,8 @@ class _ChannelsPageState extends State<ChannelsPage>
           'channels': channels,
         }),
       );
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
       // Cache is optional and must never block browsing or playback.
     }
   }
@@ -495,7 +508,8 @@ class _ChannelsPageState extends State<ChannelsPage>
       setState(() {
         _lastChannels = rows;
       });
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
       // Missing/corrupt or expired snapshots are treated as cache misses.
     }
   }
@@ -519,7 +533,8 @@ class _ChannelsPageState extends State<ChannelsPage>
         }
         return Map<String, dynamic>.from(data);
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
       // Fall back to the regular catalog routes if the edge cache fails.
     }
     return null;
@@ -582,7 +597,8 @@ class _ChannelsPageState extends State<ChannelsPage>
       if (!ViewerTabCache.channelMatchesFresh) {
         unawaited(_loadMatchChoices());
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
       if (!silent && mounted) {
         final hasSavedChannels = _lastChannels?.isNotEmpty ?? false;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -666,7 +682,12 @@ class _ChannelsPageState extends State<ChannelsPage>
           })
           .whereType<Map<String, dynamic>>()
           .toList();
-      // V25: rank lines (healthy/HLS first) instead of always line 0.
+      // V25/B1#3: rank lines (healthy/HLS first, data-saver aware).
+      final ranked = rankLines(lines,
+          preferLowData: ViewerPreferences.instance.dataSaver);
+      lines
+        ..clear()
+        ..addAll(ranked);
       lines.sort((a, b) {
         int health(Map<String, dynamic> row) =>
             switch ((row['healthStatus'] ?? 'unknown').toString()) {
@@ -707,7 +728,7 @@ class _ChannelsPageState extends State<ChannelsPage>
       }
       final playerLines = playbackSources(
         lines,
-        useVercel: viaVercel ? true : null,
+        useVercel: null, // IMP-A7: gated route choice, never forced Vercel
         // Non-DRM lines need no Vercel recovery route; DRM/ClearKey lines
         // keep it so no-VPN playback can still reach the license POST.
         fallbackForDrmOnly: true,
@@ -716,7 +737,7 @@ class _ChannelsPageState extends State<ChannelsPage>
       );
       NativePlayer.prewarm(sources: playerLines);
       var selectedIndex = 0;
-      if (playerLines.length > 1) {
+      if (playerLines.length > 1 && !ViewerPreferences.instance.autoBestLine) {
         // Loading is done; don't spin behind the chooser sheet.
         if (mounted) setState(() => _openingChannel = null);
         // V3-26: let the user pick when several lines exist.
@@ -765,7 +786,10 @@ class _ChannelsPageState extends State<ChannelsPage>
         watchTappedAtMs: watchTappedAtMs,
       );
       unawaited(library.recordRecent(id).catchError((Object _) {}));
-    } catch (_) {
+      unawaited(ViewerPreferences.instance.recordWatched(
+          title: channel['name']?.toString() ?? 'Channel', channelId: id));
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
       if (mounted) {
         // Do not expose upstream URLs, auth tokens or internal error strings.
         // V25: retry target/label follow the route already used. When the
@@ -854,7 +878,8 @@ class _ChannelsPageState extends State<ChannelsPage>
         );
         if (!opened) throw StateError('Telegram unavailable');
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -864,6 +889,12 @@ class _ChannelsPageState extends State<ChannelsPage>
       }
     }
   }
+
+  Widget _initialsAvatar(String title) => CircleAvatar(
+        radius: 26,
+        child: Text(nameInitials(title),
+            style: const TextStyle(fontWeight: FontWeight.w900)),
+      );
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -893,6 +924,8 @@ class _ChannelsPageState extends State<ChannelsPage>
               autocorrect: false,
               enableSuggestions: false,
               textInputAction: TextInputAction.search,
+              onSubmitted: (value) =>
+                  ViewerPreferences.instance.recordSearch(value),
               decoration: InputDecoration(
                 hintText: viewerText(context, 'Search channels, teams or matches', 'ချန်နယ်၊ အသင်း ရှာရန်'),
                 prefixIcon: const Icon(Icons.search),
@@ -933,7 +966,29 @@ class _ChannelsPageState extends State<ChannelsPage>
       builder: (context, snapshot) {
         final rows = snapshot.hasData ? snapshot.data : _lastChannels;
         if (rows == null && !snapshot.hasError) {
-          return const Center(child: CircularProgressIndicator());
+          // F3#64 skeleton cards instead of a bare spinner.
+          return Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(children: [
+              const LinearProgressIndicator(),
+              const SizedBox(height: 12),
+              for (var i = 0; i < 4; i++)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Container(
+                    key: ValueKey('channel-skeleton-$i'),
+                    height: 84,
+                    decoration: BoxDecoration(
+                      color: Theme.of(context)
+                          .colorScheme
+                          .surfaceContainerHighest
+                          .withValues(alpha: .5),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                ),
+            ]),
+          );
         }
         if (rows == null) {
           return Center(
@@ -1002,7 +1057,7 @@ class _ChannelsPageState extends State<ChannelsPage>
         // V3-24: memoise filtered/ordered groups across rebuilds.
         final filteredKey =
             '${identityHashCode(rows)}|$_appliedSearch|$activeGroup|'
-            '$libraryFilter|$selectedMatchId|$_guideEpoch|'
+            '$libraryFilter|$_sortMode|$selectedMatchId|$_guideEpoch|'
             '${library.favorites.length}|${library.recent.length}';
         final List<MapEntry<String, List<Map<String, dynamic>>>>
             orderedEntries;
@@ -1028,7 +1083,15 @@ class _ChannelsPageState extends State<ChannelsPage>
                 )
                 .add(row);
           }
-          if (libraryFilter == 'recent') {
+          // F2#52 channel sort within each group.
+          if (_sortMode == 'az') {
+            for (final groupRows in groups.values) {
+              groupRows.sort((a, b) => (a['name'] ?? '')
+                  .toString()
+                  .toLowerCase()
+                  .compareTo((b['name'] ?? '').toString().toLowerCase()));
+            }
+          } else if (_sortMode == 'recent' || libraryFilter == 'recent') {
             final recentRank = <String, int>{
               for (var i = 0; i < library.recent.length; i++)
                 library.recent[i]: i,
@@ -1255,6 +1318,19 @@ class _ChannelsPageState extends State<ChannelsPage>
                                 selectedGroup = 'All';
                               }),
                             ),
+                          FilterChip(
+                            label: Text(viewerText(context, 'A-Z', 'A-Z')),
+                            selected: _sortMode == 'az',
+                            onSelected: (selected) => setState(
+                                () => _sortMode = selected ? 'az' : 'default'),
+                          ),
+                          FilterChip(
+                            label: Text(viewerText(
+                                context, 'Recent first', 'မကြာသေးမီ အရင်')),
+                            selected: _sortMode == 'recent',
+                            onSelected: (selected) => setState(() =>
+                                _sortMode = selected ? 'recent' : 'default'),
+                          ),
                         ],
                       ),
                     ],
@@ -1382,9 +1458,9 @@ class _ChannelsPageState extends State<ChannelsPage>
                                                 value: image,
                                                 channelId: channel['id']
                                                     ?.toString(),
-                                                fallback: const Icon(Icons.tv),
+                                                fallback: _initialsAvatar(title),
                                               )
-                                            : const Icon(Icons.tv, size: 38),
+                                            : _initialsAvatar(title),
                                       ),
                                       if (opening)
                                         ColoredBox(

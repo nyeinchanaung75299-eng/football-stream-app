@@ -18,9 +18,16 @@ stamps, same-origin mirrors and release metadata keep working. Root and
 extensionless viewer deep links (root and prefixed) boot the viewer shell
 with 200 (W3-5). Cache policy (W-37/W3-6/W3-16): HTML/JSON `s-maxage=60` +
 stale-while-revalidate and never immutable; build-stamped `?v=` *asset*
-files (js/wasm/font/image only) immutable for a year; vendor/CanvasKit/
-fonts/icons a day + at most a day of SWR so a Flutter upgrade cannot serve
-a mixed-version engine for a week. Security headers are set on all routes;
+files (js/wasm/font/image only, incl. the external deferred `player.js`)
+immutable for a year in browser and CDN, so repeat visits cost zero
+Vercel bandwidth (W3-1); the stamp step renames `canvaskit/` to
+`canvaskit-<build>/` and the bootstrap points `canvasKitBaseUrl` there,
+so engine files are build-addressed and immutable too instead of an
+unstamped mixed-version risk. Unstamped vendor/fonts/icons keep a day +
+at most a day of SWR. `/lite` serves the CanvasKit-free schedule page
+(Cloudflare first, relay only as no-VPN fallback). The viewer bundle
+itself stays on this entry: redirecting it to GitHub Pages/Cloudflare
+would break the no-VPN path this entry exists for. Security headers are set on all routes;
 admin paths (exact and nested) are `frame-ancestors 'none'`.
 
 There are no Functions, runtime dependencies, database credentials or Admin

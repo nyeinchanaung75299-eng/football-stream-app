@@ -71,9 +71,13 @@ def main() -> int:
                 app_dir / "index.html",
                 app_dir / "flutter_bootstrap.js",
                 app_dir / "main.dart.js",
+                app_dir / "player.js",
             ]
-            parts += sorted((app_dir / "canvaskit").glob("*.wasm"))
-            parts += sorted((app_dir / "canvaskit").glob("*.js"))
+            # W3-16: engine dir is renamed canvaskit-<build>/ at stamp time.
+            for engine_dir in sorted(app_dir.glob("canvaskit*")):
+                if engine_dir.is_dir():
+                    parts += sorted(engine_dir.glob("*.wasm"))
+                    parts += sorted(engine_dir.glob("*.js"))
             parts += sorted(app_dir.glob("assets/**/*.ttf"))
             total_gz = sum(
                 len(gzip.compress(part.read_bytes(), compresslevel=6))
@@ -97,7 +101,7 @@ def main() -> int:
         ):
             path = ROOT / pattern
             ok &= check(pattern, path.stat().st_size, ceiling)
-        for font in sorted((ROOT / "user_app/assets/fonts").glob("*.ttf")):
+        for font in sorted(ROOT.glob("*_app/assets/fonts/*.ttf")):
             ok &= check(
                 str(font.relative_to(ROOT)),
                 font.stat().st_size,

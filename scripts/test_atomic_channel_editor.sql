@@ -41,6 +41,6 @@ do $$ begin
 end $$;
 reset role;
 do $$ begin
- if has_function_privilege('anon','public.save_channel_editor(uuid,jsonb,jsonb,uuid[])','EXECUTE') then raise exception 'Anon can save'; end if;
+ if has_function_privilege('anon','public.save_channel_editor(uuid,jsonb,jsonb,uuid[],uuid)','EXECUTE') then raise exception 'Anon can save'; end if;
 end $$;
 rollback;

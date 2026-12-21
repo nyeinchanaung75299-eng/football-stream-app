@@ -47,6 +47,10 @@ REQUIRED_GATE_MARKERS = (
     "check_ruff_ratchet",
     "check_deployed_drift",
     "run_admin_coverage_chunks",
+    "version_code.py",
+    "backup_manifest_filename.py",
+    "publish_admin_only.py",
+    "write_mobile_ci_status.py",
 )
 REQUIRED_WORKFLOWS = ("security-scan.yml", "drift-check.yml")
 # Gates that must be blocking: their step may not carry continue-on-error.
@@ -161,6 +165,23 @@ def problems() -> tuple[list[str], list[str]]:
         for action in sorted(set(re.findall(r"uses:\s*(\./[\w./-]+)", text))):
             if not (ROOT / action / "action.yml").is_file():
                 found.append(f"{name}: local action {action} has no action.yml")
+    # Q3-30: no job may hang longer than the release build (45m);
+    # Q3-28: inline Python in workflows is ratcheted (extract to
+    # scripts/ with tests instead of growing heredocs). Ceiling is
+    # the 2026-12-21 count after extracting build/backup heredocs.
+    inline_python = 0
+    for name, text in sorted(files.items()):
+        inline_python += text.count("python3 - <<") + text.count("python3 -c")
+        for match in re.finditer(r"timeout-minutes:\s*(\d+)", text):
+            if int(match.group(1)) > 45:
+                found.append(
+                    f"{name}: timeout-minutes {match.group(1)} > 45 ceiling (Q3-30)"
+                )
+    if inline_python > 8:
+        found.append(
+            f"inline Python in workflows = {inline_python} (ceiling 8, Q3-28); "
+            "extract to scripts/ with a test"
+        )
     return found, warnings
 
 

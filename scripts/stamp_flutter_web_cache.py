@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shutil
 import sys
 from pathlib import Path
 from urllib.parse import quote
@@ -113,7 +114,7 @@ def stamp_flutter_web(build_dir: Path, build_id: str) -> None:
 
     asset_pattern = re.compile(
         r"""(?P<q>['"])(?P<asset>(?:vendor|canvaskit|icons|assets)/[A-Za-z0-9_./-]+"""
-        r"""\.(?:js|wasm|json|png|svg|woff2?|ttf)|manifest\.json)(?P=q)"""
+        r"""\.(?:js|wasm|json|png|svg|woff2?|ttf)|manifest\.json|player\.js)(?P=q)"""
     )
     updated_html, asset_count = asset_pattern.subn(stamp_asset, updated_html)
     updated_js, js_asset_count = asset_pattern.subn(stamp_asset, updated_js)
@@ -122,7 +123,9 @@ def stamp_flutter_web(build_dir: Path, build_id: str) -> None:
     # (fonts via FontManifest, PWA icons via manifest.json) get the same
     # stamp, so a release cannot pair a new bundle with a cached old
     # font/icon. CanvasKit filenames are engine-fixed and cannot carry a
-    # query; web-entry caps their SWR at a day instead.
+    # query, so the whole directory is renamed to canvaskit-<build>/
+    # below and flutter_bootstrap.js points canvasKitBaseUrl at it:
+    # build-addressed, immutable-cacheable, no mixed-version engine.
     extra_count = 0
     for relative in ("assets/FontManifest.json", "manifest.json"):
         manifest = build_dir / relative
@@ -141,6 +144,15 @@ def stamp_flutter_web(build_dir: Path, build_id: str) -> None:
         if count or font_count:
             manifest.write_text(stamped, encoding="utf-8")
             extra_count += count + font_count
+
+    # W3-16: rename (not copy, so bundle size is unchanged) the engine
+    # directory to its build-addressed name.
+    canvaskit = build_dir / "canvaskit"
+    if canvaskit.is_dir():
+        target = build_dir / f"canvaskit-{version}"
+        if target.exists():
+            shutil.rmtree(target)
+        canvaskit.rename(target)
 
     # W3-7: deploy-time HTML minification (comments + inter-tag whitespace
     # outside script/style) so the large inline player shell costs fewer

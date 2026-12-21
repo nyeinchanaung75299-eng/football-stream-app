@@ -270,11 +270,17 @@ test('The header timeout does not cut a healthy continuous media stream after 20
     return new Response(new ReadableStream({ start(controller) { stream = controller; } }), { headers: { 'Content-Type': 'video/x-flv' } });
   }, async () => {
     const response = await proxy(new Request(origin + '/p/test-token/video.flv'));
-    t.mock.timers.tick(30000);
+    // W3-14: a healthy stream keeps making progress, which re-arms the
+    // 30s idle bound; only a stalled/slow-trickle body is cut.
+    t.mock.timers.tick(25000);
     assert.equal(signal.aborted, false);
+    const reading = response.arrayBuffer();
     stream.enqueue(Uint8Array.from([70, 76, 86]));
+    await Promise.resolve();
+    t.mock.timers.tick(25000);
+    assert.equal(signal.aborted, false);
     stream.close();
-    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), Uint8Array.from([70, 76, 86]));
+    assert.deepEqual(new Uint8Array(await reading), Uint8Array.from([70, 76, 86]));
   });
 });
 
@@ -523,7 +529,17 @@ test('W3-2 middleware canonicalises junk-query public GETs at the edge', async (
   const junkHighlights = middleware(new Request(origin + '/highlights?t=123'));
   assert.equal(junkHighlights.headers.get('location'), origin + '/highlights');
   assert.equal(middleware(new Request(origin + '/matches?fresh=1')), undefined);
-  assert.equal(middleware(new Request(origin + '/tv-schedule?date=2026-12-21&days=2')), undefined);
+  const today = new Date().toISOString().slice(0, 10);
+  assert.equal(middleware(new Request(origin + '/tv-schedule?date=' + today + '&days=8')), undefined);
+  // W3-2: days=2 is not a guide size the Worker honours (it falls back
+  // to the 8-day default), so it canonicalises away instead of forking
+  // the CDN cache key; a date outside -2..+7 collapses the same way.
+  assert.equal(middleware(new Request(origin + '/tv-schedule?date=' + today + '&days=2'))
+    .headers.get('location'), origin + '/tv-schedule?date=' + today);
+  assert.equal(middleware(new Request(origin + '/tv-schedule?date=2020-01-01&days=8'))
+    .headers.get('location'), origin + '/tv-schedule?days=8');
+  assert.equal(middleware(new Request(origin + '/highlights?action=check'))
+    .headers.get('location'), origin + '/highlights');
   assert.equal(middleware(new Request(origin + '/matches', { method: 'POST', body: '{}' })), undefined);
   const logo = middleware(new Request(origin + '/api/channel-logo?id=123e4567-e89b-12d3-a456-426614174000&x=1'));
   assert.equal(logo.headers.get('location'), origin + '/api/channel-logo?id=123e4567-e89b-12d3-a456-426614174000');
@@ -588,9 +604,11 @@ test('W3-2 middleware strips junk values of allowlisted params', async () => {
     ['/matches?fresh=random', '/matches'],
     ['/matches?fresh=1&fresh=1', '/matches'],
     ['/tv-schedule?date=junk&days=999', '/tv-schedule'],
-    ['/tv-schedule?date=2026-12-21&days=2', null],
+    ['/tv-schedule?date=' + new Date().toISOString().slice(0, 10) + '&days=8', null],
     ['/channels?fresh=1', null],
-    ['/highlights?metadata_only=1', null],
+    ['/highlights?metadata_only=1', '/highlights'], // B3-06 unused param stripped
+    ['/matches?limit=10&offset=20', '/matches'], // B3-06 per-route allowlist
+    ['/sources/repository/matches?limit=50&offset=0', null],
     ['/sources/soco/matches?x=1', '/sources/soco/matches'],
     ['/api/channel-logo?id=junk&v=xyz', '/api/channel-logo'],
     ['/api/channel-logo?team=2964&v=abcdef0123456789abcdef01', null],
@@ -689,4 +707,34 @@ test('audit3 integration: middleware keeps highlights/source pagination, proxy s
     assert.equal(upstream.searchParams.has('refresh'), false);
     assert.equal(upstream.searchParams.has('metadata_only'), false);
   });
+});
+
+test('W3-14 media body is byte-capped while streaming', async () => {
+  const chunk = new Uint8Array(1024 * 1024);
+  await withFetch(async () => new Response(new ReadableStream({
+    pull(stream) { stream.enqueue(chunk); },
+  }), { headers: { 'Content-Type': 'video/mp2t' } }), async () => {
+    const response = await proxy(new Request(origin + '/p/tok/seg.ts',
+      { headers: { 'x-real-ip': '203.0.113.99' } }));
+    assert.equal(response.status, 200);
+    await assert.rejects(async () => {
+      const reader = response.body.getReader();
+      for (;;) { const { done } = await reader.read(); if (done) break; }
+    });
+  });
+});
+
+test('W3-13 empty client IP is bounded, not fail-open', async () => {
+  let calls = 0;
+  await withFetch(async () => { calls++; return Response.json({ ok: true }); },
+    async () => {
+      let limited = 0;
+      // service-health cap is 10/min/IP; the shared no-IP bucket is x8.
+      for (let i = 0; i < 90; i++) {
+        const response = await proxy(new Request(origin + '/service-health'));
+        if (response.status === 429) limited++;
+        await response.body?.cancel();
+      }
+      assert.ok(limited > 0, 'no-IP requests must eventually rate-limit');
+    });
 });

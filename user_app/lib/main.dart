@@ -12,6 +12,7 @@ import 'screens/viewer_tabs_page.dart';
 import 'theme_controller.dart';
 import 'viewer_connectivity.dart';
 import 'viewer_language.dart';
+import 'viewer_preferences.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -24,6 +25,7 @@ Future<void> main() async {
     ViewerLanguageController.instance.load(),
     restorePersistedPublicApiBase(),
     viewerConnectivityState(),
+    ViewerPreferences.instance.load(),
   ]).timeout(const Duration(milliseconds: 400), onTimeout: () => []);
   final backendReady = _initializeBackend();
   runApp(FootballViewerApp(backendReady: backendReady));
@@ -43,7 +45,8 @@ Future<void> _initializeBackend() async {
       publishableKey: anonKey,
     );
     await Supabase.initialize(url: url, anonKey: anonKey);
-  } catch (_) {
+  } catch (error, stack) {
+      logCaughtError('main', error, stack);
     // Supabase is optional for Viewer startup. Cloudflare/Vercel fallbacks
     // keep the public match list usable on restricted networks.
   }
@@ -66,7 +69,7 @@ class FootballViewerApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: Listenable.merge(
-          [AppThemeController.instance, ViewerLanguageController.instance]),
+          [AppThemeController.instance, ViewerLanguageController.instance, ViewerPreferences.instance]),
       builder: (context, _) {
         return MaterialApp(
           debugShowCheckedModeBanner: false,
@@ -77,9 +80,25 @@ class FootballViewerApp extends StatelessWidget {
           theme: AppTheme.light(),
           darkTheme: AppTheme.dark(),
           themeMode: AppThemeController.instance.mode,
+          // B1#14 font scale + F3#62/#63 low-end/reduced-motion: applied
+          // over the system settings, never replacing them.
+          builder: (context, child) {
+            final prefs = ViewerPreferences.instance;
+            final media = MediaQuery.of(context);
+            return MediaQuery(
+              data: media.copyWith(
+                textScaler: TextScaler.linear(
+                    media.textScaler.scale(1) * prefs.fontScale),
+                disableAnimations: media.disableAnimations ||
+                    prefs.reducedMotion ||
+                    prefs.lowEndMode,
+              ),
+              child: child ?? const SizedBox.shrink(),
+            );
+          },
           // V16: no automatic screen-view tracking; explicit events only.
           home: ViewerTabsPage(backendReady: backendReady,
-            initialMatchId: Uri.base.queryParameters['match']),
+            initialMatchId: Uri.base.queryParameters['match'] ?? Uri.base.queryParameters['channel']),
         );
       },
     );

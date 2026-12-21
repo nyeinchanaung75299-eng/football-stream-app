@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'error_logging.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'network_endpoints.dart';
@@ -67,7 +68,8 @@ class SourceRoutePolicy {
           (data['ok'] == true ||
               data['status'] == 'ok' ||
               data['service'] is String);
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('source_route_policy', error, stack);
       return false;
     }
   }

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+
 import '../widgets/admin_feedback.dart';
 import '../services/myanmar_time.dart';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 /// A deleted imported line is suppressed until an admin explicitly allows it.
@@ -16,10 +18,15 @@ class SuppressedSourceLinesPage extends StatefulWidget {
 class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
   late Future<List<Map<String, dynamic>>> _rows = _load();
   String? _busyKey;
+  int _limit = 200; // A3-40: load-more, never a silent cap
+  int _shown = 50;
   String _query = '';
   final _search = TextEditingController();
   @override
-  void dispose() { _search.dispose(); super.dispose(); }
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   Future<List<Map<String, dynamic>>> _load() async {
     final rows = await Supabase.instance.client
@@ -29,7 +36,7 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
           'channels(name),channel_source_catalog(name)',
         )
         .order('deleted_at', ascending: false)
-        .limit(200);
+        .limit(_limit);
     return List<Map<String, dynamic>>.from(rows);
   }
 
@@ -43,9 +50,10 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
     final key = '$entry:$channel:$sourceLine';
     if (_busyKey != null) return;
 
-    final name = (line['channels'] is Map
-        ? (line['channels'] as Map)['name']
-        : null)?.toString() ?? channel;
+    final name =
+        (line['channels'] is Map ? (line['channels'] as Map)['name'] : null)
+            ?.toString() ??
+        channel;
     final proceed = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
@@ -81,7 +89,9 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
       if (!mounted) return;
       if (deleted.isEmpty) {
         showAdminMessage(
-            context, 'No permission or line already allowed. Refresh and check.');
+          context,
+          'No permission or line already allowed. Refresh and check.',
+        );
       } else {
         showAdminMessage(
           context,
@@ -104,8 +114,10 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
               }
             } catch (_) {
               if (mounted) {
-                showAdminMessage(context,
-                    'Could not restore the deletion block. Refresh and check.');
+                showAdminMessage(
+                  context,
+                  'Could not restore the deletion block. Refresh and check.',
+                );
               }
             }
           },
@@ -114,9 +126,11 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
       _refresh();
     } catch (_) {
       if (mounted) {
-        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
+        (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
+          const SnackBar(
           content: Text('Could not allow this line. Check admin access.'),
-        ));
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => _busyKey = null);
@@ -135,7 +149,8 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
         ),
       ],
     ),
-    body: AdminMaxWidth(child: FutureBuilder<List<Map<String, dynamic>>>(
+    body: AdminMaxWidth(
+      child: FutureBuilder<List<Map<String, dynamic>>>(
       future: _rows,
       builder: (context, snapshot) {
         if (!snapshot.hasData && !snapshot.hasError) {
@@ -149,11 +164,21 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
           );
         }
         final allLines = snapshot.data!;
-        final lines = _query.isEmpty ? allLines : allLines.where((line) =>
+          final lines = _query.isEmpty
+              ? allLines
+              : allLines
+                    .where(
+                      (line) =>
             '${(line['channels'] as Map?)?['name']} ${(line['channel_source_catalog'] as Map?)?['name']} ${line['source_line_id']}'
-                .toLowerCase().contains(_query)).toList();
+                              .toLowerCase()
+                              .contains(_query),
+                    )
+                    .toList();
         return RefreshIndicator(
-          onRefresh: () async { _refresh(); await _rows; },
+            onRefresh: () async {
+              _refresh();
+              await _rows;
+            },
           child: ListView(
             padding: const EdgeInsets.all(14),
             children: [
@@ -168,48 +193,75 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
               ),
               const SizedBox(height: 12),
               if (snapshot.hasError)
-                const ListTile(leading: Icon(Icons.cloud_off_outlined),
-                  title: Text('Refresh failed — showing saved list')),
+                  const ListTile(
+                    leading: Icon(Icons.cloud_off_outlined),
+                    title: Text('Refresh failed — showing saved list'),
+                  ),
               TextField(
                 controller: _search,
-                autocorrect: false, enableSuggestions: false,
+                  autocorrect: false,
+                  enableSuggestions: false,
                 textInputAction: TextInputAction.search,
                 decoration: InputDecoration(
-                  hintText: 'Search deleted lines', isDense: true,
+                    hintText: 'Search deleted lines',
+                    isDense: true,
                   prefixIcon: const Icon(Icons.search),
-                  suffixIcon: _query.isEmpty ? null : IconButton(
-                    tooltip: 'Clear search', icon: const Icon(Icons.close),
-                    onPressed: () => setState(() { _search.clear(); _query = ''; })),
+                    suffixIcon: _query.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear search',
+                            icon: const Icon(Icons.close),
+                            onPressed: () => setState(() {
+                              _search.clear();
+                              _query = '';
+                            }),
+                          ),
+                  ),
+                  onChanged: (v) =>
+                      setState(() => _query = v.trim().toLowerCase()),
                 ),
-                onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      '${lines.length} of ${allLines.length} deleted lines${allLines.length >= _limit ? ' (more may exist)' : ''}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                ),
               ),
-              Padding(padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Semantics(liveRegion: true,
-                  child: Text('${lines.length} of ${allLines.length} deleted lines',
-                      style: const TextStyle(fontSize: 12)))),
               if (lines.isEmpty && _query.isNotEmpty)
-                ListTile(title: const Text('No matching deleted lines'),
-                  trailing: TextButton(onPressed: () => setState(() { _search.clear(); _query = ''; }),
-                    child: const Text('Clear search'))),
+                  ListTile(
+                    title: const Text('No matching deleted lines'),
+                    trailing: TextButton(
+                      onPressed: () => setState(() {
+                        _search.clear();
+                        _query = '';
+                      }),
+                      child: const Text('Clear search'),
+                    ),
+                  ),
               if (lines.isEmpty && _query.isEmpty)
                 const ListTile(
                   leading: Icon(Icons.check_circle_outline),
                   title: Text('No suppressed source lines'),
-                  subtitle: Text('Future deleted synced lines will be listed here.'),
+                    subtitle: Text(
+                      'Future deleted synced lines will be listed here.',
                 ),
-              for (final line in lines.take(50))
+                  ),
+                for (final line in lines.take(_shown))
                 Card(
                   child: ListTile(
                     title: Text(
                       (line['channels'] is Map
                               ? (line['channels'] as Map)['name']
-                              : null)?.toString() ??
-                          line['channel_id']?.toString() ?? 'Channel',
+                                    : null)
+                                ?.toString() ??
+                            line['channel_id']?.toString() ??
+                            'Channel',
                     ),
                     subtitle: Text(
-                      'Source: ${(line['channel_source_catalog'] is Map
-                          ? (line['channel_source_catalog'] as Map)['name']
-                          : null) ?? line['entry_id']}\n'
+                        'Source: ${(line['channel_source_catalog'] is Map ? (line['channel_source_catalog'] as Map)['name'] : null) ?? line['entry_id']}\n'
                       'Line ID: ${line['source_line_id']}\n'
                       'Deleted: ${DateTime.tryParse(line['deleted_at']?.toString() ?? '') == null ? 'unknown' : myanmarLabel(DateTime.parse(line['deleted_at'].toString()))}',
                     ),
@@ -222,10 +274,26 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
                     ),
                   ),
                 ),
+                if (lines.length > _shown)
+                  TextButton(
+                    onPressed: () => setState(() => _shown += 50),
+                    child: Text(
+                      'Show more (${lines.length - _shown} remaining)',
+                    ),
+                  ),
+                if (allLines.length >= _limit)
+                  TextButton(
+                    onPressed: () => setState(() {
+                      _limit += 200;
+                      _rows = _load();
+                    }),
+                    child: const Text('Load more deleted lines'),
+                  ),
             ],
           ),
         );
       },
-    )),
+      ),
+    ),
   );
 }

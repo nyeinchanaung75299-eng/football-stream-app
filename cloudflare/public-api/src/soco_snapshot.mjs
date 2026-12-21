@@ -1,12 +1,15 @@
 import {socoCatalog} from './soco_catalog.mjs';
 const KEY='soco-public-metadata-v1';
-const MAX_AGE=40*60000; // B3-07 unchanged-skip window below
+const MAX_AGE=55*60000; // B3-07 unchanged-skip window below
 // KV free tier: reads are the scarce operation when many viewers poll the
 // soco catalogue. Cache the snapshot in-isolate for 60s (and misses for
 // 30s) so viewer traffic does not translate into a KV get per request.
-// Cron still checks the provider every 10 minutes; an unchanged catalogue
-// does not need a KV put every run (B2-32), so the stored snapshot may be
-// up to 25 minutes old while its contents were verified 10 minutes ago.
+// Cron checks the provider every 15 minutes (B3-07, was 10); an
+// unchanged catalogue does not need a KV put every run (B2-32), so the
+// stored snapshot may be up to 45 minutes old while its contents were
+// verified 15 minutes ago. Worst case puts: 96/day changed-every-run
+// (was 144), ~32/day unchanged, plus browser-budget puts only on the
+// browser fallback path.
 // B3-55: module-level bounded cache (env identity is not guaranteed
 // stable per request); keyed by nothing sensitive, TTL-checked on read.
 let READ_CACHE=null;
@@ -98,11 +101,22 @@ async function refreshSocoSnapshotOnce(env,{fetcher=fetch,now=Date.now()}={}){
   const previous=await env.SOURCE_SNAPSHOTS.get(KEY,'json');
   const previousAge=now-Date.parse(previous?.generated_at||'');
   if(previous?.ok===true&&Array.isArray(previous.matches)&&
-     Number.isFinite(previousAge)&&previousAge>=0&&previousAge<=25*60000&&
-     JSON.stringify(previous.matches)===JSON.stringify(data.matches)){
-   return {ok:true,results:data.matches.length,transport,generated_at:previous.generated_at,unchanged:true,kv_puts:transport==='browser'?1:0};
+     Number.isFinite(previousAge)&&previousAge>=0){
+   const unchanged=JSON.stringify(previous.matches)===JSON.stringify(data.matches);
+   // B3-07: volatile-only churn (live status/hot flag flips with the
+   // same match set) is deferred up to 30 minutes instead of paying a
+   // KV put every cron tick; added/removed matches always put at once.
+   const material=(rows)=>JSON.stringify(rows.map(row=>[
+     row.source_id,row.match_time,row.home_team,row.away_team,
+     (row.anchors||[]).map(a=>a.room_num).join(',')]));
+   const volatileOnly=!unchanged&&
+     material(previous.matches)===material(data.matches);
+   if((unchanged&&previousAge<=45*60000)||
+      (volatileOnly&&previousAge<=30*60000)){
+    return {ok:true,results:data.matches.length,transport,generated_at:previous.generated_at,unchanged:true,kv_puts:transport==='browser'?1:0};
+   }
   }
  }catch{/* fall through to the put */}
- await env.SOURCE_SNAPSHOTS.put(KEY,JSON.stringify(data),{expirationTtl:3600});
+ await env.SOURCE_SNAPSHOTS.put(KEY,JSON.stringify(data),{expirationTtl:5400});
  return {ok:true,results:data.matches.length,transport,generated_at:data.generated_at,kv_puts:transport==='browser'?2:1};
 }

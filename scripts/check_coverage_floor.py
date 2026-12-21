@@ -60,8 +60,31 @@ def line_coverage(lcov: pathlib.Path) -> float:
     return 100.0 * hit / found
 
 
+# Q3-16: committed minimums. coverage_floors.json may raise floors
+# above these as measured coverage grows, but lowering the JSON below
+# a minimum fails instead of quietly weakening the gate.
+MINIMUM_FLOORS = {"admin_app": 46.0, "user_app": 46.0, "nca_shared": 20.0}
+
+
+def validate_floors(floors: dict) -> None:
+    for app, minimum in MINIMUM_FLOORS.items():
+        value = floors.get(app)
+        if not isinstance(value, int | float) or value < minimum:
+            raise CoverageError(
+                f"coverage floor for {app} is {value!r}, below the "
+                f"committed minimum {minimum}% (Q3-16); raise tests, "
+                "not the other way round"
+            )
+        if value > 100:
+            raise CoverageError(f"coverage floor for {app} exceeds 100%")
+
+
 def floor_for_app(app: str) -> float:
     floors = json.loads(FLOORS.read_text())
+    # Only the committed floors file is held to the minimums; tests
+    # point FLOORS at synthetic fixtures with toy values.
+    if FLOORS.resolve() == (ROOT / "scripts" / "coverage_floors.json").resolve():
+        validate_floors(floors)
     if app not in floors:
         known = ", ".join(k for k in floors if not k.startswith("_"))
         raise CoverageError(f"Unknown app {app!r}; floors defined for: {known}")

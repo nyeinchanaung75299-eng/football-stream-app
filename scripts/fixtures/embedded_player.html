@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="referrer" content="no-referrer">
 <title>NCA Player</title>
-<style>
+<style id="nca-reference-player-style">
     html,body{margin:0;width:100%;height:100%;background:#f6f8f7}
     body{overflow:hidden}
     #football-player-overlay{display:none;position:fixed;inset:0;z-index:2147483647;background:#000;color:#fff;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
@@ -123,8 +123,6 @@
       #football-player-line-rail{min-height:46px;padding:4px 7px calc(4px + env(safe-area-inset-bottom))}
       .football-line-chip{min-height:36px;padding:3px 9px}
     }
-  </style>
-<style id="nca-reference-player-style">
     #football-player-overlay{background:#000;-webkit-text-size-adjust:100%;text-size-adjust:100%}
     #football-player-topbar{min-height:46px;gap:5px;padding:4px 7px;background:#15151e}
     #football-player-title{font-size:12px;font-weight:700;flex:1 1 auto;min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;white-space:normal;line-height:1.2;overflow:hidden;overflow-wrap:anywhere}
@@ -528,6 +526,11 @@
     @media(prefers-reduced-motion:reduce){
       #football-player-status:not(:empty)::before{animation:none}}
     #nca-back-live[hidden]{display:none!important}
+    /* B30: keyboard shortcut help (player, ? key) */
+    #football-player-shortcuts{position:absolute;inset:auto 12px 64px auto;z-index:6;max-width:min(340px,calc(100vw - 24px));background:rgba(10,14,12,.94);border:1px solid rgba(255,255,255,.18);border-radius:12px;padding:12px 14px;font-size:13px;line-height:1.9}
+    #football-player-shortcuts[hidden]{display:none!important}
+    #football-player-shortcuts kbd{background:#26302a;border-radius:5px;padding:1px 7px;font-family:inherit;font-weight:700}
+    /* B27/F100: install pill + announcement banner, compact and dismissible */
   </style>
 </head>
 <body>
@@ -576,6 +579,12 @@
           <button id="football-player-choose-line" class="football-control" type="button">Choose line</button>
         </div>
       </div>
+      <div id="football-player-shortcuts" hidden role="dialog" aria-label="Keyboard shortcuts">
+        <div><kbd>Space</kbd>/<kbd>K</kbd> Play · Pause</div>
+        <div><kbd>←</kbd>/<kbd>J</kbd> Back 5s · <kbd>→</kbd>/<kbd>L</kbd> Forward 15s</div>
+        <div><kbd>F</kbd> Fullscreen · <kbd>M</kbd> Mute</div>
+        <div><kbd>?</kbd> This list · <kbd>Esc</kbd> Close</div>
+      </div>
       <!-- Inside the picture: hiding lines must not reserve a black strip. -->
       <div id="football-player-line-rail" aria-label="Stream lines">
         <div id="football-player-line-items" role="list"></div>
@@ -583,7 +592,10 @@
     </div>
   </div>
   <script>
-  (() => {
+// W3-7: shared web player, external + deferred so it no longer blocks
+// first paint and is immutable-cached per build stamp (W3-1). Loaded
+// before any Watch tap can happen; Dart calls window.openFootballPlayer.
+(() => {
     const overlay=document.getElementById('football-player-overlay');
     const inBurmese=window.ncaShellBurmese??/^my(?:-|$)/i.test(window.navigator?.language||'');
     document.documentElement.lang=inBurmese?'my':'en';
@@ -2088,13 +2100,16 @@
           // Inline pairs are legacy-only (old APK/backend); a malformed
           // pair is ignored when a license URL exists, else rejected.
           const inlineValid=/^[0-9a-f]{32}$/i.test(rawKeyId)&&/^[0-9a-f]{32}$/i.test(rawKeyData);
-          let keyId=inlineValid?rawKeyId.toLowerCase():'';
-          let keyData=inlineValid?rawKeyData.toLowerCase():'';
           const licenseUrl=clearKeyLicenseUrl(source,index);
           let licensedKeys=null;
-          // W3-11: the license URL is preferred; an inline pair is only a
-          // legacy fallback when no license URL exists or it fails.
-          if(licenseUrl){
+          // W3-11/C3 gate: when a license URL exists the inline pair is
+          // ignored completely (and scrubbed) - the encrypted session is
+          // the only key path. Inline pairs remain accepted only for
+          // legacy lines with no license URL, so old-APK-era lines keep
+          // playing until that population is gone.
+          let keyId=!licenseUrl&&inlineValid?rawKeyId.toLowerCase():'';
+          let keyData=!licenseUrl&&inlineValid?rawKeyData.toLowerCase():'';
+          if(licenseUrl){try{delete source.keyData;delete source.key_data;}catch(_){}
             const licensed=await fetchClearKeyLicense(licenseUrl);
             if(!isCurrentPlayback(token)||fallbackScheduledToken===token)return;
             if(licensed){keyId=licensed.keyId;keyData=licensed.keyData;licensedKeys=licensed.clearKeys}
@@ -2501,7 +2516,8 @@
       // V44: Space/Enter on a focused button keeps native activation
       // (no double toggle); j/l seek like the skip buttons.
       if((key===' '||key==='enter')&&targetTag==='button')return;
-      if(key===' '||key==='k'){event.preventDefault();playPauseButton.click()}
+      if(key==='?'){const help=document.getElementById('football-player-shortcuts');if(help)help.hidden=!help.hidden;revealControls()}
+      else if(key===' '||key==='k'){event.preventDefault();playPauseButton.click()}
       else if(key==='f')fullscreenButton.click();
       else if(key==='m'){video.muted=!video.muted;revealControls()}
       else if(key==='arrowleft'||key==='j')skipBackButton.click();
@@ -2693,12 +2709,12 @@
       clearManualRotation();
       syncIOSSystemRotationControls();
       overlay.classList.toggle('channel-player',sources[startIndex]?.portraitStart===true);
-      overlay.classList.add('open');overlay.setAttribute('aria-hidden','false');
+      overlay.classList.add('open');overlay.setAttribute('aria-hidden','false');{const help=document.getElementById('football-player-shortcuts');if(help)help.hidden=true;}
       layoutVideoFrame();
       revealControls();
       await loadSource(startIndex);
     };
   })();
-  </script>
+</script>
 </body>
 </html>

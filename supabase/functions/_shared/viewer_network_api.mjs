@@ -7,7 +7,7 @@ const UUID='[0-9a-fA-F-]{36}';
 const SOURCE='(?:soco|yyzb|cola|fawa|arena|repository)';
 function route(path, method) {
  if (['GET','HEAD'].includes(method)) {
-  if (['/matches','/channels','/tv-schedule'].includes(path))return {ttl:path==='/tv-schedule'?30:15,image:false};
+  if (['/matches','/channels','/tv-schedule','/app-config'].includes(path))return {ttl:path==='/matches'||path==='/channels'?15:30,image:false};
   if (/^\/team-logos\/\d{1,12}$/.test(path)||new RegExp('^/channel-logos/'+UUID+'$').test(path))return {ttl:3600,image:true};
   if (new RegExp('^/sources/'+SOURCE+'/matches$').test(path))return {ttl:15,image:false};
   if (new RegExp('^/(?:matches|channels)/'+UUID+'/streams$').test(path))return {ttl:0,image:false};

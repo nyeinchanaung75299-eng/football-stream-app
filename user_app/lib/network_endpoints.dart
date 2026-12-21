@@ -2,10 +2,12 @@ import 'dart:async';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'error_logging.dart';
 import 'vpn_route.dart';
 export 'vpn_route.dart';
 
 const vercelBackupBase = 'https://nca25-live-relay.vercel.app';
+const vercelBackupHost = 'nca25-live-relay.vercel.app'; // IMP-C7 single literal
 const legacyVercelBase = 'https://nca-network-backup-test.vercel.app';
 const cloudflarePublicBase = 'https://football-api.nyeinchanaung.us.ci';
 const independentPublicBase =
@@ -160,7 +162,9 @@ void rememberVerifiedPublicApiBase(String base) {
         } else {
           await prefs.setBool(_routeVpnKey, vpn);
         }
-      } catch (_) {}
+      } catch (error, stack) {
+        logCaughtError('endpoint probe', error, stack);
+      }
     }());
   }
 }
@@ -195,7 +199,9 @@ Future<void> restorePersistedPublicApiBase() async {
     // W-22: keep the original verification time so ordering freshness
     // (_publicRouteTtl) is measured from verification, not app restart.
     _lastVerifiedAt = when;
-  } catch (_) {}
+  } catch (error, stack) {
+    logCaughtError('endpoint probe', error, stack);
+  }
 }
 
 List<String> _knownPublicApiBases({String? primary}) {
@@ -262,7 +268,8 @@ List<Future<T> Function()> publicApiRequests<T>(
               gate.complete((ready: true, value: value));
             }
             return value;
-          } catch (_) {
+          } catch (error, stack) {
+      logCaughtError('network_endpoints', error, stack);
             if (base != vercelBackupBase &&
                 --pending == 0 &&
                 !gate.isCompleted) {

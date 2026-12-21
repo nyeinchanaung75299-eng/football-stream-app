@@ -2,10 +2,15 @@ import {footballHighlights} from './football_highlights.mjs';
 import {allowRequestRate,allowRate,clientIp} from './rate_limit.mjs';
 const cors={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET, OPTIONS','Access-Control-Allow-Headers':'apikey, content-type'};
 const pick=(row,fields)=>Object.fromEntries(fields.filter(key=>row[key]!==undefined).map(key=>[key,row[key]]));
-function publicEntry(entry,details=false){
+function publicEntry(entry,details=false,trusted=false){
  const row=pick(entry,['id','title','provider','league','thumbnail_url','published_at','duration']);
  row.link_count=entry.lines?.length||0;
- if(details)row.lines=(entry.lines||[]).slice(0,20).map(line=>({...pick(line,['id','label','stream_url','stream_type','referer','origin','user_agent','health_status']),playback_verified:false}));
+ // B3-25: raw stream_url/referer/origin/user_agent leave this function
+ // only on the gateway-verified Worker path, which re-wraps them in
+ // protected /p/ sessions. Direct anonymous callers get metadata only.
+ if(details)row.lines=(entry.lines||[]).slice(0,20).map(line=>trusted
+  ? {...pick(line,['id','label','stream_url','stream_type','referer','origin','health_status']),playback_verified:false}
+  : {...pick(line,['id','label','stream_type','health_status']),stream_url:null,protected_proxy:true,playback_verified:false});
  return row;
 }
 // B2-01: direct function calls bypass the Worker's limiter, so bound them
@@ -13,7 +18,7 @@ function publicEntry(entry,details=false){
 // force-refresh (that cache-busted the publisher on every request).
 const cache=new Map(); // key -> {until, body}
 const inflight=new Map();
-export async function publicHighlightsRequest(request,{fetcher=fetch}={}){
+export async function publicHighlightsRequest(request,{fetcher=fetch,trusted=false}={}){
  const reply=(data,status=200)=>Response.json(data,{status,headers:{...cors,'Cache-Control':'no-store'}});
  if(request.method==='OPTIONS')return new Response(null,{status:204,headers:cors});
  if(request.method!=='GET')return reply({error:'GET only'},405);
@@ -21,9 +26,15 @@ export async function publicHighlightsRequest(request,{fetcher=fetch}={}){
  if(!['catalog','details'].includes(action)||(params.get('entry_id')||'').length>128||(params.get('query')||'').length>80)
   return reply({error:'Invalid highlights request'},400);
  if(!allowRequestRate(request,'public-highlights',40))return reply({error:'Too many requests'},429);
- const offset=params.get('offset')||'0',query=params.get('query')||'',entryId=params.get('entry_id')||'';
- if(!/^\d{1,6}$/.test(offset))return reply({error:'Invalid highlights request'},400);
- const key=[action,offset,query,entryId].join('\n');
+ // B3-06 canonical params: equivalent spellings share one cache entry.
+ const offsetRaw=params.get('offset')||'0';
+ if(!/^\d{1,6}$/.test(offsetRaw)||Number(offsetRaw)>15000)return reply({error:'Invalid highlights request'},400);
+ const offset=String(Number(offsetRaw));
+ const query=(params.get('query')||'').trim().replace(/\s+/g,' ').toLowerCase();
+ const entryId=(params.get('entry_id')||'').trim();
+ // Trusted (raw-line) and anonymous (stripped) bodies must never share
+ // a cache/inflight entry.
+ const key=[action,offset,query,entryId,trusted?'gateway':'public'].join('\n');
  // Bounded refresh: at most 2 forced fills/min/IP and one per key per
  // minute; extra refresh=1 requests serve the normal cached catalogue.
  const wantRefresh=params.get('refresh')==='1';
@@ -41,7 +52,7 @@ export async function publicHighlightsRequest(request,{fetcher=fetch}={}){
   const data=await footballHighlights({action,provider:'dasfootball',offset,query,entry_id:entryId||null,force},{fetcher});
   return {ok:true,source:'highlights',provider:'dasfootball',
    ...pick(data,['has_more','next_offset','total','updated_at','stale','unavailable','warnings']),
-   ...(action==='catalog'?{entries:(data.entries||[]).map(row=>publicEntry(row))}:{entry:publicEntry(data.entry,true)})};
+   ...(action==='catalog'?{entries:(data.entries||[]).map(row=>publicEntry(row))}:{entry:publicEntry(data.entry,true,trusted)})};
  })();
  inflight.set(key,fill);
  try{

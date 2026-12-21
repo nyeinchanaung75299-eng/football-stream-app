@@ -28,7 +28,9 @@ permissions:
 
 concurrency:
   group: feed-writers # Q3-7: one group for every feed-branch writer
-  cancel-in-progress: true
+  # A7: never cancel another feed writer mid-push; queue instead
+  # (GitHub keeps one pending run per group).
+  cancel-in-progress: false
 
 jobs:
   sync:
@@ -42,6 +44,11 @@ jobs:
         env:
           SUPABASE_URL: https://woggzixprvyjnfjzsglz.supabase.co
           SUPABASE_PUBLISHABLE_KEY: sb_publishable_ka-rZxHdJUMYng6WJDDQUg_ZcWZJl3O
+          # B3-02: same value as the public-feed-lines Edge secret.
+          # Set this GitHub secret FIRST, then the Edge secret, or the
+          # fail-closed function rejects the sync (see
+          # docs/BACKEND_OPS_CHECKLIST.md).
+          FEED_SYNC_SECRET: ${{ secrets.FEED_SYNC_SECRET }}
         run: |
           python3 scripts/sync_public_feed.py /tmp/matches.json
           python3 - <<'PY'

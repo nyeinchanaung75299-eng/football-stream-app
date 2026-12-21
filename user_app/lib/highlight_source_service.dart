@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'error_logging.dart';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -92,7 +93,8 @@ class PublicHighlightsService {
             {'p_offset': '$offset'},
             deadline: deadline,
           );
-        } catch (_) {
+        } catch (error, stack) {
+      logCaughtError('highlight_source_service', error, stack);
           // Try the direct public route if the relay is unavailable.
         }
       }

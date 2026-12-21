@@ -1,3 +1,4 @@
+import 'services/error_logging.dart';
 import 'package:flutter/services.dart';
 import 'apk_action.dart';
 import 'dart:ui' show Rect;
@@ -138,7 +139,7 @@ Future<void> downloadAndInstallApk(
     Future<void> cleanup() async {
       try {
         if (await file.exists()) await file.delete();
-      } catch (_) {}
+      } catch (error) { logCaughtError('admin apk install', error); }
     }
     // Export only after hash verification. Android's document picker and
     // FileProvider require no photo/storage permission.

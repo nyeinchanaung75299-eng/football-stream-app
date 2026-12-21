@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+
 import '../network_endpoints.dart';
 import '../services/function_gateway.dart';
 import '../services/channel_playback_document.dart';
@@ -24,16 +27,21 @@ class _ChannelPlaybackTestPageState extends State<ChannelPlaybackTestPage> {
     final raw=await FunctionGateway.invoke('stream-health',body:{'action':'preview','channel_line_id':widget.lineId});
     final result=Map<String,dynamic>.from(raw as Map);
     // Cloudflare only: test playback must not ride Vercel (A-44/A-45).
-    for(final base in publicApiBases().where((b)=>b!=vercelBackupBase)){
+    // A7: probe bases in parallel (was sequential 8s each); first hit wins.
+    final bases=publicApiBases().where((b)=>b!=vercelBackupBase).toList();
+    Future<Map<String,dynamic>?> probe(String base)async{
       try{
         final response=await http.get(Uri.parse('$base/channels/${widget.channelId}/streams')).timeout(const Duration(seconds:8));
-        if(response.statusCode!=200)continue;
+        if(response.statusCode!=200)return null;
         final data=jsonDecode(response.body) as Map;
         for(final row in (data['streams'] as List? ?? const [])){
-          if(row is Map&&row['id']==widget.lineId){result['line']=Map<String,dynamic>.from(row);return result;}
+          if(row is Map&&row['id']==widget.lineId)return Map<String,dynamic>.from(row);
         }
       }catch(_){}
+      return null;
     }
+    final hits=await Future.wait(bases.map(probe));
+    for(final hit in hits){if(hit!=null){result['line']=hit;return result;}}
     throw StateError('No configured playback route. Check this line’s DRM configuration and visibility.');
   }
   Map<String,dynamic>? _pendingResult;
@@ -58,6 +66,9 @@ class _ChannelPlaybackTestPageState extends State<ChannelPlaybackTestPage> {
         retryLabel:'Retry video test');
       if(!snapshot.hasData)return const Center(child:CircularProgressIndicator());
       return Column(children:[if(status!=null)Padding(padding:const EdgeInsets.all(12),child:Row(children:[Expanded(child:Text(status!)),if(!recorded&&_pendingResult!=null)TextButton(onPressed:()=>onResult(_pendingResult!),child:const Text('Retry save'))])),
-        Expanded(child:ChannelPlaybackFrame(html:channelPlaybackDocument(Map<String,dynamic>.from(snapshot.data!['line'] as Map),nonce),nonce:nonce,onResult:onResult))]);
+        Expanded(child:ChannelPlaybackFrame(
+          html:channelPlaybackDocument(Map<String,dynamic>.from(snapshot.data!['line'] as Map),nonce,embedConfig:!kIsWeb),
+          nonce:nonce,onResult:onResult,
+          config:kIsWeb?channelPlaybackConfig(Map<String,dynamic>.from(snapshot.data!['line'] as Map),nonce):null))]);
     })));
 }

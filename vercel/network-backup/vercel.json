@@ -98,6 +98,14 @@
     {
       "source": "/storage/v1/:ncaPath*",
       "destination": "/api/proxy?route=storage/v1/:ncaPath*"
+    },
+    {
+      "source": "/app-config",
+      "destination": "/api/proxy?route=app-config"
+    },
+    {
+      "source": "/reports",
+      "destination": "/api/proxy?route=reports"
     }
   ]
 }

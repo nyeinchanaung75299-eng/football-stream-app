@@ -16,14 +16,21 @@ preserved. Original Supabase authentication, Admin checks, and RLS remain
 the authority. Public storage-object downloads redirect to Supabase instead
 of streaming through Vercel (W3-14).
 
-Quota hardening (W3-2/W3-3/W3-13): `middleware.js` 308-redirects junk-query
-public GETs to the canonical URL at the edge so they hit the CDN cache
-instead of invoking the function; cheap pre-route responses (root/404/
-OPTIONS/405/401) share a per-IP soft cap inside the function. These are
-per-isolate soft limits only — the hard limit is a Vercel Firewall/WAF rate
-rule on this project (dashboard, owner action): rate-limit by IP on
-`/matches`, `/channels`, `/highlights`, `/service-health`, `/api/*` and
-OPTIONS/404 floods, tuned above carrier-NAT sharing. Request URLs, passwords, JWTs, stream keys, and response bodies
+Quota hardening (W3-2/W3-3/W3-13/W3-14): `middleware.js` 308-redirects
+junk-query public GETs — including legit-shaped variants the Worker
+would collapse anyway (non-guide `days`, out-of-window `date`, unknown
+highlights `action`) — to the canonical URL at the edge so they hit the
+CDN cache instead of invoking the function; cheap pre-route responses
+(root/404/OPTIONS/405/401) share a per-IP soft cap inside the function,
+and an absent client IP falls into a shared bounded bucket instead of
+failing open. Media (`/p/`) and storage bodies are byte-capped
+(128MB/64MB) with a 30s idle bound and an absolute deadline below the
+180s platform ceiling, so a slow trickle cannot hold a function.
+These are per-isolate soft limits only — the hard limit is a Vercel
+Firewall/WAF rate rule on this project (dashboard, owner action):
+rate-limit by IP on `/matches`, `/channels`, `/highlights`,
+`/service-health`, `/api/*` and OPTIONS/404 floods, tuned above
+carrier-NAT sharing. Request URLs, passwords, JWTs, stream keys, and response bodies
 are never logged. Protected manifest/media URLs stay on the Vercel origin.
 
 `/service-health` checks public service reachability from Vercel. It does not

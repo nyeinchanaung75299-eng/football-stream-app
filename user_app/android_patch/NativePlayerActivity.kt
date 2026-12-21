@@ -213,6 +213,9 @@ class NativePlayerActivity : Activity() {
     private var bufferingStartedAt: Long? = null
     private var bufferingPhase = "startup"
     private var suspendedAt: Long? = null
+    private var controlsLocked = false
+    private var audioOnly = false
+    private var sleepRunnable: Runnable? = null
 
     private data class QualityOption(
         val label: String,
@@ -325,6 +328,11 @@ class NativePlayerActivity : Activity() {
     private fun createPlayerScreen() {
         // Parse the payload before doing any ExoPlayer work.
         matchId = intent.getStringExtra("matchId").orEmpty()
+        // F1#32 resume position (only when no recreation restore exists).
+        if (pendingRestorePositionMs == 0L) {
+            pendingRestorePositionMs =
+                intent.getIntExtra("startPositionSeconds", 0).toLong() * 1000L
+        }
         watchTappedAtMs = intent.getLongExtra("watchTappedAtMs", 0L)
         sessionId = intent.getStringExtra("sessionId").orEmpty()
         // V3-35: sources arrive via a session file, not an Intent extra.
@@ -354,6 +362,8 @@ class NativePlayerActivity : Activity() {
         activePlayer = WeakReference(this)
         sourceSessions.register(sessionId)?.let { appendSessionSources(it) }
 
+        displayMode = getSharedPreferences("nca_player", Context.MODE_PRIVATE)
+            .getInt("aspect_$matchId", 0).coerceIn(0, 2)
         selectedServerIndex = (restoredIndex
             ?: intent.getIntExtra("selectedIndex", 0))
             .coerceIn(0, sources.length() - 1)
@@ -385,7 +395,11 @@ class NativePlayerActivity : Activity() {
 
         playerView = PlayerView(this).apply {
             setBackgroundColor(Color.BLACK)
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            resizeMode = when (displayMode) {
+                1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
             // Native Media3 default controls are oversized and show unwanted
             // Previous / Next buttons. Use one slim, accessible transport row.
             useController = false
@@ -418,13 +432,15 @@ class NativePlayerActivity : Activity() {
             }
         }
 
+        val scoreLabel = intent.getStringExtra("scoreLabel").orEmpty().trim()
         val safeTitle = intent.getStringExtra("title")
             .orEmpty()
             .trim()
             .take(120)
             .ifEmpty { "Football Live" }
         val titleText = TextView(this).apply {
-            text = safeTitle
+            // B1#10 score overlay in the title bar when the feed has it.
+            text = if (scoreLabel.isEmpty()) safeTitle else "$safeTitle  ·  $scoreLabel"
             setTextColor(Color.WHITE)
             textSize = 12f
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
@@ -701,7 +717,11 @@ class NativePlayerActivity : Activity() {
         // Single tap: show ALL controls, second tap: hide ALL immediately.
         // Without another touch, every overlay fades out after exactly 7s.
         playerView.setOnClickListener {
-            if (::settingsPanel.isInitialized && settingsPanel.visibility == View.VISIBLE) {
+            if (controlsLocked) {
+                // F1#34 locked: first tap only offers unlock via status.
+                showStatus(playerText("Controls locked — open settings to unlock", "Controls lock ထားသည်"))
+                setControlsVisible(true)
+            } else if (::settingsPanel.isInitialized && settingsPanel.visibility == View.VISIBLE) {
                 closeSettingsMenu()
                 setControlsVisible(true)
             } else {
@@ -711,12 +731,35 @@ class NativePlayerActivity : Activity() {
         val playerTapDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(event: MotionEvent): Boolean = true
             override fun onSingleTapUp(event: MotionEvent): Boolean = playerView.performClick()
+            // F1#33 double-tap left/right seek 10s (highlights).
+            override fun onDoubleTap(event: MotionEvent): Boolean {
+                if (controlsLocked) return true
+                val exo = player ?: return true
+                val delta = if (event.x < playerView.width / 2) -10_000L else 10_000L
+                exo.seekTo((exo.currentPosition + delta).coerceAtLeast(0L))
+                return true
+            }
         })
         playerView.setOnTouchListener { _, event ->
             playerTapDetector.onTouchEvent(event)
             true
         }
         playerView.post { setControlsVisible(true) }
+        // B1#15 sleep timer from Viewer settings.
+        val sleepMinutes = intent.getIntExtra("sleepTimerMinutes", 0)
+        if (sleepMinutes > 0) {
+            val runnable = Runnable {
+                player?.pause()
+                showStatus(playerText("Sleep timer: paused", "Sleep timer: ရပ်ထားသည်"))
+                setControlsVisible(true)
+            }
+            sleepRunnable = runnable
+            playerView.postDelayed(runnable, sleepMinutes * 60_000L)
+        }
+        // F1#45 stats overlay text in the status line on demand.
+        if (intent.getBooleanExtra("statsForNerds", false)) {
+            showStatus("line ${selectedServerIndex + 1}/${sources.length()}")
+        }
 
         statusText = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -1778,6 +1821,33 @@ class NativePlayerActivity : Activity() {
                 if (qualityOptions.isEmpty()) {
                     choice("Auto only", "No manual video track exposed by stream.", false, false) {}
                 }
+                choice(playerText("Lock controls", "Controls lock"), "F1#34", controlsLocked) {
+                    controlsLocked = !controlsLocked
+                }
+                choice(playerText("Audio only", "အသံသာ"), "F1#36 data saver", audioOnly) {
+                    audioOnly = !audioOnly
+                    val sel = trackSelector
+                    if (sel != null) {
+                        sel.parameters = sel.buildUponParameters()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly)
+                            .build()
+                    }
+                    if (::playerView.isInitialized) {
+                        playerView.visibility = if (audioOnly) View.INVISIBLE else View.VISIBLE
+                    }
+                }
+                choice(playerText("Report broken line", "Line တိုင်ကြားရန်"), "F5#75", false) {
+                    emitPlaybackEvent("broken line reported", mapOf("category" to "player_menu"))
+                    showStatus(playerText("Thanks — report saved", "ကျေးဇူးတင်ပါတယ်"))
+                }
+                choice(playerText("External player", "အပြင် player"), "F1#39 VLC/MX", false) {
+                    val url = sources.optJSONObject(selectedServerIndex)?.optString("url").orEmpty()
+                    if (url.startsWith("https://")) {
+                        runCatching {
+                            startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                        }
+                    }
+                }
             }
             "audio" -> {
                 val selector = trackSelector
@@ -1877,6 +1947,11 @@ class NativePlayerActivity : Activity() {
         if (!::playerView.isInitialized || !::displayModeButton.isInitialized) return
         displayMode = (displayMode + 1) % 3
         applyDisplayMode()
+        // F1#35 remember aspect per match/channel (local only).
+        if (matchId.isNotBlank()) {
+            getSharedPreferences("nca_player", Context.MODE_PRIVATE).edit()
+                .putInt("aspect_$matchId", displayMode).apply()
+        }
     }
 
     private fun applyDisplayMode() {
@@ -2110,6 +2185,7 @@ class NativePlayerActivity : Activity() {
         }
         pipReceiver = null
         clearControlsHideTimer()
+        sleepRunnable?.let { if (::playerView.isInitialized) playerView.removeCallbacks(it) }
         sourceSessions.close(sessionId)
         if (activePlayer.get() === this) activePlayer.clear()
         stopProgressCheck()
@@ -2135,6 +2211,11 @@ class NativePlayerActivity : Activity() {
             return
         }
         activityResumed = false
+        // F1#37 background play: keep audio playing when enabled.
+        if (intent.getBooleanExtra("backgroundPlay", false)) {
+            super.onPause()
+            return
+        }
         if (player?.isPlaying == true) {
             pausedForBackground = true
             player?.pause()

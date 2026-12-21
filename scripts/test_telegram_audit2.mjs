@@ -250,7 +250,7 @@ test("T26/T30 forgetme deletes reminders+reports; Myanmar help", async () => {
     } });
   const reply = await features.handle("/forgetme", 42, "my");
   assert.match(reply.text, /ဖျက်ပြီးပါပြီ/);
-  assert.deepEqual(calls.map(c => c.method), ["DELETE", "DELETE"]);
+  assert.deepEqual(calls.map(c => c.method), ["DELETE", "DELETE", "DELETE"]); // + favorites (#29)
   _resetRateLimits();
   const sent = [];
   const handler = createViewer({ mode: "viewer", env,

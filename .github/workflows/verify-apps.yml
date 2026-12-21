@@ -95,6 +95,7 @@ jobs:
         run: |
           node --test scripts/test_backend_hardening.mjs
           node --test scripts/test_audit3_backend.mjs
+          node --test scripts/test_imp_backend.mjs
           node --test scripts/test_telegram_audit2.mjs
           node --test scripts/test_web_workers.mjs scripts/test_web_surfaces.mjs
       - name: Native source session races (Q2-19)
@@ -181,8 +182,7 @@ jobs:
         run: |
           bash scripts/run_admin_coverage_chunks.sh admin_app
           echo 'coverage_collected=true' >> "$GITHUB_OUTPUT"
-      - name: Analyzer info ratchet (V45/A-78)
-        continue-on-error: true
+      - name: Analyzer info ratchet (V45/A-78, blocking Q3-4)
         working-directory: admin_app
         run: |
           dart analyze --format=machine > /tmp/admin-analyze.txt || true
@@ -233,7 +233,7 @@ jobs:
         # Web-only PRs (admin-web-only label) must not build any APK.
         if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.event.pull_request.labels.*.name, 'admin-web-only') }}
         working-directory: admin_app
-        run: bash ../scripts/ci_retry_gradle_429.sh flutter build apk --debug
+        run: bash ../scripts/ci_retry_gradle_429.sh flutter build apk --debug --target-platform android-arm64
 
   viewer-check:
     name: Viewer analyze, test and debug APK
@@ -299,8 +299,7 @@ jobs:
         run: |
           flutter analyze --no-fatal-infos
           flutter test --coverage
-      - name: Analyzer info ratchet (V45/A-78)
-        continue-on-error: true
+      - name: Analyzer info ratchet (V45/A-78, blocking Q3-4)
         working-directory: user_app
         run: |
           dart analyze --format=machine > /tmp/viewer-analyze.txt || true
@@ -316,7 +315,7 @@ jobs:
           if-no-files-found: error
       - name: Compile Viewer debug APK
         working-directory: user_app
-        run: bash ../scripts/ci_retry_gradle_429.sh flutter build apk --debug
+        run: bash ../scripts/ci_retry_gradle_429.sh flutter build apk --debug --target-platform android-arm64
 
   all-checks:
     name: All checks

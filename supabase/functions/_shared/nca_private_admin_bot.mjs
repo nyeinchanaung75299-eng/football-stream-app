@@ -40,7 +40,7 @@ export const ADMIN_TOOLS_MENU = {
     [{text:"⚽ Match readiness",callback_data:"/readiness"},{text:"🧪 Test bot",callback_data:"/testbot"}],
     [{text:"📊 Stats",callback_data:"/stats"},{text:"🧾 Logs",callback_data:"/logs"}],
     [{text:"🎬 Highlights",callback_data:"/highlights"}],
-    [{text:'🚩 Viewer reports',callback_data:'/reports'}],
+    [{text:'🚩 Viewer reports',callback_data:'/reports'},{text:'📋 Daily digest',callback_data:'/digest'}],
     [{text:"🔒 Security",callback_data:"/security"},{text:"🛠 Builds",callback_data:"/build"}],
     [{text:"🏠 Main menu",callback_data:"/start"}],
   ],
@@ -459,7 +459,8 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     (p && !p.alert_enabled && (p.monitor_enabled || p.football_enabled)
       ? "\n⚠️ Alerts are OFF: monitoring and football notifications are paused." : "")+
     "\n\n/subscribe enables all; /unsubscribe disables all.\n" +
-    "/alerts on|off  /monitor on|off  /football on|off";
+    "/alerts on|off  /monitor on|off  /football on|off\n" +
+    "/digest on|off — Myanmar daily summary at 08:00 MMT (opt-in)";
   }
   async function allChannels(){
     return cachedTable('channels', () =>
@@ -788,6 +789,70 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       raw==="inactive"?!c.is_active:ids.has(c.id));
     return makePage(rows,page,"filter:"+raw,"Filter: "+raw);
   }
+  // #98 admin daily digest (Myanmar). Quota note: Vercel/Cloudflare KV
+  // usage is not readable from this bot (no such API keys in its env
+  // allowlist), so the digest reports DB-side load proxies instead and
+  // says so, rather than inventing quota numbers.
+  async function digestSubscribed(chatId){
+    try {
+      const rows=await database("nca_bot_digest_subs?select=chat_id&chat_id=eq."+
+        chatId+"&limit=1",env);
+      return rows.length>0;
+    } catch (_) { return false; } // pre-migration table absent
+  }
+  async function dailyDigest(){
+    const today=myanmarDay(clock());
+    const [ms,channelRows,lines]=await Promise.all([
+      fixtures(-18*3600000,30*3600000),allChannels(),lineStatuses()]);
+    const todayMatches=ms.filter(m=>
+      myanmarDay(new Date(m.kickoff_at))===today);
+    const live=todayMatches.filter(m=>m.is_live===true);
+    const finished=todayMatches.filter(m=>m.is_finished===true);
+    const featured=todayMatches.filter(m=>m.is_featured===true);
+    const upcoming=todayMatches.filter(m=>!m.is_finished &&
+      Date.parse(m.kickoff_at)>=clock().getTime())
+      .sort((a,b)=>Date.parse(a.kickoff_at)-Date.parse(b.kickoff_at))
+      .slice(0,5);
+    const activeLines=lines.filter(l=>l.is_active);
+    const probeFailed=activeLines.filter(l=>
+      l.telegram_probe_status==="failed");
+    const healthFailed=activeLines.filter(l=>l.health_status==="failed");
+    const names=new Map(channelRows.map(c=>[c.id,c.name]));
+    const brokenByChannel=new Map();
+    for(const l of probeFailed)
+      brokenByChannel.set(l.channel_id,
+        (brokenByChannel.get(l.channel_id)||0)+1);
+    const brokenTop=[...brokenByChannel.entries()]
+      .sort((a,b)=>b[1]-a[1]).slice(0,5)
+      .map(([id,n])=>"• "+text(names.get(id)||"Channel",60)+
+        " — probe failed line "+n+" ခု");
+    const dayAgo=new Date(clock().getTime()-86400000).toISOString();
+    const countOrNull=path=>databaseCount(path).catch(()=>null);
+    const [reports24,pendingReminders,deliveryFailed24]=await Promise.all([
+      countOrNull("nca_viewer_reports?select=id&created_at=gte."+dayAgo+"&limit=1"),
+      countOrNull("nca_viewer_reminders?select=chat_id&delivered_at=is.null&limit=1"),
+      countOrNull("nca_bot_delivery_attempts?select=id&outcome=eq.failed&created_at=gte."+dayAgo+"&limit=1"),
+    ]);
+    const num=v=>v===null?"—":String(v);
+    return "📋 NCA နေ့စဉ် အကျဉ်းချုပ် ("+today+")\n"+
+      "⚽ ယနေ့ပွဲ: "+todayMatches.length+" ပွဲ (featured "+featured.length+
+      "၊ live "+live.length+"၊ ပြီးဆုံး "+finished.length+")\n"+
+      (upcoming.length?"နောက်လာမည့်ပွဲများ:\n"+upcoming.map(m=>
+        "• "+displayMatch(m)+" — "+matchTime(m)).join("\n")+"\n"
+        :"ယနေ့ နောက်ပွဲ မရှိတော့ပါ။\n")+
+      "📺 Channel: active "+channelRows.filter(c=>c.is_active).length+
+      " / line "+activeLines.length+" ခု\n"+
+      "🔴 ပျက်နေသော line: server probe failed "+probeFailed.length+
+      " ခု၊ health failed "+healthFailed.length+" ခု\n"+
+      (brokenTop.length?"အပျက်ဆုံး channel များ:\n"+brokenTop.join("\n")+"\n":"")+
+      "🚩 Viewer report (24h): "+num(reports24)+
+      " • ပို့ရန်ကျန် reminder: "+num(pendingReminders)+
+      " • alert ပို့မရတာ (24h): "+num(deliveryFailed24)+"\n"+
+      (ms.truncated?"⚠️ ပွဲစာရင်း ၃၀၀ တွင် ဖြတ်ထားသဖြင့် နောက်ပွဲအချို့ မပါနိုင်ပါ။\n":"")+
+      "📊 Quota: Vercel/KV usage ကို bot က မမြင်ရပါ (API key မရှိပါ) — "+
+      "အထက်က ကိန်းများသည် load အနီးစပ်ဆုံး ဖြစ်သည်။ "+
+      "အတိအကျကို Vercel/Cloudflare dashboard တွင် စစ်ပါ။";
+  }
   // T11: format check + throttle before the DB lookup, shared digest compare.
   async function pulseAuthorized(req){
     const key=req.headers.get("x-nca-pulse-key")||"";
@@ -850,24 +915,41 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
           /^telegram_(http_[45][0-9]{2}|rejected)$/.test(error.code)
           ? error.code : "telegram_send_failed";
         await recordDelivery(chatId,kind,key,"failed",safeCode);
-        // Release the dedupe claim if delivery failed, so the next pulse retries.
-        // Telegram timeouts can be ambiguous; notifications are at-least-once.
-        try {
-          await writeDb("nca_bot_alert_state?chat_id=eq."+chatId+
-            "&event_key=eq."+encodeURIComponent(key),"DELETE");
-        } catch (_) { /* Keep the original delivery error. */ }
-        throw error;
+        // NEW-T1: only a definitive "not delivered, retry later"
+        // (Telegram 429) releases the dedupe claim. Ambiguous failures
+        // (timeout/network/5xx: Telegram may have delivered) and
+        // non-retryable rejections (403 blocked, 400) KEEP the claim,
+        // so a retry can never send the same alert twice. Trade-off:
+        // an ambiguous failure that truly did not deliver loses that
+        // one alert instead of duplicating it.
+        if (safeCode === "telegram_http_429") {
+          try {
+            await writeDb("nca_bot_alert_state?chat_id=eq."+chatId+
+              "&event_key=eq."+encodeURIComponent(key),"DELETE");
+          } catch (_) { /* claim kept: still no duplicate */ }
+          throw error;
+        }
+        console.error(JSON.stringify({
+          event:'telegram_alert_claim_kept',kind,code:safeCode}));
+        return;
       }
     };
     // Check a bounded, rotating subset; never return or send source URLs / DRM fields.
     let checked=0, probeErrors=0, probePatchErrors=0;
+    let probeAttempted=0, probeRotationTarget=null, totalLineCount=null;
     { // Perform monitoring independently of alert subscriptions.
-      // T3-5: batch scales with catalog size so a full rotation fits
-      // the 30-minute readiness window (15 pulses), capped for deadline.
+      // NEW-T3: the old 40/pulse cap rotated at most 600 lines per
+      // 30 minutes (15 pulses). Fetch up to 160 oldest-first candidates
+      // and process waves of 12 until a 30s probe budget (reserving
+      // the rest of the 45s pulse for football/digest alerts), so
+      // fast lines rotate quickly and slow lines cannot pin the batch:
+      // unprocessed candidates stay oldest and lead the next pulse.
       const totalLines=await databaseCount(
         "channel_lines?select=id&is_active=eq.true&limit=1").catch(()=>null);
-      const batchSize=totalLines===null?24
-        :Math.min(40,Math.max(12,Math.ceil(totalLines/15)));
+      totalLineCount=totalLines;
+      probeRotationTarget=totalLines===null?40
+        :Math.max(12,Math.ceil(totalLines/15));
+      const batchSize=Math.min(160,Math.max(40,probeRotationTarget*2));
       const lines=await database(
         "channel_lines?select=id,channel_id,stream_url,referer,origin,"+
         "telegram_probe_status,telegram_probe_http_status,"+
@@ -876,14 +958,19 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
         "&is_active=eq.true&order=telegram_probe_checked_at.asc.nullsfirst&limit="+batchSize,env);
       // T16: fetch only this batch's channels, not the whole catalog.
       const batchIds=[...new Set(lines.map(l=>l.channel_id).filter(id=>/^[A-Za-z0-9-]{1,64}$/.test(id||'')))];
-      const channelRows=batchIds.length ? await database(
-        "channels?select=id,name,is_active&id=in.("+batchIds.join(",")+")",env) : [];
+      // Chunked: 160 UUIDs in one in.() URL would approach header limits.
+      const channelRows=(await Promise.all(
+        Array.from({length:Math.ceil(batchIds.length/40)},(_,i)=>
+          database("channels?select=id,name,is_active&id=in.("+
+            batchIds.slice(i*40,i*40+40).join(",")+")",env)))).flat();
       const names=new Map(channelRows.filter(c=>c.is_active).map(c=>[c.id,c.name]));
-      // Bound concurrency: three batches of four, never streaming the media.
+      // Bound concurrency: waves of 12, never streaming the media.
       // Independent of device playback and manifest/segment diagnostics.
-      for(let offset=0;offset<lines.length;offset+=8){
-        if(Date.now()>deadline)break;
-        await Promise.allSettled(lines.slice(offset,offset+8).map(async line=>{
+      const probeDeadline=Math.min(deadline-10000,Date.now()+30000);
+      for(let offset=0;offset<lines.length;offset+=12){
+        if(Date.now()>probeDeadline)break;
+        probeAttempted+=Math.min(12,lines.length-offset);
+        await Promise.allSettled(lines.slice(offset,offset+12).map(async line=>{
           if(!names.has(line.channel_id)){
             // T5: stamp skipped lines so inactive/unlisted channels cannot
             // pin the rotation batch forever.
@@ -1018,11 +1105,31 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       }
       const liveNow=ms.filter(m=>m.is_live===true||m.is_finished)
         .sort((a,b)=>Date.parse(b.kickoff_at)-Date.parse(a.kickoff_at)).slice(0,25);
+      // NEW-T4: durable score debounce. The in-isolate map alone lost
+      // the baseline on every cold start (goals between isolates were
+      // silently baselined, never alerted). nca_bot_score_state keeps
+      // the last seen total per match; pre-migration the map is the
+      // fallback. The alert-state claim still prevents duplicates.
+      let storedScores=new Map();
+      try {
+        const ids=liveNow.map(m=>m.id).filter(uuidValid);
+        if(ids.length){
+          const rows=await database(
+            "nca_bot_score_state?select=match_id,total_goals&match_id=in.("+
+            ids.join(",")+")",env);
+          storedScores=new Map(rows.map(r=>[r.match_id,Number(r.total_goals)]));
+        }
+      } catch (_) { storedScores=new Map(); }
+      const scoreUpdates=[];
       for(const m of liveNow){
         if(Date.now()>deadline)break;
         const total=(Number(m.home_score)||0)+(Number(m.away_score)||0);
-        const seen=scoreSeen.get(m.id);
+        const seen=storedScores.has(m.id)
+          ? storedScores.get(m.id) : scoreSeen.get(m.id);
         scoreSeen.set(m.id,total);
+        if(storedScores.get(m.id)!==total)
+          scoreUpdates.push({match_id:m.id,total_goals:total,
+            updated_at:clock().toISOString()});
         const isFinal=m.is_finished===true;
         if(!isFinal && (seen===undefined || total<=seen)) continue;
         const marker=isFinal?"final":"goal:"+String(m.home_score??"-")+":"+String(m.away_score??"-");
@@ -1033,10 +1140,52 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
               "\nScore: "+String(m.home_score??"-")+" - "+String(m.away_score??"-")+
               "\nChannel assignments: /broadcasts")));
       }
+      // Persist baselines AFTER alert attempts: a crash before this
+      // re-detects next pulse, where the alert claim dedupes the send.
+      if(scoreUpdates.length)
+        await writeDb("nca_bot_score_state?on_conflict=match_id","POST",
+          scoreUpdates).catch(()=>{});
+      if(liveNow.length)
+        await writeDb("nca_bot_score_state?updated_at=lt."+
+          encodeURIComponent(new Date(
+            clock().getTime()-3*86400000).toISOString()),"DELETE")
+          .catch(()=>{});
+      for(const id of [...scoreSeen.keys()])
+        if(!liveNow.some(m=>m.id===id)) scoreSeen.delete(id);
+    }
+    // #98: daily digest once per Myanmar day in the 08:00-10:00 MMT
+    // window (catches pulse downtime), deduped by alert-state claim.
+    if(prefs.length && Date.now()<deadline){
+      const myNow=new Date(clock().getTime()+390*60000);
+      const mins=myNow.getUTCHours()*60+myNow.getUTCMinutes();
+      if(mins>=480 && mins<600){
+        try {
+          const subs=await databaseAll(
+            "nca_bot_digest_subs?select=chat_id&order=chat_id.asc",env);
+          const subIds=new Set(subs.map(x=>String(x.chat_id)));
+          const key="digest:"+myanmarDay(clock());
+          const claimed=await database(
+            "nca_bot_alert_state?select=chat_id&event_key=eq."+
+            encodeURIComponent(key),env).catch(()=>[]);
+          const claimedIds=new Set(claimed.map(x=>String(x.chat_id)));
+          const targets=prefs.filter(p=>subIds.has(String(p.chat_id)) &&
+            !claimedIds.has(String(p.chat_id)));
+          if(targets.length){
+            const message=await dailyDigest();
+            await Promise.allSettled(targets.map(p=>
+              notify(p.chat_id,"digest",key,message)));
+          }
+        } catch (_) {
+          console.error(JSON.stringify({event:'telegram_digest_failed'}));
+        }
+      }
     }
     const summary={ok:true,subscribers:prefs.length,configured_subscribers:stored.length,
       skipped_subscribers:skippedSubscribers,checked,probe_errors:probeErrors,
-      probe_patch_errors:probePatchErrors};
+      probe_patch_errors:probePatchErrors,probe_attempted:probeAttempted,
+      probe_rotation_target:probeRotationTarget,
+      probe_backlog:totalLineCount===null?null
+        :Math.max(0,totalLineCount-probeAttempted)};
     console.log(JSON.stringify({event:'admin_pulse',...summary})); // T32
     return summary;
   }
@@ -1251,6 +1400,34 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
         responseText=await diagnostics(chat.id);
       } else if (cmd === "/readiness") {
         responseText=await matchReadiness();
+      } else if (cmd === "/digest" || /^digest:(on|off)$/.test(raw)) {
+        const arg=raw.startsWith("digest:")?raw.split(":")[1]
+          :raw.split(/\s+/)[1]?.toLowerCase();
+        if(arg==="on"||arg==="off"){
+          try {
+            if(arg==="on")
+              await writeDb("nca_bot_digest_subs?on_conflict=chat_id","POST",
+                {chat_id:chat.id});
+            else
+              await writeDb("nca_bot_digest_subs?chat_id=eq."+chat.id,"DELETE");
+            await audit(chat.id,from.id,"digest_"+arg);
+            responseText=arg==="on"
+              ? "📋 Daily digest ဖွင့်ပြီးပါပြီ။ နေ့တိုင်း မနက် ၈ နာရီ (MMT) တွင် ယနေ့ပွဲ၊ ပျက် line နှင့် အကျဉ်းချုပ် ပို့ပါမည်။ /digest ဖြင့် ယခုလည်း ကြည့်နိုင်ပါသည်။"
+              : "📋 Daily digest ပိတ်ပြီးပါပြီ။ /digest on ဖြင့် ပြန်ဖွင့်နိုင်ပါသည်။";
+          } catch (_) {
+            responseText="📋 Daily digest ယခု မရနိုင်သေးပါ။ နောက်မှ ထပ်ကြိုးစားပါ။";
+          }
+        } else {
+          const on=await digestSubscribed(chat.id);
+          responseText=await dailyDigest()+
+            "\n\nDaily digest: "+(on?"ON (မနက် ၈ နာရီ MMT)":"OFF")+
+            "\n/digest on|off ဖြင့် ဖွင့်/ပိတ်နိုင်ပါသည်။";
+          keyboard={inline_keyboard:[[
+            {text:on?"📋 Digest ပိတ်ရန်":"📋 Digest ဖွင့်ရန်",
+             callback_data:"digest:"+(on?"off":"on")},
+            {text:"🏠 Menu",callback_data:"/start"},
+          ]]};
+        }
       } else if (cmd === '/reports') {
         const reports=await database('nca_viewer_reports?select=created_at,channels(name),channel_lines(label)&order=created_at.desc&limit=100',env);
         const byLine=new Map();
@@ -1294,6 +1471,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
           await writeDb("nca_bot_preferences?chat_id=eq."+chat.id,"DELETE");
           // T3-33: clear dedupe state so resubscribing is not muted.
           await writeDb("nca_bot_alert_state?chat_id=eq."+chat.id,"DELETE").catch(()=>{});
+          await writeDb("nca_bot_digest_subs?chat_id=eq."+chat.id,"DELETE").catch(()=>{});
           await audit(chat.id,from.id,"unsubscribe");
         }
         responseText=prefsText(await getPrefs(chat.id));

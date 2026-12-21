@@ -23,7 +23,9 @@ void main() {
   setUp(() {
     ViewerTabCache.clearForTesting();
     rememberVerifiedPublicApiBase('https://nca25-live-relay.vercel.app');
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'viewer_preferences_v1': '{"onboardingSeen":true}',
+    });
     PackageInfo.setMockInitialValues(
       appName: 'NCA',
       packageName: 'nca.viewer',
@@ -79,13 +81,14 @@ void main() {
           expect(hosts.first, 'nca25-live-relay.vercel.app');
           expect(hosts, contains('nca25-live-relay.vercel.app'));
           hosts.clear();
-          // Live retains 60-second polling. Source tabs honor the 75-second
+          // IMP-C13: off-air Live polls every 10 minutes (live matches
+          // still poll every minute). Source tabs honor the 75-second
           // cache TTL, but an explicit user Refresh must always fetch.
           if (sourceTab) {
             await tester.tap(find.byTooltip('Refresh matches'));
             await tester.pumpAndSettle();
           } else {
-            await tester.pump(const Duration(seconds: 61));
+            await tester.pump(const Duration(minutes: 11));
             await tester.pumpAndSettle();
           }
           expect(hosts.first, 'nca25-live-relay.vercel.app',

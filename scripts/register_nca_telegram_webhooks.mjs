@@ -1,5 +1,5 @@
 import { pathToFileURL } from "node:url";
-import { BOT_COMMANDS } from "../supabase/functions/_shared/telegram_bot_commands.mjs";
+import { BOT_COMMANDS, BOT_COMMANDS_MY } from "../supabase/functions/_shared/telegram_bot_commands.mjs";
 import { telegramApiFetch } from "../supabase/functions/_shared/telegram_api.mjs";
 // Register only after deploying both Supabase Edge Functions.
 // Set tokens and webhook secrets via your PRIVATE shell environment.
@@ -114,14 +114,28 @@ export async function registerWebhooks({ env = process.env, fetcher = fetch, log
       // B3-61: commands/menu first; webhook last so a failure cannot
       // leave a live webhook with stale commands. T3-18: Admin commands
       // are scoped per allowlisted chat, broad scopes cleared first.
+      // NEW-T6: same full stale-scope cleanup as telegram-connect
+      // (broad scopes + language variants), then scoped commands.
+      const deleteScopes = async (scopes) => {
+        await Promise.all(scopes.flatMap(scope =>
+          [undefined, "my", "en"].map(language_code =>
+            telegramCall(token, "deleteMyCommands",
+              { scope, ...(language_code ? { language_code } : {}) },
+              { fetcher }).catch(() => {}))));
+      };
       if (label === "Admin") {
-        await telegramCall(token, "setMyCommands",
-          { commands: [], scope: { type: "all_private_chats" } }, { fetcher })
-          .catch(() => {});
-        await telegramCall(token, "setMyCommands",
-          { commands: [], scope: { type: "default" } }, { fetcher })
-          .catch(() => {});
+        await deleteScopes([
+          { type: "default" }, { type: "all_private_chats" },
+          { type: "all_group_chats" },
+          { type: "all_chat_administrators" },
+        ]);
         for (const id of adminIds.slice(0, 20)) {
+          await deleteScopes([
+            { type: "chat_administrators", chat_id: Number(id) }]);
+          for (const language_code of ["my", "en"])
+            await telegramCall(token, "deleteMyCommands", {
+              scope: { type: "chat", chat_id: Number(id) }, language_code,
+            }, { fetcher }).catch(() => {});
           await telegramCall(token, "setMyCommands", {
             commands: BOT_COMMANDS.admin,
             scope: { type: "chat", chat_id: Number(id) },
@@ -129,16 +143,31 @@ export async function registerWebhooks({ env = process.env, fetcher = fetch, log
         }
         if (!adminIds.length)
           log.error("Admin: TG_ADMIN_USER_IDS empty/non-numeric; commands not advertised to any chat.");
+        if (adminIds.length > 20)
+          log.error("Admin: more than 20 allowlisted IDs; command menu scoped to the first 20 only.");
       } else {
+        await deleteScopes([
+          { type: "all_private_chats" }, { type: "all_group_chats" },
+          { type: "all_chat_administrators" },
+        ]);
+        await telegramCall(token, "deleteMyCommands",
+          { scope: { type: "default" }, language_code: "en" }, { fetcher })
+          .catch(() => {});
         await telegramCall(token, "setMyCommands", {
           commands: BOT_COMMANDS.viewer, scope: { type: "default" },
+        }, { fetcher });
+        await telegramCall(token, "setMyCommands", {
+          commands: BOT_COMMANDS_MY.viewer, scope: { type: "default" },
+          language_code: "my",
         }, { fetcher });
       }
       await telegramCall(token, "setChatMenuButton",
         { menu_button: { type: "commands" } }, { fetcher });
       const result = await telegramCall(token, "setWebhook", {
         url: host + path, secret_token: secret,
-        allowed_updates: ["message", "callback_query", "my_chat_member"],
+        allowed_updates: label === "Viewer"
+          ? ["message", "callback_query", "my_chat_member", "inline_query"]
+          : ["message", "callback_query", "my_chat_member"],
         max_connections: 4, drop_pending_updates: false,
       }, { fetcher });
       if (result.result !== true) throw new Error("Bot webhook setup failed");

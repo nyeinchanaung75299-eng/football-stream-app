@@ -5,16 +5,32 @@
 // ?v=<random> or ?fresh=<random>, which forks the cache key just as well -
 // is 308-redirected to the canonical URL, which then hits the CDN cache.
 // Legit values pass through untouched: fresh=1, date=YYYY-MM-DD,
-// days=1..31, metadata_only=0/1, logo id=<uuid>/team=<digits>/url=<legacy>
+// days=1..31, logo id=<uuid>/team=<digits>/url=<legacy>
 // and v=<24-64 hex content hash>, highlights action/offset/query/entry_id/
 // refresh (B3-06, same bounds as the relay/worker) and source-catalogue
 // limit/offset pagination. No upstream or function work is spent on
 // junk-query floods; only the cheap edge check runs.
+// W3-2 (improvements): legit-shaped variants must not fork the cache key
+// either. Rules now mirror the Worker/proxy canonicalisation exactly:
+// date is a real calendar date in the Worker's -2..+7 day window (else
+// the Worker collapses it to today), days is one of the guide sizes the
+// Worker honours (else it uses the 8-day default), and highlights action
+// is a real action. Stripping here therefore returns the identical
+// upstream result from one canonical cache entry. Search-shaped values
+// (query/entry_id/logo url) are inherently per-request and stay bounded.
+function validGuideDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(value + "T00:00:00Z");
+  if (Number.isNaN(parsed.getTime()) ||
+      parsed.toISOString().slice(0, 10) !== value) return false;
+  const today = new Date(new Date().toISOString().slice(0, 10) + "T00:00:00Z");
+  const offsetDays = Math.round((parsed - today) / 86400000);
+  return offsetDays >= -2 && offsetDays <= 7;
+}
 const valueRules = {
   fresh: (value) => value === "1",
-  date: (value) => /^\d{4}-\d{2}-\d{2}$/.test(value),
-  days: (value) => /^(?:[1-9]|[12]\d|3[01])$/.test(value),
-  metadata_only: (value) => value === "0" || value === "1",
+  date: validGuideDate,
+  days: (value) => ["1", "3", "7", "8"].includes(value),
   id: (value) => /^[0-9a-fA-F-]{36}$/.test(value),
   team: (value) => /^\d{1,12}$/.test(value),
   // Legacy ?url= logos are host-allowlisted and rate-limited in the
@@ -22,23 +38,30 @@ const valueRules = {
   url: () => true,
   v: (value) => /^[a-f0-9]{24,64}$/.test(value),
   // B3-06 highlights params, bounded exactly as in proxy.js/worker.
-  action: (value) => /^[a-z_]{1,32}$/.test(value),
-  offset: (value) => /^\d{1,5}$/.test(value) && Number(value) <= 15000,
-  limit: (value) => /^\d{1,5}$/.test(value) && Number(value) <= 15000,
+  action: (value) => ["catalog", "details"].includes(value),
+  offset: (value) => /^\d{1,5}$/.test(value) && Number(value) <= 5000,
+  limit: (value) => /^\d{1,4}$/.test(value) && Number(value) <= 500,
   query: (value) => value.length <= 80,
   entry_id: (value) => value.length <= 128,
   refresh: (value) => value === "1",
 };
-const catalogueParams = new Set(["fresh", "date", "days", "metadata_only", "limit", "offset"]);
-const highlightsParams = new Set(["action", "offset", "query", "entry_id", "refresh", "metadata_only"]);
+// B3-06: per-route allowlists. A parameter that is legitimate on one
+// route (limit/offset on repository paging, date/days on tv-schedule)
+// must not fork the CDN cache key on routes that ignore it.
+const highlightsParams = new Set(["action", "offset", "query", "entry_id", "refresh"]);
 const logoParams = new Set(["id", "team", "url", "v"]);
 
 function allowedParams(pathname) {
   if (pathname === "/api/channel-logo") return logoParams;
   if (/^\/(team-logos|channel-logos)\//.test(pathname)) return new Set(["v"]);
-  if (pathname === "/service-health") return new Set();
+  if (pathname === "/service-health" || pathname === "/app-config") return new Set();
   if (pathname === "/highlights") return highlightsParams;
-  return catalogueParams;
+  if (pathname === "/tv-schedule") return new Set(["fresh", "date", "days"]);
+  if (pathname === "/sources/repository/matches")
+    return new Set(["fresh", "date", "limit", "offset"]);
+  // /health, /matches, /channels, /backend-health, other source
+  // catalogues: only fresh=1 is meaningful.
+  return new Set(["fresh"]);
 }
 
 export default function middleware(request) {
@@ -53,10 +76,28 @@ export default function middleware(request) {
         !valueRules[name]?.(values[0])) {
       url.searchParams.delete(name);
       changed = true;
+      continue;
+    }
+    // Canonical spellings share one cache entry: offset=007 -> offset=7,
+    // query case/space variants collapse like the Worker normalizes.
+    let canonical = values[0];
+    if (name === "offset" || name === "limit" || name === "days")
+      canonical = String(Number(values[0]));
+    if (name === "query")
+      canonical = values[0].trim().replace(/\s+/g, " ").toLowerCase();
+    if (name === "action" && !["catalog", "details"].includes(values[0]))
+      canonical = "catalog";
+    if (canonical !== values[0]) {
+      if (canonical) url.searchParams.set(name, canonical);
+      else url.searchParams.delete(name);
+      changed = true;
     }
   }
   if (!changed) return;
-  return Response.redirect(url.href, 308);
+  // Canonicalisation is stable, so let browsers/CDN reuse the redirect
+  // instead of paying an edge request for every junk-query repeat.
+  return new Response(null, { status: 308, headers: {
+    Location: url.href, "Cache-Control": "public, max-age=3600" } });
 }
 
 export const config = {
@@ -68,6 +109,7 @@ export const config = {
     "/highlights",
     "/backend-health",
     "/service-health",
+    "/app-config",
     "/sources/:source/matches",
     "/api/channel-logo",
     "/team-logos/:path*",

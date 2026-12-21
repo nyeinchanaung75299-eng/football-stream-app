@@ -112,7 +112,22 @@ def metrics():
         p.read_text(errors="ignore").count("https://")
         for p in (ROOT / "packages").rglob("*.dart")
     )
+    # C10: dead exports / unexported shared files. Every
+    # packages/nca_shared/lib/*.dart (except the barrel) must be
+    # exported by nca_shared.dart, and every export must exist.
+    shared_lib = ROOT / "packages/nca_shared/lib"
+    barrel = (shared_lib / "nca_shared.dart").read_text(errors="ignore")
+    dead_exports = 0
+    for f in sorted(shared_lib.glob("*.dart")):
+        if f.name != "nca_shared.dart" and f"export '{f.name}';" not in barrel:
+            dead_exports += 1
+            print(f"UNEXPORTED shared file: {f.name}")
+    for name in re.findall(r"export '([^']+)'", barrel):
+        if not (shared_lib / name).is_file():
+            dead_exports += 1
+            print(f"DEAD export in nca_shared.dart: {name}")
     return {
+        "dead_shared_exports": dead_exports,
         "giant_files_all_surfaces_over_800_lines": giant_all,
         "empty_catch_admin": count(r"catch\s*\([^)]*\)\s*\{\s*\}", dart_files("admin_app")),
         "empty_catch_viewer": count(r"catch\s*\([^)]*\)\s*\{\s*\}", dart_files("user_app")),

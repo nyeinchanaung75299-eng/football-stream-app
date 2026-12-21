@@ -13,6 +13,9 @@ export const BOT_COMMANDS = Object.freeze({
     {command:"live",description:"Live football matches"},
     {command:"schedule",description:"Upcoming football schedule"},
     {command:"channels",description:"Available channels"},
+    {command:"search",description:"Search matches: /search <team>"},
+    {command:"fav",description:"Favorite team alert: /fav <team>"},
+    {command:"favs",description:"My favorite teams"},
     {command:"reminders",description:"My match reminders"},
     {command:"apk",description:"Download verified Viewer APK"},
     {command:"build",description:"Check recent build status"},
@@ -38,6 +41,7 @@ export const BOT_COMMANDS = Object.freeze({
     {command:"mapmatch",description:"Map channel: /mapmatch <match ID> <channel ID>"},
     {command:"unmapmatch",description:"Unmap: /unmapmatch <match ID> <channel ID>"},
     {command:"reports",description:"Viewer line reports"},
+    {command:"digest",description:"Daily digest: /digest on|off"},
     {command:"highlights",description:"Direct MP4 highlights"},
     {command:"apk",description:"Choose Viewer or Admin APK"},
     {command:"apk_viewer",description:"Download Viewer APK"},
@@ -62,7 +66,30 @@ export const BOT_COMMANDS = Object.freeze({
 });
 // Typed aliases that work but are not advertised in the menu (T3-36).
 export const BOT_COMMAND_ALIASES = Object.freeze({
-  viewer: ["/download"],
+  viewer: ["/download", "/unfav"],
   admin: ["/downloads", "/schedule", "/status", "/diag", "/audit",
     "/channelmatch", "/project_backup"],
+});
+
+// NEW-T5/#97: Myanmar descriptions for Telegram's native menu, registered
+// with language_code "my" so Myanmar users see Myanmar command help.
+// Same command set/order as BOT_COMMANDS.viewer (asserted in tests).
+export const BOT_COMMANDS_MY = Object.freeze({
+  viewer: [
+    {command:"start",description:"NCA Viewer menu ဖွင့်ရန်"},
+    {command:"menu",description:"Viewer ခလုတ်အားလုံး ပြရန်"},
+    {command:"today",description:"ယနေ့ ဘောလုံးပွဲများ"},
+    {command:"live",description:"Live ဘောလုံးပွဲများ"},
+    {command:"schedule",description:"လာမည့် ပွဲအချိန်ဇယား"},
+    {command:"channels",description:"Channel များ"},
+    {command:"search",description:"ပွဲရှာရန်: /search <အသင်းအမည်>"},
+    {command:"fav",description:"ကြိုက်သောအသင်း သတိပေးရန်: /fav <အသင်း>"},
+    {command:"favs",description:"ကြိုက်သောအသင်းများ"},
+    {command:"reminders",description:"ပွဲသတိပေးချက်များ"},
+    {command:"apk",description:"Viewer APK ဒေါင်းလုဒ်"},
+    {command:"build",description:"Build အခြေအနေ စစ်ရန်"},
+    {command:"unsubscribe",description:"သတိပေးချက်အားလုံး ပယ်ဖျက်ရန်"},
+    {command:"forgetme",description:"ကျွန်ုပ်၏ data ဖျက်ရန်"},
+    {command:"help",description:"အကူအညီ"},
+  ],
 });

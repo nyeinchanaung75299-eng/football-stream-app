@@ -15,6 +15,32 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Viewer 9.8.39 / Admin 2.5.58
+
+- Improvement batch merged together: Viewer, Admin, web/Vercel relay,
+  backend, Telegram bots and quality/CI guards.
+- Viewer: Home favourites/countdown/share/calendar/report/search/resume,
+  route pill, onboarding/what's-new and settings; quiet-hours foreground
+  gate; local-first preferences (font scale, reduced motion, quiet hours);
+  channels sort/initials/skeleton; highlights spoiler/duration/resume;
+  Android and iOS player sleep/background/score/resume/lock/audio-only/
+  report/external/double-tap seek/aspect-remember (iOS also stats/tracks
+  and volume/brightness swipe). Compact layouts kept.
+- Admin: noticeably larger fonts throughout (body, titles, subtitles and
+  bottom navigation) after 2.5.57 still looked small; compact single-row
+  layout kept; channel health scan failover fix.
+- Web/Vercel: immutable stamped assets, hashed CanvasKit, external player,
+  relay caps, lite/PWA/banner. Backend: controls, reports, health scan
+  fix, KV and limiter hardening. Telegram: favourite alerts, inline
+  search and daily digest.
+- Routing/cost: Cloudflare stays preferred when reachable, Vercel remains
+  the gated no-VPN fallback (gated channels retry, slower off-air poll,
+  single Vercel host literal); ClearKey license POST for no-VPN DASH
+  playback is preserved.
+- Quality: shared Viewer/Admin code moved into `packages/nca_shared`
+  (duplicate lib baseline 17 to 14) with re-export shims, silent catches
+  logged, publish job split, drift SHA and stronger gates.
+
 ## Viewer 9.8.38 / Admin 2.5.57
 
 - Audit3 fix-all batch (286 findings): Viewer, Admin (including slightly

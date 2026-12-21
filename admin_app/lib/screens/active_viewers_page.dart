@@ -23,6 +23,7 @@ class _ActiveViewersPageState extends State<ActiveViewersPage> {
   }
 
   bool _refreshing = false;
+  int _versionsShown = 10; // A3-40 client pagination
   void _refresh() {
     if (_refreshing) return;
     _refreshing = true;
@@ -125,7 +126,7 @@ class _ActiveViewersPageState extends State<ActiveViewersPage> {
                   const SizedBox(height: 8),
                   if (versions.isEmpty)
                     const Text('No active installations yet.'),
-                  for (final row in versions)
+                  for (final row in versions.take(_versionsShown))
                     Card(
                       margin: const EdgeInsets.only(bottom: 8),
                       child: Padding(
@@ -156,6 +157,12 @@ class _ActiveViewersPageState extends State<ActiveViewersPage> {
                           ],
                         ),
                       ),
+                    ),
+                  if (versions.length > _versionsShown)
+                    TextButton(
+                      onPressed: () => setState(() => _versionsShown += 10),
+                      child: Text(
+                          'Show more versions (${versions.length - _versionsShown} remaining)'),
                     ),
                 ],
               ),

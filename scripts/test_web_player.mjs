@@ -5,8 +5,11 @@ import vm from 'node:vm';
 
 const htmlPath = fileURLToPath(new URL('../user_app/web/index.html', import.meta.url));
 const html = readFileSync(htmlPath, 'utf8');
-const playerScript = html.match(/<script>\s*(\(\(\) => \{[\s\S]*?\}\)\(\);)\s*<\/script>/)?.[1];
-assert.ok(playerScript, 'The shared browser player must remain extractable from its HTML');
+const playerJs = readFileSync(new URL('../user_app/web/player.js', import.meta.url), 'utf8');
+const playerScript = playerJs.match(/(\(\(\) => \{[\s\S]*\}\)\(\);)/)?.[1];
+assert.ok(playerScript, 'The shared browser player must remain extractable from player.js');
+assert.ok(html.includes('<script src="player.js" defer></script>'),
+  'W3-7: player must load external + deferred, not parser-blocking inline');
 
 function deferred() {
   let resolve, reject;
@@ -452,12 +455,12 @@ test('in-player controls show progress/time and Settings video audio speed tabs'
 test('server rail is inside the video, tap toggles everything, and idle hides at seven seconds', async () => {
   const opening = html.indexOf('<div id="football-player-video-wrap">');
   const railInVideo = html.indexOf('<div id="football-player-line-rail"', opening);
-  const endOfVideo = html.indexOf('</div>\n  </div>\n  <script>', opening);
+  const endOfVideo = html.indexOf('</div>\n  </div>\n  <script src="player.js"', opening);
   assert.ok(railInVideo > opening && railInVideo < endOfVideo,
     'The line rail must not occupy a separate black strip');
   assert.match(html, /#football-player-video-wrap > #football-player-line-rail/);
   assert.match(html, /bottom:41px!important/);
-  assert.match(html, /controlsTimer=setTimeout\(hideControls,7000\)/);
+  assert.match(playerJs, /controlsTimer=setTimeout\(hideControls,7000\)/);
 
   const h = createHarness({ ios:false });
   const rail = h.elements.get('football-player-line-rail');

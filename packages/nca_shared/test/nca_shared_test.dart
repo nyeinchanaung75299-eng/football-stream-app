@@ -1,4 +1,6 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:nca_shared/nca_shared.dart';
 
 void main() {
@@ -61,6 +63,39 @@ void main() {
 
     test('ready resolves without initialize', () async {
       await VpnRoute.ready;
+    });
+  });
+
+  group('myanmar_time (Q3-20 shared)', () {
+    test('offset, wall round-trip and label', () {
+      final instant = DateTime.utc(2026, 12, 21, 13, 0);
+      expect(myanmarTime(instant), DateTime.utc(2026, 12, 21, 19, 30));
+      expect(myanmarWallToUtc(myanmarTime(instant)), instant);
+      expect(myanmarLabel(instant), '21 Dec, 7:30 PM MMT');
+    });
+  });
+
+  group('apk_action (Q3-20 shared)', () {
+    test('cancellation signal completes once', () async {
+      final cancellation = ApkDownloadCancellation();
+      expect(cancellation.isCancelled, isFalse);
+      cancellation.cancel();
+      cancellation.cancel();
+      await cancellation.signal;
+      expect(cancellation.isCancelled, isTrue);
+    });
+  });
+
+  group('AppThemeController (Q3-20 shared)', () {
+    test('load and setMode persist through SharedPreferences', () async {
+      SharedPreferences.setMockInitialValues({'theme_mode': 'dark'});
+      final controller = AppThemeController.instance;
+      await controller.load();
+      expect(controller.mode, ThemeMode.dark);
+      await controller.setMode(ThemeMode.light);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('theme_mode'), 'light');
+      expect(controller.loadFailed, isFalse);
     });
   });
 }

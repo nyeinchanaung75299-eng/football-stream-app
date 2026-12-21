@@ -93,11 +93,17 @@ jobs:
 
   build:
     if: ${{ github.event_name != 'pull_request' }}
-    # Q2-03: write token lives only in this job (publish steps); the
-    # signing key is decoded only after pub get/analyze/test below.
+    # Q3-9: this job holds the signing key but NO write token; the
+    # publish job below holds the write token but never sees signing
+    # secrets. The key is decoded only after pub get/analyze/test.
+    outputs:
+      admin_signing_ready: ${{ steps.release.outputs.admin_signing_ready }}
+      viewer_signing_ready: ${{ steps.release.outputs.viewer_signing_ready }}
+      admin_version: ${{ steps.release.outputs.admin_version }}
+      viewer_version: ${{ steps.release.outputs.viewer_version }}
+      build_number: ${{ steps.release.outputs.build_number }}
     permissions:
-      contents: write
-      actions: write
+      contents: read
       id-token: write
       attestations: write
     runs-on: ubuntu-24.04
@@ -241,8 +247,7 @@ jobs:
           # +2000 arm64 split-ABI versionCode offset so codes never go backwards.
           # The signing gate checks the actual versionCode
           # against the installed Admin release before publishing.
-          BUILD_NUMBER=$((42000 + GITHUB_RUN_NUMBER))
-          test "$BUILD_NUMBER" -gt 32748
+          BUILD_NUMBER=$(python3 ../scripts/version_code.py "$GITHUB_RUN_NUMBER")
           bash ../scripts/ci_retry_gradle_429.sh flutter build apk --release --target-platform android-arm64 \
             --split-debug-info=build/symbols/admin \
             --dart-define=NCA_FIREBASE_ADMIN_AUTH=true \
@@ -362,8 +367,7 @@ jobs:
           # Historic installed builds reached 32748. Use a higher monotonic
           # namespace for BOTH apps; signer + prior versionCode still checked
           # before the updater feed can publish.
-          BUILD_NUMBER=$((42000 + GITHUB_RUN_NUMBER))
-          test "$BUILD_NUMBER" -gt 32748
+          BUILD_NUMBER=$(python3 ../scripts/version_code.py "$GITHUB_RUN_NUMBER")
           bash ../scripts/ci_retry_gradle_429.sh flutter build apk --release --target-platform android-arm64 \
             --split-debug-info=build/symbols/viewer \
             --build-name "$NCA_VIEWER_VERSION" \
@@ -410,6 +414,56 @@ jobs:
             /tmp/NCA-arm64-v8a-latest.apk
             /tmp/NCA-admin-arm64-v8a-latest.apk
 
+
+      - name: Export release outputs for the publish job (Q3-9)
+        id: release
+        if: always()
+        run: |
+          {
+            echo "admin_signing_ready=${NCA_ADMIN_SIGNING_READY:-false}"
+            echo "viewer_signing_ready=${NCA_SIGNING_READY:-false}"
+            echo "admin_version=${NCA_ADMIN_VERSION:-}"
+            echo "viewer_version=${NCA_VIEWER_VERSION:-}"
+            echo "build_number=${NCA_BUILD_NUMBER:-}"
+          } >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish signed APKs to updater feed
+    needs: build
+    if: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && (inputs.publish_update == true || inputs.publish_admin_only == true)) || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, '[publish-update]') || startsWith(github.event.head_commit.message, '[publish-admin-only]')))) }}
+    # Q3-9: write token lives only here; no signing secrets in this job.
+    permissions:
+      contents: write
+      actions: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      NCA_ADMIN_VERSION: ${{ needs.build.outputs.admin_version }}
+      NCA_VIEWER_VERSION: ${{ needs.build.outputs.viewer_version }}
+      NCA_BUILD_NUMBER: ${{ needs.build.outputs.build_number }}
+      NCA_ADMIN_SIGNING_READY: ${{ needs.build.outputs.admin_signing_ready }}
+      NCA_SIGNING_READY: ${{ needs.build.outputs.viewer_signing_ready }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Download signed Admin APK
+        if: ${{ needs.build.outputs.admin_signing_ready == 'true' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: NCA-Admin-Release-APKs
+          path: /tmp/admin-apk
+      - name: Download signed Viewer APK
+        if: ${{ needs.build.outputs.viewer_signing_ready == 'true' && !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: NCA-Viewer-Release-APKs
+          path: /tmp/viewer-apk
+      - name: Stage APKs at the paths publish steps expect
+        run: |
+          if [ -f /tmp/admin-apk/app-release.apk ]; then cp /tmp/admin-apk/app-release.apk /tmp/NCA-admin-arm64-v8a-latest.apk; fi
+          if [ -f /tmp/viewer-apk/app-release.apk ]; then cp /tmp/viewer-apk/app-release.apk /tmp/NCA-arm64-v8a-latest.apk; fi
       - name: Configure publish credentials (Q3-9, after all test/build code)
         if: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && (inputs.publish_update == true || inputs.publish_admin_only == true)) || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, '[publish-update]') || startsWith(github.event.head_commit.message, '[publish-admin-only]')))) }}
         env:
@@ -422,7 +476,7 @@ jobs:
       - name: Publish signed Admin APK only
         env:
           NCA_MANIFEST_SIGNING_KEY: ${{ secrets.NCA_MANIFEST_SIGNING_KEY }}
-        if: ${{ env.NCA_ADMIN_SIGNING_READY == 'true' && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
+        if: ${{ needs.build.outputs.admin_signing_ready == 'true' && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -435,23 +489,7 @@ jobs:
           export ANDROID_BUILD_TOOLS="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           test -x "${ANDROID_BUILD_TOOLS}/apksigner"
           test -x "${ANDROID_BUILD_TOOLS}/aapt"
-          PYTHONPATH="${GITHUB_WORKSPACE}/scripts" python3 - <<'PY'
-          import json, os, shutil
-          from pathlib import Path
-          from verify_android_update_signing import check_update
-          from write_android_release_metadata import release_metadata
-
-          output = Path('public/releases')
-          candidate = Path('/tmp/NCA-admin-arm64-v8a-latest.apk')
-          tools = Path(os.environ['ANDROID_BUILD_TOOLS'])
-          check_update('Admin', feed_dir=output, new_path=candidate,
-                       apksigner=str(tools/'apksigner'), aapt=str(tools/'aapt'))
-          manifest = release_metadata('Admin',candidate,os.environ['NCA_ADMIN_VERSION'],
-                         apksigner=str(tools/'apksigner'), aapt=str(tools/'aapt'))
-          shutil.copy2(candidate,output/'NCA-admin-arm64-v8a-latest.apk')
-          (output/'admin-latest.json').write_text(
-              json.dumps(manifest,separators=(',',':')),encoding='utf-8')
-          PY
+          python3 "${GITHUB_WORKSPACE}/scripts/publish_admin_only.py" /tmp/NCA-admin-arm64-v8a-latest.apk
 
           python3 "${GITHUB_WORKSPACE}/scripts/sign_release_manifest.py" public/releases/admin-latest.json || true
           git add public/releases/NCA-admin-arm64-v8a-latest.apk public/releases/admin-latest.json
@@ -477,7 +515,7 @@ jobs:
       - name: Publish in-app updater release
         env:
           NCA_MANIFEST_SIGNING_KEY: ${{ secrets.NCA_MANIFEST_SIGNING_KEY }}
-        if: ${{ env.NCA_SIGNING_READY == 'true' && env.NCA_ADMIN_SIGNING_READY == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_update == true) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[publish-update]'))) }}
+        if: ${{ needs.build.outputs.viewer_signing_ready == 'true' && needs.build.outputs.admin_signing_ready == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_update == true) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[publish-update]'))) }}
         run: |
           set -e
           git config user.name "github-actions[bot]"
@@ -545,7 +583,7 @@ jobs:
           exit 1
 
       - name: Tag published versions (Q2-09/Q3-2)
-        if: ${{ env.NCA_ADMIN_SIGNING_READY == 'true' && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && (inputs.publish_update == true || inputs.publish_admin_only == true)) || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, '[publish-update]') || startsWith(github.event.head_commit.message, '[publish-admin-only]')))) }}
+        if: ${{ needs.build.outputs.admin_signing_ready == 'true' && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && (inputs.publish_update == true || inputs.publish_admin_only == true)) || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, '[publish-update]') || startsWith(github.event.head_commit.message, '[publish-admin-only]')))) }}
         env:
           ADMIN_ONLY: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]')) }}
         run: |
@@ -569,7 +607,7 @@ jobs:
           done
 
       - name: Refresh GitHub Pages release files
-        if: ${{ env.NCA_SIGNING_READY == 'true' && env.NCA_ADMIN_SIGNING_READY == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_update == true) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[publish-update]'))) }}
+        if: ${{ needs.build.outputs.viewer_signing_ready == 'true' && needs.build.outputs.admin_signing_ready == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_update == true) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[publish-update]'))) }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run deploy-web.yml --ref "${GITHUB_REF_NAME}"
@@ -579,7 +617,7 @@ jobs:
     name: Record current-main mobile build status
     # Never write release/CI metadata to the production feed from review branches.
     if: ${{ always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-    needs: [verify-ios, build]
+    needs: [verify-ios, build, publish]
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -593,7 +631,7 @@ jobs:
       - name: Publish mobile CI status to feed
         env:
           VERIFY_IOS_RESULT: ${{ needs.verify-ios.result }}
-          ANDROID_RESULT: ${{ needs.build.result }}
+          ANDROID_RESULT: ${{ needs.publish.result != 'skipped' && needs.publish.result || needs.build.result }}
           HEAD_SHA: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
           RUN_NUMBER: ${{ github.run_number }}
@@ -602,34 +640,7 @@ jobs:
         run: |
           set -e
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          python3 - <<'PY'
-          import json, os
-          from datetime import datetime, timezone
-          from pathlib import Path
-
-          ios = os.environ["VERIFY_IOS_RESULT"]
-          android = os.environ["ANDROID_RESULT"]
-          admin_only = os.environ["ADMIN_ONLY_RELEASE"] == "true"
-          data = {
-              "sha": os.environ["HEAD_SHA"],
-              "run_id": int(os.environ["RUN_ID"]),
-              "run_number": int(os.environ["RUN_NUMBER"]),
-              "workflow": "Build Android APKs",
-              "verify_ios": ios,
-              "android": android,
-              "overall": "success" if android == "success" and
-                  (admin_only or ios == "success") else "failure",
-              "artifacts": ["NCA-Admin-Release-APKs"] if admin_only else [
-                  "NCA-Admin-Release-APKs",
-                  "NCA-Viewer-Release-APKs",
-              ],
-              "updated_at": datetime.now(timezone.utc).isoformat(),
-          }
-          Path("/tmp/mobile-ci.json").write_text(
-              json.dumps(data, separators=(",", ":")),
-              encoding="utf-8",
-          )
-          PY
+          python3 scripts/write_mobile_ci_status.py /tmp/mobile-ci.json
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

@@ -58,12 +58,170 @@ function completedCacheSet(key, value, ttlMs) {
   }
   COMPLETED_CACHE.set(key, { value, until: Date.now() + ttlMs });
 }
+
+// F#99/F#100: app controls (kill switches + banner) from Supabase RPC,
+// cached in-isolate for 60s. Fail-open: a controls outage must never take
+// playback down, it only loses the ability to kill a source/banner.
+const APP_CONTROLS_FALLBACK = {kill_switches:{},banner:null};
+async function loadAppControls(env) {
+  const cached = completedCacheGet('app-controls');
+  if (cached) return cached;
+  let controls = APP_CONTROLS_FALLBACK;
+  try {
+    const base = env?.SUPABASE_URL?.trim();
+    const key = env?.SUPABASE_PUBLISHABLE_KEY?.trim();
+    if (base && key) {
+      const {data} = await fetchJsonWithTimeout(
+        base.replace(/\/$/,'') + '/rest/v1/rpc/get_app_controls',
+        {method:'POST',headers:{apikey:key,Accept:'application/json',
+          'Content-Type':'application/json'},body:'{}'}, 4000);
+      if (data && typeof data === 'object' &&
+          data.kill_switches && typeof data.kill_switches === 'object') {
+        controls = {kill_switches:data.kill_switches,
+          banner:data.banner || null,
+          generated_at:data.generated_at || null};
+      }
+    }
+  } catch { /* fail open with the fallback above */ }
+  completedCacheSet('app-controls', controls, 60000);
+  return controls;
+}
+function sourceDisabledResponse(source, controls) {
+  const entry = controls?.kill_switches?.[source] || {};
+  return json({ok:false,error:'This source is temporarily unavailable.',
+    code:'source_disabled',source,
+    reason_my:entry.reason_my || null,reason_en:entry.reason_en || null,
+    disabled_until:entry.disabled_until || null},
+    503,{'Cache-Control':'no-store','Retry-After':'300'});
+}
+async function sourceKillSwitch(env, source) {
+  const controls = await loadAppControls(env);
+  return controls.kill_switches?.[source]?.disabled
+    ? sourceDisabledResponse(source, controls) : null;
+}
+
+// F#75: broken-line report intake. The client sends ids/category only,
+// never a stream URL or key; the reporter identity is stored as a hash
+// of client IP + optional installation id, and the DB RPC re-verifies
+// the gateway secret so direct PostgREST callers cannot forge reports.
+async function handleLineReport(request, env) {
+  if (!(await allowRequest(request, env, 'line-report', 10)))
+    return json({error:'Too many reports. Please retry shortly.'},429,
+      {'Cache-Control':'no-store','Retry-After':'60'});
+  const base = env?.SUPABASE_URL?.trim();
+  const key = env?.SUPABASE_PUBLISHABLE_KEY?.trim();
+  const secret = env?.PLAYBACK_BACKEND_WRITE_SECRET?.trim() ||
+    env?.PLAYBACK_BACKEND_SECRET?.trim();
+  if (!base || !key || !secret)
+    return json({error:'Reports are unavailable.'},503,
+      {'Cache-Control':'no-store'});
+  let body;
+  try { body = JSON.parse(await readBoundedText(request, 4096) || '{}'); }
+  catch { return json({error:'Invalid report.'},400,{'Cache-Control':'no-store'}); }
+  const category = String(body?.category || '');
+  if (!['not_opening','buffering','no_audio','wrong_match','other']
+      .includes(category))
+    return json({error:'Invalid report category.'},400,
+      {'Cache-Control':'no-store'});
+  const uuid = (value) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    .test(String(value || '')) ? String(value).toLowerCase() : null;
+  const source = ['live','channels','soco','yyzb','cola','fawa','arena',
+    'repository','highlights'].includes(body?.source) ? body.source : null;
+  const matchId = uuid(body?.match_id), channelId = uuid(body?.channel_id);
+  const lineId = uuid(body?.line_id), streamLinkId = uuid(body?.stream_link_id);
+  // Target identity: derived from ids where possible; a client-supplied
+  // key is accepted only in a URL-free charset (source-browser line ids).
+  let targetKey = streamLinkId ? 'stream:' + streamLinkId
+    : lineId ? 'channel-line:' + lineId
+    : matchId ? 'match:' + matchId
+    : channelId ? 'channel:' + channelId : null;
+  if (!targetKey && typeof body?.target_key === 'string' &&
+      /^[A-Za-z0-9:_-]{1,200}$/.test(body.target_key))
+    targetKey = (source ? source + ':' : '') + body.target_key;
+  if (!targetKey)
+    return json({error:'Report target is required.'},400,
+      {'Cache-Control':'no-store'});
+  const installationId = uuid(body?.installation_id) || '';
+  const clientIp = await signedRelayClientIp(request, env) ||
+    request.headers.get('CF-Connecting-IP') || 'unknown';
+  const digest = await crypto.subtle.digest('SHA-256',
+    new TextEncoder().encode(
+      'line-report-v1:' + clientIp + '|' + installationId));
+  const reporterHash = [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2,'0')).join('');
+  try {
+    const {data} = await fetchJsonWithTimeout(
+      base.replace(/\/$/,'') + '/rest/v1/rpc/submit_line_report',
+      {method:'POST',headers:{apikey:key,Accept:'application/json',
+        'Content-Type':'application/json'},
+       body:JSON.stringify({p_secret:secret,p_reporter_hash:reporterHash,
+         p_target_key:targetKey,p_category:category,p_source:source,
+         p_match_id:matchId,p_channel_id:channelId,p_line_id:lineId,
+         p_stream_link_id:streamLinkId,
+         p_app_version:String(body?.app_version || '').slice(0,32) || null,
+         p_route:isRelayedRequest(request) ? 'vercel' : 'cloudflare'})},
+      8000);
+    const outcome = typeof data === 'string' ? data : 'ok';
+    if (outcome === 'cap' || outcome === 'global_cap')
+      return json({ok:false,error:'Too many reports. Please retry later.',
+        status:outcome},429,{'Cache-Control':'no-store','Retry-After':'3600'});
+    return json({ok:true,status:outcome},200,{'Cache-Control':'no-store'});
+  } catch {
+    return json({error:'Report could not be saved. Please retry.'},502,
+      {'Cache-Control':'no-store'});
+  }
+}
+
+// B3-25: highlight detail lines arrive raw only on the gateway-verified
+// Worker path; re-wrap each in a protected /p/ session (referer/origin
+// move inside the encrypted session, UA is dropped) so clients never see
+// the upstream URL or headers. Lines that cannot be protected are
+// returned metadata-only instead of leaking.
+async function protectedHighlightLines(lines, env, publicOrigin, request) {
+  const raw = (Array.isArray(lines) ? lines : []).slice(0, 20);
+  const candidates = raw.map((line, index) => ({
+    id: line?.id || 'highlight-' + index,
+    label: line?.label || 'Highlight',
+    resolution: line?.resolution || null,
+    stream_type: line?.stream_type || 'auto',
+    stream_url: line?.stream_url || '',
+    referer: line?.referer || '', origin: line?.origin || '',
+    key_id: null, key_data: null, use_webview: false, is_active: true,
+    priority: index + 1, available_from: null, expires_at: null,
+    health_status: line?.health_status || 'unknown',
+  }));
+  const protectedLines = await protectedClientLinks(
+    candidates, env, publicOrigin, request);
+  const byId = new Map(protectedLines.map((line) => [String(line.id), line]));
+  return raw.map((line, index) => {
+    const wrapped = byId.get(String(line?.id || 'highlight-' + index));
+    if (!wrapped) return {id:line?.id || null,label:line?.label || null,
+      stream_type:line?.stream_type || null,stream_url:null,
+      protected_proxy:true,playback_verified:false};
+    return {id:wrapped.id,label:wrapped.label,
+      stream_type:wrapped.stream_type,stream_url:wrapped.stream_url,
+      referer:null,origin:null,protected_proxy:true,
+      playback_verified:false,expires_at:wrapped.expires_at};
+  });
+}
+
 export default {
   async scheduled(_controller,env,ctx) {
     const {refreshSocoSnapshot}=await import('./soco_snapshot.mjs');
-    ctx.waitUntil(refreshSocoSnapshot(env).then(async result=>{
+    ctx.waitUntil((async()=>{
+      // F#99: a killed Soco source must not burn KV puts on cron either.
+      const controls=await loadAppControls(env);
+      if(controls.kill_switches?.soco?.disabled){
+        console.log(JSON.stringify({event:'soco_snapshot_refresh',
+          attempted_at:new Date().toISOString(),ok:false,
+          reason:'kill_switch',kv_puts:0}));
+        return;
+      }
+      return refreshSocoSnapshot(env);
+    })().then(async result=>{
+      if(!result)return;
       const status={event:'soco_snapshot_refresh',attempted_at:new Date().toISOString(),...result};
-      // No KV status write: cron runs every 10 minutes and this put alone
+      // No KV status write: cron runs every 15 minutes and this put alone
       // was 144 writes/day against the 1k/day free write cap. The log line
       // carries the same status for observability.
       console.log(JSON.stringify(status));
@@ -85,7 +243,7 @@ export default {
 
     if (request.method === "OPTIONS") {
       // B3-50: preflight only for known routes.
-      const known = /^\/(health|matches|channels|tv-schedule|highlights|backend-health)$/.test(url.pathname) ||
+      const known = /^\/(health|matches|channels|tv-schedule|highlights|backend-health|app-config|reports)$/.test(url.pathname) ||
         /^\/(matches|channels)\/[^/]+\/streams$/.test(url.pathname) ||
         /^\/sources\/(soco|yyzb|fawa|cola|arena|repository)\/(matches|streams)$/.test(url.pathname) ||
         /^\/p\/[A-Za-z0-9_-]+(?:\/.*)?$/.test(url.pathname) ||
@@ -94,31 +252,81 @@ export default {
       if (!known) return json({ error: "Not found." }, 404);
       return new Response(null, { status: 204, headers: corsHeaders() });
     }
-    // B3-50: HEAD on metadata routes = headers-only GET.
+    // B3-50/A7: HEAD must not re-run a full GET fill. Health/app-config
+    // are answered directly, highlights HEAD never reaches Supabase, and
+    // catalogue HEADs lose fresh/no-cache so they can only hit the edge
+    // cache (or warm it once) under a dedicated HEAD budget.
     if (request.method === "HEAD" &&
-        ["/health", "/matches", "/channels", "/tv-schedule", "/highlights"].includes(url.pathname)) {
-      const getResponse = await this.fetch(new Request(request, { method: "GET" }), env, ctx);
+        ["/health", "/matches", "/channels", "/tv-schedule", "/highlights", "/app-config"].includes(url.pathname)) {
+      if(!(await allowRequest(request,env,'metadata-head',60)))
+        return json({error:'Too many requests'},429,{'Cache-Control':'no-store','Retry-After':'60'});
+      if(url.pathname==='/health')
+        return new Response(null,{headers:{...corsHeaders(),
+          'Content-Type':'application/json','Cache-Control':'no-store'}});
+      if(url.pathname==='/highlights')
+        return new Response(null,{headers:{...corsHeaders(),
+          'Content-Type':'application/json',
+          'Cache-Control':'public, max-age=30, s-maxage=60'}});
+      const headUrl=new URL(request.url);
+      headUrl.searchParams.delete('fresh');
+      const headHeaders=new Headers(request.headers);
+      headHeaders.delete('Cache-Control');
+      const getResponse = await this.fetch(
+        new Request(headUrl,{method:'GET',headers:headHeaders}), env, ctx);
       await getResponse.body?.cancel().catch(() => {});
       return new Response(null, { status: getResponse.status, headers: getResponse.headers });
+    }
+    // F#100/F#99: server banner + kill switches for every client.
+    if(url.pathname==='/app-config'&&request.method==='GET'){
+      if(!(await allowRequest(request,env,'app-config',120)))
+        return json({error:'Too many requests'},429,{'Retry-After':'60'});
+      const controls=await loadAppControls(env);
+      return publicJson(request,{ok:true,...controls},
+        {'Cache-Control':'public, max-age=30, s-maxage=60, stale-while-revalidate=120'});
+    }
+    // F#75: in-app broken-line report (see docs/IMPROVEMENTS_BACKEND_API.md).
+    if(url.pathname==='/reports'&&request.method==='POST'){
+      return handleLineReport(request,env);
     }
 
     if(url.pathname==='/highlights'&&request.method==='GET'){
       if(!(await allowRequest(request,env,'public-highlights',40)))return json({error:'Too many requests'},429);
       if(!env.SUPABASE_URL)return json({error:'Highlights unavailable'},503);
+      const controls=await loadAppControls(env);
+      if(controls.kill_switches?.highlights?.disabled)
+        return sourceDisabledResponse('highlights',controls);
       const target=new URL(env.SUPABASE_URL.replace(/\/+$/,'')+'/functions/v1/public-highlights');
-      for(const key of ['action','offset','query','entry_id','refresh']){
-        const value=url.searchParams.get(key); if(value===null)continue;
-        // B3-06/25: bound cache-key params.
-        if(key==='action'&&!/^[a-z_]{1,32}$/.test(value))continue;
-        if(key==='offset'&&(!/^\d{1,5}$/.test(value)||Number(value)>15000))continue;
-        if(key==='query'&&value.length>80)continue;
-        if(key==='entry_id'&&value.length>128)continue;
-        if(key==='refresh'&&value!=='1')continue;
-        target.searchParams.set(key,value);
-      }
+      // B3-06: canonical cache-key params only. Equivalent spellings
+      // (offset=007, query case/space variants, junk action values)
+      // collapse to one upstream/cache entry instead of forking it.
+      const action=['catalog','details'].includes(url.searchParams.get('action'))
+        ? url.searchParams.get('action') : 'catalog';
+      target.searchParams.set('action',action);
+      const offsetRaw=url.searchParams.get('offset');
+      if(offsetRaw!==null&&/^\d{1,5}$/.test(offsetRaw)&&Number(offsetRaw)<=15000)
+        target.searchParams.set('offset',String(Number(offsetRaw)));
+      const queryRaw=(url.searchParams.get('query')||'')
+        .trim().replace(/\s+/g,' ').toLowerCase().slice(0,80);
+      if(queryRaw)target.searchParams.set('query',queryRaw);
+      const entryRaw=(url.searchParams.get('entry_id')||'').trim().slice(0,128);
+      if(action==='details'&&entryRaw)target.searchParams.set('entry_id',entryRaw);
+      if(url.searchParams.get('refresh')==='1')target.searchParams.set('refresh','1');
       try{
-        const {data,status}=await fetchJsonWithTimeout(target.toString(),{method:'GET',headers:{Accept:'application/json'}},12000);
-        return json(data,status,{'Cache-Control':status===200?'public, max-age=30, s-maxage=60, stale-while-revalidate=120':'no-store'});
+        // B3-25: the gateway header proves this is the Worker, so the
+        // function may return raw lines; they are re-wrapped below in
+        // protected /p/ sessions and never reach the client raw.
+        const gateway=env.PLAYBACK_BACKEND_SECRET?.trim();
+        const {data,status}=await fetchJsonWithTimeout(target.toString(),
+          {method:'GET',headers:{Accept:'application/json',
+            ...(gateway?{'X-NCA-Playback-Gateway':gateway}:{})}},12000);
+        if(status===200&&action==='details'&&data?.entry?.lines){
+          data.entry.lines=await protectedHighlightLines(
+            data.entry.lines,env,url.origin,request);
+        }
+        return json(data,status,{'Cache-Control':
+          status===200&&action!=='details'
+            ?'public, max-age=30, s-maxage=60, stale-while-revalidate=120'
+            :'no-store'});
       }catch{return json({error:'Highlights unavailable'},503,{'Cache-Control':'no-store'});}
     }
 
@@ -147,6 +355,13 @@ export default {
     const protectedPlaybackRoute = url.pathname.match(
       /^\/p\/([A-Za-z0-9_-]+)(?:\/(.+))?$/,
     );
+    // B3-52: ClearKey license is GET (iOS/web fetch) or POST (Media3)
+    // only; HEAD on the license path is closed. Media HEAD stays open.
+    if(protectedPlaybackRoute&&protectedPlaybackRoute[2]==='clearkey'
+        &&request.method==='HEAD'){
+      return json({error:'Method not allowed.'},405,
+        {'Cache-Control':'no-store',Allow:'GET, POST'});
+    }
     if (
       protectedPlaybackRoute &&
       (request.method === "GET" || request.method === "HEAD" ||
@@ -192,6 +407,9 @@ export default {
       return json({
         ok: true,
         service: "football-public-api",
+        // Q3-8: stamped by the deploy workflow (--var BUILD_SHA) so
+        // drift-check can compare deployed vs repo; null locally.
+        sha: env.BUILD_SHA || null,
         now: new Date().toISOString(),
       });
     }
@@ -362,6 +580,7 @@ async function handleTeamLogo(request,id){
 }
 
 async function handleRepositorySource(request,env,publicOrigin,streamsOnly){
+ const killed=await sourceKillSwitch(env,'repository');if(killed)return killed;
  if(!(await allowRequest(request,env,streamsOnly?'repository-lines':'repository-matches',streamsOnly?30:20)))return json({error:'Too many requests'},429);
  const base=env.SUPABASE_URL?.trim(),key=env.SUPABASE_PUBLISHABLE_KEY?.trim(),secret=env.PLAYBACK_BACKEND_SECRET?.trim();
  if(!base||!key||!secret)return json({error:'Live 2 is not configured'},503);
@@ -382,12 +601,12 @@ async function handleRepositorySource(request,env,publicOrigin,streamsOnly){
   }
   const rpc=paging?'get_repository_catalog_page_for_gateway':'get_repository_metadata_for_gateway';
   const argumentsForRpc=paging?{p_date:date,p_limit:Number(limit),p_offset:Number(offset),p_secret:secret}:{p_entry_id:entry,p_secret:secret};
-  const {data}=await fetchJsonWithTimeout(base.replace(/\/+$/,'')+'/rest/v1/rpc/'+rpc,{
+  const {data}=await fetchJsonWithTimeout(base.replace(/\/$/,'')+'/rest/v1/rpc/'+rpc,{
    method:'POST',headers:{apikey:key,Accept:'application/json','Content-Type':'application/json'},
    body:JSON.stringify(argumentsForRpc)},METADATA_TIMEOUT_MS);
   if(streamsOnly){
    if(!data?.match_valid)return json({error:'Live 2 fixture unavailable'},404,{'Cache-Control':'no-store'});
-   const streams=await protectedClientLinks(Array.isArray(data.streams)?data.streams:[],env,publicOrigin);
+   const streams=await protectedClientLinks(Array.isArray(data.streams)?data.streams:[],env,publicOrigin,request);
    return json({ok:true,source:'repository',streams,stream_count:streams.length},200,{'Cache-Control':'no-store'});
   }
   if(!Array.isArray(data?.matches))throw Error('Invalid Live 2 catalogue');
@@ -941,6 +1160,7 @@ async function invokeViewerSourceFunctionOnce(env, body) {
 }
 
 async function handleSourceBrowserMatches(request, source, env) {
+  const killed = await sourceKillSwitch(env, source); if (killed) return killed;
   const cachedPayload = completedCacheGet("src-matches:" + source);
   if (!cachedPayload && !(await allowRequest(request, env, "source-matches-" + source, 20))) {
     return json({ error: "Too many source requests. Try again shortly." }, 429, {
@@ -989,6 +1209,7 @@ async function handleSourceBrowserMatches(request, source, env) {
 }
 
 async function handleSourceBrowserStreams(request, source, env, publicOrigin) {
+  const killed = await sourceKillSwitch(env, source); if (killed) return killed;
   if (!(await allowRequest(request, env, "source-streams-" + source, 30))) {
     return json({error: "Too many source requests."}, 429,
       {"Retry-After": "60", "Cache-Control": "no-store"});
@@ -1036,7 +1257,7 @@ async function handleSourceBrowserStreams(request, source, env, publicOrigin) {
       available_from: null, expires_at: line?.expires_at || null,
       health_status: line?.health_status || "unknown",
     }));
-    const streams = await protectedClientLinks(normalized, env, publicOrigin);
+    const streams = await protectedClientLinks(normalized, env, publicOrigin, request);
     return json({ok: true, source, streams, stream_count: streams.length,
       live_status: payload?.live_status ?? null,
       generated_at: new Date().toISOString()}, 200,
@@ -1113,7 +1334,7 @@ async function handleStreams(request, matchId, env, publicOrigin, ctx = null) {
       });
     }
     const rawStreams = metadata.streams;
-    const streams = await protectedClientLinks(rawStreams, env, publicOrigin);
+    const streams = await protectedClientLinks(rawStreams, env, publicOrigin, request);
 
     return json({
       ok: true,
@@ -1609,7 +1830,7 @@ async function handleChannelStreams(request, channelId, env, publicOrigin) {
       throw new Error("Invalid channel metadata.");
     }
     if (!data.channel_valid) return json({error: "Channel not found."}, 404);
-    const streams = await protectedClientLinks(data.streams, env, publicOrigin);
+    const streams = await protectedClientLinks(data.streams, env, publicOrigin, request);
     return json({ok: true, channel_id: channelId, streams,
       stream_count: streams.length}, 200, {"Cache-Control": "no-store"});
   } catch (_) {
@@ -1904,7 +2125,28 @@ function advertisedLinkCount(raw) {
   }).length;
 }
 
-async function protectedClientLinks(raw, env, publicOrigin) {
+// B3-19: bind a playback session to the minting client's network
+// (IPv4 /24, IPv6 /64, hashed). Enforcement is soft by default because
+// Myanmar carrier IPs rotate: a mismatched network gets a much smaller
+// distinct-IP budget instead of a hard failure, and
+// PLAYBACK_BIND_IP=1 turns mismatch into a hard 403 once the operator
+// has confirmed mint/playback networks match in production logs.
+async function playbackNetworkHash(request, env) {
+  if (!request) return null;
+  const ip = await signedRelayClientIp(request, env) ||
+    request.headers.get('CF-Connecting-IP') || '';
+  let network = '';
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ip))
+    network = ip.split('.').slice(0,3).join('.') + '.0/24';
+  else if (ip.includes(':'))
+    network = ip.toLowerCase().split(':').slice(0,4).join(':') + '::/64';
+  if (!network) return null;
+  const digest = await crypto.subtle.digest('SHA-256',
+    new TextEncoder().encode('playback-network-v1:' + network));
+  return bytesToBase64Url(new Uint8Array(digest)).slice(0, 22);
+}
+async function protectedClientLinks(raw, env, publicOrigin, request = null) {
+  const networkHash = await playbackNetworkHash(request, env);
   const backendSecret = env.PLAYBACK_BACKEND_SECRET?.trim() || "";
   if (!backendSecret) return [];
 
@@ -1965,6 +2207,7 @@ async function protectedClientLinks(raw, env, publicOrigin) {
       t: streamType,
       k: bytesToBase64Url(sessionKey),
       e: nowSeconds + maxTtl,
+      ...(networkHash ? { n: networkHash } : {}),
       // ClearKey pair travels only inside this encrypted, expiring session
       // and is served by /p/<token>/clearkey, never in list responses.
       ...(keyId && keyData ? { kid: keyId, key: keyData } : {}),
@@ -2106,7 +2349,19 @@ async function handleProtectedPlayback(request, sessionToken, childPath, env) {
     });
   }
   const verifiedRelayIp = await signedRelayClientIp(request, env);
-  const budget = claimPlaybackBudget(request, sessionToken, env, verifiedRelayIp, session.e);
+  // B3-19 network binding (see playbackNetworkHash): hard only when the
+  // operator enables PLAYBACK_BIND_IP=1, otherwise mismatch shrinks the
+  // distinct-IP budget in claimPlaybackBudget.
+  let networkMismatch = false;
+  if (session.n) {
+    const currentNetwork = await playbackNetworkHash(request, env);
+    networkMismatch = Boolean(currentNetwork && currentNetwork !== session.n);
+    if (networkMismatch && env.PLAYBACK_BIND_IP === '1') {
+      return json({ error: "Playback session network mismatch. Reload the stream list." }, 403,
+        { "Cache-Control": "no-store" });
+    }
+  }
+  const budget = claimPlaybackBudget(request, sessionToken, env, verifiedRelayIp, session.e, networkMismatch);
   if (!budget.ok) {
     return json({ error: "Playback session limit reached. Reload the stream list." }, 429, {
       "Cache-Control": "no-store", "Retry-After": "60",
@@ -2305,7 +2560,7 @@ const PLAYBACK_BUDGETS = new Map();
 const PLAYBACK_MAX_CONCURRENT = 12;
 const PLAYBACK_MAX_DISTINCT_IPS = 4;
 const PLAYBACK_MAX_BYTES = 8 * 1024 * 1024 * 1024;
-function claimPlaybackBudget(request, sessionToken, env = null, verifiedRelayIp = null, sessionExpirySeconds = null) {
+function claimPlaybackBudget(request, sessionToken, env = null, verifiedRelayIp = null, sessionExpirySeconds = null, networkMismatch = false) {
   // Per-isolate abuse budget for one bearer session: concurrency, distinct
   // client IPs and total bytes. Generous for one viewer (incl. mobile IP
   // changes and relay hops); a hotlinked token hits these quickly.
@@ -2348,8 +2603,9 @@ function claimPlaybackBudget(request, sessionToken, env = null, verifiedRelayIp 
     released = true;
     entry.active = Math.max(0, entry.active - 1);
   };
+  const maxDistinctIps = networkMismatch ? 2 : PLAYBACK_MAX_DISTINCT_IPS;
   if (entry.active >= PLAYBACK_MAX_CONCURRENT ||
-      distinctIps > PLAYBACK_MAX_DISTINCT_IPS ||
+      distinctIps > maxDistinctIps ||
       entry.bytes >= PLAYBACK_MAX_BYTES) {
     // B2-19: a REJECTED claim must not pollute the budget — the IP is
     // recorded only after a successful claim, so rejected IPs cannot
@@ -2390,6 +2646,10 @@ function countPlaybackBytes(body, budget) {
   });
 }
 async function handleClearKeyLicense(request, env, session, sessionToken) {
+  if (!['GET','POST'].includes(request.method)) {
+    return json({ error: "Method not allowed." }, 405,
+      { "Cache-Control": "no-store", Allow: "GET, POST" });
+  }
   if (!session.kid || !session.key) {
     return json({ error: "No ClearKey license for this session." }, 404,
       { "Cache-Control": "no-store" });
@@ -2811,9 +3071,15 @@ function playbackSessionSecret(env, backendSecret) {
   return env?.PLAYBACK_SESSION_SECRET?.trim() || backendSecret;
 }
 function playbackSessionDecryptSecrets(env, backendSecret) {
+  // B3-03: after gateway rotation is verified, set
+  // PLAYBACK_SESSION_LEGACY_DECRYPT=0 to stop accepting sessions minted
+  // under the legacy gateway secret (max 2h old) and end dual-accept on
+  // the session side without waiting for the legacy DB row deletion.
+  const legacy = env?.PLAYBACK_SESSION_LEGACY_DECRYPT === '0'
+    ? null : backendSecret;
   return [...new Set([
     env?.PLAYBACK_SESSION_SECRET?.trim(),
-    backendSecret,
+    legacy,
     env?.PLAYBACK_SESSION_SECRET_OLD?.trim(),
   ].filter(Boolean))];
 }
@@ -3034,6 +3300,17 @@ async function allowRequest(request, env, scope, limit, identityOverride = null)
     count: (current?.count || 0) + 1,
     expiresAt: now + 2 * 60 * 1000,
   });
+  const tier = effectiveLimit <= 30 ? env?.RL_30
+    : effectiveLimit <= 60 ? env?.RL_60
+    : effectiveLimit <= 120 ? env?.RL_120
+    : effectiveLimit <= 360 ? env?.RL_360
+    : env?.RL_3000;
+  if (tier && typeof tier.limit === 'function') {
+    try {
+      const {success} = await tier.limit({key: scope + ':' + id});
+      if (!success) return false;
+    } catch { /* binding unavailable: per-isolate limit already applied */ }
+  }
   return true;
 }
 

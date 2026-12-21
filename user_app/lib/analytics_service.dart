@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'error_logging.dart';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -114,7 +115,8 @@ class AnalyticsService {
         ),
       ]).timeout(const Duration(seconds: 1));
       unawaited(capture('app opened'));
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('analytics_service', error, stack);
       // Analytics must never block app startup.
     }
   }
@@ -184,7 +186,8 @@ class AnalyticsService {
             },
           )
           .timeout(const Duration(seconds: 1));
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('analytics_service', error, stack);
       // Analytics is best-effort only.
     }
   }

@@ -20,6 +20,7 @@ updates:
     directories:
       - /admin_app
       - /user_app
+      - /packages/nca_shared
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

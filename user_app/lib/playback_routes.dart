@@ -5,7 +5,7 @@ const _protectedPlaybackHosts = <String>{
   'football-api.nyeinchanaung.ccwu.cc',
   'football-public-api.nyeinchanaung75299-eng.workers.dev',
   'nca-network-backup-test.vercel.app',
-  'nca25-live-relay.vercel.app',
+  vercelBackupHost,
 };
 const _relayTransports = {'vercel-fallback', 'cloudflare-fallback'};
 

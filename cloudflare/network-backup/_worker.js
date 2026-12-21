@@ -18,13 +18,14 @@ function error(message, status, extra = {}) {
 }
 
 const publicGet = (path) =>
-  ["/health", "/matches", "/channels", "/tv-schedule", "/highlights", "/backend-health"].includes(path) ||
+  ["/health", "/matches", "/channels", "/tv-schedule", "/highlights", "/backend-health", "/app-config"].includes(path) ||
   /^\/(matches|channels)\/[A-Za-z0-9_-]+\/streams$/.test(path) ||
   /^\/sources\/(soco|yyzb|fawa|cola|arena|repository)\/matches$/.test(path) ||
   /^\/team-logos\/\d{1,12}$/.test(path) ||
   /^\/channel-logos\/[0-9a-fA-F-]{36}$/.test(path) ||
   /^\/p\/[A-Za-z0-9_-]+(?:\/.*)?$/.test(path);
 const publicPost = (path) =>
+  path === "/reports" ||
   /^\/sources\/(soco|yyzb|fawa|cola|arena|repository)\/streams$/.test(path) ||
   // ClearKey license POST (same allowance as the Vercel relay, PR #328).
   /^\/p\/[A-Za-z0-9_-]+\/clearkey$/.test(path);
@@ -34,7 +35,7 @@ const hits = new Map();
 function allow(key, limit) {
   const now = Date.now();
   const id = key + ":" + Math.floor(now / 60000);
-  if (/(^|:)($|:)/.test(key)) return true; // B3-18 no shared empty-IP bucket
+  if (/(^|:)($|:)/.test(key)) key = key.replace(/:($|:)/, ":unknown$1"); // A7 bounded shared bucket, never fail open
   if (hits.size > 4096) {
     let scanned = 0;
     for (const [candidate, value] of hits) {
@@ -66,7 +67,10 @@ export default {
     const isPost = publicPost(path);
     if (!isGet && !isPost) return error("Not found.", 404);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
-    const methods = isPost && !isGet ? ["POST"] : isPost ? ["GET", "HEAD", "POST"] : ["GET", "HEAD"];
+    const clearkeyPath = /^\/p\/[A-Za-z0-9_-]+\/clearkey$/.test(path);
+    const methods = isPost && !isGet ? ["POST"]
+      : clearkeyPath ? ["GET", "POST"]  // B3-52 license HEAD closed
+      : isPost ? ["GET", "HEAD", "POST"] : ["GET", "HEAD"];
     if (!methods.includes(request.method)) return error("Method not allowed.", 405);
     if (!env.PUBLIC_API) return error("Backup route is not configured.", 503);
 

@@ -38,8 +38,15 @@ run_part() {
   local files=("$@")
   local attempt
   for attempt in 1 2; do
+    # Q3-15: a single-file segfault retry runs serially; parallel
+    # tester shells are the prime suspect and serial removes them
+    # without slowing the normal (passing) path.
+    extra=()
+    if [ "$attempt" = 2 ] && [ "${#files[@]}" -eq 1 ]; then
+      extra=(--concurrency=1)
+    fi
     if timeout --kill-after=20s "$chunk_timeout" "$flutter_bin" test \
-        --coverage --reporter expanded "${files[@]}" \
+        --coverage --reporter expanded "${extra[@]}" "${files[@]}" \
         > "$lcov_dir/part$label.log" 2>&1; then
       cat "$lcov_dir/part$label.log"
       cp coverage/lcov.info "$lcov_dir/part$label.info"
@@ -50,7 +57,10 @@ run_part() {
       cat "$lcov_dir/part$label.log"
       return 1
     fi
-    echo "::warning::Flutter tester crashed in chunk $label (${#files[@]} files, attempt $attempt)."
+    echo "::warning::Flutter tester crashed in chunk $label (${#files[@]} files, attempt $attempt): ${files[*]}"
+    # Q3-15 diagnostics: last test the expanded reporter started, so
+    # the root-cause file is named in the CI log, not guessed.
+    grep -E '^\d+:\d+ \+[0-9]+' "$lcov_dir/part$label.log" | tail -n 3 || true
     [ "${#files[@]}" -gt 1 ] && break
   done
   cat "$lcov_dir/part$label.log"
