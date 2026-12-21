@@ -1,1 +1,1 @@
-{"sha":"6f62410b39070fae0517bee2ae05f105d84f4f0f","run_id":50905593688,"run_number":893,"workflow":"Build Android APKs","verify_ios":"success","android":"success","overall":"success","artifacts":["NCA-Admin-Release-APKs","NCA-Viewer-Release-APKs"],"updated_at":"2026-12-21T21:55:16.926009+00:00"}
+{"sha":"cca6b801447c9f7f998c4c25f329e05cc7343aa8","run_id":50923939239,"run_number":894,"workflow":"Build Android APKs","verify_ios":"skipped","android":"success","overall":"success","artifacts":["NCA-Admin-Release-APKs"],"updated_at":"2026-12-21T23:33:53.929428+00:00"}
