@@ -14,7 +14,6 @@ import '../widgets/admin_feedback.dart';
 import 'admin_activity_page.dart';
 import 'live_links_page.dart';
 
-import 'package:uuid/uuid.dart';
 
 import '../services/admin_improvements.dart';
 
@@ -297,59 +296,6 @@ class _EditLivePageState extends State<EditLivePage> {
     }
   }
 
-  // #83 Clone match as a draft (no lines copied) for the next fixture.
-  Future<void> _cloneMatch(Map<String, dynamic> match) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: const Text('Clone match as draft?'),
-        content: Text(
-          '${match['home_team']} vs ${match['away_team']} will be copied '
-          'as a draft with no stream lines. Edit its kickoff before publishing.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialog, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialog, true),
-            child: const Text('Clone as draft'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-    try {
-      await Supabase.instance.client
-          .from('matches')
-          .insert({
-            'id': const Uuid().v4(),
-            'league': match['league'],
-            'home_team': match['home_team'],
-            'away_team': match['away_team'],
-            'home_logo_url': match['home_logo_url'],
-            'away_logo_url': match['away_logo_url'],
-            'kickoff_at': match['kickoff_at'],
-            'sort_order': match['sort_order'] ?? 0,
-            'is_live': false,
-            'is_finished': false,
-            'is_active': true,
-            'is_featured': match['is_featured'] ?? false,
-            'publish_state': 'draft',
-            'source': 'manual',
-            'status_short': 'NS',
-          })
-          .timeout(const Duration(seconds: 12));
-      _message('Match cloned as draft.');
-      _reload();
-    } catch (error) {
-      if (mounted) {
-        showAdminError(context, 'Could not clone the match.', error);
-      }
-    }
-  }
-
   Future<void> _openLinks(String matchId) async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
@@ -434,22 +380,35 @@ class _EditLivePageState extends State<EditLivePage> {
               ),
             ),
             const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
+              Row(
                 children: [
-              for (final filter in _MatchFilter.values)
-                ChoiceChip(
-                      label: Text(
-                        '${switch (filter) {
-                    _MatchFilter.all => 'All',
-                    _MatchFilter.upcoming => 'Upcoming',
-                    _MatchFilter.live => 'Live',
-                    _MatchFilter.finished => 'Finished',
-                        }} (${countFor(filter)})',
+                  for (final filter in _MatchFilter.values) ...[
+                    Expanded(
+                      child: ChoiceChip(
+                        visualDensity: VisualDensity.compact,
+                        labelPadding: EdgeInsets.zero,
+                        padding: const EdgeInsets.symmetric(horizontal: 2),
+                        label: SizedBox(
+                          width: double.infinity,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              '${switch (filter) {
+                                _MatchFilter.all => 'All',
+                                _MatchFilter.upcoming => 'Upcoming',
+                                _MatchFilter.live => 'Live',
+                                _MatchFilter.finished => 'Finished',
+                              }} (${countFor(filter)})',
+                            ),
+                          ),
+                        ),
+                        selected: _filter == filter,
+                        onSelected: (_) => setState(() => _filter = filter),
                       ),
-                  selected: _filter == filter,
-                  onSelected: (_) => setState(() => _filter = filter),
-                ),
+                    ),
+                    if (filter != _MatchFilter.values.last)
+                      const SizedBox(width: 6),
+                  ],
                 ],
               ),
             Padding(
@@ -501,7 +460,6 @@ class _EditLivePageState extends State<EditLivePage> {
                             onDeleteMatch: () => _deleteMatch(match),
                             onEditLinks: () => _openLinks(id),
                             onDeleteLinks: () => _deleteLinks(match),
-                              onCloneMatch: () => _cloneMatch(match),
                           );
                         },
                       ),
@@ -522,7 +480,6 @@ class _LiveEditCard extends StatelessWidget {
     required this.onDeleteMatch,
     required this.onEditLinks,
     required this.onDeleteLinks,
-    required this.onCloneMatch,
   });
 
   final Map<String, dynamic> match;
@@ -530,7 +487,6 @@ class _LiveEditCard extends StatelessWidget {
   final VoidCallback onDeleteMatch;
   final VoidCallback onEditLinks;
   final VoidCallback onDeleteLinks;
-  final VoidCallback onCloneMatch;
 
   @override
   Widget build(BuildContext context) {
@@ -642,31 +598,44 @@ class _LiveEditCard extends StatelessWidget {
               ],
             ),
             const Divider(height: 17),
-            Wrap(
-              spacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            Row(
               children: [
-                TextButton.icon(
-                  onPressed: onEditMatch,
-                  icon: const Icon(Icons.edit_outlined),
-                  label: const Text('Edit match'),
+                Expanded(
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                    ),
+                    onPressed: onEditMatch,
+                    icon: const Icon(Icons.edit_outlined, size: 18),
+                    label: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('Edit match', maxLines: 1),
+                    ),
+                  ),
                 ),
-                TextButton.icon(
-                  onPressed: onCloneMatch,
-                  icon: const Icon(Icons.copy_outlined),
-                  label: const Text('Clone'),
-                ),
-                TextButton.icon(
-                  onPressed: onEditLinks,
-                  icon: const Icon(Icons.link),
-                  label: Text(
-                    linkCount == null
-                        ? 'Links'
-                        : 'Links (' + linkCount.toString() + ')',
+                Expanded(
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                    ),
+                    onPressed: onEditLinks,
+                    icon: const Icon(Icons.link, size: 18),
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        linkCount == null
+                            ? 'Links'
+                            : 'Links (${linkCount.toString()})',
+                        maxLines: 1,
+                      ),
+                    ),
                   ),
                 ),
                 PopupMenuButton<bool>(
                   tooltip: 'Remove match or links',
+                  padding: EdgeInsets.zero,
                   onSelected: (match) {
                     if (match) {
                       onDeleteMatch();

@@ -40,7 +40,7 @@ class DashboardActionCard extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           child: Row(
             children: [
               Container(
@@ -60,7 +60,7 @@ class DashboardActionCard extends StatelessWidget {
                     Text(
                       title,
                       style: const TextStyle(
-                        fontSize: 17,
+                        fontSize: 16,
                         fontWeight: FontWeight.w900,
                         height: 1.3,
                       ),
@@ -70,7 +70,7 @@ class DashboardActionCard extends StatelessWidget {
                         subtitle!,
                         style: TextStyle(
                           color: colors.onSurfaceVariant,
-                          fontSize: 13.5,
+                          fontSize: 13,
                           height: 1.35,
                         ),
                       ),

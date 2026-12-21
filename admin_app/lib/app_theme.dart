@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
 
 class AppTheme {
-  // Noticeably larger fonts (user report 2026-12-21, Admin 2.5.57 still
-  // looked small): +15% floor on every text style, including explicit
-  // fontSize values, capped so compact layouts do not overflow.
-  static const minTextScale = 1.15;
-  static const maxTextScale = 1.45;
+  // Middle ground (user 2026-12-21: 2.5.57 too small, 2.5.58 too big):
+  // +5% floor; user font-size setting multiplies on top (AdminSettings).
+  static const minTextScale = 1.05;
+  static const maxTextScale = 1.35;
   static const _green = Color(0xFF16A34A);
 
   static ThemeData light() {
@@ -53,15 +52,15 @@ class AppTheme {
       fontFamilyFallback: const ['Noto Sans Myanmar', 'Padauk', 'sans-serif'],
       visualDensity: VisualDensity.compact,
       textTheme: const TextTheme(
-        headlineSmall: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 26, height: 1.25),
-        titleLarge: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 22, height: 1.3),
-        bodyLarge: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 17.5, height: 1.35),
-        bodyMedium: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 16, height: 1.35),
-        bodySmall: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 14, height: 1.3),
-        titleMedium: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 18, fontWeight: FontWeight.w700),
-        titleSmall: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 16, fontWeight: FontWeight.w700),
-        labelLarge: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 16, fontWeight: FontWeight.w800),
-        labelMedium: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 14, fontWeight: FontWeight.w700),
+        headlineSmall: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 24, height: 1.25),
+        titleLarge: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 20, height: 1.3),
+        bodyLarge: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 16.5, height: 1.35),
+        bodyMedium: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 15, height: 1.35),
+        bodySmall: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 13.5, height: 1.3),
+        titleMedium: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 17, fontWeight: FontWeight.w700),
+        titleSmall: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 15, fontWeight: FontWeight.w700),
+        labelLarge: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 15, fontWeight: FontWeight.w800),
+        labelMedium: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 13.5, fontWeight: FontWeight.w700),
         labelSmall: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 12.5, fontWeight: FontWeight.w700),
       ),
       appBarTheme: AppBarTheme(
@@ -72,17 +71,17 @@ class AppTheme {
         foregroundColor: scheme.onSurface,
         titleTextStyle: TextStyle(
           color: scheme.onSurface,
-          fontSize: 22,
+          fontSize: 20,
           fontWeight: FontWeight.w800,
           letterSpacing: -0.2,
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        height: 86,
+        height: 64,
         labelTextStyle: WidgetStatePropertyAll(
           TextStyle(
             color: scheme.onSurface,
-            fontSize: 13,
+            fontSize: 11.5,
             fontWeight: FontWeight.w700,
             height: 1.15,
           ),
@@ -91,12 +90,12 @@ class AppTheme {
       navigationRailTheme: NavigationRailThemeData(
         selectedLabelTextStyle: TextStyle(
           color: scheme.onSurface,
-          fontSize: 14,
+          fontSize: 13,
           fontWeight: FontWeight.w800,
         ),
         unselectedLabelTextStyle: TextStyle(
           color: scheme.onSurfaceVariant,
-          fontSize: 14,
+          fontSize: 13,
           fontWeight: FontWeight.w700,
         ),
       ),
