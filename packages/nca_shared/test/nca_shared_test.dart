@@ -32,6 +32,17 @@ void main() {
       logCaughtError('test', Exception('boom token=abc123'));
       logCaughtError('test', 'plain', StackTrace.current);
     });
+
+    test('logCaughtError survives location-less stack frames', () {
+      // CI frames can lack source locations ("#7 GatewayRequest.run ()");
+      // debugPrintStack asserts parsing those, which used to escape the
+      // caller's catch block and fail 9 Admin tests in the publish build.
+      final stack = StackTrace.fromString(
+        '#7      GatewayRequest.run ()\n'
+        '#13     _UnsavedChangesGuardState.user ()\n',
+      );
+      logCaughtError('gateway request', Exception('Unavailable'), stack);
+    });
   });
 
   group('VpnRoute', () {

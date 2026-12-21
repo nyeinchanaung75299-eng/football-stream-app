@@ -38,6 +38,17 @@ void logCaughtError(String context, Object error, [StackTrace? stackTrace]) {
   final redacted = redactedErrorText(error);
   debugPrint('[$context] $redacted');
   if (kDebugMode && stackTrace != null) {
-    debugPrintStack(stackTrace: stackTrace, label: context);
+    // Never debugPrintStack here: it parses every frame with
+    // StackFrame.fromStackTraceLine and asserts on frames without a
+    // source location (e.g. "#7 GatewayRequest.run ()", seen in CI).
+    // That assertion escaped the catch block that called us and turned
+    // handled errors into uncaught test/app failures. Print the raw
+    // frames instead; logging must never throw.
+    try {
+      final frames = stackTrace.toString().split('\n').take(12).join('\n');
+      debugPrint('$context\n$frames');
+    } catch (_) {
+      // Best-effort diagnostics only; the redacted error above is logged.
+    }
   }
 }
