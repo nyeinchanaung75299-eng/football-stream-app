@@ -15,6 +15,11 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Admin 2.5.62
+
+- Admin Stream Detector blocks ad/app-promo hijack navigations (Lazada/Shopee/AliExpress/Temu/store Open App popups, intent/market links, ad sub-resources) so the detector page and detected streams stay put; stream sniffing unchanged.
+- TFlix detector returns plain published MPD lines without keys and accepts the string enabled flag, so enabled TFlix channels no longer disappear.
+
 ## Viewer 9.8.43 / Admin 2.5.61
 
 - Viewer: DVR seek-back window with behind-live label, Watch on TV/share fallback, voice search (system recognizer, no mic permission), home-screen match widget (no polling).
