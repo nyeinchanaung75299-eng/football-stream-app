@@ -13,7 +13,7 @@ const cors = {
   "Access-Control-Max-Age": "86400",
   "Cache-Control": "no-store",
 };
-const functionNames = "football-fixtures|stream-health|soco-links|source-match-list|channel-source-sync|system-monitor|telegram-connect";
+const functionNames = "football-fixtures|stream-health|soco-links|source-match-list|channel-source-sync|system-monitor|telegram-connect|viewer-notify|auto-match-channels";
 // Browser origins allowed to use credentialed backend/admin routes through
 // this relay. Native apps send no Origin and are unaffected; public GET
 // catalogue routes keep wildcard CORS (public data, no credentials).

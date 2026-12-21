@@ -33,6 +33,15 @@ void main() {
     expect(GatewayRequest.canRetry('source-match-list', {'action': 'catalog'}),
         isTrue);
     expect(GatewayRequest.canRetry('viewer-notify', {'title': 'x'}), isFalse);
+    // Audience preview is read-only and must fail over; sends must not.
+    expect(
+        GatewayRequest.canRetry(
+            'viewer-notify', {'action': 'preview_audience'}),
+        isTrue);
+    expect(
+        GatewayRequest.canRetry(
+            'viewer-notify', {'action': 'refresh_delivery'}),
+        isFalse);
     expect(GatewayRequest.canRetry('auto-match-channels', {'match_id': 'x'}),
         isFalse);
   });

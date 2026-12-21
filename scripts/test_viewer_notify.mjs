@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 
@@ -124,5 +124,25 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
     globalThis.Deno = originalDeno;
     globalThis.fetch = originalFetch;
     delete globalThis.__ncaNotificationTestClient;
+  }
+});
+
+test('every Admin gateway function is allowlisted on Cloudflare and Vercel', () => {
+  // Regression: viewer-notify/auto-match-channels were invoked through
+  // FunctionGateway but missing from both gateway allowlists, so the
+  // audience preview (and sends) always failed before reaching Supabase.
+  const root = new URL('../', import.meta.url);
+  const dart = readdirSync(new URL('admin_app/lib/', root), { recursive: true })
+    .filter((name) => String(name).endsWith('.dart'))
+    .map((name) => readFileSync(new URL('admin_app/lib/' + name, root), 'utf8'))
+    .join('\n');
+  const invoked = [...dart.matchAll(/FunctionGateway\.invoke\(\s*'([^']+)'/g)]
+    .map((match) => match[1]);
+  assert.ok(invoked.includes('viewer-notify'));
+  const worker = readFileSync(new URL('cloudflare/public-api/src/index.js', root), 'utf8');
+  const relay = readFileSync(new URL('vercel/network-backup/api/proxy.js', root), 'utf8');
+  for (const name of new Set(invoked)) {
+    assert.ok(worker.includes(name), `Cloudflare gateway missing ${name}`);
+    assert.ok(relay.includes(name), `Vercel relay missing ${name}`);
   }
 });
