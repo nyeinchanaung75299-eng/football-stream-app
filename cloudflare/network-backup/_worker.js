@@ -34,9 +34,14 @@ const hits = new Map();
 function allow(key, limit) {
   const now = Date.now();
   const id = key + ":" + Math.floor(now / 60000);
+  if (/(^|:)($|:)/.test(key)) return true; // B3-18 no shared empty-IP bucket
   if (hits.size > 4096) {
-    for (const [candidate, value] of hits) if (value.expiresAt <= now) hits.delete(candidate);
-    while (hits.size >= 8192) hits.delete(hits.keys().next().value);
+    let scanned = 0;
+    for (const [candidate, value] of hits) {
+      if (value.expiresAt <= now) hits.delete(candidate);
+      if (++scanned >= 512) break;
+    }
+    if (hits.size >= 8192 && !hits.has(id)) return false; // shed new, never evict unexpired
   }
   const current = hits.get(id);
   if ((current?.count || 0) >= limit) return false;
@@ -71,7 +76,14 @@ export default {
       // Backend tiered limits (60/min POST, 180/min GET) so this backup
       // cannot bypass the main Worker's catalogue limits (no KV writes).
       const ip = (request.headers.get("CF-Connecting-IP") || "").slice(0, 64);
-      if (!allow("backup:" + ip, request.method === "POST" ? 60 : 180)) {
+      // B3-18: ClearKey gets its own higher, token-keyed budget so carrier
+      // NAT users do not collectively lose DASH playback; source POSTs are
+      // keyed by IP+path as well.
+      const tokenPrefix = clearkeyPost ? path.split("/")[2].slice(0, 22) : "";
+      const limitKey = clearkeyPost ? "backup-clearkey:" + ip + ":" + tokenPrefix
+        : request.method === "POST" ? "backup-post:" + ip + ":" + path : "backup:" + ip;
+      const limit = clearkeyPost ? 240 : request.method === "POST" ? 120 : 180;
+      if (!allow(limitKey, limit)) {
         return error("Too many requests.", 429, { "Retry-After": "60" });
       }
     }

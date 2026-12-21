@@ -8,11 +8,22 @@ Git auto-deployment requires the new Vercel account's GitHub Login Connection;
 until that is connected, publish the reviewed files with the Vercel API.
 No service-role key, playback secret, or OAuth credential belongs in this project.
 
-The proxy forwards only fixed public API/source routes, authenticated Admin
-functions, and Supabase Auth/Data/Storage endpoints to the existing Cloudflare
-Worker. JWTs, publishable keys, methods, request bodies, and REST count headers
-are preserved. Original Supabase authentication, Admin checks, and RLS remain
-the authority. Request URLs, passwords, JWTs, stream keys, and response bodies
+The proxy forwards fixed public API/source routes and authenticated Admin
+functions to the Cloudflare Worker, and Supabase Auth/Data/Storage endpoints
+directly to Supabase (the Worker relay returned 502 from Vercel). JWTs,
+publishable keys, methods, request bodies, and REST count headers are
+preserved. Original Supabase authentication, Admin checks, and RLS remain
+the authority. Public storage-object downloads redirect to Supabase instead
+of streaming through Vercel (W3-14).
+
+Quota hardening (W3-2/W3-3/W3-13): `middleware.js` 308-redirects junk-query
+public GETs to the canonical URL at the edge so they hit the CDN cache
+instead of invoking the function; cheap pre-route responses (root/404/
+OPTIONS/405/401) share a per-IP soft cap inside the function. These are
+per-isolate soft limits only — the hard limit is a Vercel Firewall/WAF rate
+rule on this project (dashboard, owner action): rate-limit by IP on
+`/matches`, `/channels`, `/highlights`, `/service-health`, `/api/*` and
+OPTIONS/404 floods, tuned above carrier-NAT sharing. Request URLs, passwords, JWTs, stream keys, and response bodies
 are never logged. Protected manifest/media URLs stay on the Vercel origin.
 
 `/service-health` checks public service reachability from Vercel. It does not
@@ -21,7 +32,9 @@ Google Drive is not configured as an integration in the NCA application.
 
 Metadata requests are bounded; media streams keep running after headers arrive.
 Hobby function duration and transfer quotas still apply. Continuous FLV has a
-180-second function connection ceiling; HLS/DASH use separate short requests.
+180-second function connection ceiling; the web player reconnects a Vercel
+FLV line at ~165s before the ceiling (W3-14). HLS/DASH use separate short
+requests.
 Supabase WebSocket Realtime is not relayed by this HTTP proxy. Viewer metadata
 continues to refresh by polling when the selected backend is Vercel.
 

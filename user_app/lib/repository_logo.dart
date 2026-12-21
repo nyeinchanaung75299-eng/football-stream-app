@@ -19,17 +19,18 @@ String channelLogoUrl(String value, {String? channelId}) {
   if (_staticChannelAsset(uri)) return value;
   if ({
     Uri.parse(cloudflarePublicBase).host,
-    'football-api.nyeinchanaung.ccwu.cc',
+    Uri.parse(cloudflarePublicBaseAlt).host,
     'football-public-api.nyeinchanaung75299-eng.workers.dev',
   }.contains(uri.host)) {
     final saved = RegExp(
       r'^/channel-logos/([0-9a-fA-F-]{36})$',
     ).firstMatch(uri.path)?.group(1);
-    if (saved != null)
+    if (saved != null) {
       return independentImageUrl(
         '/channel-logos/$saved',
         version: uri.queryParameters['v'],
       );
+    }
   }
   var id = channelId;
   if ({
@@ -64,7 +65,7 @@ String repositoryLogoUrl(String value) {
     Uri.parse(vercelBackupBase).host,
     Uri.parse(legacyVercelBase).host,
     Uri.parse(cloudflarePublicBase).host,
-    'football-api.nyeinchanaung.ccwu.cc',
+    Uri.parse(cloudflarePublicBaseAlt).host,
     'football-public-api.nyeinchanaung75299-eng.workers.dev',
   };
   final id = uri.host == 'img.sofascore.com'
@@ -99,11 +100,14 @@ List<String> logoCandidates(String value, {String? channelId}) {
   return <String>{
     primary,
     if (teamId != null) '$cloudflarePublicBase/team-logos/$teamId',
+    if (teamId != null) '$cloudflarePublicBaseAlt/team-logos/$teamId',
     if (teamId != null) 'https://img.sofascore.com/api/v1/team/$teamId/image',
-    if (teamId != null) '$vercelBackupBase/team-logos/$teamId',
+    // V3-5: no Vercel logo candidate; badges must not spend the relay.
     if (id != null && RegExp(r'^[0-9a-fA-F-]{36}$').hasMatch(id))
       independentImageUrl('/channel-logos/$id'),
     if (id != null && RegExp(r'^[0-9a-fA-F-]{36}$').hasMatch(id))
       '$cloudflarePublicBase/channel-logos/$id',
+    if (id != null && RegExp(r'^[0-9a-fA-F-]{36}$').hasMatch(id))
+      '$cloudflarePublicBaseAlt/channel-logos/$id',
   }.toList();
 }

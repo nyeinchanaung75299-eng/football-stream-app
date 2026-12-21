@@ -9,6 +9,13 @@ on:
       - 'supabase/migrations/**'
       - 'scripts/test_telegram*.mjs'
       - 'scripts/register_nca_telegram_webhooks.mjs'
+      - 'admin_app/lib/widgets/line_share_sheet.dart'
+      - 'admin_app/lib/services/line_share_payload.dart'
+      - 'admin_app/lib/screens/telegram_setup_page.dart'
+      - 'admin_app/lib/screens/channel_reports_page.dart'
+      - 'scripts/project_backup.py'
+      - '.github/workflows/project-source-backup.yml'
+      - 'docs/telegram-bots-setup.md'
       - '.github/workflows/verify-nca-telegram.yml'
   pull_request:
     branches: [main]
@@ -37,8 +44,18 @@ on:
       - 'supabase/config.toml'
       - 'scripts/test_nca_telegram_bots.mjs'
       - 'scripts/register_nca_telegram_webhooks.mjs'
+      - 'admin_app/lib/widgets/line_share_sheet.dart'
+      - 'admin_app/lib/services/line_share_payload.dart'
+      - 'admin_app/lib/screens/channel_reports_page.dart'
+      - 'scripts/project_backup.py'
+      - '.github/workflows/project-source-backup.yml'
+      - 'docs/telegram-bots-setup.md'
       - '.github/workflows/verify-nca-telegram.yml'
   workflow_dispatch:
+
+concurrency:
+  group: verify-nca-telegram-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -62,4 +79,4 @@ jobs:
           node --check supabase/functions/_shared/nca_private_admin_bot.mjs
           node --check scripts/register_nca_telegram_webhooks.mjs
           node --check supabase/functions/_shared/telegram_connect.mjs
-          node --test scripts/test_telegram_project_backup.mjs scripts/test_nca_telegram_bots.mjs scripts/test_telegram_apk_delivery.mjs scripts/test_telegram_connect.mjs scripts/test_viewer_tools.mjs supabase/functions/_shared/nca_private_admin_bot.test.mjs
+          node --test scripts/test_telegram_project_backup.mjs scripts/test_nca_telegram_bots.mjs scripts/test_telegram_apk_delivery.mjs scripts/test_telegram_connect.mjs scripts/test_telegram_audit2.mjs scripts/test_telegram_audit3.mjs scripts/test_viewer_tools.mjs supabase/functions/_shared/nca_private_admin_bot.test.mjs

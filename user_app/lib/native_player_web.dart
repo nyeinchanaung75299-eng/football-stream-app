@@ -71,6 +71,24 @@ class NativePlayer {
           (type == 'hls' ||
               type == 'm3u8' ||
               url.toLowerCase().contains('.m3u8'))) {
+        // W3-12: the referer page is only trusted when it is a known
+        // source host or the stream's own host; arbitrary line data must
+        // not top-level navigate the user anywhere. The dialog names the
+        // destination host either way.
+        final sourcePage = (selected['referer'] ?? '').toString().trim();
+        final streamHost = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+        final refererUri = Uri.tryParse(sourcePage);
+        final refererHost = refererUri?.host.toLowerCase() ?? '';
+        final trustedReferer = refererUri != null &&
+            (refererUri.scheme == 'http' || refererUri.scheme == 'https') &&
+            refererUri.userInfo.isEmpty &&
+            refererHost.isNotEmpty &&
+            (refererHost == streamHost ||
+                refererHost == 'fawanews.sc' ||
+                refererHost.endsWith('.fawanews.sc'));
+        final destination = trustedReferer ? sourcePage : url;
+        final destinationHost =
+            Uri.tryParse(destination)?.host.toLowerCase() ?? '';
         // Viewer-31: warn before leaving the app; never navigate silently.
         if (context != null && context.mounted) {
           final open = await showDialog<bool>(
@@ -79,8 +97,8 @@ class NativePlayer {
               title: Text(viewerText(dialogContext,
                   'This line opens outside NCA', 'ဒီလိုင်းက NCA အပြင်မှာ ဖွင့်မည်')),
               content: Text(viewerText(dialogContext,
-                  'This line cannot play inside NCA on the web, so it opens in your browser player. Use the browser Back button to return, or choose another line.',
-                  'ဒီလိုင်းကို web တွင် NCA အတွင်း မဖွင့်နိုင်သဖြင့် browser player တွင် ဖွင့်မည်။ ပြန်လာရန် browser Back နှိပ်ပါ သို့မဟုတ် အခြားလိုင်း ရွေးပါ။')),
+                  'This line cannot play inside NCA on the web, so it opens at $destinationHost in your browser. Use the browser Back button to return, or choose another line.',
+                  'ဒီလိုင်းကို web တွင် NCA အတွင်း မဖွင့်နိုင်သဖြင့် $destinationHost တွင် browser ဖြင့် ဖွင့်မည်။ ပြန်လာရန် browser Back နှိပ်ပါ သို့မဟုတ် အခြားလိုင်း ရွေးပါ။')),
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(dialogContext, false),
@@ -97,17 +115,11 @@ class NativePlayer {
           );
           if (open != true) return;
         }
-        final sourcePage = (selected['referer'] ?? '').toString().trim();
-
         // Directly opening the raw Fawa HLS endpoint loses the Referer/Origin
-        // context and nginx returns 403. Open the source match page instead;
-        // that page then loads its HLS stream with the headers it expects.
-        if (sourcePage.startsWith('http://') ||
-            sourcePage.startsWith('https://')) {
-          _navigateTopLevel(sourcePage.toJS);
-        } else {
-          _navigateTopLevel(url.toJS);
-        }
+        // context and nginx returns 403. Open the trusted source match page
+        // instead; that page then loads its HLS stream with the headers it
+        // expects. Untrusted referers fall back to the stream URL itself.
+        _navigateTopLevel(destination.toJS);
         return;
       }
     }

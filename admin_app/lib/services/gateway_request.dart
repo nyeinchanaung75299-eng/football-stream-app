@@ -132,8 +132,12 @@ class GatewayRequest {
   }) async {
     final repeatable = canRetry(functionName, body);
     final monitor = functionName == 'system-monitor';
-    final limit = totalTimeout ?? Duration(seconds: monitor ? 25 : 20);
-    final perRoute = routeTimeout ?? Duration(seconds: monitor ? 12 : 6);
+    // T3-17: telegram-connect registers two bots; give it a real budget.
+    final connect = functionName == 'telegram-connect';
+    final limit = totalTimeout ??
+        Duration(seconds: connect ? 60 : monitor ? 25 : 20);
+    final perRoute = routeTimeout ??
+        Duration(seconds: connect ? 55 : monitor ? 12 : 6);
     final elapsed = Stopwatch()..start();
     String accessToken = token;
     bool refreshed = false;

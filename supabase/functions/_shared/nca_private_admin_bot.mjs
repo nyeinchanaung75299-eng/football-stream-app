@@ -4,7 +4,11 @@ import { allowRate } from './rate_limit.mjs';
 import { sameSecret, sameSecretDigest, secretAttemptAllowed, noteSecretFailure } from './secret_compare.mjs';
 import { telegramApiFetch } from './telegram_api.mjs';
 import { safeText } from './telegram_text.mjs';
-import { BOT_COMMANDS } from './telegram_bot_commands.mjs';
+import { BOT_COMMANDS, BOT_COMMAND_ALIASES } from './telegram_bot_commands.mjs';
+import { VIEWER_SITE, ADMIN_SITE } from './telegram_constants.mjs';
+import { telegramBuildsText } from './telegram_builds.mjs';
+import { createUsernameResolver } from './telegram_username.mjs';
+export { VIEWER_SITE, ADMIN_SITE };
 import { probeStreamFirstChunk } from "./stream_probe.mjs";
 import { withTelegramUpdateDedup } from './telegram_update_dedup.mjs';
 import { sendTelegramReleaseApk, ReleaseDeliveryError } from './telegram_apk_delivery.mjs';
@@ -12,8 +16,6 @@ import { footballHighlights, checkHighlightLine } from './football_highlights.mj
 // NCA Private Admin Telegram bot: private webhook commands backed by safe
 // Supabase metadata. Single-mode (T21): viewer lives in nca_telegram_bot.mjs.
 // NO stream URLs, key IDs, key data, DRM, service keys or session tokens in replies.
-export const VIEWER_SITE = "https://nyeinchanaung75299-eng.github.io/football-stream-app/";
-export const ADMIN_SITE = VIEWER_SITE + "admin/";
 // Telegram inline keyboards stay on bot messages rather than occupying typing space.
 // The legacy text labels remain recognized below for previously displayed buttons.
 export const ADMIN_INLINE_MENU = {
@@ -78,7 +80,10 @@ const myanmarDay = (date) => new Date(date.getTime() + 390 * 60000).toISOString(
 
 export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () => new Date() }) {
   if (mode !== "admin") throw new Error("Private admin handler only supports admin mode");
-  const botUsername = (env.TG_ADMIN_BOT_USERNAME || "NCAPrivate_bot").toLowerCase();
+  const botUsername = createUsernameResolver({
+    envValue: env.TG_ADMIN_BOT_USERNAME, fallback: "NCAPrivate_bot",
+    token: env.TG_ADMIN_BOT_TOKEN, fetcher,
+  });
 
   async function telegram(method, token, body) {
     const response = await telegramApiFetch(fetcher, token, method, {
@@ -86,16 +91,14 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(10000),
     });
-    if (!response.ok) {
+    const data = await readLimitedJson(response, { limit: 262144, fallback: null });
+    if (!response.ok || data?.ok !== true) {
       const error = new Error("Telegram API unavailable");
       // Keep diagnostic codes, never the Telegram token or API response body.
       error.code = "telegram_http_" + String(response.status);
-      throw error;
-    }
-    const data = await readLimitedJson(response, { limit: 262144, fallback: null });
-    if (data?.ok !== true) {
-      const error = new Error("Telegram rejected message");
-      error.code = "telegram_rejected";
+      if (typeof data?.description === 'string' &&
+          /message is not modified/i.test(data.description))
+        error.code = "telegram_not_modified";
       throw error;
     }
     return data;
@@ -141,13 +144,22 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       const checked=await Promise.all(batch.map(async item=>{
         try {
           const {entry}=await footballHighlights({provider:'dasfootball',action:'details',entry_id:item.id},{fetcher});
-          for (const line of entry.lines || []) {
-            if (line.stream_type!=='mp4' || line.referer || line.origin || line.user_agent) continue;
-            const url=new URL(line.stream_url);
-            if (url.protocol!=='https:' || url.search || url.hash || !/\.mp4$/i.test(url.pathname)) continue;
+          const candidates=(entry.lines || []).filter(line=>{
+            if (line.stream_type!=='mp4' || line.referer || line.origin || line.user_agent) return false;
+            try {
+              const url=new URL(line.stream_url);
+              // T3-29: never forward a URL carrying credentials.
+              return url.protocol==='https:' && !url.username && !url.password &&
+                !url.search && !url.hash && /\.mp4$/i.test(url.pathname);
+            } catch (_) { return false; }
+          }).slice(0,3);
+          const checks=await Promise.all(candidates.map(async line=>{
             const check=await checkHighlightLine(line,{fetcher});
-            if(check.status==='reachable')return {title:text(entry.title || 'Football highlights',96),url:url.href};
-          }
+            return check.status==='reachable'
+              ? {title:text(entry.title || 'Football highlights',96),url:new URL(line.stream_url).href}
+              : null;
+          }));
+          return checks.find(Boolean) || null;
         } catch (_) { /* Keep the cursor moving past unsupported media. */ }
         return null;
       }));
@@ -230,45 +242,92 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       keyboard: { inline_keyboard },
     };
   }
-  const searchQueries = new Map(); // token -> {query, at}; T37
-  function searchToken(query) {
+  const searchQueries = new Map(); // token -> {query, at}; in-isolate cache
+  async function searchToken(query) {
     const bytes = new TextEncoder().encode(query);
-    if (!bytes.length || bytes.length > 32) return null;
-    let hash = 5381;
-    for (const byte of bytes) hash = ((hash << 5) + hash + byte) >>> 0;
-    const token = hash.toString(36);
+    if (!bytes.length || bytes.length > 64) return null;
+    const token = crypto.randomUUID().replace(/-/g, "").slice(0, 24);
     searchQueries.set(token, { query, at: Date.now() });
     while (searchQueries.size > 512)
       searchQueries.delete(searchQueries.keys().next().value);
+    // T3-11: DB-backed so Next works across isolates/cold starts and
+    // Myanmar queries up to 64 bytes fit. Pre-migration: cache only.
+    try {
+      await writeDb("nca_bot_search_tokens?on_conflict=token", "POST", {
+        token, query: query.slice(0, 128),
+        expires_at: new Date(Date.now() + 600000).toISOString(),
+      });
+    } catch (_) { /* in-isolate cache still serves this isolate */ }
     return token;
   }
-  function decodeSearchToken(token) {
+  async function decodeSearchToken(token) {
     const hit = searchQueries.get(token);
     if (hit && Date.now() - hit.at < 600000) return hit.query;
-    // Legacy base64 tokens from messages sent before this change.
-    if (!/^[A-Za-z0-9_-]{1,43}$/.test(token)) return null;
     try {
-      const decoded = atob(token.replace(/-/g, "+").replace(/_/g, "/"));
-      const bytes = Uint8Array.from(decoded, ch => ch.charCodeAt(0));
-      return bytes.length > 32 ? null : new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch {
-      return null;
-    }
+      const rows = await database(
+        "nca_bot_search_tokens?select=query,expires_at&token=eq." +
+        encodeURIComponent(token) + "&limit=1", env);
+      if (rows.length && Date.parse(rows[0].expires_at) > Date.now())
+        return rows[0].query;
+    } catch (_) { /* expired below */ }
+    return null; // caller shows "search expired", never a guessed query
   }
   async function databaseAll(path, env, maxRows = 5000) {
-    const rows = [];
     const separator = path.includes("?") ? "&" : "?";
-    for (let offset = 0; offset < maxRows; offset += 500) {
-      const page = await database(path + separator + "limit=500&offset=" + offset, env);
-      rows.push(...page);
-      if (page.length < 500) break;
+    const first = await database(path + separator + "limit=500&offset=0", env);
+    const rows = [...first];
+    if (first.length === 500 && maxRows > 500) {
+      // Remaining pages in parallel batches (T3-7), order preserved.
+      const offsets = [];
+      for (let o = 500; o < maxRows; o += 500) offsets.push(o);
+      for (let i = 0; i < offsets.length; i += 4) {
+        const pages = await Promise.all(offsets.slice(i, i + 4).map((o) =>
+          database(path + separator + "limit=500&offset=" + o, env)));
+        let done = false;
+        for (const page of pages) {
+          rows.push(...page);
+          if (page.length < 500) done = true;
+        }
+        if (done) break;
+      }
     }
-    if (rows.length >= maxRows)
+    rows.truncated = rows.length >= maxRows;
+    if (rows.truncated)
       console.error(JSON.stringify({event:'telegram_database_all_truncated',maxRows}));
     return rows;
   }
+  async function databaseCount(path) {
+    const response = await fetcher(
+      (env.SUPABASE_URL || "").replace(/\/+$/, "") + "/rest/v1/" + path, {
+        headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+          Authorization: "Bearer " + env.SUPABASE_SERVICE_ROLE_KEY,
+          Accept: "application/json", Prefer: "count=exact" },
+        signal: AbortSignal.timeout(7000),
+      });
+    await response.body?.cancel().catch(() => {});
+    if (!response.ok) throw new Error("Database metadata unavailable");
+    const total = Number(String(response.headers.get("content-range") || "").split("/")[1]);
+    if (!Number.isSafeInteger(total) || total < 0)
+      throw new Error("Invalid database metadata");
+    return total;
+  }
+  // T3-7: 60s cache for whole-table reads; mutations invalidate.
+  const tableCache = new Map();
+  async function cachedTable(key, loader) {
+    const hit = tableCache.get(key);
+    if (hit && Date.now() - hit.at < 60000) return hit.value;
+    if (hit?.inflight) return hit.inflight;
+    const inflight = loader().then((value) => {
+      tableCache.set(key, { at: Date.now(), value }); return value;
+    }).catch((error) => { tableCache.delete(key); throw error; });
+    tableCache.set(key, { at: 0, inflight });
+    return inflight;
+  }
+  function invalidateTables(...keys) {
+    for (const key of keys) tableCache.delete(key);
+    channelCache = null;
+  }
   let channelCache = null, channelInflight = null;
-  let buildsCache = null, buildsInflight = null;
   async function channelList(env, onlyBein) {
     if (!channelCache || Date.now() - channelCache.at >= 60000) {
       if (!channelInflight) {
@@ -288,16 +347,27 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       "&is_active=eq.true&id=eq." + encodeURIComponent(id) + "&limit=1", env);
     if (!rows.length) return "Channel not found.";
     // Never retrieve stream_url, key_id, key_data, or session credentials in Telegram.
-    const lines = await database("channel_lines?select=label,stream_type,health_status,last_checked_at" +
-      "&is_active=eq.true&channel_id=eq." + encodeURIComponent(id) + "&limit=20", env);
+    const [lines, totalLines] = await Promise.all([
+      database("channel_lines?select=label,stream_type,health_status,last_checked_at" +
+        "&is_active=eq.true&channel_id=eq." + encodeURIComponent(id) +
+        "&order=sort_order.asc,id.asc&limit=20", env),
+      databaseCount("channel_lines?select=id&is_active=eq.true&channel_id=eq." +
+        encodeURIComponent(id) + "&limit=1").catch(() => null),
+    ]);
     const channel = rows[0];
+    const ageMin = (iso) => {
+      const at = Date.parse(iso);
+      return Number.isFinite(at) ? Math.max(0, Math.round((clock().getTime() - at) / 60000)) : null;
+    };
     const statuses = lines.map((line, n) => "Line " + (n + 1) +
       " (" + text(line.label || "Server", 28) + "): " + text(line.stream_type || "auto", 16) +
-      " • " + text(line.health_status || "unknown", 22));
+      " • " + text(line.health_status || "unknown", 22) +
+      " • checked " + (ageMin(line.last_checked_at) === null ? "never" : ageMin(line.last_checked_at) + "m ago"));
     return "📺 " + text(channel.name, 110) + "\nCategory: " + text(channel.category, 65) +
       "\nEPG: " + text(channel.epg_id || "Not linked", 80) +
-      "\nChannel ID: " + channel.id + "\nActive lines: " + lines.length +
-      (lines.length === 20 ? " (first 20 shown)" : "") +
+      "\nChannel ID: " + channel.id + "\nActive lines: " +
+      (totalLines === null ? lines.length + (lines.length === 20 ? " (first 20 shown)" : "")
+                           : totalLines + (totalLines > lines.length ? " (first " + lines.length + " shown)" : "")) +
       (statuses.length ? "\n" + statuses.join("\n") : "") +
       "\n\nManage protected playback details in the authenticated NCA Admin:\n" + ADMIN_SITE;
   }
@@ -332,21 +402,31 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
   }
   // Atomic RPCs (migration 20261221090000); null = unavailable, caller
   // falls back to the conditional legacy path (pre-migration deploy).
+  // T3-13: null ONLY when the RPC is missing (pre-migration). Any other
+  // failure (timeout after commit, DB error) throws so callers surface
+  // try-later instead of falling into the racy legacy path.
   async function rpc(name, args) {
-    try {
-      const res = await fetcher((env.SUPABASE_URL||"").replace(/\/+$/,"") +
-        "/rest/v1/rpc/" + name, {
-          method: "POST",
-          headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-            Authorization: "Bearer " + env.SUPABASE_SERVICE_ROLE_KEY,
-            "Content-Type": "application/json" },
-          body: JSON.stringify(args),
-          signal: AbortSignal.timeout(10000),
-        });
-      if (!res.ok) { await res.body?.cancel().catch(() => {}); return null; }
-      const rawBody = await readLimitedText(res, { limit: 262144 });
-      return rawBody.trim() ? JSON.parse(rawBody) : null;
-    } catch (_) { return null; }
+    const res = await fetcher((env.SUPABASE_URL||"").replace(/\/+$/,"") +
+      "/rest/v1/rpc/" + name, {
+        method: "POST",
+        headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+          Authorization: "Bearer " + env.SUPABASE_SERVICE_ROLE_KEY,
+          "Content-Type": "application/json" },
+        body: JSON.stringify(args),
+        signal: AbortSignal.timeout(10000),
+      });
+    if (!res.ok) {
+      let code = null;
+      try {
+        const detail = await readLimitedJson(res, { limit: 16384, fallback: null });
+        if (typeof detail?.code === 'string') code = detail.code;
+      } catch (_) { /* status alone */ }
+      if (res.status === 404 || code === 'PGRST202') return null;
+      console.error(JSON.stringify({event:'telegram_rpc_failed', rpc:name, status:res.status}));
+      throw new Error("Database update failed (RPC " + name + ")");
+    }
+    const rawBody = await readLimitedText(res, { limit: 262144 });
+    return rawBody.trim() ? JSON.parse(rawBody) : null;
   }
   async function getPrefs(chatId){
     const rows=await database("nca_bot_preferences?select=chat_id,alert_enabled,monitor_enabled,football_enabled&chat_id=eq."+chatId+"&limit=1",env);
@@ -382,23 +462,31 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     "/alerts on|off  /monitor on|off  /football on|off";
   }
   async function allChannels(){
-    return databaseAll("channels?select=id,name,category,is_active,epg_id,epg_source&order=name.asc,id.asc",env);
+    return cachedTable('channels', () =>
+      databaseAll("channels?select=id,name,category,is_active,epg_id,epg_source&order=name.asc,id.asc",env));
   }
   async function lineStatuses(){
-    return databaseAll("channel_lines?select=id,channel_id,label,stream_type,health_status,last_checked_at,telegram_probe_status,telegram_probe_checked_at,is_active&order=id.asc",env);
+    return cachedTable('lines', () =>
+      databaseAll("channel_lines?select=id,channel_id,label,stream_type,health_status,last_checked_at,telegram_probe_status,telegram_probe_checked_at,is_active&order=id.asc",env));
   }
-  // T6: window before LIMIT so >300 past matches cannot hide upcoming ones.
-  async function fixtures(){
+  // T6/T3-10: window before LIMIT, narrowed per caller so >300 fixtures
+  // in a wide window cannot hide upcoming ones from readiness/pulse.
+  async function fixtures(fromMs = -2*86400000, toMs = 8*86400000){
     const now=clock().getTime();
-    const from=new Date(now-2*86400000).toISOString();
-    const to=new Date(now+8*86400000).toISOString();
-    return database("matches?select=id,league,home_team,away_team,kickoff_at,is_live,is_finished,is_featured,home_score,away_score,status_short,is_active,publish_state&is_active=eq.true&publish_state=eq.published&deleted_at=is.null&kickoff_at=gte."+from+"&kickoff_at=lt."+to+"&order=kickoff_at.asc&limit=300",env);
+    const from=new Date(now+fromMs).toISOString();
+    const to=new Date(now+toMs).toISOString();
+    const rows=await database("matches?select=id,league,home_team,away_team,kickoff_at,is_live,is_finished,is_featured,home_score,away_score,status_short,is_active,publish_state&is_active=eq.true&publish_state=eq.published&deleted_at=is.null&kickoff_at=gte."+from+"&kickoff_at=lt."+to+"&order=kickoff_at.asc&limit=300",env);
+    rows.truncated = rows.length >= 300;
+    return rows;
   }
+  const truncatedNote = rows => rows?.truncated
+    ? "\n⚠️ Fixture list truncated at 300; later matches may be missing." : "";
   async function fixtureById(id){
     const rows=await database("matches?select=id,league,home_team,away_team,kickoff_at,is_live,is_finished,is_featured,home_score,away_score,status_short,is_active,publish_state&id=eq."+id+"&is_active=eq.true&publish_state=eq.published&deleted_at=is.null&limit=1",env);
     return rows[0]||null;
   }
   async function mappings(){
+    return cachedTable('mappings', async () => {
     const [links,manual,epg]=await Promise.all([
       databaseAll("stream_links?select=match_id,channel_id&is_active=eq.true&channel_id=not.is.null&order=id.asc",env),
       databaseAll("nca_bot_match_channels?select=match_id,channel_id&order=match_id.asc,channel_id.asc",env),
@@ -414,6 +502,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       result.get(link.match_id).add(link.channel_id);
     }
     return result;
+    });
   }
   const displayMatch=m => text(m.home_team,44)+" vs "+text(m.away_team,44);
   const matchTime=m=>dateInMyanmar(m.kickoff_at);
@@ -434,7 +523,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
   }
   async function matchReadiness(){
     const [ms, channelRows, assignments, lines] = await Promise.all([
-      fixtures(), allChannels(), mappings(), lineStatuses(),
+      fixtures(-6*3600000, 24*3600000), allChannels(), mappings(), lineStatuses(),
     ]);
     const now=clock().getTime();
     const upcoming=ms.filter(m=>!m.is_finished &&
@@ -471,28 +560,48 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       }).join("\n\n")+
       "\n\nFirst-chunk reachability is not proof of video playback.";
   }
-  async function broadcastList(){
+  function pagedMatches(sorted, page, prefix, render, heading, footer) {
+    const pageSize=9, pages=Math.max(1,Math.ceil(sorted.length/pageSize));
+    const current=Math.min(Math.max(Number(page)||0,0),pages-1);
+    const slice=sorted.slice(current*pageSize,current*pageSize+pageSize);
+    const nav=[];
+    if(current>0)nav.push({text:"⬅️ Previous",callback_data:prefix+":"+(current-1)});
+    if(current+1<pages)nav.push({text:"Next ➡️",callback_data:prefix+":"+(current+1)});
+    const keyboard={inline_keyboard:[...(nav.length?[nav]:[]),
+      [{text:"🏠 Menu",callback_data:"/start"}]]};
+    return {responseText:heading+" ("+sorted.length+") • page "+(current+1)+"/"+pages+"\n"+
+      slice.map(render).join("\n\n")+footer, keyboard};
+  }
+  const upcomingFirst = (a,b,now) => {
+    const rank=m=>m.is_live?0:!m.is_finished&&Date.parse(m.kickoff_at)>=now-2*3600000?1:2;
+    return rank(a)-rank(b) || (rank(a)===2
+      ? Date.parse(b.kickoff_at)-Date.parse(a.kickoff_at)
+      : Date.parse(a.kickoff_at)-Date.parse(b.kickoff_at));
+  };
+  async function broadcastList(page=0){
     const [matches,channels,mapping]=await Promise.all([fixtures(),allChannels(),mappings()]);
     const now=clock().getTime();
     const relevant=matches.filter(m=>(new Date(m.kickoff_at).getTime()>=now-2*86400000)&&
-      (new Date(m.kickoff_at).getTime()<=now+7*86400000)).slice(0,25);
-    if(!relevant.length)return "No published fixtures in the recent/upcoming window.";
-    return "⚽ NCA MATCH CHANNEL SCHEDULE (Database links only)\n"+
-      relevant.slice(0,18).map(m=>{
-        const names=channelNames(mapping.get(m.id),channels);
-        return "• "+displayMatch(m)+"\n"+matchTime(m)+
+      (new Date(m.kickoff_at).getTime()<=now+7*86400000))
+      .sort((a,b)=>upcomingFirst(a,b,now));
+    if(!relevant.length)return {responseText:"No published fixtures in the recent/upcoming window."};
+    return pagedMatches(relevant,page,"bc",m=>{
+      const names=channelNames(mapping.get(m.id),channels);
+      return "• "+displayMatch(m)+(m.is_live?" 🔴 LIVE":m.is_finished?" (finished)":"")+"\n"+matchTime(m)+
         "\n📺 "+(names.length?names.map(n=>text(n,55)).join(", "):"Channel not assigned");
-      }).join("\n\n")+
-      "\n\nUse /match MATCH_ID for details. No broadcast rights or live playback guarantees are inferred.";
+    },"⚽ NCA MATCH CHANNEL SCHEDULE (live/upcoming first)",
+      "\n\nUse /match MATCH_ID for details. No broadcast rights or live playback guarantees are inferred."+truncatedNote(matches));
   }
-  async function matchList(){
+  async function matchList(page=0){
     const ms=await fixtures(),now=clock().getTime();
-    const upcoming=ms.filter(m=>{const d=new Date(m.kickoff_at).getTime();return d>=now-4*3600000 && d<=now+7*86400000;}).slice(0,12);
-    if(!upcoming.length)return "No upcoming published football fixtures in the next 7 days.";
-    return "⚽ Published Fixtures\n"+upcoming.map(m=>
-      "• "+displayMatch(m)+"\n"+text(m.league,55)+" • "+matchTime(m)+
-      (m.is_live?" 🔴 LIVE":"")+"\nID: "+m.id).join("\n\n")+
-      "\n\nUse /broadcasts for mapped TV channels.";
+    const relevant=ms.filter(m=>{const d=new Date(m.kickoff_at).getTime();return d>=now-2*86400000 && d<=now+7*86400000;})
+      .sort((a,b)=>upcomingFirst(a,b,now));
+    if(!relevant.length)return {responseText:"No upcoming published football fixtures in the next 7 days."};
+    return pagedMatches(relevant,page,"mt",m=>
+      "• "+displayMatch(m)+(m.is_finished?" (finished "+String(m.home_score??"-")+"-"+String(m.away_score??"-")+")":"")+
+      "\n"+text(m.league,55)+" • "+matchTime(m)+(m.is_live?" 🔴 LIVE":"")+"\nID: "+m.id,
+      "⚽ Published Fixtures (live/upcoming first, finished last)",
+      "\n\nUse /broadcasts for mapped TV channels."+truncatedNote(ms));
   }
   async function stats(){
     const [channels,lines,ms]=await Promise.all([allChannels(),lineStatuses(),fixtures()]);
@@ -503,7 +612,8 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       "\nChannel Lines: "+lines.length+
       "\nHealthy: "+count("healthy")+"\nSlow: "+count("slow")+
       "\nFailed: "+count("failed")+"\nUnknown: "+count("unknown")+
-      "\nPublished matches (last 2d–next 8d): "+ms.length+
+      "\nPublished matches (last 2d–next 8d): "+ms.length+(ms.truncated?" (truncated at 300)":"")+
+      (channels.truncated||lines.truncated?"\n⚠️ Catalog counts truncated at 5,000 rows.":"")+
       "\n\nReachability is not proof of playable video.";
   }
   async function logReport(chatId){
@@ -511,10 +621,11 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       database("nca_bot_audit?select=action,target_id,created_at&chat_id=eq."+chatId+"&order=created_at.desc&limit=12",env),
       lineStatuses()
     ]);
-    const failed=lines.filter(x=>x.is_active&&x.health_status==="failed").slice(0,8);
+    const allFailed=lines.filter(x=>x.is_active&&x.health_status==="failed");
+    const failed=allFailed.slice(0,8);
     return "🧾 Private Admin Audit (latest "+events.length+")\n"+
-      (events.length?events.map(e=>"• "+text(e.action,35)+" "+text(e.target_id,32)+"\n"+text(e.created_at,30)).join("\n"):"No recorded actions.")+
-      "\n\nFailed channel lines: "+failed.length+(failed.length?"\n"+failed.map(x=>text(x.channel_id,36)).join("\n"):"")+
+      (events.length?events.map(e=>"• "+text(e.action,35)+" "+text(e.target_id,32)+"\n"+dateInMyanmar(e.created_at)).join("\n"):"No recorded actions.")+
+      "\n\nFailed channel lines: "+allFailed.length+(allFailed.length>8?" (first 8 shown)":"")+(failed.length?"\n"+failed.map(x=>text(x.channel_id,36)).join("\n"):"")+
       "\n\nThis is an audit/health summary, not raw Supabase runtime logs.";
   }
   async function backupReport(){
@@ -566,6 +677,8 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       p_expected:!newState,p_new:newState});
     if(outcome==="already")
       return {responseText:"Channel already "+(newState?"active":"inactive")+"."};
+    if(outcome==="not_found")
+      return {responseText:"Channel not found."};
     if(outcome!=="ok"){
       // Conditional PATCH: only flips from the expected state (T19).
       const changed=await writeDb(
@@ -576,41 +689,90 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
         return {responseText:"Channel already "+(newState?"active":"inactive")+"."};
       await audit(chatId,actor,newState?"channel_enable":"channel_disable",id);
     }
+    invalidateTables('channels','lines');
     return {responseText:"✅ "+text(c.name,85)+" is now "+(newState?"Active":"Inactive")+
       ".\nThis changes NCA channel availability. Use /manage to change it back."};
   }
   async function mapAction(raw,chatId,actor){
     const p=raw.trim().split(/\s+/),cmd=p[0].toLowerCase();
     const confirming=cmd==="/confirmmap"||cmd==="/confirmunmap";
-    if(p.length!==(confirming?4:3)||!uuidValid(p[1])||!uuidValid(p[2]))
-      return "Usage: "+cmd+" MATCH_UUID CHANNEL_UUID"+(confirming?" EXPIRY":"");
+    if(confirming){
+      // T3-12: confirmation requires a server-issued one-time nonce.
+      const nonce=p[1];
+      if(p.length!==2||!/^[A-Za-z0-9_-]{8,64}$/.test(nonce||""))
+        return {responseText:"Usage: "+cmd+" NONCE (from the /mapmatch prompt)"};
+      return confirmMapNonce(nonce, cmd==="/confirmmap", chatId, actor);
+    }
+    if(p.length!==3||!uuidValid(p[1])||!uuidValid(p[2]))
+      return {responseText:"Usage: "+cmd+" MATCH_UUID CHANNEL_UUID"};
     const matchId=p[1],channelId=p[2];
-    // T19: typed confirmations carry a 5-minute expiry from the prompt.
-    if(confirming && (!/^\d{1,12}$/.test(p[3]) ||
-        Number(p[3]) < clock().getTime()/60000))
-      return "This confirmation has expired. Send "+(cmd==="/confirmmap"?"/mapmatch":"/unmapmatch")+" again.";
     const [match,channels]=await Promise.all([fixtureById(matchId),allChannels()]);
     const channel=channels.find(x=>x.id===channelId);
-    if(!match||!channel)return "Match or channel not found.";
-    const expiry=Math.floor(clock().getTime()/60000+5);
-    if(cmd==="/mapmatch")return "Confirm adding broadcast mapping:\n"+displayMatch(match)+
-      "\n📺 "+text(channel.name,70)+"\nSend /confirmmap "+matchId+" "+channelId+" "+expiry;
-    if(cmd==="/unmapmatch")return "Confirm removing manual broadcast mapping:\n"+displayMatch(match)+
-      "\n📺 "+text(channel.name,70)+"\nSend /confirmunmap "+matchId+" "+channelId+" "+expiry;
-    const add=cmd==="/confirmmap";
+    if(!match||!channel)return {responseText:"Match or channel not found."};
+    if(!channel.is_active)return {responseText:"Channel is inactive; enable it in /manage first."};
+    if(match.is_finished)return {responseText:"Match is already finished."};
+    const add=cmd==="/mapmatch";
+    const nonce=crypto.randomUUID().replace(/-/g,"").slice(0,24);
+    try {
+      await writeDb("nca_bot_pending_actions?on_conflict=nonce","POST",{
+        nonce,chat_id:chatId,action:add?"map":"unmap",
+        match_id:matchId,channel_id:channelId,
+        expires_at:new Date(clock().getTime()+5*60000).toISOString(),
+      });
+    } catch (_) {
+      return {responseText:"Confirmation store unavailable. Try again later."};
+    }
+    return {responseText:"Confirm "+(add?"adding":"removing")+" broadcast mapping:\n"+
+      displayMatch(match)+"\n📺 "+text(channel.name,70)+
+      "\nExpires in 5 minutes. Tap Confirm, or send /confirm"+(add?"map ":"unmap ")+nonce,
+      keyboard:{inline_keyboard:[[
+        {text:"✅ Confirm",callback_data:"mapok:"+nonce},
+        {text:"Cancel",callback_data:"/broadcasts"},
+      ]]}};
+  }
+  async function confirmMapNonce(nonce, expectAdd, chatId, actor){
+    const rows=await database("nca_bot_pending_actions?select=nonce,chat_id,action,match_id,channel_id,expires_at&nonce=eq."+
+      encodeURIComponent(nonce)+"&limit=1",env).catch(()=>[]);
+    const pending=rows[0];
+    if(!pending||String(pending.chat_id)!==String(chatId)||
+        Date.parse(pending.expires_at)<=clock().getTime())
+      return {responseText:"This confirmation has expired. Send /mapmatch again."};
+    const add=pending.action==="map";
+    if(expectAdd!==null && expectAdd!==add)
+      return {responseText:"Confirmation does not match this action. Send /mapmatch again."};
+    await writeDb("nca_bot_pending_actions?nonce=eq."+encodeURIComponent(nonce),"DELETE")
+      .catch(()=>{});
+    const matchId=pending.match_id,channelId=pending.channel_id;
+    const [match,channels]=await Promise.all([fixtureById(matchId),allChannels()]);
+    const channel=channels.find(x=>x.id===channelId);
+    if(!match||!channel)return {responseText:"Match or channel not found."};
     const outcome=await rpc("map_match_channel_bot",{
       p_chat_id:chatId,p_actor_id:actor,p_match_id:matchId,
       p_channel_id:channelId,p_add:add});
-    if(outcome!=="ok"){
-      if(add) await writeDb("nca_bot_match_channels?on_conflict=match_id,channel_id","POST",{
-        match_id:matchId,channel_id:channelId,source:"admin_manual",
-      });
-      else await writeDb("nca_bot_match_channels?match_id=eq."+matchId+"&channel_id=eq."+channelId,"DELETE");
-      await audit(chatId,actor,add?"mapmatch":"unmapmatch",matchId+":"+channelId);
+    let result=outcome;
+    if(outcome===null){
+      // Legacy fallback (RPC missing only): detect no-op explicitly.
+      const existing=await database("nca_bot_match_channels?select=match_id&match_id=eq."+
+        matchId+"&channel_id=eq."+channelId+"&limit=1",env);
+      if(add&&existing.length)result="already";
+      else if(!add&&!existing.length)result="not_mapped";
+      else{
+        if(add) await writeDb("nca_bot_match_channels?on_conflict=match_id,channel_id","POST",{
+          match_id:matchId,channel_id:channelId,source:"admin_manual",
+        });
+        else await writeDb("nca_bot_match_channels?match_id=eq."+matchId+"&channel_id=eq."+channelId,"DELETE");
+        await audit(chatId,actor,add?"mapmatch":"unmapmatch",matchId+":"+channelId);
+        result="ok";
+      }
     }
-    return add
+    if(result==="already")
+      return {responseText:"ℹ️ Already mapped.\n"+displayMatch(match)+" → "+text(channel.name,70)};
+    if(result==="not_mapped")
+      return {responseText:"ℹ️ That manual mapping did not exist; nothing removed."};
+    invalidateTables('mappings');
+    return {responseText:add
       ? "✅ Channel–match mapping saved.\n"+displayMatch(match)+" → "+text(channel.name,70)
-      : "✅ Manual mapping removed (existing stream-link mappings remain unchanged).";
+      : "✅ Manual mapping removed (existing stream-link mappings remain unchanged)."};
   }
   async function filterChannels(query,page){
     const raw=query.trim().toLowerCase();
@@ -637,6 +799,8 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     return ok;
   }
   let pulseRunning=false; // in-isolate overlap guard (T16)
+  const scoreSeen=new Map(); // match id -> total goals (T3-34 debounce)
+  const menuCleanupSent=new Set(); // T3-32: cleanup message once per chat
   async function pulse(){
     // T16: no overlapping pulses (DB lease + in-isolate guard) and a 45s
     // budget so a pulse cannot run into the next 2-minute tick.
@@ -648,7 +812,9 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
   }
   async function pulseOnce(){
     const deadline=Date.now()+45000;
-    const lease=await rpc("acquire_bot_lease",{p_name:"admin-pulse",p_seconds:110});
+    let lease;
+    try { lease=await rpc("acquire_bot_lease",{p_name:"admin-pulse",p_seconds:110}); }
+    catch (_) { return {ok:false,skipped:'lease_error'}; }
     if(lease===false)return {ok:true,skipped:'lease'};
     const stored=await databaseAll("nca_bot_preferences?select=chat_id,alert_enabled,monitor_enabled,football_enabled&alert_enabled=eq.true&order=chat_id.asc",env);
     const allowlist=new Set((env.TG_ADMIN_USER_IDS||"").split(",").map(s=>s.trim()).filter(Boolean));
@@ -694,14 +860,20 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       }
     };
     // Check a bounded, rotating subset; never return or send source URLs / DRM fields.
-    let checked=0, probeErrors=0;
+    let checked=0, probeErrors=0, probePatchErrors=0;
     { // Perform monitoring independently of alert subscriptions.
+      // T3-5: batch scales with catalog size so a full rotation fits
+      // the 30-minute readiness window (15 pulses), capped for deadline.
+      const totalLines=await databaseCount(
+        "channel_lines?select=id&is_active=eq.true&limit=1").catch(()=>null);
+      const batchSize=totalLines===null?24
+        :Math.min(40,Math.max(12,Math.ceil(totalLines/15)));
       const lines=await database(
         "channel_lines?select=id,channel_id,stream_url,referer,origin,"+
         "telegram_probe_status,telegram_probe_http_status,"+
         "telegram_probe_failure_streak,telegram_probe_checked_at,"+
         "playback_status,last_playback_checked_at"+
-        "&is_active=eq.true&order=telegram_probe_checked_at.asc.nullsfirst&limit=12",env);
+        "&is_active=eq.true&order=telegram_probe_checked_at.asc.nullsfirst&limit="+batchSize,env);
       // T16: fetch only this batch's channels, not the whole catalog.
       const batchIds=[...new Set(lines.map(l=>l.channel_id).filter(id=>/^[A-Za-z0-9-]{1,64}$/.test(id||'')))];
       const channelRows=batchIds.length ? await database(
@@ -709,9 +881,9 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       const names=new Map(channelRows.filter(c=>c.is_active).map(c=>[c.id,c.name]));
       // Bound concurrency: three batches of four, never streaming the media.
       // Independent of device playback and manifest/segment diagnostics.
-      for(let offset=0;offset<lines.length;offset+=4){
+      for(let offset=0;offset<lines.length;offset+=8){
         if(Date.now()>deadline)break;
-        await Promise.allSettled(lines.slice(offset,offset+4).map(async line=>{
+        await Promise.allSettled(lines.slice(offset,offset+8).map(async line=>{
           if(!names.has(line.channel_id)){
             // T5: stamp skipped lines so inactive/unlisted channels cannot
             // pin the rotation batch forever.
@@ -737,27 +909,18 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
             const failureStreak=reachability==="failed"
               ? Math.min(3,previousFailures+1) : 0;
             const checkedAt=new Date().toISOString();
-            // Never overwrite health_status, health_http_status,
-            // last_checked_at, manifest, segment or playback state.
-            await writeDb("channel_lines?id=eq."+line.id,"PATCH",{
-              telegram_probe_status:reachability,
-              telegram_probe_http_status:probe.httpStatus,
-              telegram_probe_latency_ms:probe.latencyMs,
-              telegram_probe_failure_streak:failureStreak,
-              telegram_probe_checked_at:checkedAt,
-            });
             // Alert only after two consecutive HTTP probe failures,
             // not on a single failed request to a region-specific CDN.
             const failedNow=reachability==="failed" && previousFailures===1;
             const restored=previousFailures>=2 &&
               (reachability==="healthy"||reachability==="slow");
+            let alertDelivered=true;
             if(failedNow || restored){
-              // Identify each actual transition by its previous check, rather
-              // than once per day. Fail -> recover -> fail gets a fresh alert.
               const key="reachability:"+line.id+":"+
                 (failedNow?"failed":"recovered")+":"+
                 String(line.telegram_probe_checked_at || "first");
-              await Promise.allSettled(prefs.filter(x=>x.monitor_enabled).map(admin =>
+              const results=await Promise.allSettled(
+                prefs.filter(x=>x.monitor_enabled).map(admin =>
                   notify(admin.chat_id,"health",key,
                     (failedNow?"⚠️ NCA SERVER HTTP PROBE FAILED TWICE":"✅ NCA SERVER HTTP PROBE RECOVERED")+
                     "\n📺 "+text(names.get(line.channel_id),85)+
@@ -767,6 +930,30 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
                         ? "previously verified on device" : "NOT VERIFIED by bot")+
                     "\nLast check: "+checkedAt+
                     "\nThe Viewer may still play on another network/VPN.")));
+              alertDelivered=results.every(r=>r.status==="fulfilled");
+            }
+            // T3-4: only advance the streak once the transition alert
+            // was delivered; otherwise keep the old streak so the next
+            // pulse re-detects the transition and retries the alert.
+            // Never overwrite health_status etc.
+            try {
+              await writeDb("channel_lines?id=eq."+line.id,"PATCH",{
+                telegram_probe_status:reachability,
+                telegram_probe_http_status:probe.httpStatus,
+                telegram_probe_latency_ms:probe.latencyMs,
+                telegram_probe_failure_streak:alertDelivered
+                  ? failureStreak : previousFailures,
+                telegram_probe_checked_at:checkedAt,
+              });
+            } catch (_) {
+              // T3-5: stamp checked_at alone so this line cannot pin
+              // the rotation batch; count + log repeated failures.
+              probePatchErrors++;
+              console.error(JSON.stringify({
+                event:'telegram_probe_patch_failed', line_id:line.id}));
+              await writeDb("channel_lines?id=eq."+line.id,"PATCH",{
+                telegram_probe_checked_at:checkedAt,
+              }).catch(()=>{});
             }
           }catch{
             // Do not leak stream URLs or request headers to logs.
@@ -776,7 +963,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       }
     }
     if(prefs.some(p=>p.football_enabled) && Date.now()<deadline){
-      const ms=(await fixtures()).filter(m=>{
+      const ms=(await fixtures(-6*3600000, 2*3600000)).filter(m=>{
         const t=new Date(m.kickoff_at).getTime(),now=clock().getTime();
         return t>=now-6*3600000 && t<=now+60*60000;
       });
@@ -811,35 +998,56 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
             .map(p=>notify(p.chat_id,"readiness",alertKey,alertMessage)));
         }
       }
-      for(const m of ms.slice(0,50)){
+      // T3-34: kickoff and live handled separately so old live matches
+      // cannot slice away an imminent kickoff; missed kickoffs (pulse
+      // downtime) still alert once as "started Xm ago"; score alerts
+      // only on goal/final, debounced by the alert-state key.
+      const nowMs=clock().getTime();
+      const kickoffSoon=ms.filter(m=>!m.is_finished &&
+        Date.parse(m.kickoff_at)>=nowMs-30*60000 &&
+        Date.parse(m.kickoff_at)<=nowMs+15*60000)
+        .sort((a,b)=>Date.parse(a.kickoff_at)-Date.parse(b.kickoff_at)).slice(0,25);
+      for(const m of kickoffSoon){
         if(Date.now()>deadline)break;
-        const start=new Date(m.kickoff_at).getTime()-clock().getTime();
-        const isKickoff=start>=0&&start<=15*60000&&!m.is_finished;
-        const isLive=m.is_live===true;
-        if(!isKickoff&&!isLive)continue;
-        const marker=isLive?"score:"+text(m.status_short||"LIVE",18)+
-          ":"+String(m.home_score??"-")+":"+String(m.away_score??"-"):"kickoff";
-        const key="match:"+m.id+":"+marker;
+        const startedAgo=Math.round((nowMs-Date.parse(m.kickoff_at))/60000);
         await Promise.allSettled(prefs.filter(x=>x.football_enabled).map(p =>
-            notify(p.chat_id,"football",key,
-              (isLive?"🔴 LIVE MATCH":"⏰ UPCOMING MATCH")+"\n"+
-              displayMatch(m)+"\n"+text(m.league,70)+"\n"+
-              matchTime(m)+(isLive?"\nScore: "+String(m.home_score??"-")+
-              " - "+String(m.away_score??"-"):"")+
+            notify(p.chat_id,"football","match:"+m.id+":kickoff",
+              (startedAgo>0?"⏰ MATCH STARTED "+startedAgo+"m AGO":"⏰ UPCOMING MATCH")+"\n"+
+              displayMatch(m)+"\n"+text(m.league,70)+"\n"+matchTime(m)+
+              "\nChannel assignments: /broadcasts")));
+      }
+      const liveNow=ms.filter(m=>m.is_live===true||m.is_finished)
+        .sort((a,b)=>Date.parse(b.kickoff_at)-Date.parse(a.kickoff_at)).slice(0,25);
+      for(const m of liveNow){
+        if(Date.now()>deadline)break;
+        const total=(Number(m.home_score)||0)+(Number(m.away_score)||0);
+        const seen=scoreSeen.get(m.id);
+        scoreSeen.set(m.id,total);
+        const isFinal=m.is_finished===true;
+        if(!isFinal && (seen===undefined || total<=seen)) continue;
+        const marker=isFinal?"final":"goal:"+String(m.home_score??"-")+":"+String(m.away_score??"-");
+        await Promise.allSettled(prefs.filter(x=>x.football_enabled).map(p =>
+            notify(p.chat_id,"football","match:"+m.id+":"+marker,
+              (isFinal?"🏁 FULL TIME":"⚽ GOAL")+"\n"+displayMatch(m)+"\n"+
+              text(m.league,70)+"\n"+matchTime(m)+
+              "\nScore: "+String(m.home_score??"-")+" - "+String(m.away_score??"-")+
               "\nChannel assignments: /broadcasts")));
       }
     }
     const summary={ok:true,subscribers:prefs.length,configured_subscribers:stored.length,
-      skipped_subscribers:skippedSubscribers,checked,probe_errors:probeErrors};
+      skipped_subscribers:skippedSubscribers,checked,probe_errors:probeErrors,
+      probe_patch_errors:probePatchErrors};
     console.log(JSON.stringify({event:'admin_pulse',...summary})); // T32
     return summary;
   }
 
   async function health(env) {
-    const [channels, lines] = await Promise.all([
-      databaseAll("channels?select=id&is_active=eq.true&order=id.asc", env),
-      databaseAll("channel_lines?select=health_status,telegram_probe_status,playback_status&is_active=eq.true&order=id.asc", env),
+    const [channelCount, lines] = await Promise.all([
+      databaseCount("channels?select=id&is_active=eq.true&limit=1"),
+      cachedTable('health-lines', () => databaseAll(
+        "channel_lines?select=health_status,telegram_probe_status,playback_status&is_active=eq.true&order=id.asc", env)),
     ]);
+    const channels = { length: channelCount };
     const counts = { healthy: 0, slow: 0, failed: 0, unknown: 0 };
     const botProbes = { healthy: 0, slow: 0, failed: 0, unknown: 0 };
     let videoVerified = 0;
@@ -859,28 +1067,6 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       "\n▶️ Device video VERIFIED: " + videoVerified +
       "\n\nBot HTTP checks do not prove or disprove video playback.";
   }
-  async function builds() {
-    if (buildsCache && Date.now() - buildsCache.at < 120000) return buildsCache.text;
-    if (buildsInflight) return buildsInflight;
-    buildsInflight = buildsOnce().then(text => {
-      buildsCache = { at: Date.now(), text }; return text;
-    }).finally(() => { buildsInflight = null; });
-    return buildsInflight;
-  }
-  async function buildsOnce() {
-    const response = await fetcher("https://api.github.com/repos/nyeinchanaung75299-eng/football-stream-app/actions/runs?branch=main&per_page=20", {
-      headers: { Accept: "application/vnd.github+json", "User-Agent": "NCA-Telegram-Admin" },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!response.ok) { await response.body?.cancel().catch(() => {}); throw new Error("GitHub build status unavailable"); }
-    const json = await readLimitedJson(response, { limit: 1024 * 1024, fallback: null });
-    if (!json) throw new Error("GitHub build status unavailable");
-    const recent = (json.workflow_runs || []).filter(r =>
-      ["Build and Deploy Web Viewer", "Build Android V9.8 APKs"].includes(r.name)).slice(0, 2);
-    if (!recent.length) return "No recent tracked Web/APK runs.";
-    return "🛠️ NCA BUILDS\n" + recent.map(r => text(r.name, 55) + ": " +
-      text(r.conclusion || r.status, 25) + "\n" + String(r.html_url || "").replace(/[^\x21-\x7e]/g, "").slice(0, 190)).join("\n\n");
-  }
   async function diagnostics(chatId){
     const [prefs,lines,stored,deliveries]=await Promise.all([
       getPrefs(chatId),lineStatuses(),
@@ -898,10 +1084,10 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       "Alert subscriptions: "+stored.length+" configured, "+eligible.length+" authorized\n"+
       "Your alerts: "+(prefs?.alert_enabled?"ON":"OFF")+"\n"+
       "Recently checked lines (30m): "+recent+"/"+lines.filter(l=>l.is_active).length+"\n"+
-      "Your delivery attempts (24h): "+
+      "Your delivery attempts (24h, latest "+deliveries.length+
+        (deliveries.length===200?" of more":"")+"): "+
         deliveries.filter(d=>d.outcome==="sent").length+" sent, "+
-        deliveries.filter(d=>d.outcome==="failed").length+" failed"+
-        (deliveries.length===200?" (latest 200)":"")+"\n"+
+        deliveries.filter(d=>d.outcome==="failed").length+" failed\n"+
       (stored.length && !eligible.length?
         "⚠️ Subscription / TG_ADMIN_USER_IDS allowlist mismatch. Check the server secret; do not share IDs or tokens in chat.\n":"")+
       "Use /testbot to verify the Telegram API and webhook.\n"+
@@ -912,11 +1098,18 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       telegram("getMe",env.TG_ADMIN_BOT_TOKEN),
       telegram("getWebhookInfo",env.TG_ADMIN_BOT_TOKEN),
     ]);
+    const expectedUrl=(env.SUPABASE_URL||"").replace(/\/+$/,"")+"/functions/v1/telegram-admin";
+    const urlOk=webhook?.result?.url===expectedUrl;
+    const username=me?.result?.username||"unknown";
+    const allowlist=(env.TG_ADMIN_USER_IDS||"").split(",").map(s=>s.trim()).filter(Boolean);
+    const allowlistNumeric=allowlist.length>0 && allowlist.every(id=>/^\d+$/.test(id));
     return "🧪 TELEGRAM CONNECTION TEST\n"+
-      "Token verified: "+(me?.result?.is_bot===true?"Yes":"No")+"\n"+
-      "Webhook registered: "+(webhook?.result?.url?"Yes":"No")+"\n"+
+      "Bot: @"+text(username,40)+" (is_bot: "+(me?.result?.is_bot===true?"Yes":"No")+")\n"+
+      "Webhook URL matches this project: "+(urlOk?"Yes":"⚠️ NO — rerun Connect Telegram Bots")+"\n"+
       "Pending updates: "+Number(webhook?.result?.pending_update_count||0)+"\n"+
-      "Latest webhook error: "+text(webhook?.result?.last_error_message||"None reported",180)+
+      "Latest webhook error: "+text(webhook?.result?.last_error_message||"None reported",180)+"\n"+
+      "Admin allowlist: "+allowlist.length+" entr"+(allowlist.length===1?"y":"ies")+
+      (allowlistNumeric?" (all numeric)":" ⚠️ empty or non-numeric")+
       "\n\nThis reply also confirms the bot could send a message.";
   }
   async function handle(req) {
@@ -947,8 +1140,10 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     if (update.my_chat_member?.chat?.id) {
       const chatId = update.my_chat_member.chat.id;
       const status = update.my_chat_member.new_chat_member?.status;
-      if (Number.isSafeInteger(chatId) && (status === 'kicked' || status === 'left'))
+      if (Number.isSafeInteger(chatId) && (status === 'kicked' || status === 'left')) {
         await writeDb("nca_bot_preferences?chat_id=eq."+chatId,"DELETE").catch(()=>{});
+        await writeDb("nca_bot_alert_state?chat_id=eq."+chatId,"DELETE").catch(()=>{});
+      }
       return reply({ ok: true });
     }
     const callback = update.callback_query;
@@ -962,7 +1157,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     const cmd = commandToken.split("@")[0].toLowerCase();
     // T25: /health@OtherBot must not trigger this bot.
     const addressedTo = commandToken.split("@")[1]?.toLowerCase();
-    if (addressedTo && addressedTo !== botUsername) return reply({ ok: true });
+    if (addressedTo && addressedTo !== await botUsername()) return reply({ ok: true });
     // The pairing command returns only the requesting user's OWN ID.
     // All Admin data remains inaccessible until that ID is explicitly allowlisted.
     if (chat.type !== "private" || String(chat.id) !== String(from.id)) return reply({ ok: true });
@@ -1000,15 +1195,30 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
           !allowRate("telegram-admin-highlights", String(chat.id), 4))) {
       return reply({ ok: true, rate_limited: true });
     }
-    // T25: expired callback acknowledgement must not kill the command.
+    const longOp = ['/apk_viewer','/apk_admin','/backup_source','/project_backup',
+      '/highlights','/readiness','/stats','/health','/diagnostics','/build'].includes(cmd) ||
+      /^hl:/.test(raw);
+    // T25/T3-37: expired callback must not kill the command; long ops
+    // get a Working toast + typing/upload action.
     if (callback && callback.id)
-      await telegram("answerCallbackQuery", token, { callback_query_id: callback.id }).catch(()=>{});
+      await telegram("answerCallbackQuery", token, { callback_query_id: callback.id,
+        ...(longOp ? { text: "Working…" } : {}) }).catch(()=>{});
+    if (longOp)
+      await telegram("sendChatAction", token, { chat_id: chat.id,
+        action: ['/apk_viewer','/apk_admin','/backup_source','/project_backup'].includes(cmd)
+          ? 'upload_document' : 'typing' }).catch(()=>{});
+    if (cmd === '/highlights' || /^hl:\d{1,3}$/.test(raw))
+      await telegram("sendMessage", token, { chat_id: chat.id,
+        text: "🎬 Checking highlight lines…" }).catch(()=>{});
     let responseText, keyboard, documentSent = false;
     try {
       if (cmd === "/start" || cmd === "/menu" || cmd === "/help") {
         // A Telegram message can remove the old reply keyboard OR show inline
         // buttons, not both. Send a one-time cleanup message on typed /menu.
-        if (!callback) {
+        if (!callback && !menuCleanupSent.has(chat.id)) {
+          menuCleanupSent.add(chat.id);
+          if (menuCleanupSent.size > 512)
+            menuCleanupSent.delete(menuCleanupSent.keys().next().value);
           await telegram("sendMessage",token,{chat_id:chat.id,
             text:"⌨️ Old permanent keyboard removed. Open this menu with /menu.",
             reply_markup:{remove_keyboard:true}});
@@ -1042,13 +1252,23 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       } else if (cmd === "/readiness") {
         responseText=await matchReadiness();
       } else if (cmd === '/reports') {
-        const reports=await database('nca_viewer_reports?select=created_at,channels(name),channel_lines(label)&order=created_at.desc&limit=20',env);
-        responseText='🚩 VIEWER LINE REPORTS (latest '+reports.length+')\n'+(reports.length?reports.map(r=>
-          text(r.channels?.name,70)+' • '+text(r.channel_lines?.label,50)+'\n'+text(r.created_at,25)).join('\n\n'):'No recent reports.');
+        const reports=await database('nca_viewer_reports?select=created_at,channels(name),channel_lines(label)&order=created_at.desc&limit=100',env);
+        const byLine=new Map();
+        for(const r of reports){
+          const key=text(r.channels?.name,70)+' • '+text(r.channel_lines?.label,50);
+          const entry=byLine.get(key)||{count:0,latest:r.created_at};
+          entry.count++; byLine.set(key,entry);
+        }
+        const ranked=[...byLine.entries()].sort((a,b)=>b[1].count-a[1].count);
+        responseText='🚩 VIEWER LINE REPORTS (latest '+reports.length+
+          (reports.length===100?' of more':'')+', grouped by line)\n'+
+          (ranked.length?ranked.slice(0,20).map(([key,v])=>
+            v.count+'× '+key+'\nlatest '+dateInMyanmar(v.latest)).join('\n\n')
+            :'No recent reports.');
       } else if (cmd === "/health" || cmd === "/status") {
         responseText = await health(env);
       } else if (cmd === "/build") {
-        responseText = await builds();
+        responseText = await telegramBuildsText(fetcher, "NCA-Telegram-Admin");
       } else if (cmd === "/stats") {
         responseText = await stats();
       } else if (cmd === "/logs" || cmd === "/audit") {
@@ -1057,16 +1277,23 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
         responseText = await backupReport();
       } else if (cmd === "/security") {
         const allowedUsers=(env.TG_ADMIN_USER_IDS||"").split(",").map(s=>s.trim()).filter(Boolean);
-        responseText="🔒 NCA PRIVATE ADMIN SECURITY\nYour Telegram ID: "+String(from.id)+
+        const allowlistOk=allowedUsers.length>0 &&
+          allowedUsers.every(id=>/^\d+$/.test(id));
+        responseText="🔒 NCA PRIVATE ADMIN SECURITY (verified just now)\nYour Telegram ID: "+String(from.id)+
+          "\nThis chat: private, ID on allowlist ✓"+
           "\nAdmin allowlist entries: "+allowedUsers.length+
-          "\nPrivate chat verified: Yes\nAction audit: Enabled\n"+
-          "Webhook secret verification: Enabled\n"+
-          "DRM credentials and session URLs: Never sent in Telegram.";
+          (allowlistOk?" (all numeric)":" ⚠️ empty or non-numeric entries")+
+          "\nWebhook secret: this request passed verification ✓"+
+          "\nPrevious-secret rotation window: "+
+          (env.TG_ADMIN_WEBHOOK_SECRET_PREV?"OPEN — delete TG_ADMIN_WEBHOOK_SECRET_PREV when rotation is done":"closed")+
+          "\nRun /testbot to verify webhook URL, bot username and pending updates.";
       } else if (cmd === "/subscribe" || cmd === "/unsubscribe") {
         if(cmd==="/subscribe")
           await setPrefs(chat.id,{alert_enabled:true,monitor_enabled:true,football_enabled:true},from.id,"subscribe");
         else {
           await writeDb("nca_bot_preferences?chat_id=eq."+chat.id,"DELETE");
+          // T3-33: clear dedupe state so resubscribing is not muted.
+          await writeDb("nca_bot_alert_state?chat_id=eq."+chat.id,"DELETE").catch(()=>{});
           await audit(chat.id,from.id,"unsubscribe");
         }
         responseText=prefsText(await getPrefs(chat.id));
@@ -1081,14 +1308,16 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
           await setPrefs(chat.id,changes,from.id,col+"_"+arg);
         }
         responseText=prefsText(await getPrefs(chat.id));
-      } else if (cmd === "/matches" || cmd === "/schedule") {
-        responseText = await matchList();
-      } else if (cmd === "/broadcasts" || cmd === "/channelmatch") {
-        responseText = await broadcastList();
+      } else if (cmd === "/matches" || cmd === "/schedule" || /^mt:\d{1,4}$/.test(raw)) {
+        ({responseText,keyboard} = await matchList(cmd==="/matches"||cmd==="/schedule"?0:raw.split(":")[1]));
+      } else if (cmd === "/broadcasts" || cmd === "/channelmatch" || /^bc:\d{1,4}$/.test(raw)) {
+        ({responseText,keyboard} = await broadcastList(cmd==="/broadcasts"||cmd==="/channelmatch"?0:raw.split(":")[1]));
       } else if (cmd === "/match") {
         responseText = await matchDetail(raw.split(/\s+/)[1]);
       } else if (["/mapmatch","/unmapmatch","/confirmmap","/confirmunmap"].includes(cmd)) {
-        responseText = await mapAction(raw,chat.id,from.id);
+        ({responseText,keyboard} = await mapAction(raw,chat.id,from.id));
+      } else if (/^mapok:[A-Za-z0-9_-]{8,64}$/.test(raw)) {
+        ({responseText,keyboard} = await confirmMapNonce(raw.slice(6), null, chat.id, from.id));
       } else if (cmd === "/details") {
         responseText = await channelDetails(raw.split(/\s+/)[1],env);
       } else if (cmd === "/filter" || /^filter:(?:dash|hls|mp4|flv|auto|healthy|slow|failed|unknown|active|inactive):\d{1,4}$/.test(raw)) {
@@ -1119,16 +1348,19 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       } else if (cmd === "/bein" || /^bein:\d{1,4}$/.test(raw)) {
         const rows=await channelList(env,true);
         ({responseText,keyboard}=makePage(rows,cmd==="/bein"?0:raw.split(":")[1],"bein","beIN Sports"));
-      } else if (cmd === "/search" || /^search:[A-Za-z0-9_-]{1,43}:\d{1,4}$/.test(raw)) {
+      } else if (cmd === "/search" || /^search:[A-Za-z0-9_-]{1,64}:\d{1,4}$/.test(raw)) {
         let query,page=0,token;
         if(cmd==="/search"){
           query=raw.replace(/^\/search(?:@\w+)?/i,"").trim();
-          token=searchToken(query);
+          token=query?await searchToken(query):null;
         }else{
-          const parts=raw.split(":");token=parts[1];page=parts[2];query=decodeSearchToken(token);
+          const parts=raw.split(":");token=parts[1];page=parts[2];
+          query=await decodeSearchToken(token);
         }
-        if(!query)responseText="🔎 Search channels\nSend /search followed by channel name.\nExample: /search sports";
-        else if(!token||!decodeSearchToken(token))responseText="Search too long; use shorter text.";
+        if(cmd!=="/search"&&!query)
+          responseText="🔎 This search has expired. Send /search <name> again.";
+        else if(!query)responseText="🔎 Search channels\nSend /search followed by channel name.\nExample: /search sports";
+        else if(!token)responseText="Search too long (max 64 bytes); use shorter text.";
         else{
           const rows=(await channelList(env,false)).filter(row=>
             String(row.name||"").toLowerCase().includes(query.toLowerCase())||
@@ -1144,7 +1376,8 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
         ]};
       } else {
         responseText="Unknown command. Send /menu, or use:\n"+
-          BOT_COMMANDS.admin.map(c=>"/"+c.command).join(" ");
+          BOT_COMMANDS.admin.map(c=>"/"+c.command).join(" ")+
+          "\nAliases: "+BOT_COMMAND_ALIASES.admin.join(" ");
       }
     } catch (error) {
       responseText = error instanceof BackupDeliveryError && error.code === "cooldown"
@@ -1164,7 +1397,10 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
           reply_markup:keyboard||{inline_keyboard:[[{text:"🏠 Menu",callback_data:"/start"}]]},
         });
         return reply({ok:true});
-      } catch (_) { /* Old or unavailable messages use a normal reply. */ }
+      } catch (error) {
+        if (error?.code === 'telegram_not_modified') return reply({ok:true});
+        /* Old or unavailable messages use a normal reply. */
+      }
     }
     // T3: reply-send failure must not force a dedup retry of a mutation.
     await telegram("sendMessage", token, {

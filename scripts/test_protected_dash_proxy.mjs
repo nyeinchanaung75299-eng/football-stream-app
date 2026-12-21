@@ -32,7 +32,7 @@ const dashRow = {
   label: 'DASH',
   resolution: '1080p',
   stream_type: 'dash',
-  stream_url: 'https://media.example/live/manifest.mpd',
+  stream_url: 'https://media.example.com/live/manifest.mpd',
   referer: '',
   origin: '',
   key_id: '',
@@ -127,7 +127,7 @@ const simpleMpd = `<?xml version="1.0"?>
 
 const simpleRewritten = await rewriteDashManifest(
   simpleMpd,
-  'https://media.example/live/manifest.mpd?token=hidden',
+  'https://media.example.com/live/manifest.mpd?token=hidden',
   sessionToken,
   session.k,
   'https://football-api.example',
@@ -143,7 +143,7 @@ const segmentTarget = await resolveProtectedTarget(
   'https://football-api.example/p/' + sessionToken +
     '/b/' + injectedBase[1] + '/chunk-v1-00001.m4s',
 );
-assert.equal(segmentTarget, 'https://media.example/live/chunk-v1-00001.m4s');
+assert.equal(segmentTarget, 'https://media.example.com/live/chunk-v1-00001.m4s');
 
 const nestedOnlyMpd = `<MPD>
   <Period>
@@ -163,7 +163,7 @@ const nestedOnlyMpd = `<MPD>
 
 const nestedRewritten = await rewriteDashManifest(
   nestedOnlyMpd,
-  'https://media.example/live/manifest.mpd',
+  'https://media.example.com/live/manifest.mpd',
   sessionToken,
   session.k,
   'https://football-api.example',
@@ -183,13 +183,13 @@ assert.ok(
 );
 
 const absoluteMpd = `<MPD>
-  <BaseURL>https://cdn.example/sports/game/</BaseURL>
+  <BaseURL>https://cdn.example.com/sports/game/</BaseURL>
   <Period>
     <AdaptationSet>
       <Representation>
         <SegmentTemplate
-          initialization="https://cdn.example/sports/game/init-$RepresentationID$.m4s"
-          media="https://cdn.example/sports/game/seg-$Number$.m4s?edge=1&amp;x=2" />
+          initialization="https://cdn.example.com/sports/game/init-$RepresentationID$.m4s"
+          media="https://cdn.example.com/sports/game/seg-$Number$.m4s?edge=1&amp;x=2" />
       </Representation>
     </AdaptationSet>
   </Period>
@@ -220,7 +220,7 @@ const absoluteTarget = await resolveProtectedTarget(
 );
 assert.equal(
   absoluteTarget,
-  'https://cdn.example/sports/game/seg-42.m4s?edge=1&x=2',
+  'https://cdn.example.com/sports/game/seg-42.m4s?edge=1&x=2',
 );
 
 await assert.rejects(
@@ -235,7 +235,7 @@ await assert.rejects(
 );
 
 const hierarchicalMpd = `<MPD>
-  <BaseURL>https://cdn.example/sport/</BaseURL>
+  <BaseURL>https://cdn.example.com/sport/</BaseURL>
   <Period>
     <AdaptationSet>
       <BaseURL>season/</BaseURL>
@@ -286,7 +286,7 @@ assert.match(rootRelativeRewritten, /https:\/\/football-api\.example\/p\//);
 
 const hls = await rewriteHlsPlaylist(
   '#EXTM3U\nsegment-1.ts\n',
-  'https://media.example/live/master.m3u8',
+  'https://media.example.com/live/master.m3u8',
   sessionToken,
   session.k,
   'https://football-api.example',
@@ -303,8 +303,8 @@ assert.equal(
   'Fawa IP literal must be routed through the DNS-only origin alias',
 );
 assert.equal(
-  workerFetchUrl('https://media.example/live/master.m3u8').toString(),
-  'https://media.example/live/master.m3u8',
+  workerFetchUrl('https://media.example.com/live/master.m3u8').toString(),
+  'https://media.example.com/live/master.m3u8',
   'normal upstream hostnames must stay unchanged',
 );
 assert.equal(
@@ -334,13 +334,13 @@ try {
   globalThis.fetch = async (url, options) => {
     seen.push(String(url));
     assert.equal(options.redirect, 'manual');
-    if (seen.length === 1) return Response.redirect('https://cdn.example/sports/live.mpd', 302);
+    if (seen.length === 1) return Response.redirect('https://cdn.example.com/sports/live.mpd', 302);
     return new Response(simpleMpd, { headers: { 'Content-Type': 'application/dash+xml' } });
   };
   const playback = await mod.default.fetch(new Request(protectedRows[0].stream_url), env);
   assert.equal(playback.status, 200);
-  assert.deepEqual(seen, [dashRow.stream_url, 'https://cdn.example/sports/live.mpd']);
-  assert.doesNotMatch(await playback.text(), /cdn\.example/);
+  assert.deepEqual(seen, [dashRow.stream_url, 'https://cdn.example.com/sports/live.mpd']);
+  assert.doesNotMatch(await playback.text(), /cdn\.example\.com/);
 } finally {
   globalThis.fetch = realFetch;
 }

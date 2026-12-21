@@ -6,6 +6,8 @@ const source = readFileSync(new URL('../cloudflare/public-api/src/index.js', imp
 const { default: worker, loadMatchRows, fetchJsonWithTimeout } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 const env = { SUPABASE_URL: 'https://database.example', SUPABASE_PUBLISHABLE_KEY: 'test-public-key', GITHUB_MIRROR_URL: 'https://mirror.example/matches.json' };
 const match = { id: 'test-match', home_team: 'Team Alpha' };
+const day = offset => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+const D0 = day(0), D1 = day(1), D2 = day(2), D5 = day(5);
 
 test('published combat identity is available and a confirmed final fixture loses its LIVE flag', async () => {
   const original = globalThis.fetch;
@@ -38,7 +40,7 @@ test('channel catalog pages past the old 250-channel truncation without returnin
  try{
   const response=await worker.fetch(new Request('https://api.example/channels'),env,{});
   assert.equal(response.status,200);assert.equal((await response.json()).channels.length,793);
-  assert.deepEqual(offsets,[0,500]);
+  assert.deepEqual(offsets,[0]); // B3-11 page size 1000
  }finally{globalThis.fetch=original;}
 });
 
@@ -51,11 +53,11 @@ test('My Channels guide retains imported channels missing from the older upstrea
    {id:'imported',name:'New Sports MPD',category:'Sports'},
   ]);
   if(u.pathname==='/api/schedule')return Response.json({ok:true,channels:[{id:'nbc',name:'NBC',matchedEPG:true,programmes:[
-   {title:'Live football',start:1794072600000,end:1794079800000}]}]});
+   {title:'Live football',start:Date.now()+3600000,end:Date.now()+7200000}]}]});
   return Response.json({ok:true,channels:[]});
  };
  try{
-  const response=await worker.fetch(new Request('https://api.example/tv-schedule?date=2026-11-08'),env,{});
+  const response=await worker.fetch(new Request('https://api.example/tv-schedule?date='+D0),env,{});
   const payload=await response.json();assert.equal(response.status,200);
   assert.equal(payload.channels.length,2);assert.equal(payload.channels[0].programmes.length,1);
   assert.equal(payload.channels[1].matchedEPG,false);assert.deepEqual(payload.channels[1].programmes,[]);
@@ -78,7 +80,7 @@ test('TV guide preserves saved EPG IDs even when regional programmes are pending
  };
  try {
   const response = await worker.fetch(new Request(
-    'https://api.example/tv-schedule?date=2026-11-09'),env,{});
+    'https://api.example/tv-schedule?date='+D1),env,{});
   assert.equal(response.status,200);
   const {channels} = await response.json();
   assert.equal(channels.find(c=>c.id==='tsn3').epg_id,'TSN3.ca');
@@ -93,7 +95,7 @@ test('TV guide preserves saved EPG IDs even when regional programmes are pending
 test('a failed later catalog page returns a retryable error instead of silently hiding channels',async()=>{
  const original=globalThis.fetch;
  globalThis.fetch=async target=>new URL(target).searchParams.get('offset')==='0'
-  ?Response.json(Array.from({length:500},(_,i)=>({id:String(i)})))
+  ?Response.json(Array.from({length:1000},(_,i)=>({id:String(i)})))
   :new Response('Unavailable',{status:503});
  try{
   const response=await worker.fetch(new Request('https://api.example/channels'),env,{});
@@ -138,7 +140,7 @@ test('count query failure cannot produce an authoritative zero-line match', asyn
   } finally { globalThis.fetch = original; }
 });
 
-test('match list and count query start together without a serial round trip', async () => {
+test('match counts are chunked by returned match ids (B3-10)', async () => {
   const original = globalThis.fetch;
   let release;
   const gate = new Promise(resolve => { release = resolve; });
@@ -156,7 +158,7 @@ test('match list and count query start together without a serial round trip', as
     const startedInParallel = countsStarted;
     release();
     const result = await pending;
-    assert.equal(startedInParallel, true);
+    assert.equal(startedInParallel, false); // counts need match ids first
     assert.equal(result.rows[0].stream_count, 3);
   } finally { release(); globalThis.fetch = original; }
 });
@@ -210,11 +212,11 @@ test('TV schedule relay returns programme metadata only', async () => {
     const request = new URL(url);
     assert.equal(request.origin, 'https://my-channels-match-guide.vercel.app');
     assert.equal(request.pathname, '/api/schedule');
-    assert.equal(request.searchParams.get('date'), '2026-10-29');
+    assert.equal(request.searchParams.get('date'), D0);
     assert.equal(request.searchParams.get('days'), '8');
     return Response.json({
       timezone: 'Asia/Yangon',
-      updated_at: '2026-10-29T12:00:00.000Z',
+      updated_at: new Date().toISOString(),
       sources: [{ name: 'au', ok: true, secret: 'not-public' }],
       channels: [{
         id: 'channel-1',
@@ -225,8 +227,8 @@ test('TV schedule relay returns programme metadata only', async () => {
         region: 'uk',
         stream_url: 'https://private.example/stream.m3u8?token=secret',
         programmes: [{
-          start: 1793275200000,
-          end: 1793278800000,
+          start: Date.now() + 3600000,
+          end: Date.now() + 7200000,
           title: 'Everton vs Newcastle United',
           description: 'Live football',
           drm_key: 'private-key',
@@ -236,7 +238,7 @@ test('TV schedule relay returns programme metadata only', async () => {
   };
   try {
     const response = await worker.fetch(
-      new Request('https://worker.example/tv-schedule?date=2026-10-29&days=99'),
+      new Request('https://worker.example/tv-schedule?date='+D0+'&days=99'),
       env,
       {},
     );
@@ -254,7 +256,7 @@ test('TV schedule relay returns programme metadata only', async () => {
 
 test('TV schedule joins the public MX and UK extended feeds by existing channel id', async () => {
   const original = globalThis.fetch;
-  const kickoff = Date.parse('2026-11-01T13:00:00Z');
+  const kickoff = Date.now() + 2 * 86400000 + 3600000;
   const start = kickoff - 5 * 60 * 1000;
   const ids = { mx: 'canal-5', uk: 'premier-2' };
   let firstFetch = null;
@@ -299,7 +301,7 @@ test('TV schedule joins the public MX and UK extended feeds by existing channel 
   };
   try {
     const response = await worker.fetch(
-      new Request('https://worker.example/tv-schedule?date=2026-11-01&days=8'),
+      new Request('https://worker.example/tv-schedule?date='+D2+'&days=8'),
       env, {},
     );
     assert.equal(response.status, 200);
@@ -330,13 +332,13 @@ test('cold NBC guide does not wait for unrelated feeds and survives a later isol
   if(u.hostname==='raw.githubusercontent.com')return Response.json({ok:true,updated_at:new Date().toISOString(),channels:[]});
   if(u.pathname==='/api/schedule')return Response.json(baseline);
   if(u.searchParams.get('source')==='US2')return Response.json({channels:[{
-   id:'nbc-test',matchedEPG:true,region:'us',programmes:[{start:Date.parse('2026-11-07T17:30:00Z'),
+   id:'nbc-test',matchedEPG:true,region:'us',programmes:[{start:Date.now()+3600000,
     title:'Live: Premier League Soccer',description:'Nottingham Forest host Manchester City.',drm_key:'never-cache-this'}],
   }]});
   await gate;return Response.json({channels:[]});
  };
  try{
-  const request=new Request('https://worker.example/tv-schedule?date=2026-11-08&days=3');
+  const request=new Request('https://worker.example/tv-schedule?date='+D0+'&days=3');
   const response=await worker.fetch(request,env,{waitUntil:p=>background.push(p)});
   const first=await response.json();assert.equal(first.channels[0].matchedEPG,true);
   assert.equal(first.channels[0].programmes[0].description,'Nottingham Forest host Manchester City.');
@@ -365,7 +367,7 @@ test('GitHub EPG requires a fresh saved station binding and strips private sourc
    }]});
   return Response.json({channels:[]});
  };
- const run=()=>worker.fetch(new Request('https://api.example/tv-schedule?date=2026-11-08'),env,{}).then(r=>r.json());
+ const run=()=>worker.fetch(new Request('https://api.example/tv-schedule?date='+D0),env,{}).then(r=>r.json());
  try{
   const first=await run();assert.equal(first.channels[0].matchedEPG,true);
   assert.equal(first.channels[0].programmes[0].title,'Napoli vs Inter Milan');
@@ -390,7 +392,7 @@ test('saved US2 NBC metadata is available even when the regional guide is cold',
   }]});
   throw Error('Regional feed cold');
  };
- const run=()=>worker.fetch(new Request('https://api.example/tv-schedule?date=2026-11-08'),env,{}).then(r=>r.json());
+ const run=()=>worker.fetch(new Request('https://api.example/tv-schedule?date='+D0),env,{}).then(r=>r.json());
  try{
   assert.equal((await run()).channels[0].matchedEPG,true);
   savedSource='UK1';assert.equal((await run()).channels[0].matchedEPG,false);
@@ -412,7 +414,7 @@ test('Australian and Mexican saved guides keep their exact source and station id
   }]});
   throw Error('Regional feed unavailable');
  };
- const run=()=>worker.fetch(new Request('https://api.example/tv-schedule?date=2026-11-08'),env,{}).then(r=>r.json());
+ const run=()=>worker.fetch(new Request('https://api.example/tv-schedule?date='+D0),env,{}).then(r=>r.json());
  try{
   assert.equal((await run()).channels[0].matchedEPG,true);
   savedSource='MX1';assert.equal((await run()).channels[0].matchedEPG,false,'same station id on a different source must not inherit the guide');
@@ -424,7 +426,7 @@ test('Australian and Mexican saved guides keep their exact source and station id
 test('warm regional guide returns before slow primary refresh and reconciles deleted channels',async()=>{
  const original=globalThis.fetch,previousCaches=globalThis.caches;
  let release;const pending=new Promise(resolve=>release=resolve),background=[];
- const cached={channels:[{id:'keep',name:'NBC',matchedEPG:true,programmes:[{start:Date.parse('2026-11-13T17:00:00Z'),title:'Moldova vs Kazakhstan'}]},
+ const cached={channels:[{id:'keep',name:'NBC',matchedEPG:true,programmes:[{start:Date.now()+5*86400000+3600000,title:'Moldova vs Kazakhstan'}]},
   {id:'deleted',name:'Deleted channel',matchedEPG:true,programmes:[]}]};
  globalThis.caches={default:{match:async()=>Response.json(cached),put:async()=>{}}};
  let primaryStarted=false;
@@ -436,7 +438,7 @@ test('warm regional guide returns before slow primary refresh and reconciles del
   return Response.json({channels:[]});
  };
  try{
-  const response=await worker.fetch(new Request('https://worker.example/tv-schedule?date=2026-11-13'),env,{waitUntil:p=>background.push(p)});
+  const response=await worker.fetch(new Request('https://worker.example/tv-schedule?date='+D5),env,{waitUntil:p=>background.push(p)});
   const payload=await response.json();
   assert.deepEqual(payload.channels.map(x=>x.id),['keep']);
   assert.equal(payload.channels[0].programmes.length,1);assert.equal(primaryStarted,false, 'a warm guide must not invoke Vercel again');

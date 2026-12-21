@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 
 const native = readFileSync('user_app/android_patch/NativePlayerActivity.kt','utf8');
 const web = readFileSync('user_app/web/index.html','utf8');
-const embedded = readFileSync('user_app/assets/embedded_player.html','utf8');
+const embedded = readFileSync('scripts/fixtures/embedded_player.html','utf8');
 
 test('Android portrait player is top-aligned and landscape header overlays picture', () => {
   assert.match(native, /height = if \(landscape\) root.height else portraitHeight/);
@@ -107,9 +107,9 @@ test('Web and embedded variants show overlay-only lines with no reserved rail st
 
 const workflow=readFileSync('.github/workflows/build-apks.yml','utf8');
 test('Viewer and Admin release version codes are above older installed build 32748', () => {
-  const matches=[...workflow.matchAll(/BUILD_NUMBER=\$\(\(40000 \+ GITHUB_RUN_NUMBER\)\)/g)];
+  const matches=[...workflow.matchAll(/BUILD_NUMBER=\$\(\(42000 \+ GITHUB_RUN_NUMBER\)\)/g)];
   assert.equal(matches.length,2);
-  assert.ok(40000+1>32748);
+  assert.ok(42000+1>32748); // Q3-10 arm64-only base
   assert.match(workflow,/verify_android_update_signing\.py/);
 });
 

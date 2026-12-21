@@ -18,12 +18,21 @@ class PublicHighlightsService {
   final http.Client? client;
   static const pageSize = 25;
 
-  // Highlights RPC is supported by Supabase and the relay only.
-  // V1: independent Supabase first, Vercel gated fallback last, always.
-  List<String> get _bases => [
-        Uri.parse(independentPublicBase).origin,
-        vercelBackupBase,
-      ];
+  // V3-6: Cloudflare public API proxies /rest/v1, so highlights lead on
+  // the verified Cloudflare alias, then independent Supabase, and only
+  // then the gated Vercel relay (never an 8s direct-Supabase wait first).
+  List<String> get _bases {
+    final verified = lastVerifiedPublicApiBase;
+    return <String>{
+      if (verified == cloudflarePublicBase ||
+          verified == cloudflarePublicBaseAlt)
+        verified!,
+      cloudflarePublicBase,
+      cloudflarePublicBaseAlt,
+      Uri.parse(independentPublicBase).origin,
+      vercelBackupBase,
+    }.toList();
+  }
 
   // V26: overall deadline across routes (was up to ~48s of sequential
   // 12s attempts). Per-request timeout is capped by the time remaining.
@@ -52,7 +61,7 @@ class PublicHighlightsService {
         )
         .timeout(remaining < const Duration(seconds: 8)
             ? remaining
-            : const Duration(seconds: 8));
+            : const Duration(seconds: 4));
     if (response.statusCode != 200) {
       throw _RpcStatus(response.statusCode);
     }
@@ -107,6 +116,8 @@ class PublicHighlightsService {
       return (rows: await _list(offset, deadline), serverFiltered: true);
     }
     final transport = client ?? http.Client();
+    var notDeployed = false;
+    Object? lastError;
     try {
       for (final base in _bases) {
         if (DateTime.now().isAfter(deadline)) break;
@@ -125,18 +136,59 @@ class PublicHighlightsService {
           );
           return (rows: rows, serverFiltered: true);
         } catch (error) {
-          // 404/400 = migration not deployed yet; other failures try the
-          // next route, then the unfiltered fallback below.
+          lastError = error;
+          if (error is _RpcStatus &&
+              (error.status == 404 || error.status == 400)) {
+            notDeployed = true;
+            break; // same RPC missing on every route; stop multiplying
+          }
           debugPrint('[highlights] search route failed: $error');
         }
       }
     } finally {
       if (client == null) transport.close();
     }
-    // Pre-migration / search-route failure: unfiltered page + local
-    // filtering, inside the same overall deadline (V26). If this also
-    // fails (offline), its error propagates.
+    // V3-6: unfiltered fallback only when the search RPC is not deployed
+    // (404/400). Transport/5xx failures surface instead of firing up to
+    // four more RPCs against a struggling backend.
+    if (!notDeployed) {
+      throw lastError ?? StateError('Highlights unavailable');
+    }
     return (rows: await _list(offset, deadline), serverFiltered: false);
+  }
+
+  /// V3-28: direct by-id fetch (additive RPC); falls back to paging the
+  /// search results when the RPC is not deployed yet.
+  Future<Map<String, dynamic>?> byId(String id, {String query = ''}) async {
+    final deadline = DateTime.now().add(overallDeadline);
+    final transport = client ?? http.Client();
+    try {
+      for (final base in _bases) {
+        if (DateTime.now().isAfter(deadline)) break;
+        try {
+          final rows = await _rpc(transport, base, 'viewer_highlight_by_id',
+              {'p_id': id}, deadline: deadline);
+          if (rows.isNotEmpty) return rows.first;
+          return null;
+        } catch (error) {
+          if (error is _RpcStatus &&
+              (error.status == 404 || error.status == 400)) {
+            break; // not deployed; use paged search fallback below
+          }
+        }
+      }
+    } finally {
+      if (client == null) transport.close();
+    }
+    for (var page = 0; page < 4; page++) {
+      final rows =
+          (await search(page * pageSize, query: query)).rows;
+      for (final row in rows) {
+        if (row['id']?.toString() == id) return row;
+      }
+      if (rows.length < pageSize) break;
+    }
+    return null;
   }
 }
 

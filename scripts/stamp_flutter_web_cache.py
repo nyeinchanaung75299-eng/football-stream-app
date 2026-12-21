@@ -13,6 +13,46 @@ from pathlib import Path
 from urllib.parse import quote
 
 
+def _minify_css(css: str) -> str:
+    # W3-7: the inline player styles are ~36KB of every cold load. Strip
+    # comments and redundant whitespace only: descendant-selector spaces,
+    # calc() operator spaces and quoted strings are preserved.
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    css = re.sub(r"\s+", " ", css)
+    css = re.sub(r"\s*([{};,>])\s*", r"\1", css)
+    css = re.sub(r":\s+", ":", css)
+    css = re.sub(r"\s+(!important)", r"\1", css)
+    css = css.replace(";}", "}")
+    return css.strip()
+
+
+def _minify_html(html: str) -> str:
+    html = re.sub(
+        r"(<style\b[^>]*>)(.*?)(</style\s*>)",
+        lambda m: m.group(1) + _minify_css(m.group(2)) + m.group(3),
+        html,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    protected: list[str] = []
+
+    def stash(match: "re.Match[str]") -> str:
+        protected.append(match.group(0))
+        return f"\x00{len(protected) - 1}\x00"
+
+    html = re.sub(
+        r"<(script|style|pre|textarea)\b.*?</\1\s*>",
+        stash,
+        html,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    html = re.sub(r"<!--(?!\[if).*?-->", "", html, flags=re.DOTALL)
+    html = re.sub(r">\s+<", "><", html)
+    html = re.sub(r"\n\s*\n+", "\n", html)
+    for index, block in enumerate(protected):
+        html = html.replace(f"\x00{index}\x00", block, 1)
+    return html
+
+
 def stamp_flutter_web(build_dir: Path, build_id: str) -> None:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,90}", build_id):
         raise ValueError("Invalid build id")
@@ -78,6 +118,35 @@ def stamp_flutter_web(build_dir: Path, build_id: str) -> None:
     updated_html, asset_count = asset_pattern.subn(stamp_asset, updated_html)
     updated_js, js_asset_count = asset_pattern.subn(stamp_asset, updated_js)
 
+    # W3-16: assets the Flutter engine loads by name from JSON manifests
+    # (fonts via FontManifest, PWA icons via manifest.json) get the same
+    # stamp, so a release cannot pair a new bundle with a cached old
+    # font/icon. CanvasKit filenames are engine-fixed and cannot carry a
+    # query; web-entry caps their SWR at a day instead.
+    extra_count = 0
+    for relative in ("assets/FontManifest.json", "manifest.json"):
+        manifest = build_dir / relative
+        if not manifest.is_file():
+            continue
+        text = manifest.read_text(encoding="utf-8")
+        stamped, count = asset_pattern.subn(stamp_asset, text)
+        # FontManifest entries are bare asset keys ("assets/fonts/x.ttf")
+        # already covered above; also stamp font files listed without the
+        # assets/ prefix by some Flutter versions.
+        stamped, font_count = re.subn(
+            r'''(?P<q>['"])(?P<asset>fonts/[A-Za-z0-9_./-]+\.(?:woff2?|ttf))(?P=q)''',
+            stamp_asset,
+            stamped,
+        )
+        if count or font_count:
+            manifest.write_text(stamped, encoding="utf-8")
+            extra_count += count + font_count
+
+    # W3-7: deploy-time HTML minification (comments + inter-tag whitespace
+    # outside script/style) so the large inline player shell costs fewer
+    # bytes on every cold load. Script/style bodies are untouched.
+    updated_html = _minify_html(updated_html)
+
     bootstrap.write_text(updated_js, encoding="utf-8")
     index.write_text(updated_html, encoding="utf-8")
     # GitHub Pages uses the root 404.html as fallback for nested paths,
@@ -101,7 +170,7 @@ def stamp_flutter_web(build_dir: Path, build_id: str) -> None:
     (build_dir / "404.html").write_text(not_found, encoding="utf-8")
     print(
         f"Stamped {build_dir}: bootstrap script={html_count}, "
-        f"compiled entrypoint refs={js_count}, assets={asset_count + js_asset_count}, build={build_id}"
+        f"compiled entrypoint refs={js_count}, assets={asset_count + js_asset_count + extra_count}, build={build_id}"
     )
 
 

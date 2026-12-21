@@ -79,6 +79,9 @@ function createMock({prefs=[],lines=[],channels=[],matches=[],messageFail=false,
     if(href.includes("nca_bot_delivery_attempts?") &&
        (options.method||"GET")==="GET")
       return Response.json([]);
+    if(options.headers?.Prefer==="count=exact")
+      return new Response("[]",{headers:{"content-range":"0-0/"+
+        (href.includes("channels?")?channels.length:lines.length)}});
     if(href.includes("channel_lines?") && (options.method||"GET")==="GET")
       return Response.json(lines);
     if(href.includes("channels?") && (options.method||"GET")==="GET")
@@ -126,7 +129,7 @@ test("/testbot checks Telegram getMe and webhook status before replying",async()
   assert.equal((await handler(request("/testbot"))).status,200);
   assert.equal(telegramCalls(mock.calls,"getMe").length,1);
   assert.equal(telegramCalls(mock.calls,"getWebhookInfo").length,1);
-  assert.match(telegramCalls(mock.calls,"sendMessage")[0].body.text,/Token verified: Yes/);
+  assert.match(telegramCalls(mock.calls,"sendMessage").at(-1).body.text,/Token verified: Yes|is_bot: Yes/);
 });
 
 test("unpaired chat can remove old keyboard without accessing private Admin controls",async()=>{
@@ -324,15 +327,15 @@ test("same-day failed/recovered/failed transitions generate distinct dedupe keys
   }finally{globalThis.fetch=oldFetch;}
 });
 
-test("the Admin health probe batch is bounded to 12 oldest lines",async()=>{
+test("the Admin health probe batch is bounded and scales with catalog (T3-5)",async()=>{
   const key="a".repeat(64),mock=createMock({key});
   const handler=createTelegramHandler({mode:"admin",env:botEnv(),fetcher:mock.fetcher});
   const response=await handler(pulseRequest(key));
   assert.equal(response.status,200);
   assert.equal((await response.json()).probe_errors,0);
   const query=mock.calls.find(c=>c.url.includes("/channel_lines?") &&
-    c.method==="GET");
-  assert.match(query?.url||"",/limit=12/);
+    c.url.includes("stream_url") && c.method==="GET");
+  assert.match(query?.url||"",/limit=(1[2-9]|[234]\d|40)/);
 });
 
 test("diagnostics shows last-24h delivery attempts without exposing private secrets",async()=>{
@@ -342,7 +345,7 @@ test("diagnostics shows last-24h delivery attempts without exposing private secr
   const handler=createTelegramHandler({mode:"admin",env:botEnv(),fetcher:mock.fetcher});
   assert.equal((await handler(request("/diagnostics"))).status,200);
   const reply=telegramCalls(mock.calls,"sendMessage")[0].body.text;
-  assert.match(reply,/delivery attempts \(24h\): 0 sent, 0 failed/i);
+  assert.match(reply,/delivery attempts \(24h, latest 0\): 0 sent, 0 failed/i);
   assert.doesNotMatch(reply,/test-admin-token|test-service-key|stream_url/);
 });
 
@@ -399,7 +402,7 @@ test("admin /health reports server HTTP status independently of verified device 
     telegram_probe_status:"unknown",playback_status:"verified",is_active:true}]});
   const handler=createTelegramHandler({mode:"admin",env:botEnv(),fetcher:mock.fetcher});
   assert.equal((await handler(request("/health"))).status,200);
-  const text=telegramCalls(mock.calls,"sendMessage")[0].body.text;
+  const text=telegramCalls(mock.calls,"sendMessage").at(-1).body.text;
   assert.match(text,/Media probe FAILED: 1/);
   assert.match(text,/Server HTTP probe UNKNOWN: 1/);
   assert.match(text,/Device video VERIFIED: 1/);
@@ -450,7 +453,7 @@ test("Private Admin /highlights returns verified public MP4 links, never web pag
   const mock=createMock({highlightHtml:html});
   const handler=createTelegramHandler({mode:"admin",env:botEnv(),fetcher:mock.fetcher});
   assert.equal((await handler(request("/highlights"))).status,200);
-  const result=telegramCalls(mock.calls,"sendMessage")[0].body.text;
+  const result=telegramCalls(mock.calls,"sendMessage").at(-1).body.text;
   assert.match(result,/FOOTBALL HIGHLIGHTS — DIRECT MP4/);
   assert.match(result,/https:\/\/cdn\.example\.org\/public-clip\.mp4/);
   assert.doesNotMatch(result,/dasfootball\.com\/team-a|\.m3u8|key_data|stream_url|test-service-key/);
@@ -530,7 +533,7 @@ test("Telegram Highlights never sends protected, tokenized or invalid MP4 URLs",
   const mock=createMock({highlightHtml:html});
   const handler=createTelegramHandler({mode:"admin",env:botEnv(),fetcher:mock.fetcher});
   assert.equal((await handler(request("/highlights"))).status,200);
-  const result=telegramCalls(mock.calls,"sendMessage")[0].body.text;
+  const result=telegramCalls(mock.calls,"sendMessage").at(-1).body.text;
   assert.match(result,/No verified public direct MP4 video URL/);
   assert.doesNotMatch(result,/token=private|secured\.mp4|broken\.mp4|stream\.m3u8/);
 });

@@ -12,7 +12,12 @@ const env = {
   TG_ADMIN_WEBHOOK_SECRET: "admin_secret_1234567890123456789012345",
   TG_ADMIN_USER_IDS: "4242",
 };
+let fixtureSeq = 0;
 function fixture({role="admin", tokenValid=true, botMatch=true, envOverrides={}} = {}) {
+  // Each scenario is a different session: unique bearer token, so the
+  // backend admin-verify cache (B3-47, token-keyed) cannot leak an
+  // earlier scenario's admin result into a non-admin/forged one.
+  const sessionToken = "Bearer session-fixture-" + (++fixtureSeq);
   const calls = [];
   const fetcher = async (url, options={}) => {
     calls.push({url:String(url),headers:options.headers || {},method:options.method || "GET",body:options.body});
@@ -34,7 +39,7 @@ function fixture({role="admin", tokenValid=true, botMatch=true, envOverrides={}}
     throw new Error("Unexpected request");
   };
   const handler=createTelegramConnect({...env,...envOverrides},fetcher);
-  function request(auth="Bearer valid-admin-session") {
+  function request(auth=sessionToken) {
     return new Request("https://endpoint.invalid/connect",{
       method:"POST",headers:auth?{Authorization:auth}:{},body:"{}",
     });
@@ -53,9 +58,13 @@ test("registers both BotFather usernames and webhook endpoints under verified Ad
   const webhooks=f.calls.filter(c=>c.url.endsWith("/setWebhook"));
   assert.equal(webhooks.length,2);
   const commands=f.calls.filter(c=>c.url.endsWith("/setMyCommands"));
-  assert.equal(commands.length,2);
-  const viewerCommands=JSON.parse(commands[0].body).commands;
-  const adminCommands=JSON.parse(commands[1].body).commands;
+  // T3-18: viewer default + admin clear(all_private_chats,default) + per-chat
+  assert.equal(commands.length,4);
+  const parsed=commands.map(c=>JSON.parse(c.body));
+  const viewerCommands=parsed.find(b=>b.scope?.type==="default"&&b.commands.length).commands;
+  const adminCommands=parsed.find(b=>b.scope?.type==="chat").commands;
+  assert.equal(parsed.find(b=>b.scope?.type==="chat").scope.chat_id,4242);
+  assert.ok(parsed.some(b=>b.scope?.type==="all_private_chats"&&b.commands.length===0));
   assert.ok(viewerCommands.some(c=>c.command==="apk"));
   assert.ok(viewerCommands.some(c=>c.command==="menu"));
   assert.ok(viewerCommands.some(c=>c.command==="reminders"));

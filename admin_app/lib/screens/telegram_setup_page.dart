@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../services/error_logging.dart';
 
 import '../services/function_gateway.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 /// Registers both Telegram webhooks from already configured Supabase secrets.
 /// No BotFather token or Telegram secret ever reaches the Admin browser.
@@ -51,15 +52,32 @@ class _TelegramSetupPageState extends State<TelegramSetupPage> {
         throw const FormatException('Unexpected connection status');
       }
       final ok = data['connected'] == true;
+      // T3-17/T3-44: show per-bot stage/error, not a generic failure.
+      final bots = data['bots'];
+      final perBot = bots is List
+          ? bots.whereType<Map>().map((b) {
+              final name = b['bot']?.toString() ?? 'Bot';
+              if (b['connected'] == true) return '✅ $name connected';
+              final stage = b['stage']?.toString();
+              final lastError = b['last_error']?.toString();
+              return '⚠️ $name not connected'
+                  '${stage != null && stage != 'done' ? ' (failed at $stage)' : ''}'
+                  '${lastError != null ? ' — webhook last_error present' : ''}'
+                  '${b['admin_allowlist_configured'] == false ? ' — TG_ADMIN_USER_IDS missing/non-numeric' : ''}';
+            }).join('\n')
+          : '';
       if (!mounted) return;
       setState(() {
         connected = ok;
         result = ok
             ? 'Viewer and Private Admin webhooks are connected. '
                 'Send /start to Viewer, then /whoami to Private Admin.'
-            : (data['error']?.toString() ??
-                'Could not connect both Telegram bots. '
-                    'Check that all four Supabase secrets were saved.');
+            : [
+                data['error']?.toString() ??
+                    'Could not connect both Telegram bots. Check the '
+                        'five Supabase secrets (incl. TG_ADMIN_USER_IDS).',
+                if (perBot.isNotEmpty) perBot,
+              ].join('\n');
       });
     } catch (error, stack) {
       logCaughtError('telegram setup connect', error, stack);
@@ -93,8 +111,12 @@ class _TelegramSetupPageState extends State<TelegramSetupPage> {
             ),
             const SizedBox(height: 12),
             const Text(
-              'After saving four private Edge Function secrets in Supabase, '
-              'connect the webhooks here. Bot tokens and secrets stay in Supabase.',
+              'After saving the five private Edge Function secrets in '
+              'Supabase (TG_VIEWER_BOT_TOKEN, TG_VIEWER_WEBHOOK_SECRET, '
+              'TG_ADMIN_BOT_TOKEN, TG_ADMIN_WEBHOOK_SECRET, '
+              'TG_ADMIN_USER_IDS), connect the webhooks here. Bot tokens '
+              'and secrets stay in Supabase. Admin commands are scoped '
+              'to allowlisted chats only.',
             ),
             const SizedBox(height: 20),
             FilledButton.icon(
@@ -116,6 +138,24 @@ class _TelegramSetupPageState extends State<TelegramSetupPage> {
                           : Theme.of(context).colorScheme.error)),
             ],
             const SizedBox(height: 24),
+            Row(children: [
+              Expanded(child: OutlinedButton.icon(
+                onPressed: () => launchUrl(
+                    Uri.parse('https://t.me/NCAFootballViewer_bot'),
+                    mode: LaunchMode.externalApplication),
+                icon: const Icon(Icons.open_in_new),
+                label: const Text('Open Viewer bot'),
+              )),
+              const SizedBox(width: 8),
+              Expanded(child: OutlinedButton.icon(
+                onPressed: () => launchUrl(
+                    Uri.parse('https://t.me/NCAPrivate_bot'),
+                    mode: LaunchMode.externalApplication),
+                icon: const Icon(Icons.open_in_new),
+                label: const Text('Open Admin bot'),
+              )),
+            ]),
+            const SizedBox(height: 18),
             const Text('After connecting:'),
             const SizedBox(height: 8),
             const Text('1. Open @NCAFootballViewer_bot and send /start.\n'
@@ -127,7 +167,11 @@ class _TelegramSetupPageState extends State<TelegramSetupPage> {
             const Text(
               'Automatic push is live: Viewer match reminders and '
               'Private Admin live/readiness/probe alerts run from the '
-              'scheduler pulses. Commands: /menu in each bot lists them.',
+              'scheduler pulses. Commands: /menu in each bot lists them.\n'
+              'Secret rotation: after rotating a webhook secret, delete '
+              'the *_WEBHOOK_SECRET_PREV secret once verified (~15 min). '
+              'If a bot is renamed in BotFather, rerun Connect so the '
+              '@mention check follows the new username.',
               style: TextStyle(fontSize: 12),
             ),
           ],

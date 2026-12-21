@@ -49,7 +49,7 @@ class PlayerServerRail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final visible = visiblePlaybackIndices(sources);
+    final visible = List<int>.generate(sources.length, (i) => i);
     if (visible.isEmpty) return const SizedBox.shrink();
 
     var selectedPrimary = selectedIndex;

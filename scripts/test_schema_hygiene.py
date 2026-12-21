@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Backend-23: schema.sql must never expose raw stream lines/keys."""
 import pathlib
-import re
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent

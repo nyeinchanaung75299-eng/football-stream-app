@@ -16,13 +16,14 @@ class TabSwipeRegion extends StatefulWidget {
 
 class _TabSwipeRegionState extends State<TabSwipeRegion> {
   double _distance = 0;
+  double _startX = 0;
 
   @override
   Widget build(BuildContext context) {
     final enabled = widget.enabled && MediaQuery.viewInsetsOf(context).bottom == 0;
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
-      onHorizontalDragStart: enabled ? (_) => _distance = 0 : null,
+      onHorizontalDragStart: enabled ? (e) { _distance = 0; _startX = e.globalPosition.dx; } : null,
       onHorizontalDragUpdate: enabled ? (event) {
         _distance += event.primaryDelta ?? 0;
       } : null,
@@ -35,7 +36,12 @@ class _TabSwipeRegionState extends State<TabSwipeRegion> {
         final velocity = event.primaryVelocity ?? 0;
         // A fling back toward the start cancels the swipe (A-60).
         if (velocity != 0 && velocity.sign != delta.sign && velocity.abs() > 200) return;
-        if (delta.abs() < 48 && (delta.abs() < 18 || velocity.abs() < 420)) return;
+        // A3-38: edge-start or long deliberate swipe only, so chip rows /
+        // sliders / text selection are not hijacked.
+        final width = MediaQuery.sizeOf(context).width;
+        final edge = _startX < 28 || _startX > width - 28;
+        if (!edge && delta.abs() < 96) return;
+        if (delta.abs() < 64 && (delta.abs() < 24 || velocity.abs() < 650)) return;
         final next = widget.index + (delta < 0 ? 1 : -1);
         if (next >= 0 && next < widget.count) widget.onSelected(next);
       } : null,

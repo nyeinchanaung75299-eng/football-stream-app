@@ -65,13 +65,14 @@ Deno.serve(async (req) => {
         "claim_maintenance_lease",
         { p_name: "football-score-sync", p_owner: leaseOwner, p_ttl_seconds: 240 },
       );
-      if (!leaseError && claimed === false) {
+      if (leaseError || claimed !== true) { // B3-29 fail closed
         maintenanceRunning = false;
         return json({ ok: false, skipped: "already_running" }, 409);
       }
-      leaseClaimed = !leaseError && claimed === true;
+      leaseClaimed = true;
     } catch (_) {
-      leaseClaimed = false;
+      maintenanceRunning = false;
+      return json({ ok: false, skipped: "lease_unavailable" }, 409);
     }
     try {
     const now = new Date();
@@ -157,16 +158,18 @@ async function hideStaleMatches(client: any, now: Date) {
 }
 
 async function disableExpiredStreams(client: any, now: Date) {
+  // B3-29: bounded batch (500/run); next cron continues.
+  const { data: expired, error: selectError } = await client
+    .from("stream_links").select("id")
+    .eq("is_active", true).not("expires_at", "is", null)
+    .lt("expires_at", now.toISOString()).order("expires_at").limit(500);
+  if (selectError) return { disabled: 0, error: true };
+  const ids = (expired ?? []).map((row: any) => row.id);
+  if (!ids.length) return { disabled: 0 };
   const { data: rows, error } = await client
     .from("stream_links")
-    .update({
-      is_active: false,
-      health_status: "failed",
-    })
-    .eq("is_active", true)
-    .not("expires_at", "is", null)
-    .lt("expires_at", now.toISOString())
-    .select("id");
+    .update({ is_active: false, health_status: "failed" })
+    .in("id", ids).select("id");
 
   if (error) {
     console.error("Expired-stream cleanup failed");
@@ -188,7 +191,7 @@ async function syncStreamHealth(
     .from("matches").select("id", { count: "exact", head: true })
     .eq("is_active", true).eq("publish_state", "published").eq("is_featured", true);
   const windows = Math.max(1, Math.ceil((matchCount || 0) / 200));
-  const windowOffset = (Math.floor(now.getTime() / 300000) % windows) * 200;
+  const windowOffset = (Math.floor(now.getTime() / 60000) % windows) * 200; // B3-29 rotates every minute, not tied to 5-min cron
   const { data: matches, error: matchError } = await client
     .from("matches")
     .select("id")
@@ -225,7 +228,7 @@ async function syncStreamHealth(
     .eq("is_active", true)
     .in("match_id", matchIds)
     .order("last_checked_at", { ascending: true, nullsFirst: true })
-    .limit(12);
+    .limit(force ? 48 : 24); // B3-29 oldest-checked first, larger rotating batch
 
   if (!force) {
     linkQuery = linkQuery.or(

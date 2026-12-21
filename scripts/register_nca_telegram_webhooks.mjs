@@ -13,13 +13,19 @@ const settings = [
 ];
 export const validWebhookSecret = v =>
   typeof v === "string" && /^[A-Za-z0-9_-]{32,128}$/.test(v);
-export function functionsHost(env = process.env) {
+// T3-19: no silent production default. SUPABASE_URL is required, or the
+// operator must explicitly pass --prod (env TELEGRAM_REGISTER_PROD=1).
+export function functionsHost(env = process.env, { prod = false } = {}) {
   const backend = (env.SUPABASE_URL || "").replace(/\/+$/, "");
   if (backend) {
     if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(backend)) return null;
     return backend + "/functions/v1/";
   }
-  return "https://woggzixprvyjnfjzsglz.supabase.co/functions/v1/";
+  // B3-61/T3-19: no silent production fallback; production is reached
+  // only by the operator's explicit --prod / TELEGRAM_REGISTER_PROD=1.
+  if (prod || env.TELEGRAM_REGISTER_PROD === "1")
+    return "https://woggzixprvyjnfjzsglz.supabase.co/functions/v1/";
+  return null;
 }
 export const TELEGRAM_TIMEOUT_MS = 15000;
 export const MAX_TELEGRAM_RESPONSE_BYTES = 64 * 1024;
@@ -67,10 +73,10 @@ export async function telegramCall(token, method, body, { fetcher = fetch } = {}
   return result;
 }
 
-export async function registerWebhooks({ env = process.env, fetcher = fetch, log = console } = {}) {
-  const host = functionsHost(env);
+export async function registerWebhooks({ env = process.env, fetcher = fetch, log = console, prod = false } = {}) {
+  const host = functionsHost(env, { prod });
   if (!host) {
-    log.error("SUPABASE_URL is not a Supabase project URL. Nothing registered.");
+    log.error("Set SUPABASE_URL (or pass --prod for production). Nothing registered.");
     return settings.length;
   }
   if (env.TG_VIEWER_WEBHOOK_SECRET &&
@@ -78,36 +84,74 @@ export async function registerWebhooks({ env = process.env, fetcher = fetch, log
     log.error("Viewer and Admin webhook secrets must be different. Nothing registered.");
     return settings.length;
   }
-  let failures = 0;
+  // T3-19: verify BOTH bots (tokens, secrets, usernames) before
+  // touching either webhook, so a bad Admin token cannot leave a
+  // half-registered pair.
+  const prepared = [];
   for (const [label, path, tokenKey, secretKey, username] of settings) {
     const token = env[tokenKey], secret = env[secretKey];
     if (!token || !validWebhookSecret(secret)) {
       log.error(label + ": missing token or invalid webhook secret (32-128 chars). Nothing registered.");
-      failures++;
-      continue;
+      return settings.length;
     }
     try {
-      // T13: refuse swapped tokens before touching either webhook.
       const me = await telegramCall(token, "getMe", {}, { fetcher });
       if (me.result?.username?.toLowerCase() !== username.toLowerCase()) {
         log.error(label + ": token belongs to a different Telegram bot. Nothing registered.");
-        failures++;
-        continue;
+        return settings.length;
       }
+    } catch {
+      log.error(label + ": Telegram API connection failed. Nothing registered.");
+      return settings.length;
+    }
+    prepared.push({ label, path, token, secret });
+  }
+  const adminIds = (env.TG_ADMIN_USER_IDS || "").split(",")
+    .map((x) => x.trim()).filter((x) => /^\d+$/.test(x));
+  let failures = 0;
+  for (const { label, path, token, secret } of prepared) {
+    try {
+      // B3-61: commands/menu first; webhook last so a failure cannot
+      // leave a live webhook with stale commands. T3-18: Admin commands
+      // are scoped per allowlisted chat, broad scopes cleared first.
+      if (label === "Admin") {
+        await telegramCall(token, "setMyCommands",
+          { commands: [], scope: { type: "all_private_chats" } }, { fetcher })
+          .catch(() => {});
+        await telegramCall(token, "setMyCommands",
+          { commands: [], scope: { type: "default" } }, { fetcher })
+          .catch(() => {});
+        for (const id of adminIds.slice(0, 20)) {
+          await telegramCall(token, "setMyCommands", {
+            commands: BOT_COMMANDS.admin,
+            scope: { type: "chat", chat_id: Number(id) },
+          }, { fetcher });
+        }
+        if (!adminIds.length)
+          log.error("Admin: TG_ADMIN_USER_IDS empty/non-numeric; commands not advertised to any chat.");
+      } else {
+        await telegramCall(token, "setMyCommands", {
+          commands: BOT_COMMANDS.viewer, scope: { type: "default" },
+        }, { fetcher });
+      }
+      await telegramCall(token, "setChatMenuButton",
+        { menu_button: { type: "commands" } }, { fetcher });
       const result = await telegramCall(token, "setWebhook", {
         url: host + path, secret_token: secret,
         allowed_updates: ["message", "callback_query", "my_chat_member"],
         max_connections: 4, drop_pending_updates: false,
       }, { fetcher });
       if (result.result !== true) throw new Error("Bot webhook setup failed");
-      for (const [method, body] of [
-        ["setMyCommands", { commands: BOT_COMMANDS[label.toLowerCase()],
-          scope: label === "Admin" ? { type: "all_private_chats" } : { type: "default" } }],
-        ["setChatMenuButton", { menu_button: { type: "commands" } }],
-      ]) {
-        await telegramCall(token, method, body, { fetcher });
+      // T3-19: final verification of the registered webhook.
+      const info = await telegramCall(token, "getWebhookInfo", {}, { fetcher });
+      if (info.result?.url !== host + path) {
+        log.error(label + ": webhook URL verification failed.");
+        failures++;
+        continue;
       }
-      log.log(label + ": Telegram webhook and /commands menu registered.");
+      log.log(label + ": Telegram webhook and /commands menu registered" +
+        " (pending=" + Number(info.result?.pending_update_count || 0) +
+        ", last_error=" + (info.result?.last_error_message ? "present" : "none") + ").");
     } catch {
       log.error(label + ": Telegram API connection failed.");
       failures++;
@@ -117,5 +161,6 @@ export async function registerWebhooks({ env = process.env, fetcher = fetch, log
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  if (await registerWebhooks() > 0) process.exitCode = 1;
+  if (await registerWebhooks({ prod: process.argv.includes("--prod") }) > 0)
+    process.exitCode = 1;
 }

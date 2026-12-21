@@ -5,20 +5,23 @@ A static Vercel CDN entry for the existing Viewer and Admin builds on GitHub Pag
 Production entrypoints:
 
 - Viewer: https://nca25-web.vercel.app/
-- Admin: https://nca25-web.vercel.app/admin/
-The phone connects to this Vercel origin for HTML, Flutter JavaScript, local
-CanvasKit/WASM, fonts and player assets. Vercel fetches the fixed public Pages
-origin server-side; it never accepts a caller-supplied destination.
+- Admin: https://nca25-web.vercel.app/admin/ (308/307-redirects to the
+  Cloudflare mirror; W3-1 — the admin bundle is no longer proxied through
+  Vercel free-plan bandwidth for its tiny user count)
+The phone connects to this Vercel origin for viewer HTML, Flutter
+JavaScript, local CanvasKit/WASM, fonts and player assets. Vercel fetches
+the fixed public Pages origin server-side; it never accepts a
+caller-supplied destination.
 
-The `/football-stream-app/` prefix is preserved so Flutter base URLs, Admin
-assets, cache stamps, same-origin mirrors and release metadata keep working.
-Root and `/admin/` shortcuts rewrite (no redirect round-trip, query preserved)
-to their respective entrypoints; extensionless deep links boot the correct
-viewer/admin shell with 200. Cache policy (W-37): HTML/JSON `s-maxage=60` +
-stale-while-revalidate, build-stamped `?v=` assets immutable for a year,
-vendor/CanvasKit/fonts/icons a day + SWR — repeat visits should mostly hit
-the Vercel CDN instead of revalidating every asset every 600s. Security
-headers are set on all routes; admin is `frame-ancestors 'none'`.
+The `/football-stream-app/` prefix is preserved so Flutter base URLs, cache
+stamps, same-origin mirrors and release metadata keep working. Root and
+extensionless viewer deep links (root and prefixed) boot the viewer shell
+with 200 (W3-5). Cache policy (W-37/W3-6/W3-16): HTML/JSON `s-maxage=60` +
+stale-while-revalidate and never immutable; build-stamped `?v=` *asset*
+files (js/wasm/font/image only) immutable for a year; vendor/CanvasKit/
+fonts/icons a day + at most a day of SWR so a Flutter upgrade cannot serve
+a mixed-version engine for a week. Security headers are set on all routes;
+admin paths (exact and nested) are `frame-ancestors 'none'`.
 
 There are no Functions, runtime dependencies, database credentials or Admin
 sessions in this project. Source API and video routing remain in the existing

@@ -62,8 +62,9 @@ void main() {
     () async {
       var probes = 0;
       final calls = <String>[];
+      String? known = cloudflarePublicBase;
       final policy = SourceRoutePolicy(
-        knownPrimary: () => cloudflarePublicBase,
+        knownPrimary: () => known,
         clientFactory: () => MockClient((_) async {
           probes++;
           return http.Response('', 500);
@@ -72,7 +73,7 @@ void main() {
       expect(
         await policy.read((base) async {
           calls.add(base);
-          if (base != vercelBackupBase) throw StateError('network');
+          if (base != vercelBackupBase) { known = null; throw StateError('network'); }
           return 7;
         }),
         7,
@@ -114,6 +115,42 @@ void main() {
     );
     expect(await policy.preferred(), cloudflarePublicBaseAlt);
     policy.invalidate();
+    expect(await policy.preferred(), cloudflarePublicBaseAlt);
+  });
+
+  test('V3-2 format/4xx errors do not duplicate on second transport', () async {
+    final calls = <String>[];
+    final policy = SourceRoutePolicy(
+      knownPrimary: () => cloudflarePublicBase,
+      clientFactory: () => MockClient((_) async => http.Response('', 500)),
+    );
+    await expectLater(
+      policy.read((base) async {
+        calls.add(base);
+        throw const FormatException('bad json');
+      }),
+      throwsFormatException,
+    );
+    expect(calls, [cloudflarePublicBase]);
+    calls.clear();
+    await expectLater(
+      policy.read((base) async {
+        calls.add(base);
+        throw Exception('Stream API HTTP 404');
+      }),
+      throwsException,
+    );
+    expect(calls, [cloudflarePublicBase]);
+  });
+  test('V3-2 verified Cloudflare clears a Vercel pin immediately', () async {
+    var known = null as String?;
+    final policy = SourceRoutePolicy(
+      knownPrimary: () => known,
+      clientFactory: () =>
+          MockClient((_) async => http.Response('blocked', 403)),
+    );
+    expect(await policy.preferred(), vercelBackupBase);
+    known = cloudflarePublicBaseAlt;
     expect(await policy.preferred(), cloudflarePublicBaseAlt);
   });
 }

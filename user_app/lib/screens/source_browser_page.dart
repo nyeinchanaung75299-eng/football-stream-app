@@ -43,15 +43,11 @@ class SourceBrowserPage extends StatefulWidget {
 class _SourceBrowserPageState extends State<SourceBrowserPage> {
   static const _primary = String.fromEnvironment(
     'PUBLIC_API_BASE',
-    defaultValue: 'https://football-api.nyeinchanaung.us.ci',
+    defaultValue: cloudflarePublicBase,
   );
-  static const _supabaseFunction =
-      'https://woggzixprvyjnfjzsglz.supabase.co/functions/v1/soco-links';
-  static const _sourceMirrorBase =
-      'https://nyeinchanaung75299-eng.github.io/football-stream-app/sources';
-  static const _rawSourceMirrorBase =
-      'https://raw.githubusercontent.com/nyeinchanaung75299-eng/'
-      'football-stream-app/feed/public/sources';
+  static const _supabaseFunction = '$supabaseDirectBase/functions/v1/soco-links';
+  static const _sourceMirrorBase = '$githubPagesBase/sources';
+  static const _rawSourceMirrorBase = '$rawFeedBase/sources';
 
   // Vercel is a live API route. The old mirror/cache fallback remains opt-in
   // for a special build with ENABLE_NO_VPN_FALLBACK=1.
@@ -71,6 +67,12 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   SourceLineLoader? _sourceOperation;
   final _searchController = TextEditingController();
   String _query = '';
+  Timer? _searchDebounce;
+  int _visibleLimit = 100; // V3-4 lazy render
+  Object? _memoData;
+  String _memoKey = '';
+  List<Map<String, dynamic>>? _memoMatches;
+  List<String>? _memoLeagues;
   String? _league;
   bool _todayOnly = false;
   // YYZB is presented as its watchable football room catalogue, not as its
@@ -106,7 +108,6 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     final routes = publicApiBases(
       primary: _primary,
       // Keep the same Cloudflare-first ordering as the Live feed.
-      preferVercel: false,
     );
     return routes;
   }
@@ -235,6 +236,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     _listScroll.dispose();
     _searchController.dispose();
     _sourceRefreshTimer?.cancel();
+    _searchDebounce?.cancel();
     _feed.dispose();
     super.dispose();
   }
@@ -295,7 +297,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     }
 
     start();
-    timer = Timer.periodic(const Duration(milliseconds: 1000), (t) {
+    timer = Timer.periodic(const Duration(milliseconds: 1800), (t) { // V3-3
       if (c.isCompleted) {
         t.cancel();
         return;
@@ -328,7 +330,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
 
   Future<List<Map<String, dynamic>>> _authoritativeHedged(
     List<Future<List<Map<String, dynamic>>> Function()> jobs, {
-    Duration hedgeDelay = const Duration(milliseconds: 1000),
+    Duration hedgeDelay = const Duration(milliseconds: 1800),
   }) {
     final c = Completer<List<Map<String, dynamic>>>();
     var next = 0;
@@ -442,18 +444,37 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   void _sortRows(List<Map<String, dynamic>> rows) =>
       rows.sort((a, b) => compareSourceMatches(a, b, isLive: _live));
 
+  void _onQueryChanged(String value) {
+    // V3-21: debounce search rebuilds.
+    _searchDebounce?.cancel();
+    if (value.isEmpty) {
+      setState(() {
+        _query = '';
+        _visibleLimit = 100;
+      });
+      return;
+    }
+    _searchDebounce = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) {
+        setState(() {
+          _query = value;
+          _visibleLimit = 100;
+        });
+      }
+    });
+  }
+
   void _clearFilters() => setState(() {
     _query = '';
     _searchController.clear();
     _league = null;
     _todayOnly = false;
+    _visibleLimit = 100;
   });
 
   String _matchName(Map<String, dynamic> m) => m['kind'] == 'channel'
       ? (m['home_team'] ?? 'Sports channel').toString()
-      : (m['home_team'] ?? 'Home').toString() +
-            ' vs ' +
-            (m['away_team'] ?? 'Away').toString();
+      : '${m['home_team'] ?? 'Home'} vs ${m['away_team'] ?? 'Away'}';
 
   Future<List<Map<String, dynamic>>> _loadFrom(String base) async {
     final requestedSource = source;
@@ -465,9 +486,10 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     var pages = 0;
     final deadline = DateTime.now().add(const Duration(seconds: 20));
     do {
+      if (pages > 0 && DateTime.now().isAfter(deadline)) break; // V3-4
       pages++;
       final params = requestedSource == 'repository'
-          ? {'limit': '150', 'offset': (offset ?? 0).toString()}
+          ? {'limit': '100', 'offset': (offset ?? 0).toString()}
           : const <String, String>{};
       final response = await http
           .get(catalog.replace(queryParameters: params),
@@ -497,7 +519,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
       }
       // Row/page/deadline caps: keep what we have instead of fetching
       // an unbounded catalogue on a metered link.
-      if (pages >= 8 || rows.length >= 1200 || DateTime.now().isAfter(deadline)) {
+      if (pages >= 6 || rows.length >= 600 || DateTime.now().isAfter(deadline)) {
         break;
       }
       offset = next;
@@ -517,7 +539,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
         .timeout(const Duration(seconds: 18));
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw Exception(
-        'GitHub source mirror HTTP ' + response.statusCode.toString(),
+        'GitHub source mirror HTTP ${response.statusCode}',
       );
     }
     final decoded = jsonDecode(response.body);
@@ -555,7 +577,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
         .timeout(const Duration(seconds: 9));
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw Exception(
-        'Direct source fallback HTTP ' + response.statusCode.toString(),
+        'Direct source fallback HTTP ${response.statusCode}',
       );
     }
     final decoded = jsonDecode(response.body);
@@ -564,8 +586,9 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
       throw const FormatException('Soco source temporarily unavailable.');
     }
     final raw = decoded is Map ? decoded['matches'] : null;
-    if (raw is! List)
+    if (raw is! List) {
       throw const FormatException('Invalid direct source list.');
+    }
     final rows = raw
         .whereType<Map>()
         .map((x) => Map<String, dynamic>.from(x))
@@ -584,8 +607,9 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     if (cached == null ||
         !mounted ||
         source != requested ||
-        !identical(_feed, expectedFeed))
+        !identical(_feed, expectedFeed)) {
       return;
+    }
     ViewerTabCache.seedStaleSourceIfMissing(requested, cached);
     expectedFeed.seedIfMissing(cached);
   }
@@ -603,8 +627,8 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
       final rows = await _authoritativeHedged(
         _apiJobs(_loadFrom),
         hedgeDelay: requestedSource == 'repository'
-            ? const Duration(milliseconds: 2500)
-            : const Duration(milliseconds: 1000),
+            ? const Duration(milliseconds: 4000)
+            : const Duration(milliseconds: 1800),
       );
       // Previously this early return never saved a public last-good snapshot
       // in normal builds, causing a blank reload after Safari evicted memory.
@@ -682,7 +706,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   }) async {
     final response = await http
         .post(
-          Uri.parse(base + '/sources/' + (sourceName ?? source) + '/streams'),
+          Uri.parse('$base/sources/${sourceName ?? source}/streams'),
           headers: publicApiHeaders(
             base,
             extra: const {'Content-Type': 'application/json'},
@@ -703,7 +727,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
         .timeout(const Duration(seconds: 12));
     if (response.statusCode < 200 || response.statusCode >= 300) {
       rememberPublicApiFailure(base, response.statusCode);
-      throw Exception('Stream API HTTP ' + response.statusCode.toString());
+      throw Exception('Stream API HTTP ${response.statusCode}');
     }
     final decoded = jsonDecode(response.body);
     final raw = decoded is Map ? decoded['streams'] : null;
@@ -711,10 +735,12 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     // An empty verified-source response is a source result, not a failed
     // network route. Retrying it on every alias repeats the same slow scan.
     return raw
+        .whereType<Map>() // V3-23: non-map rows cannot crash extraction
+        .toList()
         .asMap()
         .entries
         .map((entry) {
-          final row = Map<String, dynamic>.from(entry.value as Map);
+          final row = Map<String, dynamic>.from(entry.value);
           if ((sourceName ?? source) == 'yyzb') {
             row['label'] = englishStreamLabel(
               (row['label'] ?? row['resolution'] ?? 'Line ${entry.key + 1}')
@@ -932,11 +958,12 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
       if (rows.isEmpty && lineNotes.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-              title +
-                  ' lists streamer rooms, but none returned a playable '
-                      'video line right now. Try again closer to kickoff.',
-            ),
+            content: Text(viewerText(
+              context,
+              '$title lists streamer rooms, but none returned a playable '
+                  'video line right now. Try again closer to kickoff.',
+              '$title တွင် အခန်းများ ရှိသော်လည်း လောလောဆယ် ကြည့်နိုင်သော လိုင်း မရပါ။ ပွဲစချိန်နီးမှ ပြန်စမ်းပါ။',
+            )),
           ),
         );
         return;
@@ -948,14 +975,14 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
       // While anchors are still loading the chooser stays, so late lines
       // remain visible/selectable.
       final initialSources = _playerSources(rows);
-      final initialVisible = visiblePlaybackIndices(initialSources);
-      final int? picked;
+      final initialVisible = List<int>.generate(initialSources.length, (i) => i);
+      int? picked;
       if (!operation.loading &&
           lineNotes.isEmpty &&
           initialVisible.length == 1) {
         picked = initialVisible.first;
       } else {
-        picked = await showModalBottomSheet<int>(
+        final pickedKey = await showModalBottomSheet<String>(
         context: context,
         useSafeArea: true,
         isScrollControlled: true,
@@ -964,7 +991,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
           animation: operation,
           builder: (_, __) {
             final allSources = _playerSources(operation.rows);
-            final visibleIndices = visiblePlaybackIndices(allSources);
+            final visibleIndices = List<int>.generate(allSources.length, (i) => i);
             final sources = [
               for (final index in visibleIndices) allSources[index],
             ];
@@ -981,7 +1008,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                       children: [
                         Expanded(
                           child: Text(
-                            title + ' • ' + _matchName(m),
+                            '$title • ${_matchName(m)}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -991,10 +1018,9 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                           ),
                         ),
                         Text(
-                          '${sources.length + lineNotes.length} ' +
-                              viewerText(sheet,
+                          '${sources.length + lineNotes.length} ${viewerText(sheet,
                                   operation.loading ? 'lines…' : 'lines',
-                                  operation.loading ? 'လိုင်း…' : 'လိုင်း'),
+                                  operation.loading ? 'လိုင်း…' : 'လိုင်း')}',
                           style: const TextStyle(fontWeight: FontWeight.w900),
                         ),
                         IconButton(
@@ -1056,7 +1082,8 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                           ),
                           subtitle:
                               statusLabel == null ? null : Text(statusLabel),
-                          onTap: () => Navigator.pop(sheet, visibleIndices[i]),
+                          onTap: () => Navigator.pop(sheet,
+                              '${x['url'] ?? x['stream_url'] ?? ''}|${x['label'] ?? ''}'),
                         );
                       },
                     ),
@@ -1067,8 +1094,14 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
           },
         ),
         );
+        // V3-23: resolve the picked line by identity in the latest rows,
+        // not by a stale index late anchors may have shifted.
+        final latest = _playerSources(operation.rows);
+        final found = latest.indexWhere((row) =>
+            '${row['url'] ?? row['stream_url'] ?? ''}|${row['label'] ?? ''}' ==
+            pickedKey);
+        picked = pickedKey == null ? null : (found >= 0 ? found : 0);
       }
-
       if (!current()) return;
       if (picked == null) return;
       publishedCount = operation.rows.length;
@@ -1078,9 +1111,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
         selectedIndex: picked,
         title: _matchName(m),
         matchId:
-            selectedSource +
-            ':' +
-            (m['source_id'] ?? m['schedule_id'] ?? '').toString(),
+            '$selectedSource:${m['source_id'] ?? m['schedule_id'] ?? ''}',
         sessionId: sessionId,
         watchTappedAtMs: watchTappedAtMs,
       );
@@ -1139,12 +1170,16 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
             }
             if (_feed.error != null && !_feed.hasData) {
               return _StateView(
-                title: title + ' unavailable',
+                title: viewerText(context, '$title unavailable', '$title ဖွင့်မရပါ'),
                 text: source == 'fawa'
-                    ? 'Fawa website or source API is unreachable. Refresh later.'
-                    : 'Network temporarily unavailable. Refresh to retry backup routes.',
+                    ? viewerText(context,
+                        'Fawa website or source API is unreachable. Refresh later.',
+                        'Fawa website/API ဖွင့်မရပါ။ နောက်မှ ပြန်စမ်းပါ။')
+                    : viewerText(context,
+                        'Network temporarily unavailable. Refresh to retry backup routes.',
+                        'အင်တာနက် ယာယီ မရပါ။ ပြန်စမ်းပါ။'),
                 onRefresh: _refresh,
-                retryLabel: 'Retry',
+                retryLabel: viewerText(context, 'Retry', 'ပြန်စမ်းမယ်'),
               );
             }
 
@@ -1155,7 +1190,30 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                 .toList();
             if (allMatches.isEmpty) {
               final hasFilters = _query.trim().isNotEmpty || _league != null;
-              return _StateView(
+              // V3-22: filter header stays visible so a saved query can
+              // always be cleared from the empty state.
+              return Column(children: [
+                SourceMatchFilters(
+                  controller: _searchController,
+                  todayOnly: _todayOnly,
+                  league: _league,
+                  leagues: const [],
+                  visibleCount: 0,
+                  showDateChoices: source != 'yyzb' && source != 'fawa',
+                  onRefresh: _refresh,
+                  onQueryChanged: _onQueryChanged,
+                  onTodayChanged: (value) =>
+                      setState(() => _todayOnly = value),
+                  onLeagueChanged: (value) =>
+                      setState(() => _league = value),
+                ),
+                if (hasFilters)
+                  TextButton(
+                    onPressed: _clearFilters,
+                    child: Text(viewerText(
+                        context, 'Clear filters', 'filter ရှင်းမယ်')),
+                  ),
+                Expanded(child: _StateView(
                 title: viewerText(context, 'No $title matches', '$title ပွဲ မရှိပါ'),
                 text: hasFilters
                     ? viewerText(context,
@@ -1165,7 +1223,8 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                         'No matches are available from this source right now.',
                         'လောလောဆယ် ဒီ source မှ ပွဲမရှိပါ။'),
                 onRefresh: _refresh,
-              );
+                )),
+              ]);
             }
 
             // YYZB mirrors its website's own football-room catalogue:
@@ -1178,13 +1237,30 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                       )
                       .toList()
                 : allMatches;
-            final matches = filterSourceMatches(
-              availableMatches,
-              source: source,
-              todayOnly: source == 'fawa' ? false : _todayOnly,
-              query: _query,
-              league: _league,
-            );
+            // V3-21: memoise filter+leagues across rebuilds.
+            final memoKey =
+                '$source|$_query|$_league|$_todayOnly|${availableMatches.length}';
+            final List<Map<String, dynamic>> matches;
+            final List<String> leagues;
+            if (identical(_memoData, _feed.data) &&
+                _memoKey == memoKey &&
+                _memoMatches != null) {
+              matches = _memoMatches!;
+              leagues = _memoLeagues!;
+            } else {
+              matches = filterSourceMatches(
+                availableMatches,
+                source: source,
+                todayOnly: source == 'fawa' ? false : _todayOnly,
+                query: _query,
+                league: _league,
+              );
+              leagues = sourceMatchLeagues(availableMatches);
+              _memoData = _feed.data;
+              _memoKey = memoKey;
+              _memoMatches = matches;
+              _memoLeagues = leagues;
+            }
             return RefreshIndicator(
               onRefresh: _refresh,
               child: CustomScrollView(
@@ -1209,15 +1285,19 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                       controller: _searchController,
                       todayOnly: _todayOnly,
                       league: _league,
-                      leagues: sourceMatchLeagues(availableMatches),
+                      leagues: leagues,
                       visibleCount: matches.length,
                       showDateChoices: source != 'yyzb' && source != 'fawa',
                       onRefresh: _refresh,
-                      onQueryChanged: (value) => setState(() => _query = value),
-                      onTodayChanged: (value) =>
-                          setState(() => _todayOnly = value),
-                      onLeagueChanged: (value) =>
-                          setState(() => _league = value),
+                      onQueryChanged: _onQueryChanged,
+                      onTodayChanged: (value) => setState(() {
+                        _todayOnly = value;
+                        _visibleLimit = 100;
+                      }),
+                      onLeagueChanged: (value) => setState(() {
+                        _league = value;
+                        _visibleLimit = 100;
+                      }),
                     ),
                   ),
                   if (matches.isEmpty)
@@ -1259,9 +1339,19 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                     SliverPadding(
                       padding: const EdgeInsets.fromLTRB(10, 6, 10, 16),
                       sliver: SliverList.separated(
-                        itemCount: matches.length,
+                        itemCount: matches.length > _visibleLimit
+                            ? _visibleLimit + 1
+                            : matches.length,
                         separatorBuilder: (_, __) => const SizedBox(height: 8),
                         itemBuilder: (_, index) {
+                          if (index >= _visibleLimit) {
+                            return OutlinedButton(
+                              onPressed: () =>
+                                  setState(() => _visibleLimit += 100),
+                              child: Text(viewerText(context,
+                                  'Load more matches', 'ပွဲ ထပ်ပြမယ်')),
+                            );
+                          }
                           final m = matches[index];
                           final live = _live(m);
                           final anchors = _anchors(m);
@@ -1289,7 +1379,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                             kickoff: time,
                             timeLabel: scheduleLabel,
                             metaLabel: source == 'repository' && scheduleLabel != null
-                                ? 'Source time · Timezone unverified'
+                                ? viewerText(context, 'Source time · Timezone unverified', 'Source အချိန် · timezone မသေချာပါ')
                                 : null,
                             timeZoneLabel: time == null ? '' : 'MMT',
                             isLive: live,
@@ -1355,7 +1445,7 @@ class _SourceLoading extends StatelessWidget {
             ),
             const SizedBox(width: 12),
             Text(
-              'Loading ' + title + '…',
+              viewerText(context, 'Loading $title…', '$title ဖွင့်နေပါတယ်…'),
               style: const TextStyle(fontWeight: FontWeight.w700),
             ),
           ],

@@ -313,8 +313,8 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                       onRefresh: _refresh,
                     ),
                   if (widget.embedded) const SizedBox(height: 10),
-                  _epgReportsButton(),
-                  TextField(
+                  Row(children: [
+                    Expanded(child: TextField(
                     key: const ValueKey('tv-schedule-search'),
                     controller: _search,
                     autocorrect: false,
@@ -336,8 +336,10 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                               }),
                             ),
                     ),
-                  ),
-                  Wrap(spacing: 8, children: [
+                    )),
+                    _epgReportsButton(),
+                  ]),
+                  Wrap(spacing: 8, runSpacing: 4, children: [
                     for (final entry in const <int?, String>{
                       null: 'Any day',
                       0: 'Today',

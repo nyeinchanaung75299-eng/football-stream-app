@@ -2,7 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseMpdData,mpdIdentity,uniqueMpdEntries,fetchRepositoryMpds} from '../supabase/functions/_shared/repository_mpd.mjs';
 import {repositoryChannelUpdates} from '../supabase/functions/_shared/repository_updates.mjs';
-import {REPOSITORY_TREE_SOURCES} from '../supabase/functions/_shared/repository_trees.mjs';
+import {REPOSITORY_TREE_SOURCES,_resetRepositoryTreesCache} from '../supabase/functions/_shared/repository_trees.mjs';
+test.beforeEach(()=>_resetRepositoryTreesCache());
 import {NEW_GITHUB_SOURCES} from '../supabase/functions/_shared/github_source_formats.mjs';
 
 test('only the opt-in scheduled updater accepts explicit missing repositories',async()=>{
@@ -26,6 +27,7 @@ test('only the opt-in scheduled updater accepts explicit missing repositories',a
  assert.deepEqual(snapshot.missingRepositories,NEW_GITHUB_SOURCES.map(x=>x.repository));
  assert.equal(fetched.some(url=>url.includes('api.github.com')),false);
  assert.equal(snapshot.probed,0);
+ _resetRepositoryTreesCache(); // all-404 fixture must not see the cached mirror
  await assert.rejects(repositoryChannelUpdates([],{fetcher:async()=>Response.json({fetched_at:new Date().toISOString(),repositories:
   Object.fromEntries(REPOSITORY_TREE_SOURCES.map(r=>[r,{status:404}]))})}),/No published repository/);
 });

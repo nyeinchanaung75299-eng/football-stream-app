@@ -77,7 +77,7 @@ test('per-account auth bucket caps credential stuffing even via relay (Backend-4
 test('ClearKey value is served only by the protected session license endpoint (Backend-3)', async () => {
   const rows = await mod.protectedClientLinks([{
     id: 'line-1', label: 'HD', stream_type: 'dash',
-    stream_url: 'https://media.example/live.mpd', referer: '', origin: '',
+    stream_url: 'https://media.example.com/live.mpd', referer: '', origin: '',
     key_id: 'a'.repeat(32), key_data: 'b'.repeat(32),
     use_webview: false, is_active: true, priority: 1,
   }], env, 'https://api.example.org');

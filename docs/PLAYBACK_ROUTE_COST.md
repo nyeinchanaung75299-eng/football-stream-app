@@ -1,6 +1,6 @@
 # Failure-only video relay
 
-Viewer 9.8.10 starts protected event video on the owned Cloudflare route. Original
+Viewer (current 9.8.38; originally 9.8.10) starts protected event video on the owned Cloudflare route. Original
 direct provider URLs remain unchanged. Only a real player failure or an eight
 second initial no-progress deadline switches that same line to the nca25 Vercel
 relay. The normal Vercel startup and recovery deadlines then apply.
@@ -22,7 +22,7 @@ Metadata/link extraction requests keep their existing routing and still incur
 small Vercel requests. This change reduces video transfer when Cloudflare works;
 it cannot reduce relay transfer on a network where only Vercel is reachable.
 The static website CDN entry stays in place. No automatic VPN detection or paid
-service is required. Admin 2.5.15 is rebuilt with the existing functionality and
+service is required. Admin (current 2.5.57; originally 2.5.15) was rebuilt with the existing functionality and
 signing continuity checks.
 
 Validation: 130 Viewer tests, 153 Admin tests, 66 shared Web player checks, native

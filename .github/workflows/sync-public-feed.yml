@@ -27,7 +27,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: public-match-feed
+  group: feed-writers # Q3-7: one group for every feed-branch writer
   cancel-in-progress: true
 
 jobs:
@@ -160,6 +160,7 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          cp scripts/feed_status.py /tmp/feed_status.py
 
           if git ls-remote --exit-code --heads origin feed >/dev/null 2>&1; then
             git fetch origin feed
@@ -259,29 +260,7 @@ jobs:
           PY2
           done
 
-          python3 - <<'PY'
-          import json
-          from datetime import datetime, timezone
-          json.dump(
-              {"ok": True, "updated_at": datetime.now(timezone.utc).isoformat()},
-              open("public/status.json","w", encoding="utf-8"),
-              separators=(",", ":"),
-          )
-          from pathlib import Path
-          health_path = Path("public/source-status.json")
-          try:
-              health = json.loads(health_path.read_text(encoding="utf-8"))
-          except (OSError, ValueError):
-              health = {"sources": {}}
-          for source in ["soco", "yyzb", "fawa", "cola"]:
-              entry = health.setdefault("sources", {}).setdefault(source, {})
-              success = Path(f"/tmp/source-feeds/{source}.success")
-              entry["last_attempt_ok"] = success.is_file()
-              if success.is_file():
-                  entry["last_successful_update_at"] = success.read_text().strip()
-          health["updated_at"] = datetime.now(timezone.utc).isoformat()
-          health_path.write_text(json.dumps(health, separators=(",", ":")), encoding="utf-8")
-          PY
+          python3 /tmp/feed_status.py public /tmp/source-feeds
 
           rm -f public/streams.json
           # Stage metadata and tracked deletions without requiring the removed

@@ -5,6 +5,8 @@ import 'package:uuid/uuid.dart';
 import '../services/function_gateway.dart';
 import '../widgets/unsaved_changes_guard.dart';
 import '../widgets/admin_feedback.dart';
+import '../services/myanmar_time.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class ViewerNotificationsPage extends StatefulWidget {
   const ViewerNotificationsPage({
@@ -39,6 +41,25 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
   dynamic _lastReport;
   bool _previewing = false;
   String? _status;
+
+  @override
+  void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((prefs) {
+      final saved = prefs.getString('nca_admin_test_device_code');
+      if (mounted && saved != null && _testCode.text.isEmpty) {
+        setState(() => _testCode.text = saved);
+      }
+    }).catchError((Object _) {});
+    _testCode.addListener(() {
+      final code = _testCode.text.trim();
+      if (RegExp(r'^[0-9a-f-]{36}$', caseSensitive: false).hasMatch(code)) {
+        SharedPreferences.getInstance()
+            .then((p) => p.setString('nca_admin_test_device_code', code))
+            .catchError((Object _) => false);
+      }
+    });
+  }
 
   Future<dynamic> _load() => Supabase.instance.client
       .rpc('viewer_notification_report')
@@ -372,7 +393,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
                   },
                   decoration: const InputDecoration(
                     labelText: 'Test device code *',
-                    helperText: 'Paste the installation code shown on the test Viewer device (Settings). Announcements must be enabled there.',
+                    helperText: 'Paste once — saved on this Admin device. Viewer: Settings shows the installation code; announcements must be enabled there.',
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -468,9 +489,9 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
                                   row['opened'].toString() +
                                   ' · ' +
                                   row['state'].toString() +
-                                  (row['created_at'] == null
+                                  (DateTime.tryParse('${row['created_at']}') == null
                                       ? ''
-                                      : ' · ${row['created_at']}'),
+                                      : ' · ${myanmarLabel(DateTime.parse('${row['created_at']}'))}'),
                             ),
                           ),
                       ],

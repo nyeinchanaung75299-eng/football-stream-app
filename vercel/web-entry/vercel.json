@@ -2,18 +2,32 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "outputDirectory": "public",
+  "redirects": [
+    {
+      "source": "/admin",
+      "destination": "https://nca.nyeinchanaung.us.ci/football-stream-app/admin/",
+      "permanent": false
+    },
+    {
+      "source": "/admin/:path*",
+      "destination": "https://nca.nyeinchanaung.us.ci/football-stream-app/admin/:path*",
+      "permanent": false
+    },
+    {
+      "source": "/football-stream-app/admin",
+      "destination": "https://nca.nyeinchanaung.us.ci/football-stream-app/admin/",
+      "permanent": false
+    },
+    {
+      "source": "/football-stream-app/admin/:path*",
+      "destination": "https://nca.nyeinchanaung.us.ci/football-stream-app/admin/:path*",
+      "permanent": false
+    }
+  ],
   "rewrites": [
     {
       "source": "/",
       "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/index.html"
-    },
-    {
-      "source": "/admin",
-      "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/admin/index.html"
-    },
-    {
-      "source": "/admin/",
-      "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/admin/index.html"
     },
     {
       "source": "/football-stream-app",
@@ -24,24 +38,16 @@
       "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/index.html"
     },
     {
-      "source": "/football-stream-app/admin",
-      "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/admin/index.html"
-    },
-    {
-      "source": "/football-stream-app/admin/",
-      "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/admin/index.html"
-    },
-    {
-      "source": "/football-stream-app/admin/:path([^.]*)",
-      "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/admin/index.html"
-    },
-    {
       "source": "/football-stream-app/:path([^.]*)",
       "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/index.html"
     },
     {
       "source": "/football-stream-app/:path*",
       "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/:path*"
+    },
+    {
+      "source": "/:path([^.]*)",
+      "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/index.html"
     }
   ],
   "headers": [
@@ -88,7 +94,33 @@
       ]
     },
     {
+      "source": "/football-stream-app/admin",
+      "headers": [
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "frame-ancestors 'none'"
+        }
+      ]
+    },
+    {
       "source": "/admin/(.*)",
+      "headers": [
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "frame-ancestors 'none'"
+        }
+      ]
+    },
+    {
+      "source": "/admin",
       "headers": [
         {
           "key": "X-Frame-Options",
@@ -114,7 +146,7 @@
       "headers": [
         {
           "key": "Cache-Control",
-          "value": "public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800, stale-if-error=604800"
+          "value": "public, max-age=86400, s-maxage=86400, stale-while-revalidate=86400, stale-if-error=86400"
         }
       ]
     },
@@ -123,7 +155,7 @@
       "headers": [
         {
           "key": "Cache-Control",
-          "value": "public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800, stale-if-error=604800"
+          "value": "public, max-age=86400, s-maxage=86400, stale-while-revalidate=86400, stale-if-error=86400"
         }
       ]
     },
@@ -132,7 +164,7 @@
       "headers": [
         {
           "key": "Cache-Control",
-          "value": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800, stale-if-error=604800"
+          "value": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400, stale-if-error=86400"
         }
       ]
     },
@@ -146,7 +178,7 @@
       ]
     },
     {
-      "source": "/football-stream-app/:path*",
+      "source": "/football-stream-app/(.*\\.(?:js|wasm|png|svg|jpe?g|webp|woff2?|ttf))",
       "has": [
         {
           "type": "query",
@@ -156,7 +188,7 @@
       "headers": [
         {
           "key": "Cache-Control",
-          "value": "public, max-age=31536000, s-maxage=31536000, immutable"
+          "value": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800"
         }
       ]
     }

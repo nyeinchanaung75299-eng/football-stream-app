@@ -29,16 +29,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          # Q3-8: full history so deployed-SHA drift can tell whether
+          # the surface changed since the deployed commit.
+          fetch-depth: 0
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Check feed sync, CI status, web bundle and Pages
         id: staleness
         run: python3 scripts/check_pipeline_staleness.py
-      - name: Check Cloudflare public API health
+      - name: Check Cloudflare public API health and deployed SHA (Q3-8)
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
         run: |
           curl --fail --silent --show-error --max-time 20 \
             https://football-api.nyeinchanaung.us.ci/health
+          echo
+          # Fails on a real mismatch once the surface exposes its build
+          # SHA; warns until then. Add --require-sha per surface as each
+          # one starts publishing sha/commit in its health JSON.
+          python3 scripts/check_deployed_drift.py \
+            https://football-api.nyeinchanaung.us.ci/health \
+            --expected "$EXPECTED_SHA" \
+            --surface-path cloudflare/public-api
       - name: Open or update alert issue on failure
         if: failure()
         env:
@@ -50,6 +63,12 @@ jobs:
           Check sync-public-feed, the last web/mobile CI status on the feed branch, and docs/BACKEND_OPS_CHECKLIST.md (deploy surfaces and rollback)."
           existing="$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number // empty')"
           if [ -n "$existing" ]; then
+            # Q3-26: do not spam a comment every day; weekly at most.
+            last="$(gh issue view "$existing" --json comments --jq '.comments[-1].createdAt // empty')"
+            if [ -n "$last" ] && [ "$(( $(date +%s) - $(date -d "$last" +%s) ))" -lt 604800 ]; then
+              echo "Alert issue #$existing already commented within 7 days; skipping."
+              exit 0
+            fi
             gh issue comment "$existing" --body "$body"
           else
             gh issue create --title "$title" --body "$body"

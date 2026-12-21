@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 MATCH_SELECT = """
@@ -83,16 +84,24 @@ def build_opener():
     return urllib.request.build_opener(SameHostRedirectHandler())
 
 
+DEADLINE = None  # B3-43 total budget, set in main()
+
+
 def get_json(stage, url, headers, opener=None, sleep=time.sleep):
     # Supabase reads occasionally time out transiently; retry with backoff
     # instead of failing the whole feed sync (and leaving a stale snapshot).
     opener = build_opener() if opener is None else opener
     last_reason = "connection failed"
     for attempt in range(3):
+        if DEADLINE is not None and time.monotonic() > DEADLINE:
+            raise SystemExit(f"Public feed: {stage} exceeded the total deadline")
         started = time.monotonic()
         request = urllib.request.Request(url, headers=headers)
         try:
-            with opener.open(request, timeout=30) as response:
+            timeout = 30
+            if DEADLINE is not None:
+                timeout = max(1, min(30, DEADLINE - time.monotonic()))
+            with opener.open(request, timeout=timeout) as response:
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
                 if len(raw) > MAX_RESPONSE_BYTES:
                     raise SystemExit(f"Public feed: {stage} exceeded the response size limit")
@@ -132,15 +141,33 @@ def get_rows(stage, url, headers, opener=None):
 
 
 def contains_private_fields(value):
-    if isinstance(value, dict):
-        private = {"keyid", "keydata", "clearkey", "privatekey", "servicerolekey"}
-        for key, item in value.items():
-            normalized = key.lower().replace("_", "").replace("-", "")
-            if (normalized in private and item) or contains_private_fields(item):
-                return True
-    if isinstance(value, list):
-        return any(contains_private_fields(item) for item in value)
+    # B3-43 iterative scan with depth/node caps.
+    private = {"keyid", "keydata", "clearkey", "privatekey", "servicerolekey"}
+    stack = [(value, 0)]
+    nodes = 0
+    while stack:
+        item, depth = stack.pop()
+        nodes += 1
+        if nodes > 200000 or depth > 12:
+            return True  # fail closed on hostile nesting
+        if isinstance(item, dict):
+            for key, child in item.items():
+                normalized = key.lower().replace("_", "").replace("-", "")
+                if normalized in private and child:
+                    return True
+                stack.append((child, depth + 1))
+        elif isinstance(item, list):
+            stack.extend((child, depth + 1) for child in item)
     return False
+
+
+COMBAT_FIELDS = {
+    "id", "source", "league", "home_team", "away_team", "home_logo_url",
+    "away_logo_url", "kickoff_at", "is_live", "sort_order", "home_score",
+    "away_score", "status_short", "status_elapsed", "is_finished",
+    "is_featured", "publish_state", "updated_at", "event_title",
+    "source_civil_date", "stream_count", "public_stream_count", "stream_links",
+}
 
 
 def validate_backup_lines(backup_lines):
@@ -216,11 +243,28 @@ def main(argv=None, environ=None, opener=None):
         {"select": "match_id,stream_count", "order": "match_id.asc"}
     )
 
-    data = get_rows("featured matches", match_url, headers, opener)
-    counts = get_rows("stream counts", counts_url, headers, opener)
-    backup_lines = get_json(
-        "public-feed-lines", supabase_url + "/functions/v1/public-feed-lines", headers, opener
+    global DEADLINE
+    DEADLINE = time.monotonic() + 240  # B3-43: whole sync < 5-min cadence
+    # Kickoff window (live rows always stay).
+    from datetime import timedelta
+    now_dt = datetime.now(timezone.utc)
+    match_params["or"] = (
+        "(is_live.eq.true,and(kickoff_at.gte."
+        + (now_dt - timedelta(hours=12)).isoformat()
+        + ",kickoff_at.lte." + (now_dt + timedelta(days=7)).isoformat() + "))"
     )
+    match_url = supabase_url + "/rest/v1/matches?" + urllib.parse.urlencode(match_params)
+    # B3-43: independent fetches in parallel.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = {
+            "data": pool.submit(get_rows, "featured matches", match_url, headers, opener),
+            "counts": pool.submit(get_rows, "stream counts", counts_url, headers, opener),
+            "backup": pool.submit(get_json, "public-feed-lines",
+                                  supabase_url + "/functions/v1/public-feed-lines", headers, opener),
+        }
+        data = futures["data"].result()
+        counts = futures["counts"].result()
+        backup_lines = futures["backup"].result()
     raw_backup_lines = validate_backup_lines(backup_lines)
 
     count_by_match = {}
@@ -257,7 +301,10 @@ def main(argv=None, environ=None, opener=None):
     )
     if not isinstance(combat_schedule, list):
         raise SystemExit("Combat schedule unavailable")
-    safe_data.extend(combat_schedule)
+    # B3-43: combat rows allowlisted, never published as-is.
+    for row in combat_schedule:
+        if isinstance(row, dict):
+            safe_data.append({k: v for k, v in row.items() if k in COMBAT_FIELDS})
 
     out = argv[1] if len(argv) > 1 else "matches.json"
     if contains_private_fields(safe_data):

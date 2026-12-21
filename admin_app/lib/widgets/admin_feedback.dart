@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -187,7 +188,7 @@ class AdminTwoColumn extends StatelessWidget {
 
 /// Live logo preview bound to a URL controller (Admin-8/17). Only HTTPS
 /// URLs are fetched; anything else shows the placeholder and a hint.
-class AdminLogoPreview extends StatelessWidget {
+class AdminLogoPreview extends StatefulWidget {
   const AdminLogoPreview({
     super.key,
     required this.controller,
@@ -196,13 +197,36 @@ class AdminLogoPreview extends StatelessWidget {
 
   final TextEditingController controller;
   final String label;
-
   @override
-  Widget build(BuildContext context) =>
-      ValueListenableBuilder<TextEditingValue>(
-        valueListenable: controller,
-        builder: (context, value, _) {
-          final text = value.text.trim();
+  State<AdminLogoPreview> createState() => _AdminLogoPreviewState();
+}
+
+class _AdminLogoPreviewState extends State<AdminLogoPreview> {
+  Timer? _debounce;
+  String _debounced = '';
+  @override
+  void initState() {
+    super.initState();
+    _debounced = widget.controller.text.trim();
+    widget.controller.addListener(_onChanged);
+  }
+  void _onChanged() {
+    _debounce?.cancel();
+    // A3-26: fetch only after typing pauses and URL looks complete.
+    _debounce = Timer(const Duration(milliseconds: 400), () {
+      if (mounted) setState(() => _debounced = widget.controller.text.trim());
+    });
+  }
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    widget.controller.removeListener(_onChanged);
+    super.dispose();
+  }
+  @override
+  Widget build(BuildContext context) {
+          final label = widget.label;
+          final text = _debounced;
           final uri = Uri.tryParse(text);
           final valid = uri != null &&
               uri.scheme == 'https' &&
@@ -262,8 +286,7 @@ class AdminLogoPreview extends StatelessWidget {
               ],
             ),
           );
-        },
-      );
+  }
 }
 
 /// Client-side sub-paging over a fixed-size backend page (Admin-29).

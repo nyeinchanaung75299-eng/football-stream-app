@@ -9,7 +9,7 @@ The deployed bots require private credentials configured through your secret man
 ## Implemented
 
 - Viewer: /start, /menu, /today, /live, /schedule, /channels, /reminders, /unsubscribe, /forgetme, /apk, /download, /build, /help (registry: `telegram_bot_commands.mjs`). Uses published football match metadata from NCA Supabase; no playback credentials. Replies use Myanmar strings when Telegram reports `language_code=my` for core messages.
-- Private Admin: full command set in `telegram_bot_commands.mjs` (channels/categories/search/filter/manage, health/readiness/matches/broadcasts/match/mapmatch, subscribe/alerts/monitor/football, diagnostics/testbot/stats/logs/reports/highlights, backup/backup_source, security, build, apk/apk_viewer/apk_admin). Admin native commands are scoped to private chats, not advertised to every Telegram user. Reads safe channel names, EPG IDs, stream *types* and health counts; never sends MPD URLs, key IDs, key data, referers, license URLs, service credentials or bearer tokens.
+- Private Admin: full command set in `telegram_bot_commands.mjs` (channels/categories/search/filter/manage, health/readiness/matches/broadcasts/match/mapmatch, subscribe/alerts/monitor/football, diagnostics/testbot/stats/logs/reports/highlights, backup/backup_source, security, build, apk/apk_viewer/apk_admin). Admin native commands are scoped to each allowlisted chat only (`scope:{type:"chat"}`), not advertised to every Telegram user or every private chat. Connect clears the old `all_private_chats`/`default` scopes. Reads safe channel names, EPG IDs, stream *types* and health counts; never sends MPD URLs, key IDs, key data, referers, license URLs, service credentials or bearer tokens.
 - Admin accepts only private chats from a numeric Telegram user ID on a server-side allowlist. /whoami alone displays the caller's own ID to help pair.
 - Telegram webhook secret is checked on every POST. Supabase gateway JWT verification is disabled only for these bot endpoints, because Telegram sends a separate webhook secret.
 - Private Admin management actions require its allowlist and confirmation.
@@ -37,7 +37,9 @@ Open Supabase Dashboard > project woggzixprvyjnfjzsglz > Edge Functions > Secret
 2. TG_VIEWER_WEBHOOK_SECRET — a unique random string of letters, digits, underscores or dashes
 3. TG_ADMIN_BOT_TOKEN — BotFather token for @NCAPrivate_bot
 4. TG_ADMIN_WEBHOOK_SECRET — a DIFFERENT unique random string
-5. TG_ADMIN_USER_IDS — comma-separated numeric Telegram user IDs allowed to use the Admin bot
+5. TG_ADMIN_USER_IDS — comma-separated numeric Telegram user IDs allowed to use the Admin bot (non-numeric entries fail Connect)
+
+Optional: `NCA_RELEASE_MANIFEST_PUBLIC_KEY` + `NCA_EXPECTED_SIGNING_CERT_SHA256` enable release-manifest signature/cert verification in both bots (fail-closed when set); `NCA_MIN_VIEWER_BUILD`/`NCA_MIN_ADMIN_BUILD` set a rollback floor; `TG_VIEWER_BOT_USERNAME`/`TG_ADMIN_BOT_USERNAME` override the getMe-derived username (normally unnecessary — rename in BotFather, then rerun Connect).
 
 The Edge Functions use existing server-only SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY. NEVER put the service-role key or any of the five secrets in Flutter Web, GitHub source files, or Telegram messages.
 
@@ -63,7 +65,7 @@ Deploy the two functions via CLI or the Supabase Dashboard:
 - supabase functions deploy telegram-viewer --project-ref woggzixprvyjnfjzsglz --no-verify-jwt
 - supabase functions deploy telegram-admin --project-ref woggzixprvyjnfjzsglz --no-verify-jwt
 
-From a trusted local device, use scripts/register_nca_telegram_webhooks.mjs with all four TG_..._BOT_TOKEN and TG_..._WEBHOOK_SECRET environment variables set privately. The script registers both HTTPS webhook URLs using Telegram Bot API setWebhook and prints only status, never tokens.
+From a trusted local device, use scripts/register_nca_telegram_webhooks.mjs with all four TG_..._BOT_TOKEN and TG_..._WEBHOOK_SECRET environment variables set privately, plus `SUPABASE_URL` (required; production only via explicit `--prod`) and `TG_ADMIN_USER_IDS` for per-chat command scope. The script verifies both bots before registering either and verifies webhook URLs at the end. The script registers both HTTPS webhook URLs using Telegram Bot API setWebhook and prints only status, never tokens.
 
 Validate:
 - Viewer: /start, /today, /live
@@ -74,7 +76,7 @@ Use Telegram getWebhookInfo to troubleshoot if necessary. NEVER paste tokenized 
 
 ## Reminder delivery and retention
 
-Apply migrations in filename order before deploying these bot functions, including `20261221090000_audit2_telegram.sql` (admin bot tables, 10-minute update-dedup lease, delivery cooldown/file-cache, pulse lease, retention). The Viewer reminder pulse runs every 2 minutes, authenticated by its own private Vault secret; the Admin pulse also runs every 2 minutes with an overlap lease and 45-second budget. Up to 20 due reminders are handled per pulse, with a delivery lease and retry; a chat that blocked the bot has its reminders marked blocked (kept, cleared on unblock) instead of deleted. Telegram timeouts can have ambiguous delivery outcomes, so notifications use at-least-once delivery. Viewers must choose each match; there is no automatic mass subscription.
+Apply migrations in filename order before deploying these bot functions, including `20261221090000_audit2_telegram.sql` and `20261221120000_audit3_telegram.sql` (delivery-cooldown release RPC, search-token/pending-action tables, complete retention, idempotent pulse cron). The Viewer reminder pulse runs every 2 minutes, authenticated by its own private Vault secret; the Admin pulse also runs every 2 minutes with an overlap lease and 45-second budget. Up to 20 due reminders are handled per pulse, with a delivery lease and retry; a chat that blocked the bot has its reminders marked blocked (kept, cleared on unblock) instead of deleted. Telegram timeouts can have ambiguous delivery outcomes, so notifications use at-least-once delivery. Viewers must choose each match; there is no automatic mass subscription.
 
 Reminders are sent approximately ten minutes before kickoff, subject to scheduler and Telegram availability. Subscribing within ten minutes schedules the next available pulse (within ~2 minutes). Watch links bring the selected published match to the top of the Viewer; playback still requires a tap.
 
@@ -90,5 +92,7 @@ Private Admin channel/readiness alerts remain separate from Viewer reminders. Da
 4. Deploy `telegram-viewer`, `telegram-admin`, `telegram-connect`, then run the authenticated **Connect Telegram Bots** action (or `scripts/register_nca_telegram_webhooks.mjs` with `SUPABASE_URL` set). Connect derives the project from `SUPABASE_URL`, reports per-bot partial state, and fails the Admin bot if `TG_ADMIN_USER_IDS` is empty. Optionally pin `TELEGRAM_EXPECTED_PROJECT_REF` so a wrong-project deploy cannot repoint the bots.
 5. Verify with Admin `/testbot` and Viewer `/start`. After ~15 minutes with no errors, delete the `*_WEBHOOK_SECRET_PREV` secret.
 6. Scheduler pulse secrets rotate separately: replace the Vault secret and the matching `secret_sha256` row (`nca_viewer_scheduler` / `nca_bot_scheduler`) together; the Viewer pulse caches the hash in-isolate for up to 5 minutes.
+
+Setup verification (Supabase SQL editor): `select jobname, schedule, active from cron.job where jobname in ('nca-private-admin-pulse','nca-telegram-retention');` and `select count(*) from public.nca_bot_scheduler;` — both crons active and one scheduler row means pulses are wired.
 
 Structured logs to alert on: `secret_failure_threshold`, `telegram_dedup_completion_failed`, `viewer_reminder_pulse` / `admin_pulse` absence for >10 minutes, and `telegram_connect` failures.

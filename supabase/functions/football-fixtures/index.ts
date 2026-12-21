@@ -3,9 +3,11 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { englishFootballName } from "../_shared/football_names.mjs";
 import { readLimitedJson } from "../_shared/limited_body.mjs";
+import { allowRate } from "../_shared/rate_limit.mjs";
 
 // Provider quota cache (B2-24): 2-minute single-result cache per mode/date.
 const fixtureCache = new Map<string, { until: number; body: any }>();
+let deletedFixtureCache: { until: number; ids: Set<number> } | null = null;
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
@@ -35,7 +37,8 @@ Deno.serve(async (req) => {
     // Compatibility: some existing installs stored a football-data.org token
     // in API_FOOTBALL_KEY. We still try API-Football first, then reuse that
     // token as the football-data.org fallback only when no dedicated key exists.
-    const footballDataFallbackKey = footballDataKey ?? apiFootballKey;
+    // B3-33: never cross-send a provider key to another provider.
+    const footballDataFallbackKey = footballDataKey;
 
     if (!apiFootballKey && !footballDataKey) {
       return json(
@@ -73,14 +76,22 @@ Deno.serve(async (req) => {
     if (!Number.isFinite(dateMs) || Math.abs(dateMs - Date.now()) > 31 * 86400000) {
       return json({ error: "Fixture date is outside the supported window." }, 400);
     }
+    if (!allowRate("football-fixtures-admin", authHeader.slice(7, 39), 30)) {
+      return json({ error: "Too many fixture requests." }, 429);
+    }
+    const startedAt = Date.now();
     const cacheKey = mode + ":" + date;
     const cached = fixtureCache.get(cacheKey);
     if (cached && cached.until > Date.now()) return json(cached.body);
+    if (fixtureCache.size > 64) for (const [k, v] of fixtureCache) if (v.until <= Date.now()) fixtureCache.delete(k);
 
     // Paginate deleted-fixture suppression deterministically (B2-24);
     // overflow fails safe instead of silently un-suppressing fixtures.
     const deletedRows: any[] = [];
-    for (let offset = 0; ; offset += 1000) {
+    if (deletedFixtureCache && deletedFixtureCache.until > Date.now()) {
+      deletedRows.push(...[...deletedFixtureCache.ids].map((id) => ({ external_fixture_id: id })));
+    }
+    for (let offset = 0; deletedRows.length === 0; offset += 1000) {
       if (offset >= 10000) throw new Error("Deleted fixture list exceeds budget");
       const { data: page, error: pageError } = await userClient
         .from("matches")
@@ -98,6 +109,7 @@ Deno.serve(async (req) => {
         .map((row: any) => Number(row.external_fixture_id))
         .filter((id: number) => Number.isFinite(id)),
     );
+    deletedFixtureCache = { until: Date.now() + 300000, ids: deletedFixtureIds };
 
     const failures: Array<{ provider: string; error: string }> = [];
 
@@ -125,7 +137,7 @@ Deno.serve(async (req) => {
       }
     }
 
-    if (footballDataFallbackKey) {
+    if (footballDataFallbackKey && Date.now() - startedAt < 40000) {
       try {
         const result = await loadFootballDataFixtures(
           footballDataFallbackKey,
@@ -136,7 +148,7 @@ Deno.serve(async (req) => {
         if (result.fixtures.length > 0) {
           const body = { ...result, provider: "football_data_org",
             fallback_used: failures.length > 0,
-            compatibility_key_used: !footballDataKey && Boolean(apiFootballKey),
+            compatibility_key_used: false,
             primary_failure: failures[0]?.error ?? null };
           fixtureCache.set(cacheKey, { until: Date.now() + 120000, body });
           return json(body);
@@ -153,6 +165,7 @@ Deno.serve(async (req) => {
     }
 
     try {
+      if (Date.now() - startedAt > 45000) throw new Error("Fixture deadline exceeded");
       const sourceResult = await loadSourceFallbackFixtures({
         supabaseUrl,
         anonKey,

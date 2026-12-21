@@ -28,13 +28,6 @@ class ThemeModeButton extends StatelessWidget {
         return PopupMenuButton<ThemeMode>(
           tooltip: viewerText(context, 'Theme · $current', 'အသွင်အပြင် · $current'),
           icon: asListTile ? null : Icon(icon),
-          child: asListTile ? ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.palette_outlined),
-            title: Text(viewerText(context, 'Appearance', 'အသွင်အပြင်'), style: const TextStyle(fontWeight: FontWeight.w800)),
-            subtitle: Text(current),
-            trailing: Icon(icon),
-          ) : null,
           onSelected: controller.setMode,
           itemBuilder: (_) => [
             _item(
@@ -56,6 +49,13 @@ class ThemeModeButton extends StatelessWidget {
               controller.mode,
             ),
           ],
+          child: asListTile ? ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.palette_outlined),
+            title: Text(viewerText(context, 'Appearance', 'အသွင်အပြင်'), style: const TextStyle(fontWeight: FontWeight.w800)),
+            subtitle: Text(current),
+            trailing: Icon(icon),
+          ) : null,
         );
       },
     );

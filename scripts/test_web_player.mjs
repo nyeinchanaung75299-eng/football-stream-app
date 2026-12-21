@@ -27,7 +27,7 @@ function tapVideo({overlay, video}) {
   overlay.emit('pointerup', pointer);
 }
 
-function createHarness({ ios = true, streaming = true, webCrypto = true, nativeHls = true, plans = {}, attachGate, engineLoads, pageBase, licenseJwks = {} } = {}) {
+function createHarness({ ios = true, streaming = true, webCrypto = true, nativeHls = true, plans = {}, attachGate, engineLoads, pageBase, licenseJwks = {}, connection = { effectiveType: '4g' } } = {}) {
   let clock = 0, nextTimer = 1;
   const timers = new Map(), elements = new Map();
   const events = [], loads = [], plays = [], players = [], flvPlayers = [], logs = [], scripts = [], fetches = [];
@@ -165,7 +165,7 @@ function createHarness({ ios = true, streaming = true, webCrypto = true, nativeH
   const context = vm.createContext({
     window, document, shaka, mpegts, URL,
     ...(pageBase ? { location: new URL(pageBase) } : {}),
-    navigator: { userAgent: ios ? 'iPhone Safari' : 'Chrome Android', platform: ios ? 'iPhone' : 'Linux', maxTouchPoints: 1 },
+    navigator: { userAgent: ios ? 'iPhone Safari' : 'Chrome Android', platform: ios ? 'iPhone' : 'Linux', maxTouchPoints: 1, ...(connection ? { connection } : {}) },
     btoa: value => Buffer.from(value, 'binary').toString('base64'),
     fetch: async url => {
       fetches.push(String(url));
@@ -632,6 +632,12 @@ test('prewarming downloads only the Web engine and reuses it on first playback',
   await h.open([line]);
   assert.equal(h.scripts.length, 1, 'Opening should reuse the prewarmed engine');
   assert.deepEqual(h.plays, [line.url]);
+
+  // W3-9: unknown connection class (Safari/Firefox) must not prewarm-download.
+  const unknown = createHarness({ ios: false, engineLoads: ['ok'], connection: null });
+  unknown.window.prewarmFootballPlayer(JSON.stringify([line]));
+  await flush();
+  assert.equal(unknown.scripts.length, 0);
 });
 
 test('HLS aliases select native HLS on an extensionless protected URL', async () => {
@@ -1401,13 +1407,13 @@ test('untrusted metadata cannot become URL or credential telemetry', async () =>
   assert.ok(!JSON.stringify(h.events).includes('upstream.invalid'));
 });
 
-test('Chrome starts with conservative adaptive quality without imposing a resolution cap', async () => {
+test('Chrome starts with conservative adaptive quality and a W3-10 default resolution cap', async () => {
   const h = createHarness({ ios: false });
   await h.open([source('dash')]);
   const config = h.players[0].configurations.find(config => config.abr);
   assert.equal(config.abr.enabled, true);
   assert.equal(config.abr.defaultBandwidthEstimate, 800000);
-  assert.equal(config.abr.restrictions, undefined);
+  assert.equal(config.abr.restrictions.maxHeight, 1080);
   assert.equal(h.plays.length, 1);
 });
 

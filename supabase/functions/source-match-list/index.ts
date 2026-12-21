@@ -1,4 +1,4 @@
-import { websiteMatches, websiteStreams, experimentalMatches, isExperimentalFootballSource } from "../_shared/website_sources.mjs";
+import { websiteMatches, experimentalMatches, isExperimentalFootballSource } from "../_shared/website_sources.mjs";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { englishFootballName, firstFootballName, providerEnglishName, sourceFootballNames, englishStreamerName } from "../_shared/football_names.mjs";
@@ -10,7 +10,9 @@ import { footballHighlights } from '../_shared/football_highlights.mjs';
 
 import { crichdCombatMatches } from '../_shared/crichd_combat.mjs';
 import { readLimitedJson, readLimitedText } from '../_shared/limited_body.mjs';
+import { fetchPublicText as fetchText, parseJsonp } from '../_shared/fetch_jsonp.mjs';
 import { publicSourceUrl } from '../_shared/darkbyte_catalog.mjs';
+import { allowRate } from '../_shared/rate_limit.mjs';
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -67,6 +69,10 @@ Deno.serve(async (req) => {
       return json({ error: "Admin access required." }, 403);
     }
 
+    // B3-16/32 per-admin limit (direct calls bypass Worker gateway).
+    if (!allowRate("source-match-list-admin", authHeader.slice(7, 39), 30)) {
+      return json({ error: "Too many source requests. Try again shortly." }, 429);
+    }
     let body;
     try { body = await readLimitedJson(req, { limit: 262144, strict: true, allowEmpty: true, fallback: {} }); }
     catch (error: any) { return json({ error: "Invalid source request." }, error?.status || 400); }
@@ -79,10 +85,12 @@ Deno.serve(async (req) => {
     }
 
     if (source === 'crichd' && body.sport === 'combat') {
-      return json(await crichdCombatMatches({category:body.category}));
+      return cachedSourceResponse('crichd:' + String(body.category || ''),
+        async () => json(await crichdCombatMatches({category:body.category})));
     }
     if (isExperimentalFootballSource(source)) {
-      return json(await experimentalMatches(source));
+      return cachedSourceResponse('exp:' + source,
+        async () => json(await experimentalMatches(source)));
     }
 
     if (source === "sofascore") {
@@ -99,21 +107,15 @@ Deno.serve(async (req) => {
     }
 
     if (source === "arena") {
-      const payload = { ok: true, source, matches: await websiteMatches(source), generated_at: new Date().toISOString() };
-      return json(payload);
+      return cachedSourceResponse('arena', async () => json(
+        { ok: true, source, matches: await websiteMatches(source), generated_at: new Date().toISOString() }));
     }
-
-    if (source === "fawa") {
-      return await fawaMatches();
-    }
-    if (source === "cola") {
-      return await colaMatches();
-    }
-
-    return await jsonpMatches({
+    if (source === "fawa") return cachedSourceResponse('fawa', () => fawaMatches());
+    if (source === "cola") return cachedSourceResponse('cola', () => colaMatches());
+    return cachedSourceResponse(source, () => jsonpMatches({
       source: source === "yyzb" ? "yyzb" : "soco",
       url: source === "yyzb" ? YYZB_MATCHES_URL : SOCO_MATCHES_URL,
-    });
+    }));
   } catch (error) {
     // B2-43: generic error + correlation id; detail stays in server logs.
     const correlationId = crypto.randomUUID();
@@ -123,6 +125,30 @@ Deno.serve(async (req) => {
   }
 });
 
+// B3-32: 45s per-source result cache + single-flight.
+const sourceResultCache = new Map<string, { until: number; body: string }>();
+const sourceResultInflight = new Map<string, Promise<string>>();
+async function cachedSourceResponse(key: string, produce: () => Promise<Response>) {
+  const hit = sourceResultCache.get(key);
+  if (hit && hit.until > Date.now()) {
+    return new Response(hit.body, { headers: { ...corsHeaders,
+      "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
+  }
+  let pending = sourceResultInflight.get(key);
+  if (!pending) {
+    pending = produce().then(async (response) => {
+      const text = await response.text();
+      if (response.ok && sourceResultCache.size < 64) {
+        sourceResultCache.set(key, { until: Date.now() + 45000, body: text });
+      }
+      return text;
+    }).finally(() => sourceResultInflight.delete(key));
+    sourceResultInflight.set(key, pending);
+  }
+  const text = await pending;
+  return new Response(text, { headers: { ...corsHeaders,
+    "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
+}
 function normalizeSource(value: unknown): string | null {
   const source = String(value ?? "").trim().toLowerCase();
   if (!source) return "soco";
@@ -238,7 +264,7 @@ async function jsonpMatches(args: {
   source: "soco" | "yyzb";
   url: string;
 }) {
-  const payload = args.source==='yyzb'?await loadYyzbFootballCatalogue(fetchText):parseJsonp(await fetchText(`${args.url}?v=${Math.floor(Date.now()/60000)}`));
+  const payload = args.source==='yyzb'?await loadYyzbFootballCatalogue(fetchText):parseJsonp(await fetchText(args.url));
   const matches = sourceMatchRows(payload?.data ?? payload,
     (row: any) => isFootballSourceRow(row, { allowUnclassified: args.source === "soco" }))
     .map((row: any) => {
@@ -344,7 +370,7 @@ async function fetchColaMatchesPayloadFresh() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 25000);
   try {
-    const response = await fetch(`${COLA_API}?v=${Math.floor(Date.now()/60000)}`, {
+    const response = await fetch(COLA_API, {
       headers: {
         Accept: "application/json",
         "Accept-Language": "en-US,en;q=0.9",
@@ -524,18 +550,7 @@ function compareMatches(a: any, b: any) {
   return String(a.home_team ?? "").localeCompare(String(b.home_team ?? ""));
 }
 
-function absoluteFawaUrl(href: string) {
-  try {
-    return new URL(href, FAWA_HOME).toString();
-  } catch (_) {
-    return "";
-  }
-}
 
-function channelLabel(name: string) {
-  const channel = name.match(/---\s*(CH\s*\d+)\s*$/i);
-  return channel?.[1]?.toUpperCase() ?? "Main";
-}
 
 function stripTags(value: string) {
   return value.replace(/<[^>]*>/g, " ");
@@ -572,87 +587,20 @@ async function fetchFawaText(url: string) {
     }
   } catch (_) {}
 
-  let lastError: unknown = null;
-  for (const candidate of [...new Set(candidates)]) {
-    try {
-      return await fetchText(candidate);
-    } catch (error) {
-      lastError = error;
-    }
+  // B3-32: race variants, first success wins.
+  try {
+    return await Promise.any([...new Set(candidates)].map((candidate) => fetchText(candidate)));
+  } catch (error: any) {
+    const lastError = error?.errors?.[0] ?? error;
+    throw lastError instanceof Error ? lastError : new Error("Fawa source is unreachable.");
   }
+  let lastError: unknown = null;
 
   throw lastError instanceof Error
     ? lastError
     : new Error("Fawa source is unreachable.");
 }
 
-async function fetchText(url: string) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10000);
-
-  try {
-    let target = publicSourceUrl(url);
-    if (!target) throw new Error("Source address is unavailable.");
-    for (let hop = 0; hop <= 4; hop++) {
-      const response: Response = await fetch(target.href, {
-        headers: {
-          Accept: "application/javascript,application/json,text/html,text/plain,*/*",
-          "User-Agent":
-            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36 NCA-Admin/9.8",
-          "Accept-Language": "en-US,en;q=0.9",
-          "Cache-Control": "no-cache",
-          Pragma: "no-cache",
-        },
-        redirect: "manual",
-        signal: controller.signal,
-      });
-      if ([301, 302, 303, 307, 308].includes(response.status)) {
-        const location: string | null = response.headers.get("Location");
-        await response.body?.cancel();
-        target = location ? publicSourceUrl(new URL(location, target).href) : null;
-        if (!target || hop === 4) throw new Error("Source redirect is unavailable.");
-        continue;
-      }
-      if (!response.ok) {
-        throw new Error(`Source returned HTTP ${response.status}.`);
-      }
-      return await readLimitedText(response,
-        { limit: 6 * 1024 * 1024, signal: controller.signal });
-    }
-    throw new Error("Source redirect is unavailable.");
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function parseJsonp(text: string): any {
-  const trimmed = text.replace(/^\uFEFF/, "").trim().replace(/;\s*$/, "");
-
-  const candidates = [trimmed];
-
-  const firstParen = trimmed.indexOf("(");
-  const lastParen = trimmed.lastIndexOf(")");
-  if (firstParen >= 0 && lastParen > firstParen) {
-    candidates.push(trimmed.slice(firstParen + 1, lastParen).trim());
-  }
-
-  const assignment = trimmed.match(/^[\w.$]+\s*=\s*([\s\S]+)$/);
-  if (assignment?.[1]) candidates.push(assignment[1].trim());
-
-  const firstBrace = trimmed.indexOf("{");
-  const lastBrace = trimmed.lastIndexOf("}");
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
-  }
-
-  for (const candidate of candidates) {
-    try {
-      return JSON.parse(candidate.replace(/;\s*$/, ""));
-    } catch (_) {}
-  }
-
-  throw new Error("Source returned an invalid JSON/JSONP payload.");
-}
 
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {

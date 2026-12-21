@@ -39,6 +39,9 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
   DateTime? nextGuideBoundary(DateTime now) =>
       _lastGuide?.nextProgrammeBoundary(now);
   Object? _contentKey;
+  Object? _listingsKey;
+  Map<String, List<TvScheduleListing>> _listingsMemo = const {};
+  Map<String, String> _coverageMemo = const {};
   Widget? _retainedContent;
   static final _guideTheme = ThemeData.dark(useMaterial3: true).copyWith(
     colorScheme: ColorScheme.fromSeed(
@@ -70,9 +73,10 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
     super.initState();
     _loadGroupPositions();
     if (_lastGuide == null) {
-      TvScheduleService().loadCatalog().then((catalog) async {
-        // Avoid building two large lists when a warm guide arrives immediately.
-        await Future<void>.delayed(const Duration(milliseconds: 150));
+      // A3-13: only fetch catalog if guide has not arrived promptly.
+      Future<void>.delayed(const Duration(milliseconds: 900)).then((_) async {
+        if (!mounted || _lastGuide != null) return;
+        final catalog = await TvScheduleService().loadCatalog();
         if (mounted && _lastGuide == null) setState(() => _lastGuide = catalog);
       }).catchError((Object _) {});
     }
@@ -171,15 +175,19 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
           final activeGroup =
               counts.containsKey(selectedGroup) ? selectedGroup : 'All';
           final now = DateTime.now().toUtc();
-          final listingsByChannel = {
-            for (final channel in guide.channels)
-              channel.id: guide.liveAndUpcomingMatchListingsForChannel(channel,
-                  now: now),
-          };
-          final coverage = {
-            for (final channel in guide.channels)
-              channel.id: channel.coverageAt(now)
-          };
+          final memoKey = (identityHashCode(guide), now.millisecondsSinceEpoch ~/ 60000);
+          if (_listingsKey != memoKey) {
+            _listingsKey = memoKey;
+            _listingsMemo = {
+              for (final channel in guide.channels)
+                channel.id: guide.liveAndUpcomingMatchListingsForChannel(channel, now: now),
+            };
+            _coverageMemo = {
+              for (final channel in guide.channels) channel.id: channel.coverageAt(now)
+            };
+          }
+          final listingsByChannel = _listingsMemo;
+          final coverage = _coverageMemo;
           final channelListings = guide.channels
               .where((channel) =>
                   _focusedChannel == null || channel.id == _focusedChannel)
@@ -496,14 +504,18 @@ class _ChannelScheduleCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Card(
-        color: FootballGuideColors.card,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? FootballGuideColors.card
+            : Theme.of(context).colorScheme.surfaceContainerLow,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
-          side: const BorderSide(color: FootballGuideColors.border),
+          side: BorderSide(color: Theme.of(context).brightness == Brightness.dark
+              ? FootballGuideColors.border
+              : Theme.of(context).colorScheme.outlineVariant),
         ),
         margin: EdgeInsets.zero,
         child: Padding(
-          padding: const EdgeInsets.all(13),
+          padding: const EdgeInsets.all(10),
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
@@ -516,8 +528,10 @@ class _ChannelScheduleCard extends StatelessWidget {
                   Text(channel.name,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          color: FootballGuideColors.text,
+                      style: TextStyle(
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? FootballGuideColors.text
+                              : Theme.of(context).colorScheme.onSurface,
                           fontWeight: FontWeight.w900,
                           fontSize: 15)),
                   const SizedBox(height: 3),

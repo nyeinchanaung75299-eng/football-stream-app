@@ -37,13 +37,27 @@ export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date
   const imageRoute=/^\/(?:team-logos\/\d{1,12}|channel-logos\/[0-9a-fA-F-]{36})$/.test(path);
   const presentedKey=request.headers.get('apikey')||
     (imageRoute?incoming.searchParams.get('apikey'):null);
-  if(!apiKey||presentedKey!==apiKey)
+  // Constant-time compare (lengths first).
+  let keyDiff = !apiKey || !presentedKey || presentedKey.length !== apiKey.length ? 1 : 0;
+  if (!keyDiff) for (let i = 0; i < apiKey.length; i++) keyDiff |= presentedKey.charCodeAt(i) ^ apiKey.charCodeAt(i);
+  if(keyDiff)
    return json({error:'Public API key required.'},401);
   if(path==='/health'&&request.method==='GET')return json({ok:true,service:'viewer-network-api'},200);
   const spec=route(path,request.method);if(!spec)return json({error:'Route not available.'},404);
   const upstream=new URL(path,PUBLIC_ORIGIN);
-  const allowed=spec.image?['v']:['date','days','fresh','limit','offset','source_id','schedule_id','room_num'];
-  for(const name of allowed)if(incoming.searchParams.has(name))upstream.searchParams.set(name,incoming.searchParams.get(name));
+  // B3-26 per-route param allowlist + value validation for cache key.
+  const allowed=spec.image?[]
+   :path==='/tv-schedule'?['date','days','fresh']
+   :path.startsWith('/sources/')&&path.endsWith('/matches')?['date','limit','offset','fresh']
+   :['fresh'];
+  for(const name of allowed){
+   const value=incoming.searchParams.get(name); if(value===null)continue;
+   if(name==='date'&&!/^\d{4}-\d{2}-\d{2}$/.test(value))continue;
+   if(name==='days'&&!['1','3','7','8'].includes(value))continue;
+   if(name==='fresh'&&value!=='1')continue;
+   if(['limit','offset'].includes(name)&&(!/^\d{1,5}$/.test(value)||Number(value)>15000))continue;
+   upstream.searchParams.set(name,value);
+  }
   const fresh=incoming.searchParams.get('fresh')==='1'||/(?:^|,)\s*no-cache\b/i.test(request.headers.get('Cache-Control')||'');
   const cacheUrl=new URL(upstream);cacheUrl.searchParams.delete('fresh');
   // B2-35: normalize parameter order so equivalent catalogues share one
@@ -55,10 +69,8 @@ export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date
    'Cache-Control':spec.ttl&&!fresh?`public, max-age=${spec.ttl}`:'no-store'}});
   const hit=cache.get(cacheKey);
   if(!fresh&&spec.ttl&&hit&&hit.until>now())return reply(hit);
-  // Single-flight: concurrent misses/fresh requests for one catalogue share
-  // a single upstream fill instead of stampeding the Worker/Supabase.
-  const pending=inflight.get(cacheKey);
-  if(pending&&spec.ttl){try{return reply(await pending);}catch(_){/* fall through to own fill */}}
+  const negative=cache.get('neg:'+cacheKey);
+  if(negative&&negative.until>now())return json({error:'Public source temporarily unavailable.'},502);
   // B2-35: platform-set identity only; x-forwarded-for is spoofable on a
   // direct function call and would let callers rotate limiter buckets.
   const ip=(request.headers.get('cf-connecting-ip')||request.headers.get('x-real-ip')||'anonymous').trim().slice(0,100);
@@ -71,8 +83,10 @@ export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date
    limits.set(freshKey,freshBudget);
    if(++freshBudget.count>12)return json({error:'Please retry shortly.'},429);
   }
-  if(limits.size>1000)for(const [key,value] of limits)if(value.until<=now())limits.delete(key);
-  while(limits.size>1000)limits.delete(limits.keys().next().value);
+  if(limits.size>1000){let scanned=0;for(const [key,value] of limits){if(value.until<=now())limits.delete(key);if(++scanned>=256)break;}}
+  // B3-26 joiners counted above before awaiting the shared fill.
+  const pending=inflight.get(cacheKey);
+  if(pending&&spec.ttl){try{return reply(await pending);}catch(_){/* fall through to own fill */}}
   const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),spec.image?8000:15000);
   const fill=(async()=>{
   try {
@@ -83,7 +97,7 @@ export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date
     JSON.parse(body);headers['Content-Type']='application/json';
    }
    if(fresh)headers['Cache-Control']='no-cache';
-   let response=await fetcher(upstream.href,{method:request.method==='HEAD'?'GET':request.method,headers,body,
+   let response=await fetcher(upstream.href,{method:request.method,headers,body, // B3-26 HEAD stays HEAD
     redirect:'manual',signal:controller.signal});
    if(!response.ok&&path==='/sources/soco/matches'&&request.method!=='POST'){
     await response.body?.cancel();
@@ -119,14 +133,14 @@ export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date
       response=Response.json(publicData);
     }
    }
-   if(!response.ok){await response.body?.cancel();const failure=new Error('Upstream unavailable');failure.status=response.status>=400&&response.status<600?response.status:502;throw failure;}
+   if(!response.ok){await response.body?.cancel();const failure=new Error('Upstream unavailable');failure.status=response.status>=400&&response.status<600?response.status:502;failure.negative=response.status>=500;throw failure;}
    const type=response.headers.get('Content-Type')||'';
    if(spec.image?!/^image\/(?:png|jpe?g|webp)(?:;|$)/i.test(type):!/application\/json/i.test(type)){
     await response.body?.cancel();throw Error('Invalid public response');
    }
-   const bytes=await readBounded(response.body,spec.image?1048576:2097152);
+   const bytes=request.method==='HEAD'?new Uint8Array():await readBounded(response.body,spec.image?1048576:2097152);
    const entry={bytes,type,until:now()+spec.ttl*1000};
-   if(spec.ttl){
+   if(spec.ttl&&request.method!=='HEAD'){
     const old=cache.get(cacheKey);if(old)cachedBytes-=old.bytes.byteLength;
     cache.delete(cacheKey);cache.set(cacheKey,entry);cachedBytes+=bytes.byteLength;
     while(cache.size>128||cachedBytes>8388608){const key=cache.keys().next().value;cachedBytes-=cache.get(key).bytes.byteLength;cache.delete(key);}
@@ -139,7 +153,9 @@ export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date
    fill.finally(()=>{if(inflight.get(cacheKey)===fill)inflight.delete(cacheKey);}).catch(()=>{});
   }
   try{return reply(await fill);}
-  catch(error){return error?.status?json({error:'Public source temporarily unavailable.'},error.status)
+  catch(error){
+   if(spec.ttl&&cache.size<256&&(!error?.status||error.negative))cache.set('neg:'+cacheKey,{bytes:new Uint8Array(),type:'',until:now()+8000});
+   return error?.status?json({error:'Public source temporarily unavailable.'},error.status)
    :json({error:'Public source temporarily unavailable. Retry shortly.'},502);}
  };
 }

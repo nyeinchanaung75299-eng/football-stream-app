@@ -6,6 +6,7 @@
   <meta http-equiv="X-UA-Compatible" content="IE=Edge">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="description" content="NCA Admin — Manage live matches and TV channels">
+  <meta name="robots" content="noindex, nofollow">
   <meta name="theme-color" content="#f6f8f7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0A121C" media="(prefers-color-scheme: dark)">
   <meta name="mobile-web-app-capable" content="yes">
@@ -64,16 +65,41 @@
       if (completed) return;
       completed = true;
       if (shell) shell.remove();
+      // W3-32: strip the cache-busting reload param after boot.
+      try {
+        var url = new URL(window.location.href);
+        if (url.searchParams.has('reload')) {
+          url.searchParams.delete('reload');
+          window.history.replaceState(window.history.state, '', url.href);
+        }
+      } catch (_) {}
     }
     function warn(text) {
       if (completed) return;
       message.textContent = text;
       button.style.display = 'block';
     }
-    if (/^my(?:-|$)/i.test(navigator.language || '')) {
+    // W3-33: honour the viewer's saved language (same origin storage),
+    // then the browser language, like the viewer shell.
+    var savedLanguage = '';
+    try { savedLanguage = JSON.parse(localStorage.getItem('flutter.viewer_language_v1') || '""'); } catch (_) {}
+    var burmese = savedLanguage === 'my' ||
+      (savedLanguage !== 'en' && /^my(?:-|$)/i.test(navigator.language || ''));
+    if (burmese) {
       document.documentElement.lang = 'my';
       message.textContent = 'Admin website ဖွင့်နေပါတယ်…';
       button.textContent = 'ပြန်စမ်းမယ်';
+    }
+    // W3-33: feature-detect up front instead of an endless spinner.
+    var webgl = false;
+    try {
+      webgl = Boolean(document.createElement('canvas').getContext('webgl2') ||
+        document.createElement('canvas').getContext('webgl'));
+    } catch (_) {}
+    if (typeof WebAssembly === 'undefined' || !webgl) {
+      warn(burmese
+        ? 'ဒီ browser က NCA Admin web အတွက် ဟောင်းလွန်းပါတယ်။ Update လုပ်ပါ သို့မဟုတ် Android app သုံးပါ။'
+        : 'This browser is too old for NCA Admin web. Please update it or use the Android app.');
     }
     button.addEventListener('click', async function () {
       button.disabled = true;
@@ -81,12 +107,20 @@
       // W-51: cache-busting retry that also drops any service worker /
       // Cache Storage, so a stale bundle cannot loop.
       try {
+        // W3-32: only the admin scope + Flutter/NCA caches; viewer and
+        // admin share the Pages origin.
+        var scopePrefix = window.location.origin +
+          window.location.pathname.replace(/[^/]*$/, '');
         var registrations = (navigator.serviceWorker &&
           await navigator.serviceWorker.getRegistrations()) || [];
-        await Promise.all(registrations.map(function (r) { return r.unregister(); }));
+        await Promise.all(registrations
+          .filter(function (r) { return r.scope.indexOf(scopePrefix) === 0; })
+          .map(function (r) { return r.unregister(); }));
         if (window.caches) {
           var keys = await caches.keys();
-          await Promise.all(keys.map(function (k) { return caches.delete(k); }));
+          await Promise.all(keys
+            .filter(function (k) { return /^(flutter|nca)[-_]/i.test(k); })
+            .map(function (k) { return caches.delete(k); }));
         }
       } catch (_) {}
       var url = new URL(window.location.href);

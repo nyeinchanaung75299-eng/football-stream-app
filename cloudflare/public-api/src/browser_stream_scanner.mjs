@@ -13,7 +13,7 @@ function claimBrowserBudget(env) {
   const day = new Date().toISOString().slice(0, 10);
   if (day !== browserBudgetDay) { browserBudgetDay = day; browserBudgetUsed = 0; }
   const cap = Number(env.BROWSER_DAILY_BUDGET) > 0
-    ? Math.min(10000, Math.floor(Number(env.BROWSER_DAILY_BUDGET))) : 100;
+    ? Math.min(1000, Math.floor(Number(env.BROWSER_DAILY_BUDGET))) : 100;
   if (browserBudgetUsed >= cap) {
     console.warn(JSON.stringify({event:"browser_run_daily_budget_exhausted",day,cap}));
     return false;
@@ -202,7 +202,7 @@ export async function captureBrowserMedia(env,pageUrl,{
         const status=Number(msg.params?.response?.status);
         const validStatus=Number.isInteger(status)&&status>=100&&status<=599;
         if(msg.params?.type==="Document"){
-          diagnostics.pageResponses++;
+          diagnostics.pageResponses=Math.min(1000,diagnostics.pageResponses+1);
           // Only numeric status and bounded counts; never response bodies.
           if(validStatus)diagnostics.pageHttpStatus=status;
           if(status===401||status===403)diagnostics.deniedDocumentResponses++;
@@ -293,7 +293,8 @@ export async function captureBrowserMedia(env,pageUrl,{
     try{cdp?.close();}catch{}
     try{socket?.close();}catch{}
     if(session?.sessionId && browser?.closeSession){
-      try{await browser.closeSession(session.sessionId);}catch{}
+      try{await Promise.race([browser.closeSession(session.sessionId),
+        new Promise(resolve=>setTimeout(resolve,3000))]);}catch{} // B3-37 close deadline
     }
   }
 }
@@ -322,9 +323,6 @@ export async function handleBrowserStreamScan(request,env,{fetchImpl=fetch,allow
   if(allowRequest && !await allowRequest(request,env,"browser-media-detect",2)){
     return response({error:"Too many browser scans. Please try later."},429);
   }
-  if(!claimBrowserBudget(env)){
-    return response({error:"Daily browser scan budget reached. Please try tomorrow.",code:"browser_daily_budget"},429);
-  }
   let raw;
   try{
     raw = await readScanBody(request);
@@ -335,8 +333,12 @@ export async function handleBrowserStreamScan(request,env,{fetchImpl=fetch,allow
   if(raw?.authorized!==true)return response({error:"Page inspection permission required."},400);
   const target=rejectTarget(raw?.url);
   if(!target)return response({error:"A public HTTP(S) page URL is required."},400);
+  if(!claimBrowserBudget(env)){ // B3-37 validate before claiming budget
+    return response({error:"Daily browser scan budget reached. Please try tomorrow.",code:"browser_daily_budget"},429);
+  }
   try{
-    return response(await capture(env,target.href));
+    return response(await Promise.race([capture(env,target.href),
+      new Promise((_,reject)=>setTimeout(()=>reject(new Error('Browser scan deadline exceeded.')),25000))]));
   }catch(e){
     const message=String(e?.message||"Browser scan failed.");
     // Do not return raw exceptions, URLs or bearer tokens.

@@ -25,6 +25,7 @@
 
 ## Quality and architecture
 
+- [Operator scripts](OPERATOR_SCRIPTS.md) — local/manual tools index
 - [Quality gates](QUALITY_GATES.md) — lint/format/coverage/ratchet policy and deferred items
 - [Architecture](ARCHITECTURE.md) — current shape and the incremental target
 - [Channel logos](CHANNEL_LOGOS.md) — why `public/channel-logos/` stays in git for now

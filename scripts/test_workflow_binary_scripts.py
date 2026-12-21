@@ -195,14 +195,14 @@ class BudgetAndGuardTest(unittest.TestCase):
             "status": {"updated_at": now.isoformat()},
             "ci_web": {"overall": "success", "sha": "abc", "updated_at": now.isoformat()},
             "ci_mobile": {"overall": "success", "sha": "abc", "updated_at": now.isoformat()},
-            "web_bundle": {"source_commit": "abc"},
+            "web_bundle": {"source_commit": "abc", "built_at": now.isoformat()},
         }
         self.assertEqual(check_pipeline_staleness.check(fresh, now=now), [])
         stale = dict(fresh)
         stale["status"] = {"updated_at": (now - timedelta(hours=9)).isoformat()}
         stale["ci_web"] = {"overall": "failure", "sha": "abc"}
         problems = check_pipeline_staleness.check(stale, now=now)
-        self.assertEqual(len(problems), 2)
+        self.assertEqual(len(problems), 3)  # + missing ci updated_at (B3-60)
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ test('Today is filtered on the server before LIMIT, even with 100 earlier publis
   const filter=url.searchParams.get('and')||'';
   assert.match(filter,/kickoff_at.gte.2026-11-05T17:30:00.000Z/);
   assert.match(filter,/kickoff_at.lt.2026-11-06T17:30:00.000Z/);
-  assert.equal(url.searchParams.get('is_finished'),'eq.false');
+  assert.equal(url.searchParams.get('is_finished'),null); // T3-25 today includes finished
   assert.equal(url.searchParams.get('is_featured'),'eq.true');
   const rows=filter?[fixture]:[...old,fixture];
   return Response.json(rows.slice(0,Number(url.searchParams.get('limit'))));
@@ -42,7 +42,7 @@ test('Live is filtered in the database, not hidden behind earlier non-live match
   const url=new URL(input);
   if(url.host==='api.telegram.org')return Response.json({ok:true});
   assert.equal(url.searchParams.get('is_live'),'eq.true');
-  assert.equal(url.searchParams.get('limit'),'10');
+  assert.equal(url.searchParams.get('limit'),'25'); // T3-25 pagination headroom
   return Response.json([]);
  };
  await createTelegramHandler({mode:'viewer',env,fetcher,clock:()=>now})(request('/live'));
@@ -52,13 +52,14 @@ function dedupFixture(handler) {
  const rows=new Map();const deletes=[];
  const fetcher=async(input,init)=>{
   const url=new URL(input);const body=init.body?JSON.parse(init.body):null;
+  if(url.host==='api.telegram.org')return Response.json({ok:true});
   if(url.pathname.endsWith('claim_nca_bot_update')){
     const row=rows.get(body.p_update_id);
     if(row)return Response.json(row.completed?'completed':'busy');
     rows.set(body.p_update_id,{completed:false});return Response.json('claimed');
   }
   const key=Number(url.searchParams.get('update_id').slice(3));
-  if(init.method==='PATCH')rows.get(key).completed=true;
+  if(init.method==='PATCH'&&body.completed)rows.get(key).completed=true;
   if(init.method==='DELETE'){deletes.push(key);rows.delete(key);}
   return new Response(null,{status:204});
  };
@@ -137,7 +138,9 @@ test('unpublished/missing matches cannot get reminders; cancellation is scoped t
 });
 test('broken line reports validate the active line/channel and do not store playback credentials',async()=>{
  const {calls,features}=featuresFixture();
- const reply=await features.handle('broken:'+lineId,42);
+ const confirm=await features.handle('broken:'+lineId,42);
+ assert.match(confirm.text,/Confirm report/); // T3-23 confirm step
+ const reply=await features.handle('brokenok:'+lineId,42);
  assert.match(reply.text,/Report saved/);
  const body=calls.find(c=>c.method==='POST'&&c.url.pathname.endsWith('/rpc/add_viewer_report')).body;
  assert.deepEqual(body,{p_chat_id:42,p_channel_id:id,p_line_id:lineId});

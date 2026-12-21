@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'analytics_bridge.dart';
 import 'network_endpoints.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -22,6 +24,7 @@ class AnalyticsService {
 
   static bool _ready = false;
   static bool _optedOut = false;
+  static final List<(String, Map<String, Object>?)> _queue = [];
   static bool get optedOut => _optedOut;
 
   /// Reduce any host/URL to a route class; never send the hostname itself.
@@ -46,14 +49,26 @@ class AnalyticsService {
     Map<String, Object>? properties,
   ) {
     final result = <String, Object>{};
+    // V3-39: property allowlist; unknown keys (incl. native playerEvent
+    // passthrough) are dropped, strings capped.
+    const allowed = {
+      'manual', 'reason', 'current_build', 'latest_build', 'version',
+      'mandatory', 'sha256_verified', 'source', 'match_count', 'latency_ms',
+      'match_id', 'league', 'is_live', 'advertised_lines', 'viewer_tab',
+      'resolved_lines', 'resolution_ms', 'count', 'line_count',
+      'selected_index', 'stream_type', 'resolution',
+      'health_status', 'line_id', 'tap_to_first_frame_ms', 'startup_ms',
+      'buffering_ms', 'error_code', 'from_index', 'to_index',
+    };
     properties?.forEach((key, value) {
       final lower = key.toLowerCase();
-      if (lower == 'route' || lower == 'host' || lower == 'hostname') {
+      if (lower == 'route' || lower == 'host' || lower == 'hostname' ||
+          lower == 'url' || lower.endsWith('_url')) {
         result['route_class'] = routeClass(value.toString());
-      } else if (lower == 'url' || lower.endsWith('_url')) {
-        result['route_class'] = routeClass(value.toString());
-      } else {
-        result[key] = value;
+      } else if (allowed.contains(key)) {
+        result[key] = value is String && value.length > 64
+            ? value.substring(0, 64)
+            : value;
       }
     });
     return result;
@@ -64,6 +79,13 @@ class AnalyticsService {
       final prefs = await SharedPreferences.getInstance();
       _optedOut = prefs.getBool(_optOutKey) ?? false;
       if (_optedOut || _projectToken.isEmpty) return;
+      if (kIsWeb) {
+        // W3-4: single web init lives in the shell; Dart only bridges
+        // captures to it. No posthog_flutter setup on web.
+        _ready = true;
+        unawaited(capture('app opened'));
+        return;
+      }
       final config = PostHogConfig(_projectToken);
       config.host = _host;
       config.debug = kDebugMode;
@@ -75,6 +97,12 @@ class AnalyticsService {
       config.errorTrackingConfig.capturePlatformDispatcherErrors = false;
       await Posthog().setup(config).timeout(const Duration(seconds: 3));
       _ready = true;
+      // V3-39: flush events captured before the SDK was ready.
+      final queued = List.of(_queue);
+      _queue.clear();
+      for (final (event, properties) in queued) {
+        unawaited(_send(event, properties));
+      }
       // Super-properties also tag automatic exception events. Custom capture
       // properties alone only tagged our explicit events, leaving crashes
       // without an Admin/Viewer or Web/native breakdown.
@@ -95,7 +123,18 @@ class AnalyticsService {
   /// events; PostHog setup is skipped entirely on the next launch.
   static Future<void> setOptedOut(bool value) async {
     _optedOut = value;
-    if (value) _ready = false;
+    if (value) {
+      _ready = false;
+      _queue.clear();
+      // V3-39: actually stop the SDK, not only our explicit events.
+      try {
+        await Posthog().optOut().timeout(const Duration(seconds: 1));
+      } catch (error) {
+        debugPrint('[analytics] optOut failed: $error');
+      }
+    }
+    // W3-4: tell the web shell immediately so player events stop too.
+    if (kIsWeb) setAnalyticsOptOutWeb(value);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_optOutKey, value);
@@ -110,7 +149,11 @@ class AnalyticsService {
     String eventName, {
     Map<String, Object>? properties,
   }) {
-    if (!_ready || _optedOut) return Future<void>.value();
+    if (_optedOut) return Future<void>.value();
+    if (!_ready) {
+      if (_queue.length < 20) _queue.add((eventName, properties));
+      return Future<void>.value();
+    }
     unawaited(_send(eventName, properties));
     return Future<void>.value();
   }
@@ -120,6 +163,17 @@ class AnalyticsService {
     Map<String, Object>? properties,
   ) async {
     try {
+      if (kIsWeb) {
+        captureAnalyticsWeb(
+          eventName,
+          jsonEncode(<String, Object>{
+            'app': 'nca_viewer',
+            'platform': 'web',
+            ...sanitiseProperties(properties),
+          }),
+        );
+        return;
+      }
       await Posthog()
           .capture(
             eventName: eventName,

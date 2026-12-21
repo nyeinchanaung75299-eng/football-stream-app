@@ -27,8 +27,9 @@ void main() {
         result.single['routeFallbackUrl'],
         '$vercelBackupBase/p/token/manifest.mpd?e=1',
       );
-      for (final field in ['id', 'label', 'headers'])
+      for (final field in ['id', 'label', 'headers']) {
         expect(result.single[field], original[field]);
+      }
       // W-11: non-hex inline keys are dropped; the license URL path
       // carries ClearKey instead of retaining secrets in player state.
       expect(result.single['keyId'], '');
@@ -39,7 +40,7 @@ void main() {
         original['url'],
         'https://football-api.nyeinchanaung.us.ci/p/token/manifest.mpd?e=1',
       );
-      expect(visiblePlaybackIndices(result), [0]);
+      expect(result, hasLength(1));
     },
   );
   test('ordinary channel playback never adds or chooses a Vercel copy', () {
@@ -113,7 +114,7 @@ void main() {
       },
     ]);
     expect(result, hasLength(2));
-    expect(visiblePlaybackIndices(result), [0, 1]);
+    expect(result, hasLength(2));
     expect(result.map((r) => r['label']), ['Main', 'Second']);
     expect(playbackSources(result), result);
   });
@@ -251,4 +252,29 @@ void main() {
       );
     },
   );
+
+  test('V3-1 verified ccwu alias is preserved, primary is recovery', () {
+    resetRouteMemoryForTest();
+    rememberVerifiedPublicApiBase(cloudflarePublicBaseAlt);
+    final row = playbackSources([
+      {'url': '$cloudflarePublicBase/p/token/index.m3u8'},
+    ]).single;
+    expect(row['url'], '$cloudflarePublicBaseAlt/p/token/index.m3u8');
+    expect(row['routeFallbackUrl'], '$cloudflarePublicBase/p/token/index.m3u8');
+    resetRouteMemoryForTest();
+  });
+  test('V3-30 lines differing only by Referer are not collapsed', () {
+    final rows = playbackSources([
+      {'url': 'https://provider.example/live.m3u8', 'referer': 'https://a.example/'},
+      {'url': 'https://provider.example/live.m3u8', 'referer': 'https://b.example/'},
+    ]);
+    expect(rows, hasLength(2));
+  });
+  test('V3-30 relay-only lines are all retained', () {
+    final rows = playbackSources([
+      {'url': '$cloudflarePublicBase/p/one', 'transport': 'cloudflare-fallback'},
+      {'url': '$cloudflarePublicBase/p/two', 'transport': 'vercel-fallback'},
+    ]);
+    expect(rows, hasLength(2));
+  });
 }

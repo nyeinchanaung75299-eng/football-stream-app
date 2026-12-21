@@ -44,7 +44,9 @@ function pruneApkMaps(nowMs) {
 }
 let apkUploadsInFlight = 0;
 const APK_CHAT_COOLDOWN_MS = 2 * 60 * 1000;
-const APK_MAX_CONCURRENT_UPLOADS = 2;
+// T3-31: one 45MB buffer at a time bounds Edge memory.
+const APK_MAX_CONCURRENT_UPLOADS = 1;
+const highestBuildSeen = new Map(); // kind -> build (rollback guard)
 
 // T7: optional durable controls. When the caller passes env, cooldown is
 // claimed atomically in the DB (cross-isolate) and Telegram file_ids are
@@ -68,6 +70,31 @@ async function durableClaim(env, fetcher, kind, chatId) {
     return claimBody === "true" ? true : claimBody === "false" ? false : null;
   } catch (_) { return null; }
 }
+// T3-3: release the durable cooldown when delivery did not happen, so a
+// transient failure/busy does not lock the user out. Best effort: the
+// RPC is additive (migration audit3); pre-migration it simply no-ops.
+export async function releaseDurableClaim(env, fetcher, kind, chatId) {
+  if (!env?.SUPABASE_URL || !env?.SUPABASE_SERVICE_ROLE_KEY) return;
+  try {
+    const response = await fetcher(
+      env.SUPABASE_URL.replace(/\/+$/, "") + "/rest/v1/rpc/release_bot_delivery", {
+        method: "POST",
+        headers: { "Content-Type": "application/json",
+          apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+          Authorization: "Bearer " + env.SUPABASE_SERVICE_ROLE_KEY },
+        body: JSON.stringify({ p_kind: kind, p_chat_id: chatId }),
+        signal: AbortSignal.timeout(8000),
+      });
+    await response.body?.cancel().catch(() => {});
+  } catch (_) { /* cooldown expiry remains the fallback */ }
+}
+// T3-2: file_id values are bot-specific; scope the cache kind by the
+// (public) bot id prefix of the token so a bot/token change cannot
+// resurrect another bot's stale ids.
+export function botCacheKind(prefix, token) {
+  const botId = String(token || "").split(":")[0];
+  return /^[0-9]{5,20}$/.test(botId) ? prefix + "_" + botId : prefix;
+}
 async function durableFileId(env, fetcher, kind, sha, fileId) {
   if (!env?.SUPABASE_URL || !env?.SUPABASE_SERVICE_ROLE_KEY) return null;
   const base = env.SUPABASE_URL.replace(/\/+$/, "") + "/rest/v1/nca_bot_file_cache";
@@ -75,18 +102,24 @@ async function durableFileId(env, fetcher, kind, sha, fileId) {
     apikey: env.SUPABASE_SERVICE_ROLE_KEY,
     Authorization: "Bearer " + env.SUPABASE_SERVICE_ROLE_KEY };
   try {
+    if (fileId === false) { // T3-2: evict a stale cached id
+      const res = await fetcher(base + "?kind=eq." + kind + "&sha256=eq." + sha,
+        { method: "DELETE", headers, signal: AbortSignal.timeout(8000) });
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
     if (fileId) {
       await fetcher(base + "?on_conflict=kind,sha256", { method: "POST",
         headers: { ...headers, Prefer: "resolution=merge-duplicates,return=minimal" },
-        body: JSON.stringify({ kind: "apk_" + kind, sha256: sha, file_id: fileId,
+        body: JSON.stringify({ kind, sha256: sha, file_id: fileId,
           updated_at: new Date().toISOString() }),
         signal: AbortSignal.timeout(8000) });
       return fileId;
     }
-    const response = await fetcher(base + "?select=file_id&kind=eq.apk_" + kind +
+    const response = await fetcher(base + "?select=file_id&kind=eq." + kind +
       "&sha256=eq." + sha + "&limit=1", { headers, signal: AbortSignal.timeout(8000) });
     if (!response.ok) { await response.body?.cancel().catch(() => {}); return null; }
-    const rows = await readLimitedJson(response, { limit: 16384, fallback: null });
+    const rows = await readLimitedJson(response, { limit: 16384, fallback: null, allowArray: true });
     return Array.isArray(rows) && typeof rows[0]?.file_id === "string"
       ? rows[0].file_id : null;
   } catch (_) { return null; }
@@ -149,6 +182,9 @@ export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fe
     if (apkLastSent.get(chatKey) !== undefined &&
         !(error instanceof ReleaseDeliveryError && error.code === "cooldown"))
       apkLastSent.delete(chatKey);
+    // T3-3: durable claim follows the same rule (busy/failed != sent).
+    if (!(error instanceof ReleaseDeliveryError && error.code === "cooldown"))
+      await releaseDurableClaim(env, fetcher, "apk_" + kind, chatId);
     throw error;
   }
 }
@@ -182,6 +218,18 @@ async function deliverApk({ kind, chatId, token, fetcher, now, env, release, cha
     throw new ReleaseDeliveryError("invalid_release");
   }
 
+  // T3-31: rollback / freshness guards. A feed rollback to an older
+  // build than this isolate already delivered, a build below the
+  // owner-set floor, or a manifest dated in the future is refused.
+  const floor = Number(env?.[kind === "admin" ? "NCA_MIN_ADMIN_BUILD" : "NCA_MIN_VIEWER_BUILD"]);
+  if ((Number.isSafeInteger(floor) && floor > 0 && manifest.build_number < floor) ||
+      manifest.build_number < (highestBuildSeen.get(kind) || 0))
+    throw new ReleaseDeliveryError("stale_release");
+  const publishedAt = Date.parse(manifest.published_at || "");
+  if (manifest.published_at && (!Number.isFinite(publishedAt) ||
+      publishedAt > now() + 86400000))
+    throw new ReleaseDeliveryError("invalid_release");
+  highestBuildSeen.set(kind, Math.max(highestBuildSeen.get(kind) || 0, manifest.build_number));
   const caption = "📦 " + release.label + " v" + manifest.version_name +
     "\nARM64 • Build " + manifest.build_number +
     (manifestVerified
@@ -190,8 +238,9 @@ async function deliverApk({ kind, chatId, token, fetcher, now, env, release, cha
     "Install over an existing app only when its signing certificate matches.";
   // Reuse Telegram's stored copy for this exact verified release instead
   // of downloading and re-uploading up to 45MB per request.
-  const cachedFileId = apkFileIds.get(kind + ":" + manifest.sha256.toLowerCase()) ||
-    await durableFileId(env, fetcher, kind, manifest.sha256.toLowerCase());
+  const cacheKind = botCacheKind("apk_" + kind, token);
+  const cachedFileId = apkFileIds.get(cacheKind + ":" + manifest.sha256.toLowerCase()) ||
+    await durableFileId(env, fetcher, cacheKind, manifest.sha256.toLowerCase());
   if (cachedFileId) {
     const resent = await telegramApiFetch(fetcher, token, "sendDocument", {
       method: "POST",
@@ -199,13 +248,19 @@ async function deliverApk({ kind, chatId, token, fetcher, now, env, release, cha
       body: JSON.stringify({ chat_id: chatId, caption, document: cachedFileId }),
       signal: AbortSignal.timeout(30000),
     });
-    if (!resent.ok || (await readLimitedJson(resent, { limit: 262144, fallback: null }))?.ok !== true) {
-      apkFileIds.delete(kind + ":" + manifest.sha256.toLowerCase());
-      throw new ReleaseDeliveryError("telegram_upload_failed");
+    const resentBody = await readLimitedJson(resent, { limit: 262144, fallback: null });
+    if (resent.ok && resentBody?.ok === true) {
+      apkFileIds.set(cacheKind + ":" + manifest.sha256.toLowerCase(), cachedFileId);
+      apkLastSent.set(chatKey, now());
+      return { version: manifest.version_name, build: manifest.build_number, reused: true };
     }
-    apkFileIds.set(kind + ":" + manifest.sha256.toLowerCase(), cachedFileId);
-    apkLastSent.set(chatKey, now());
-    return { version: manifest.version_name, build: manifest.build_number, reused: true };
+    // T3-2: a chat that blocked the bot (403) does not invalidate the
+    // file_id; anything else means the cached id is stale, so evict it
+    // everywhere and fall through to one fresh verified upload.
+    if (resent.status === 403 || resentBody?.error_code === 403)
+      throw new ReleaseDeliveryError("chat_blocked");
+    apkFileIds.delete(cacheKind + ":" + manifest.sha256.toLowerCase());
+    await durableFileId(env, fetcher, cacheKind, manifest.sha256.toLowerCase(), false);
   }
   if (apkUploadsInFlight >= APK_MAX_CONCURRENT_UPLOADS)
     throw new ReleaseDeliveryError("busy");
@@ -251,8 +306,8 @@ async function deliverApk({ kind, chatId, token, fetcher, now, env, release, cha
     throw new ReleaseDeliveryError("telegram_upload_failed");
   const fileId = sentBody?.result?.document?.file_id;
   if (typeof fileId === "string" && fileId) {
-    apkFileIds.set(kind + ":" + manifest.sha256.toLowerCase(), fileId);
-    await durableFileId(env, fetcher, kind, manifest.sha256.toLowerCase(), fileId);
+    apkFileIds.set(cacheKind + ":" + manifest.sha256.toLowerCase(), fileId);
+    await durableFileId(env, fetcher, cacheKind, manifest.sha256.toLowerCase(), fileId);
   }
   apkLastSent.set(chatKey, now());
   return { version: manifest.version_name, build: manifest.build_number, reused: false };

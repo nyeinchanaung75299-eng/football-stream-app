@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 
 class AppTheme {
+  // Fonts slightly larger than the previous build (user report 2026-12-21):
+  // never shrink below design size; modest +5% floor, capped for layout.
+  static const minTextScale = 1.05;
+  static const maxTextScale = 1.35;
   static const _green = Color(0xFF16A34A);
 
   static ThemeData light() {
@@ -47,6 +51,15 @@ class AppTheme {
       // Myanmar glyphs fall back with roomier line height (Admin-33).
       fontFamilyFallback: const ['Noto Sans Myanmar', 'Padauk', 'sans-serif'],
       visualDensity: VisualDensity.compact,
+      textTheme: const TextTheme(
+        bodyLarge: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 16.5, height: 1.35),
+        bodyMedium: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 15, height: 1.35),
+        bodySmall: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 13, height: 1.3),
+        titleMedium: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 16.5, fontWeight: FontWeight.w700),
+        titleSmall: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 15, fontWeight: FontWeight.w700),
+        labelLarge: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 15, fontWeight: FontWeight.w800),
+        labelMedium: TextStyle(fontFamilyFallback: ['Noto Sans Myanmar', 'Padauk', 'sans-serif'], fontSize: 13, fontWeight: FontWeight.w700),
+      ),
       appBarTheme: AppBarTheme(
         centerTitle: false,
         elevation: 0,

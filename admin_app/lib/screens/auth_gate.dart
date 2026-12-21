@@ -32,6 +32,8 @@ class _AuthGateState extends State<AuthGate> {
   DateTime? _checkedAt;
   Timer? _recheckTimer;
   bool _deniedSignOutStarted = false;
+  _AdminAccess? _lastAccess;
+  String? _lastAccessUserId;
   int _verificationGeneration = 0;
 
   @override
@@ -67,6 +69,8 @@ class _AuthGateState extends State<AuthGate> {
       _bindWebCache(userId);
       _checkedUserId = null;
       _accessFuture = null;
+      _lastAccess = null;
+      _lastAccessUserId = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         closeAdminPrivateRoutes(context);
@@ -169,6 +173,10 @@ class _AuthGateState extends State<AuthGate> {
     _checkedAt = DateTime.now();
     _deniedSignOutStarted = false;
     _accessFuture = _checkAccess(userId).then((result) {
+      if (AdminIdentity.userId == userId) {
+        _lastAccess = result;
+        _lastAccessUserId = userId;
+      }
       if (result == _AdminAccess.denied && !_deniedSignOutStarted) {
         _deniedSignOutStarted = true;
         unawaited(AdminIdentity.signOut());
@@ -196,6 +204,8 @@ class _AuthGateState extends State<AuthGate> {
           _bindWebCache(null);
           _checkedUserId = null;
           _accessFuture = null;
+          _lastAccess = null;
+          _lastAccessUserId = null;
           return const LoginPage();
         }
 
@@ -207,6 +217,11 @@ class _AuthGateState extends State<AuthGate> {
           future: _accessFuture,
           builder: (context, accessSnapshot) {
             if (accessSnapshot.connectionState != ConnectionState.done) {
+              // A3-2: background recheck must not unmount Dashboard.
+              if (_lastAccess == _AdminAccess.allowed &&
+                  _lastAccessUserId == userId) {
+                return DashboardPage(key: ValueKey('admin-session-$userId'));
+              }
               return const Scaffold(
                 body: Center(child: CircularProgressIndicator()),
               );

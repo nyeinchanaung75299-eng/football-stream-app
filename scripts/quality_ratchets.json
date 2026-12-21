@@ -1,9 +1,12 @@
 {
-  "_comment": "Quality ratchets: counts may only shrink. Lower a ceiling when you fix instances; never raise one without documenting why in the PR. 2026-12-19 integration: ceilings set to integrated fix/combined-audit counts (viewer/admin/backend/quality branches merged; new best-effort catch sites in route/language/notification persistence are intentional). Q2-19 recount: source_text_asserts now counts only asserts on file contents (97), not all 172 assert.match/doesNotMatch calls (75 were behaviour asserts on responses/captions/URLs); see check_quality_ratchets.py.",
-  "silent_catch_admin": 97,
-  "silent_catch_viewer": 57,
+  "_comment": "Quality ratchets: counts may only shrink. Lower a ceiling when you fix instances; never raise one without documenting why in the PR. 2026-12-19 integration: ceilings set to integrated fix/combined-audit counts (viewer/admin/backend/quality branches merged; new best-effort catch sites in route/language/notification persistence are intentional). Q2-19 recount: source_text_asserts now counts only asserts on file contents (97), not all 172 assert.match/doesNotMatch calls (75 were behaviour asserts on responses/captions/URLs); see check_quality_ratchets.py. Q3-17: all-surface giants (18), empty catches, packages https; silent_catch_admin lowered 97->96. Audit3 integration: empty/silent catches in analytics/diagnostics/gateway/notifications now debugPrint (runtimeType only); ceilings lowered to integrated measured counts (empty 13/8, silent 94/56, https 43).",
+  "silent_catch_admin": 94,
+  "silent_catch_viewer": 56,
   "source_text_asserts": 97,
-  "https_literals_outside_endpoints": 49,
+  "https_literals_outside_endpoints": 43,
   "giant_dart_files_over_800_lines": 10,
-  "unused_dart_files": 0
+  "unused_dart_files": 0,
+  "giant_files_all_surfaces_over_800_lines": 18,
+  "empty_catch_admin": 13,
+  "empty_catch_viewer": 8
 }

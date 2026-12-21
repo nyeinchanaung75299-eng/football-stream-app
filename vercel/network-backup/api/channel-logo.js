@@ -9,22 +9,26 @@ const publicHeaders = {
 // CDN-cached and carry Retry-After.
 const reply = (message, status) => new Response(message, { status, headers: status === 429
   ? { ...publicHeaders, 'Retry-After': '60', 'Cache-Control': 'no-store' }
-  : { ...publicHeaders,
-      'Cache-Control': status === 404 ? 'public, max-age=60, stale-while-revalidate=300' : 'public, max-age=0',
-      'Vercel-CDN-Cache-Control': status === 404
-        ? 'public, s-maxage=300, stale-while-revalidate=600'
-        : 'public, s-maxage=30, stale-while-revalidate=60' } });
+  // W3-25: upstream 5xx is never CDN-cached, so a transient failure cannot
+  // pin a broken logo; only the 404 negative cache is shared.
+  : status >= 500
+    ? { ...publicHeaders, 'Cache-Control': 'no-store' }
+    : { ...publicHeaders,
+        'Cache-Control': status === 404 ? 'public, max-age=60, stale-while-revalidate=300' : 'public, max-age=0',
+        'Vercel-CDN-Cache-Control': status === 404
+          ? 'public, s-maxage=300, stale-while-revalidate=600'
+          : 'public, s-maxage=30, stale-while-revalidate=60' } });
 // Per-isolate soft limit (B2-18): unique-ID enumeration is bounded even
 // though successful images are CDN-cached for a day.
 const logoLimits = new Map();
 function allowLogo(request) {
-  const ip = (request.headers.get('x-real-ip') ||
-    (request.headers.get('x-forwarded-for') || '').split(',')[0] || 'unknown').trim().slice(0, 64);
+  const ip = (request.headers.get('x-real-ip') || '').trim().slice(0, 64); // B3-12 platform header only
   const now = Date.now();
   const id = ip + ':' + Math.floor(now / 60000);
+  if (!ip) return true; // no shared empty-IP bucket
   if (logoLimits.size > 4096) {
     for (const [key, value] of logoLimits) if (value.expiresAt <= now) logoLimits.delete(key);
-    while (logoLimits.size > 4096) logoLimits.delete(logoLimits.keys().next().value);
+    if (logoLimits.size >= 8192 && !logoLimits.has(id)) return false;
   }
   const current = logoLimits.get(id);
   if ((current?.count || 0) >= 240) return false;
@@ -43,26 +47,43 @@ export function imageSource(value) {
   return url;
 }
 
-async function cachedWorkerImage(request, path, versioned = false) {
+async function cachedWorkerImage(request, path, version = '') {
   const ifNoneMatch = request.headers.get('if-none-match');
   // W-36: timeout covers headers only; a slow client download of an
   // already-accepted image must not be killed mid-body.
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 7500);
   let response;
-  try {
-    response = await fetch('https://football-api.nyeinchanaung.us.ci' + path, {
-    signal: AbortSignal.any([request.signal, controller.signal]),
-    method: request.method === 'HEAD' ? 'HEAD' : 'GET',
-    headers: {Accept: 'image/png,image/jpeg,image/webp',
-      ...(ifNoneMatch ? {'If-None-Match': ifNoneMatch} : {})},
-    redirect: 'error',
+  const fetchImage = (method) => fetch(
+    'https://football-api.nyeinchanaung.us.ci' + path, {
+      signal: AbortSignal.any([request.signal, controller.signal]),
+      method,
+      headers: {Accept: 'image/png,image/jpeg,image/webp',
+        ...(ifNoneMatch ? {'If-None-Match': ifNoneMatch} : {})},
+      redirect: 'error',
     });
+  try {
+    response = await fetchImage(request.method === 'HEAD' ? 'HEAD' : 'GET');
+    // W3-25: if the Worker refuses HEAD, prove existence with a GET whose
+    // body is cancelled after headers instead of failing the HEAD (the
+    // body is never relayed for HEAD below).
+    if (request.method === 'HEAD' && [405, 501].includes(response.status)) {
+      await response.body?.cancel();
+      response = await fetchImage('GET');
+      await response.body?.cancel();
+      response = new Response(null, { status: response.status,
+        headers: response.headers });
+    }
   } finally { clearTimeout(timer); }
   // S4: propagate the worker ETag/304 so revalidation stays header-only
   // even on the Vercel fallback path.
   const etag = response.headers.get('etag');
-  // Versioned (?v=<hash>) logos never change: cache immutably.
+  // W3-25: a caller-supplied ?v= is only a claim. Immutable caching is
+  // granted only when v actually matches the upstream ETag (the content
+  // hash); a fake/mismatched v gets the normal day-long cache instead of
+  // pinning a stale logo for a year.
+  const versioned = Boolean(version && etag &&
+    etag.replace(/^W\//, '').replaceAll('"', '').startsWith(version));
   const cacheControl = versioned
     ? 'public, max-age=31536000, immutable'
     : 'public, max-age=3600, stale-while-revalidate=86400';
@@ -86,7 +107,8 @@ async function cachedWorkerImage(request, path, versioned = false) {
   const bounded = reader ? new ReadableStream({
     async pull(stream) {
       try {
-        const { done, value } = await reader.read();
+        const { done, value } = await Promise.race([reader.read(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('Image body idle timeout')), 15000))]);
         if (done) { stream.close(); return; }
         size += value.byteLength;
         if (size > maxImageBytes) throw new Error('Image too large');
@@ -112,12 +134,47 @@ export function imageType(data) {
   return null;
 }
 
-async function downloadImage(source) {
-  const upstream = await fetch(source, {
+async function downloadImage(source, headOnly = false) {
+  // W3-25/B3-12: HEAD is answered with an upstream HEAD and never
+  // downloads the full body; only if the legacy host refuses HEAD
+  // (405/501) do we issue a GET, and then the body is cancelled after
+  // headers instead of downloading the whole image to throw it away.
+  let upstream = await fetch(source, {
+    method: headOnly ? 'HEAD' : 'GET',
     redirect: 'error',
     signal: AbortSignal.timeout(7500),
     headers: { Accept: 'image/png,image/jpeg,image/webp' },
   });
+  if (headOnly && [405, 501].includes(upstream.status)) {
+    await upstream.body?.cancel();
+    upstream = await fetch(source, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(7500),
+      headers: { Accept: 'image/png,image/jpeg,image/webp' },
+    });
+    const type = upstream.headers.get('Content-Type') || '';
+    await upstream.body?.cancel();
+    if (!upstream.ok || !/^image\/(png|jpe?g|webp)(?:;|$)/i.test(type)) {
+      throw new Error('Image unavailable');
+    }
+    return new Response(null, { status: 200, headers: {
+      ...publicHeaders, 'Content-Type': type,
+      'Cache-Control': 'public, max-age=3600, stale-while-revalidate=86400',
+      'Vercel-CDN-Cache-Control': 'public, s-maxage=86400, stale-while-revalidate=86400',
+    } });
+  }
+  if (headOnly) {
+    const type = upstream.headers.get('Content-Type') || '';
+    await upstream.body?.cancel();
+    if (!upstream.ok || !/^image\/(png|jpe?g|webp)(?:;|$)/i.test(type)) {
+      throw new Error('Image unavailable');
+    }
+    return new Response(null, { status: 200, headers: {
+      ...publicHeaders, 'Content-Type': type,
+      'Cache-Control': 'public, max-age=3600, stale-while-revalidate=86400',
+      'Vercel-CDN-Cache-Control': 'public, s-maxage=86400, stale-while-revalidate=86400',
+    } });
+  }
   if (!upstream.ok || Number(upstream.headers.get('Content-Length') || 0) > maxImageBytes) {
     await upstream.body?.cancel();
     throw new Error('Image unavailable');
@@ -147,13 +204,13 @@ async function downloadImage(source) {
 
 const legacyHits = new Map();
 function allowLegacy(request) {
-  const ip = (request.headers.get('x-real-ip') ||
-    (request.headers.get('x-forwarded-for') || '').split(',')[0] || '').trim().slice(0, 64);
+  const ip = (request.headers.get('x-real-ip') || '').trim().slice(0, 64);
   const id = ip + ':' + Math.floor(Date.now() / 60000);
+  if (!ip) return true;
   if (legacyHits.size > 4096) {
     const now = Date.now();
     for (const [key, value] of legacyHits) if (value.expiresAt <= now) legacyHits.delete(key);
-    while (legacyHits.size >= 8192) legacyHits.delete(legacyHits.keys().next().value);
+    if (legacyHits.size >= 8192 && !legacyHits.has(id)) return false;
   }
   const current = legacyHits.get(id);
   if ((current?.count || 0) >= 60) return false;
@@ -161,7 +218,9 @@ function allowLegacy(request) {
   return true;
 }
 
-export function OPTIONS() {
+export function OPTIONS(request) {
+  // W3-3: preflight still costs an invocation; share the logo soft cap.
+  if (request && !allowLogo(request)) return reply('Too many image requests', 429);
   return new Response(null, { status: 204, headers: { ...publicHeaders,
     'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
     'Access-Control-Max-Age': '86400', 'Cache-Control': 'public, max-age=86400' } });
@@ -182,9 +241,13 @@ export async function GET(request) {
       return await cachedWorkerImage(request, '/team-logos/' + team);
     } else if (id && /^[0-9a-fA-F-]{36}$/.test(id)) {
       const version = query.get('v');
-      const suffix = version && /^[a-f0-9]{24,64}$/.test(version)
-        ? '?v=' + version : '';
-      return await cachedWorkerImage(request, '/channel-logos/' + id + suffix, Boolean(suffix));
+      const validVersion = version && /^[a-f0-9]{24,64}$/.test(version)
+        ? version : '';
+      // W3-25/B3-12: an unverified ?v= is not forwarded upstream (no
+      // immutable cache variants there) and earns immutable caching
+      // here only when it matches the upstream ETag in
+      // cachedWorkerImage; a fake/mismatched v gets the normal cache.
+      return await cachedWorkerImage(request, '/channel-logos/' + id, validVersion);
     } else if (!id && query.has('url')) {
       // Keep previously published URLs working without an open URL proxy.
       source = imageSource(query.get('url'));
@@ -198,7 +261,7 @@ export async function GET(request) {
       limited.headers.set('Retry-After', '60');
       return limited;
     }
-    const image = await downloadImage(source);
+    const image = await downloadImage(source, request.method === 'HEAD');
     return request.method === 'HEAD'
       ? new Response(null, { status: image.status, headers: image.headers }) : image;
   } catch (error) {

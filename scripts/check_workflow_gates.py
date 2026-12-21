@@ -8,8 +8,12 @@ some workflow, workflow references point at real files, and the
 hygiene rules from audit2 (version-free names, pinned runners, anchored
 publish tokens, retention, timeouts, SHA-pinned actions) hold.
 
-Tag-pinned actions are listed as warnings, not failures: repo policy
-(docs/QUALITY_GATES.md) is version-tag first, SHA-pin via Dependabot.
+Q3-5: markers must appear in executable run:/uses: content (a comment
+or paths: entry does not count), blocking gates must not sit in a
+continue-on-error step, and tag-pinned actions FAIL (all actions are
+SHA-pinned since Q3-13). PR workflows need concurrency (Q3-12),
+app-surface workflows must trigger on packages/** (Q3-1), and the dead
+master trigger must not return (Q3-34).
 """
 import re
 import sys
@@ -38,8 +42,37 @@ REQUIRED_GATE_MARKERS = (
     "test_backend_hardening",
     "test_web_workers",
     "test_telegram_audit2",
+    "check_pubspec_parity",
+    "check_duplicate_lib_ratchet",
+    "check_ruff_ratchet",
+    "check_deployed_drift",
+    "run_admin_coverage_chunks",
 )
 REQUIRED_WORKFLOWS = ("security-scan.yml", "drift-check.yml")
+# Gates that must be blocking: their step may not carry continue-on-error.
+BLOCKING_MARKERS = ("check_test_wiring", "check_quality_ratchets", "check_coverage_floor",
+                    "check_docs", "check_workflow_gates", "check_size_budgets",
+                    "check_pubspec_parity", "check_duplicate_lib_ratchet",
+                    "check_ruff_ratchet", "gitleaks", "shellcheck")
+PACKAGES_PATH_WORKFLOWS = ("build-apks.yml", "deploy-web.yml", "verify-ios-player-ui.yml",
+                           "project-source-backup.yml", "verify-customer-backup.yml")
+
+
+def executable_steps(text):
+    """Yield (step_text, is_continue_on_error) per workflow step."""
+    steps, current = [], None
+    for line in text.splitlines():
+        if re.match(r"^\s*- (name|uses|run):", line):
+            if current is not None:
+                steps.append(current)
+            current = [line]
+        elif current is not None:
+            current.append(line)
+    if current is not None:
+        steps.append(current)
+    for lines in steps:
+        body = "\n".join(l for l in lines if not l.strip().startswith("#"))
+        yield body, "continue-on-error: true" in body
 PR_TRIGGER_WORKFLOWS = (
     "deploy-web.yml",
     "deploy-cloudflare-public-api.yml",
@@ -55,19 +88,33 @@ def problems() -> tuple[list[str], list[str]]:
     # Guards invoked through `make quality-guards` count as wired when a
     # workflow calls that target (Q2-34 local/CI parity).
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
-    everything = ("\n".join(files.values()) + "\n" + makefile).lower()
+    # Q3-5: executable text only -- comments and paths: do not count.
+    step_bodies = [body for text in files.values() for body, _ in executable_steps(text)]
+    everything = ("\n".join(step_bodies) + "\n" + makefile).lower()
     if "make quality-guards" not in everything:
         found.append("no workflow calls `make quality-guards`")
     for marker in REQUIRED_GATE_MARKERS:
         if marker not in everything:
-            found.append(f"documented gate {marker!r} is not referenced by any workflow")
+            found.append(f"documented gate {marker!r} is not in any executable workflow step")
+    for text in files.values():
+        for body, coe in executable_steps(text):
+            if coe:
+                for marker in BLOCKING_MARKERS:
+                    if marker in body.lower():
+                        found.append(f"blocking gate {marker!r} is in a continue-on-error step")
+    for name in PACKAGES_PATH_WORKFLOWS:
+        if "packages/" not in files.get(name, ""):
+            found.append(f"{name}: packages/** missing from trigger paths (Q3-1)")
+    verify_text = files.get("verify-apps.yml", "")
+    if verify_text.count("packages/") < 2:
+        found.append("Verify Apps changes-detection does not cover packages/ for both apps (Q3-1)")
     for name in REQUIRED_WORKFLOWS:
         if name not in files:
             found.append(f"required workflow {name} does not exist")
     for name in PR_TRIGGER_WORKFLOWS:
         if "pull_request:" not in files.get(name, ""):
             found.append(f"{name} has no pull_request trigger (Q2-06/W-44/T28)")
-    verify = files.get("verify-admin-stream-detector.yml", "")
+    verify = files.get("verify-apps.yml", "")
     if "name: Verify Apps" not in verify:
         found.append("PR gate workflow is not named 'Verify Apps' (Q2-30)")
     if "all-checks:" not in verify:
@@ -88,6 +135,10 @@ def problems() -> tuple[list[str], list[str]]:
             found.append(f"{name}: no explicit permissions block")
         if "timeout-minutes:" not in text:
             found.append(f"{name}: no job timeout (Q2-27)")
+        if "pull_request:" in text and "concurrency:" not in text:
+            found.append(f"{name}: PR workflow without concurrency (Q3-12)")
+        if '"master"' in text or "'master'" in text or "[master]" in text:
+            found.append(f"{name}: dead master trigger (Q3-34)")
         lines = text.splitlines()
         for index, line in enumerate(lines):
             if "uses: actions/upload-artifact@" in line:
@@ -96,9 +147,9 @@ def problems() -> tuple[list[str], list[str]]:
                     found.append(f"{name}:{index + 1}: upload-artifact without retention-days (Q2-27)")
             match = re.search(r"uses:\s*([\w.-]+/[\w.-]+)@(\S+)", line)
             if match and not re.fullmatch(r"[0-9a-f]{40}", match.group(2)):
-                warnings.append(
+                found.append(
                     f"{name}:{index + 1}: {match.group(1)}@{match.group(2)} "
-                    "is tag-pinned; SHA-pin via Dependabot"
+                    "is tag-pinned; SHA-pin it (Q3-13)"
                 )
         for script in sorted(set(re.findall(r"scripts/[\w./-]+\.(?:py|mjs|sh|java)", text))):
             if not (ROOT / script).is_file():
@@ -106,6 +157,10 @@ def problems() -> tuple[list[str], list[str]]:
         for workflow in sorted(set(re.findall(r"gh workflow run ([\w.-]+\.yml)", text))):
             if workflow not in files:
                 found.append(f"{name}: dispatches missing workflow {workflow}")
+        # Q3-28: local composite actions must exist in the repo.
+        for action in sorted(set(re.findall(r"uses:\s*(\./[\w./-]+)", text))):
+            if not (ROOT / action / "action.yml").is_file():
+                found.append(f"{name}: local action {action} has no action.yml")
     return found, warnings
 
 

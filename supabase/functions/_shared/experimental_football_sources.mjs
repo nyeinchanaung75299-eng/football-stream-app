@@ -647,26 +647,45 @@ export async function tflixPublicMedia(html, page, {fetcher = fetch} = {}) {
     if (channels.length >= 6) break;
   }
   const lines = [];
-  for (const channel of channels) {
-    try {
-      const read = await readPublicSource(channel.embed, {fetcher,
-        allowedHosts: [new URL(channel.embed).hostname],
-        referer: page, timeoutMs: 2500});
-      for (const url of publishedMediaUrls(read.text, read.url)) {
-        if (!/\.m3u8$/i.test(new URL(url).pathname)) continue;
-        lines.push({url, stream_type: 'hls',
-          label: 'TFlix' + (channel.name ? ' • ' + channel.name : '') +
-            (channel.quality ? ' ' + channel.quality : ''),
-          referer: channel.embed, origin: new URL(channel.embed).origin});
-        break;
-      }
-    } catch (_) { /* One dead embed must not hide the others. */ }
-  }
+  const deadline = Date.now() + 8000; // B3-38 overall deadline, parallel embeds
+  const settled = await Promise.allSettled(channels.map(async (channel) => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw Error('TFlix deadline exceeded');
+    const read = await readPublicSource(channel.embed, {fetcher,
+      allowedHosts: [new URL(channel.embed).hostname],
+      referer: page, timeoutMs: Math.min(2500, remaining)});
+    for (const url of publishedMediaUrls(read.text, read.url)) {
+      if (!/\.m3u8$/i.test(new URL(url).pathname)) continue;
+      return {url, stream_type: 'hls',
+        label: 'TFlix' + (channel.name ? ' • ' + channel.name : '') +
+          (channel.quality ? ' ' + channel.quality : ''),
+        referer: channel.embed, origin: new URL(channel.embed).origin};
+    }
+    return null;
+  }));
+  for (const result of settled) if (result.status === 'fulfilled' && result.value) lines.push(result.value);
   return lines;
 }
 
 
+const experimentalCache = new Map();
+const experimentalInflight = new Map();
+// Test hook: 45s cache must not leak between fixture scenarios.
+export function _resetExperimentalCache(){experimentalCache.clear();experimentalInflight.clear();}
 export async function experimentalMatches(source, {fetcher = fetch, now = Date.now} = {}) {
+  // B3-38: 45s result cache + single-flight per source.
+  const hit = experimentalCache.get(source);
+  if (hit && hit.until > Date.now()) return hit.value;
+  const pending = experimentalInflight.get(source);
+  if (pending) return pending;
+  const fill = experimentalMatchesOnce(source, {fetcher, now}).then((value) => {
+    if (experimentalCache.size < 32) experimentalCache.set(source, {until: Date.now() + 45000, value});
+    return value;
+  }).finally(() => experimentalInflight.delete(source));
+  experimentalInflight.set(source, fill);
+  return fill;
+}
+async function experimentalMatchesOnce(source, {fetcher = fetch, now = Date.now} = {}) {
   let site = experimentalFootballSites[source];
   if (!site) throw Error("Unsupported source");
   if (source === 'tflix') return tflixMatches(site, {fetcher, now});
@@ -687,8 +706,9 @@ export async function experimentalMatches(source, {fetcher = fetch, now = Date.n
   const embedded = publicFixtureJsonRows(html,site,source,catalog);
   const candidates = new Map();
   const anchors = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  let anchorsScanned = 0;
   for (const hit of html.matchAll(anchors)) {
-    if (candidates.size >= 250) break;
+    if (candidates.size >= 250 || ++anchorsScanned > 2000) break; // B3-38 cap
     // Football league links contain "vs" too. These are not fixture cards.
     const href = hit[1].match(/\bhref\s*=\s*["']([^"']+)["']/i)?.[1];
     const page = href && allowedPageUrl(href.replace(/&amp;/gi, "&"), site);

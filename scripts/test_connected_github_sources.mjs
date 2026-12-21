@@ -4,6 +4,8 @@ import {createHash} from 'node:crypto';
 import {NEW_GITHUB_SOURCES,HUB_GITHUB_SOURCES,normalizeGithubDocument,readGithubDocuments} from '../supabase/functions/_shared/github_source_formats.mjs';
 import {githubCatalogEntries,fetchConnectedGithubCatalog} from '../supabase/functions/_shared/connected_github_catalog.mjs';
 import {parseRepositoryMatches,mergeRepositoryMatches} from '../supabase/functions/_shared/repository_matches.mjs';
+import {_resetRepositoryTreesCache} from '../supabase/functions/_shared/repository_trees.mjs';
+test.beforeEach(()=>_resetRepositoryTreesCache());
 const sha='a'.repeat(40),url='https://cdn.example.org/sports.m3u8';
 const eventInfo={teamA:'Newcastle',teamB:'Arsenal',eventName:'Premier League',eventCat:'Football',startTime:'2026/11/21 17:30:00 +0000'};
 test('connected committed formats expose native lines through the existing catalog and fixture flow',async()=>{
@@ -55,6 +57,7 @@ test('unchanged source rows are reused and unavailable source rows are retained 
  const repositories=['darkbyteprojects/iptv_png',...HUB_GITHUB_SOURCES.map(x=>x.repository)];
  const previous=repositories.map((repository,i)=>({id:'cached-'+i,streams:[],event_meta:{source_repository:repository,source_revision:sha,catalog_schema_version:3,source_parser_version:6}}));
  for(const missing of [false,true]){
+  _resetRepositoryTreesCache(); // each fixture is a fresh mirror scenario
   let calls=0;
   const result=await fetchConnectedGithubCatalog({previous,fetcher:async address=>{
    calls++;assert(address.endsWith('/repository-trees.json'));

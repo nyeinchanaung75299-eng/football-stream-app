@@ -94,8 +94,9 @@ void main() {
           await tester.pumpWidget(const SizedBox());
         },
         () => MockClient((request) async {
-          if (!request.url.path.endsWith('/matches'))
+          if (!request.url.path.endsWith('/matches')) {
             return http.Response('{}', 404);
+          }
           hosts.add(request.url.host);
           if (request.url.host == 'football-api.nyeinchanaung.us.ci') {
             return http.Response('{}', 503);
@@ -137,8 +138,9 @@ void main() {
             await tester.pumpWidget(const SizedBox());
           },
           () => MockClient((request) async {
-            if (!request.url.path.endsWith('/matches'))
+            if (!request.url.path.endsWith('/matches')) {
               return http.Response('{}', 404);
+            }
             if (fail) return http.Response('{}', 503);
             return http.Response(
               jsonEncode({
@@ -178,8 +180,9 @@ void main() {
             await tester.pumpWidget(const SizedBox());
           },
           () => MockClient((request) async {
-            if (!request.url.path.endsWith('/matches'))
+            if (!request.url.path.endsWith('/matches')) {
               return http.Response('{}', 404);
+            }
             return http.Response(
               jsonEncode({
                 'matches': empty ? [] : [match],

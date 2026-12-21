@@ -36,7 +36,11 @@ def check(web_dir: Path, max_age_hours: float, now: datetime | None = None) -> l
         problems.append("matches.json mirror is missing")
     else:
         try:
-            data = json.loads(matches.read_text(encoding="utf-8"))
+            if matches.stat().st_size > 16 * 1024 * 1024:
+                problems.append("matches.json mirror exceeds size budget")
+                data = []
+            else:
+                data = json.loads(matches.read_text(encoding="utf-8"))
             if not isinstance(data, (list, dict)):
                 problems.append("matches.json is not a JSON list/object")
         except (OSError, json.JSONDecodeError) as error:
@@ -62,9 +66,18 @@ def check(web_dir: Path, max_age_hours: float, now: datetime | None = None) -> l
     if sources.is_dir():
         for mirror in sorted(sources.glob("*.json")):
             try:
+                if mirror.stat().st_size > 8 * 1024 * 1024:
+                    problems.append(f"sources/{mirror.name} exceeds size budget")
+                    continue
                 data = json.loads(mirror.read_text(encoding="utf-8"))
                 if not isinstance(data, dict) or not isinstance(data.get("matches"), list):
                     problems.append(f"sources/{mirror.name} has no matches list")
+                else:
+                    stamp = data.get("updated_at") or data.get("generated_at")
+                    if stamp:
+                        age = (now - parse_time(str(stamp))).total_seconds() / 3600
+                        if age > max_age_hours or age < -1:
+                            problems.append(f"sources/{mirror.name} mirror is stale/future ({age:.1f}h)")
             except (OSError, json.JSONDecodeError) as error:
                 problems.append(f"sources/{mirror.name} is unreadable: {error}")
     manifest_path = web_dir / "releases/latest.json"
@@ -81,6 +94,14 @@ def check(web_dir: Path, max_age_hours: float, now: datetime | None = None) -> l
             for field in REQUIRED_MANIFEST_FIELDS:
                 if field not in manifest:
                     problems.append(f"release manifest is missing field {field!r}")
+            if not isinstance(manifest.get("version_name"), str):
+                problems.append("release manifest version_name is not a string")
+            if not isinstance(manifest.get("build_number"), int):
+                problems.append("release manifest build_number is not an integer")
+            if not isinstance(manifest.get("size_bytes"), int):
+                problems.append("release manifest size_bytes is not an integer")
+            if not isinstance(manifest.get("sha256"), str) or len(str(manifest.get("sha256"))) != 64:
+                problems.append("release manifest sha256 is not a 64-char hash")
             apk = apk_path.read_bytes()
             if manifest.get("size_bytes") != len(apk):
                 problems.append("release APK size does not match updater manifest")

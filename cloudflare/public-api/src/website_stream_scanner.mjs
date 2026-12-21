@@ -62,7 +62,7 @@ export function extractStreamLinks(raw, pageUrl, cap=35) {
         type,
         // These are suggested browser page context values, NOT intercepted
         // request headers. No cookies, authorization or DRM keys are read.
-        referer:base.href,
+        referer:base.origin+base.pathname, // B3-37 strip query tokens
         origin:base.origin,
       });
     } catch {}
@@ -118,9 +118,11 @@ async function boundedResponseBody(response, maxBytes) {
   return {text:new TextDecoder().decode(result),truncated};
 }
 
-async function loadPage(address,kind,fetchImpl) {
+async function loadPage(address,kind,fetchImpl,deadline=Date.now()+25000) {
   const controller=new AbortController();
-  const timer=setTimeout(()=>controller.abort(),SCAN_TIMEOUT_MS);
+  const remaining=deadline-Date.now();
+  if(remaining<=0)throw new Error('Scan deadline exceeded.');
+  const timer=setTimeout(()=>controller.abort(),Math.min(SCAN_TIMEOUT_MS,remaining));
   try {
     let uri=address;
     for(let i=0;i<3;i++){
@@ -250,7 +252,8 @@ export async function handleWebsiteStreamScan(request,env,{fetchImpl=fetch,allow
     }],count:1,notes:"Direct media URL; playback not verified."});
   }
   try {
-    const page=await loadPage(target.href,"page",fetchImpl);
+    const scanDeadline=Date.now()+25000; // B3-37 overall, below relay timeout
+    const page=await loadPage(target.href,"page",fetchImpl,scanDeadline);
     let found=extractStreamLinks(page.text,page.url);
     let partial=page.partial;
     const visited=new Set([page.url]);
@@ -268,16 +271,14 @@ export async function handleWebsiteStreamScan(request,env,{fetchImpl=fetch,allow
         resources.push({url:address.href,kind});
       } catch{}
     }
-    for(const res of resources) {
-      try{
-        const result=await loadPage(res.url,res.kind,fetchImpl);
-        if(result.partial) partial=true;
-        for(const link of extractStreamLinks(result.text,page.url))
-          if(!found.some(x=>x.url===link.url))found.push(link);
-      }catch{
-        // Optional scripts/iframes may fail independently.
-      }
-      if(found.length>=35)break;
+    const resourceResults=await Promise.allSettled(resources.map(res=>
+      loadPage(res.url,res.kind,fetchImpl,scanDeadline)));
+    for(const settled of resourceResults) {
+      if(settled.status!=='fulfilled')continue;
+      const result=settled.value;
+      if(result.partial) partial=true;
+      for(const link of extractStreamLinks(result.text,page.url))
+        if(!found.some(x=>x.url===link.url))found.push(link);
     }
     let playerDiagnostics=null;
     if(!found.length) {

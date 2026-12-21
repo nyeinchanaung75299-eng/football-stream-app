@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -54,6 +55,8 @@ def release_metadata(label: str, apk: Path, version: str, *, apksigner: str, aap
         # can trace APK -> commit without feed archaeology.
         'signing_cert_sha256': cert_digest,
         'source_commit': os.environ.get('GITHUB_SHA', ''),
+        # T3-31: freshness for bot rollback/staleness checks.
+        'published_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
         'notes': RELEASE_NOTES.get((label, version), f'NCA {label} {version} update.'),
     }
     if label == 'Admin':

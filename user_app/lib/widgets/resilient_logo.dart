@@ -25,10 +25,12 @@ class ResilientLogo extends StatefulWidget {
   final double? width, height;
   final BoxFit fit;
 
-  static final Set<String> _failedHosts = {};
+  // V3-5: failure memory is per-URL (404) or per-host with a short TTL
+  // (transport), never session-long host poisoning from one bad badge.
+  static final Map<String, DateTime> _failedUntil = {};
 
   @visibleForTesting
-  static void resetFailedHostsForTest() => _failedHosts.clear();
+  static void resetFailedHostsForTest() => _failedUntil.clear();
 
   @override
   State<ResilientLogo> createState() => _ResilientLogoState();
@@ -69,8 +71,12 @@ class _ResilientLogoState extends State<ResilientLogo> {
         .toList();
     // Prefer hosts that have not failed this session; keep failed ones as
     // a last resort only when nothing else exists.
+    final now = DateTime.now();
+    ResilientLogo._failedUntil.removeWhere((_, until) => !until.isAfter(now));
     final fresh = all
-        .where((url) => !ResilientLogo._failedHosts.contains(Uri.parse(url).host))
+        .where((url) =>
+            !ResilientLogo._failedUntil.containsKey(url) &&
+            !ResilientLogo._failedUntil.containsKey(Uri.parse(url).host))
         .toList();
     return fresh.isNotEmpty ? fresh : all;
   }
@@ -78,15 +84,21 @@ class _ResilientLogoState extends State<ResilientLogo> {
   void _armTimeout() {
     _timeout?.cancel();
     if (_index >= _urls.length) return;
-    _timeout = Timer(const Duration(seconds: 4), () => _advance(failed: true));
+    _timeout = Timer(const Duration(seconds: 3), () => _advance(failed: true));
   }
 
-  void _advance({required bool failed}) {
+  void _advance({required bool failed, bool notFound = false}) {
     if (!mounted || _index >= _urls.length) return;
     if (failed) {
-      final host = Uri.tryParse(_urls[_index])?.host;
-      if (host != null && host.isNotEmpty) {
-        ResilientLogo._failedHosts.add(host);
+      final url = _urls[_index];
+      final host = Uri.tryParse(url)?.host;
+      if (notFound) {
+        // A 404 says nothing about the host; remember only this URL.
+        ResilientLogo._failedUntil[url] =
+            DateTime.now().add(const Duration(minutes: 10));
+      } else if (host != null && host.isNotEmpty) {
+        ResilientLogo._failedUntil[host] =
+            DateTime.now().add(const Duration(minutes: 5));
       }
     }
     setState(() => _index++);
@@ -130,10 +142,13 @@ class _ResilientLogoState extends State<ResilientLogo> {
             child: widget.fallback,
           );
         },
-        errorBuilder: (_, __, ___) {
+        errorBuilder: (_, error, ___) {
           // Advance after this frame; errorBuilder runs during build.
+          final status = error is NetworkImageLoadException
+              ? error.statusCode
+              : null;
           WidgetsBinding.instance.addPostFrameCallback(
-            (_) => _advance(failed: true),
+            (_) => _advance(failed: true, notFound: status == 404),
           );
           return SizedBox(
             width: widget.width,

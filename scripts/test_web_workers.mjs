@@ -92,11 +92,30 @@ test('W-43 altare serves catalogue with zero KV and HEAD/OPTIONS', async () => {
 test('W-37/W-38/W-39 web-entry caches stamped assets, deep-links, secures admin', () => {
   const cfg = JSON.parse(readFileSync(new URL('../vercel/web-entry/vercel.json', import.meta.url)));
   const headerText = JSON.stringify(cfg.headers);
-  assert.match(headerText, /immutable/);
+  // B3: unverified ?v= gets a bounded cache, never immutable.
+  assert.doesNotMatch(headerText, /immutable/);
+  assert.match(headerText, /stale-while-revalidate=604800/);
   assert.match(headerText, /frame-ancestors 'none'/);
   assert.match(headerText, /X-Content-Type-Options/);
-  assert.equal(cfg.redirects, undefined);
-  assert.ok(cfg.rewrites.some(r => r.source.includes('admin/:path') &&
-    r.destination.endsWith('/admin/index.html')));
+  // W3-1: admin redirects to the Cloudflare mirror instead of consuming
+  // Vercel bandwidth; W3-5 root deep links boot the viewer shell.
+  assert.ok(cfg.redirects.some(r => r.source === '/admin' &&
+    r.destination.includes('/admin/')));
+  assert.ok(!cfg.rewrites.some(r => r.destination.includes('/admin/')),
+    'admin must not be proxied through Vercel');
   assert.ok(cfg.rewrites.some(r => r.source === '/' && r.destination.endsWith('/index.html')));
+  assert.ok(cfg.rewrites.some(r => r.source === '/:path([^.]*)'));
+  // W3-6/B3: long ?v= cache only on asset extensions, never HTML/JSON.
+  const immutable = cfg.headers.filter(h =>
+    h.headers.some(x => x.value.includes('stale-while-revalidate=604800')));
+  assert.ok(immutable.length >= 1);
+  for (const rule of immutable) {
+    assert.ok(!/html|json/.test(rule.source), rule.source);
+    assert.ok(rule.has?.some(h => h.type === 'query' && h.key === 'v'));
+  }
+  // W3-5: exact admin paths deny framing too.
+  for (const source of ['/admin', '/football-stream-app/admin']) {
+    assert.ok(cfg.headers.some(h => h.source === source &&
+      h.headers.some(x => x.key === 'X-Frame-Options' && x.value === 'DENY')), source);
+  }
 });

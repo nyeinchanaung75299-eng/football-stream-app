@@ -1,7 +1,6 @@
 import 'dart:async';
 import '../services/myanmar_time.dart';
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/function_gateway.dart';
 import '../services/channel_reachability.dart';
@@ -34,6 +33,7 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
   Object? _derivedKey;
   Map<String, int> _counts = const {};
   List<Map<String, dynamic>> _filtered = const [];
+  bool _truncated = false;
 
   @override
   void initState() { super.initState(); _pollJob(); }
@@ -54,6 +54,7 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
             .range(offset, offset + 499).timeout(const Duration(seconds: 15));
         result.addAll(List<Map<String, dynamic>>.from(page));
         if (page.length < 500) return result;
+        if (offset + 500 >= 10000) _truncated = true; // A3-12 cap actually hit
       }
       return result;
     }
@@ -239,10 +240,12 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
               style: Theme.of(context).textTheme.labelMedium,
             ),
           ),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-            child: Text('HTTP, manifest and segment checks are separate from video decoding. Test Video verifies frames on this device.'),
-          ),
+          if (_truncated)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+              child: Text('Catalog is large: showing first 10,000 rows. Search/filter to narrow.',
+                  style: TextStyle(fontSize: 12)),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 5, 14, 4),
             child: Column(
@@ -395,7 +398,7 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
                             ' • Segment: ${line['segment_status'] ?? 'not_tested'}'
                             '\nVideo: ${line['playback_status'] == 'verified' ? 'DECODE VERIFIED' : line['playback_status'] == 'failed' ? 'FAILED ON DEVICE' : 'NOT VERIFIED'}'
                             '${line['playback_device']==null?'':' • ${line['playback_device']}'}'
-                            '\n${line['last_checked_at'] == null ? 'HTTP not checked' : DateFormat('dd MMM, h:mm a').format((DateTime.tryParse(line['last_checked_at'].toString()) ?? DateTime.now()).toLocal())}'
+                            '\n${line['last_checked_at'] == null ? 'HTTP not checked' : myanmarLabel(DateTime.tryParse(line['last_checked_at'].toString()) ?? DateTime.now())}'
                             '\nA failed server HTTP probe does not prove device video failed.'
                           ),
                           trailing: IconButton(tooltip:line['configuration_status']=='requires_drm'?'Configure DRM':'Test Video',

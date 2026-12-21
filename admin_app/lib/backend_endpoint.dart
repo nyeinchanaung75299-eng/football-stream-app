@@ -11,14 +11,10 @@ String? _selectedBackend;
 String? get selectedBackend => _selectedBackend;
 bool get usesVercelBackend => _selectedBackend == vercelBackupBase;
 
-/// A-01: route by the VPN signal instead of racing direct Supabase against
-/// the free-plan Vercel relay with a 150ms delay (which touched Vercel on
-/// every cold start and could pin the whole session to it).
-///  - VPN on: direct only; Vercel is probed only after direct fails.
-///  - VPN off: Vercel first (direct is usually ISP-blocked); direct is the
-///    fallback if the relay fails, so login still recovers.
-///  - Unknown (web/iOS): direct gets a 1.5s head start before Vercel is
-///    probed; a remembered route for this same network state goes first.
+/// A3-1: VPN-off is only a hint, never proof direct/CF is unreachable
+/// (shared vpn_route policy). Direct always gets a short 1.5s gate first;
+/// Vercel (free plan) is probed only after that gate fails/times out.
+/// A remembered Vercel route is likewise only used after the direct gate.
 /// Only a real GoTrue health response can be selected.
 Future<String> resolveSupabaseUrl({
   required String directUrl,
@@ -27,7 +23,8 @@ Future<String> resolveSupabaseUrl({
   bool? vpnActive,
 }) async {
   final direct = directUrl.replaceAll(RegExp(r'/+$'), '');
-  final vpn = vpnActive ?? VpnRoute.active;
+  // vpnActive intentionally does not reorder routes (A3-1).
+  final _ = vpnActive ?? VpnRoute.active;
 
   Future<bool> healthy(String base, String path, Duration timeout) async {
     final client = http.Client();
@@ -56,23 +53,9 @@ Future<String> resolveSupabaseUrl({
     return base;
   }
 
-  if (vpn == true) {
-    if (await directOk()) return choose(direct);
-    if (await vercelOk()) return choose(vercelBackupBase);
-    return choose(direct);
-  }
-  if (vpn == false) {
-    if (await vercelOk()) return choose(vercelBackupBase);
-    if (await directOk()) return choose(direct);
-    return choose(direct);
-  }
-  // Unknown network: remembered route first (still health-checked), else
-  // direct with a head start so a healthy direct route never touches Vercel.
-  if (preferredBase == vercelBackupBase) {
-    if (await vercelOk()) return choose(vercelBackupBase);
-    if (await directOk()) return choose(direct);
-    return choose(direct);
-  }
+  // preferredBase is a hint only; direct gate runs first regardless.
+  final _preferredHint = preferredBase;
+  assert(_preferredHint == null || _preferredHint.isNotEmpty);
   final directFuture = directOk();
   final raced = await Future.any<bool?>([
     directFuture.then<bool?>((ok) => ok),

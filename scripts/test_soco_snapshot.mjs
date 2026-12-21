@@ -19,7 +19,8 @@ test('failed refreshes and ordinary reads do not renew a successful snapshot',as
  // B2-32: unchanged snapshots keep their generated_at (KV put skipped),
  // so freshness bound is 25 minutes; still finite, never renewed by reads.
  assert.deepEqual(await readSocoSnapshot(e,{now:now+16*60000}),before);
- assert.equal(await readSocoSnapshot(e,{now:now+26*60000}),null);
+ assert.deepEqual(await readSocoSnapshot(e,{now:now+26*60000}),before); // B3-07 max age 40m
+ assert.equal(await readSocoSnapshot(e,{now:now+41*60000}),null);
 });
 test('successful empty provider data removes previous matches',async()=>{
  const e=env();await refreshSocoSnapshot(e,{now,fetcher:async()=>new Response(fixture)});
@@ -29,7 +30,8 @@ test('successful empty provider data removes previous matches',async()=>{
 test('browser budget exhaustion never opens a browser or publishes empty success',async()=>{
  const e=env();await e.SOURCE_SNAPSHOTS.put('browser-budget-'+new Date(now).toISOString().slice(0,10),'300000');
  e.BROWSER={quickAction:()=>{assert.fail('budget must block browser launch');}};
- assert.deepEqual(await refreshSocoSnapshot(e,{now,fetcher:async()=>new Response('',{status:403})}),{ok:false,reason:'daily_browser_budget'});
+ const budget=await refreshSocoSnapshot(e,{now,fetcher:async()=>new Response('',{status:403})});
+ assert.equal(budget.ok,false);assert.equal(budget.reason,'daily_browser_budget');assert.equal(budget.kv_puts,0);
  assert.equal(await readSocoSnapshot(e,{now}),null);
 });
 test('viewer reads are served from in-isolate cache, not a KV get per request',async()=>{

@@ -12,7 +12,6 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../analytics_service.dart';
 import '../native_playback_progress.dart';
-import '../playback_routes.dart';
 import '../widgets/player_server_rail.dart';
 import '../widgets/compact_stream_line_title.dart';
 import '../widgets/ios_compact_player_controls.dart';
@@ -144,7 +143,9 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       : 'Zoom';
   bool get _portraitChannel =>
       widget.sources.isNotEmpty &&
-      widget.sources.first['portraitStart'] == true;
+      widget.sources[widget.selectedIndex
+                  .clamp(0, widget.sources.length - 1)]['portraitStart'] ==
+              true;
   NativePlaybackProgress? _progress;
   final Stopwatch _attemptClock = Stopwatch();
   Duration? _bufferStartedAt;
@@ -153,10 +154,11 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
   @override
   void initState() {
     super.initState();
-    if (_portraitChannel)
+    if (_portraitChannel) {
       unawaited(
         SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]),
       );
+    }
     WidgetsBinding.instance.addObserver(this);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
@@ -282,8 +284,9 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
 
     _subscriptions.add(
       _player.stream.error.listen((_) {
-        if (_disposed || !_acceptProgress || !_foreground || _userPaused)
+        if (_disposed || !_acceptProgress || !_foreground || _userPaused) {
           return;
+        }
         // libmpv may report recoverable network details while its cache is
         // refilling. Give an already-playing line a brief recovery window.
         if (_progress?.started == true) {
@@ -447,12 +450,20 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
 
   Map<String, String> _headersFor(Map<String, dynamic> source) {
     final headers = <String, String>{};
+    // V3-31: sanitise every header (CRLF/length), not only User-Agent.
+    bool safeHeader(String value) =>
+        value.isNotEmpty &&
+        value.length <= 2048 &&
+        !value.contains('\r') &&
+        !value.contains('\n');
     final referer = (source['referer'] ?? '').toString().trim();
     final origin = (source['origin'] ?? '').toString().trim();
-    if (referer.startsWith('http://') || referer.startsWith('https://')) {
+    if (safeHeader(referer) &&
+        (referer.startsWith('http://') || referer.startsWith('https://'))) {
       headers['Referer'] = referer;
     }
-    if (origin.startsWith('http://') || origin.startsWith('https://')) {
+    if (safeHeader(origin) &&
+        (origin.startsWith('http://') || origin.startsWith('https://'))) {
       headers['Origin'] = origin;
     }
     final userAgent = (source['userAgent'] ?? '').toString().trim();
@@ -605,8 +616,9 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       if (key.isNotEmpty) {
         // This key is the already-authorized per-line key supplied by Admin.
         // FFmpeg's DASH demuxer consumes it locally; it is never logged.
-        if (!await property('demuxer-lavf-o', 'cenc_decryption_key=$key'))
+        if (!await property('demuxer-lavf-o', 'cenc_decryption_key=$key')) {
           return false;
+        }
       }
     }
     // V20: preserve the user's chosen rate across lines.
@@ -709,8 +721,9 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
         widget.sources.isEmpty ||
         !_foreground ||
         _userPaused ||
-        _recoveryRequestedFor == _playbackToken)
+        _recoveryRequestedFor == _playbackToken) {
       return;
+    }
     // Claim this generation synchronously. A delayed error and watchdog cannot
     // both switch lines, and a stuck old open cannot disable the new deadline.
     _recoveryRequestedFor = _playbackToken;
@@ -771,8 +784,10 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
   // original preference order (failed lines are already excluded).
   int _fallbackRank(int index) {
     final type = _sourceType(widget.sources[index]);
+    // V3-31: HLS first on fallback (portable + adaptive on metered links).
     return switch (type) {
-      'hls' || 'dash' || 'mp4' || 'auto' => 0,
+      'hls' => 0,
+      'dash' || 'mp4' || 'auto' => 1,
       'flv' => 9,
       _ => 6,
     };
@@ -793,8 +808,13 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       ..sort((a, b) {
         final rank = _fallbackRank(a).compareTo(_fallbackRank(b));
         if (rank != 0) return rank;
-        final resolution =
-            _resolutionHeight(b).compareTo(_resolutionHeight(a));
+        // Prefer a mid resolution (~720p) over the heaviest line.
+        int distance(int i) {
+          final h = _resolutionHeight(i);
+          return h == 0 ? 360 : (h - 720).abs();
+        }
+
+        final resolution = distance(a).compareTo(distance(b));
         return resolution != 0 ? resolution : a.compareTo(b);
       });
 
@@ -848,7 +868,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
   }
 
   Future<void> _pickLine() async {
-    final visible = visiblePlaybackIndices(widget.sources);
+    final visible = List<int>.generate(widget.sources.length, (i) => i);
     if (!mounted || visible.isEmpty) return;
     final colors = Theme.of(context).colorScheme;
     final picked = await showModalBottomSheet<int>(

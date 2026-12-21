@@ -75,7 +75,7 @@ class QualityGuardsTest(unittest.TestCase):
                 "scripts/check_coverage_floor.py", "--app", "admin_app", str(lcov)
             )
             self.assertEqual(ok.returncode, 0, ok.stdout)
-            self.assertIn("floor 44.00%", ok.stdout)
+            self.assertIn("floor 46.00%", ok.stdout)
             lcov.write_text("SF:lib/a.dart\nLF:10\nLH:4\nend_of_record\n")
             bad = run(
                 "scripts/check_coverage_floor.py", "--app", "user_app", str(lcov)

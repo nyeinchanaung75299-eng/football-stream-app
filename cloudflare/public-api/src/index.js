@@ -10,6 +10,8 @@ const MATCH_FIELDS = [
 ];
 
 const SOFT_RATE_LIMITS = new Map();
+const WS_CONNECTIONS = new Map();
+const INVALID_TOKEN_COUNTS = new Map();
 const PLAYBACK_SESSION_AAD = new TextEncoder().encode(
   "nca-playback-session-v1",
 );
@@ -19,7 +21,7 @@ const MANIFEST_BODY_TIMEOUT_MS = 10000;
 const MAX_METADATA_BYTES = 2 * 1024 * 1024;
 const MAX_ADMIN_REQUEST_BYTES = 512 * 1024;
 const ADMIN_UPSTREAM_TIMEOUT_MS = 55000;
-const VIEWER_LOOKUPS = new WeakMap();
+const VIEWER_LOOKUPS = new Map(); // B3-55 module-level, not env-keyed
 // This guide only supplies public programme metadata. It is deliberately kept
 // separate from stream discovery and playback: no stream URL, token or DRM
 // field is accepted or returned by the route below.
@@ -30,14 +32,10 @@ const TV_GUIDE_MAX_DAYS = 8;
 // still answering. Share only work already in progress, scoped to this env.
 // Never retain completed results: removals and successful empty lists stay fresh.
 function coalesceViewerLookup(env, key, load) {
-  let pending = VIEWER_LOOKUPS.get(env);
-  if (!pending) {
-    pending = new Map();
-    VIEWER_LOOKUPS.set(env, pending);
-  }
+  const pending = VIEWER_LOOKUPS;
   const existing = pending.get(key);
   if (existing) return existing;
-  if (pending.size >= 64) return load();
+  if (pending.size >= 128) return load();
   const request = Promise.resolve().then(load).finally(() => {
     if (pending.get(key) === request) pending.delete(key);
   });
@@ -45,6 +43,21 @@ function coalesceViewerLookup(env, key, load) {
   return request;
 }
 
+// B3-08: short completed-result cache (bounded, shed-new, no KV).
+const COMPLETED_CACHE = new Map();
+function completedCacheGet(key) {
+  const hit = COMPLETED_CACHE.get(key);
+  if (!hit) return null;
+  if (hit.until <= Date.now()) { COMPLETED_CACHE.delete(key); return null; }
+  return hit.value;
+}
+function completedCacheSet(key, value, ttlMs) {
+  if (COMPLETED_CACHE.size >= 256 && !COMPLETED_CACHE.has(key)) {
+    for (const [k, v] of COMPLETED_CACHE) if (v.until <= Date.now()) COMPLETED_CACHE.delete(k);
+    if (COMPLETED_CACHE.size >= 256) return;
+  }
+  COMPLETED_CACHE.set(key, { value, until: Date.now() + ttlMs });
+}
 export default {
   async scheduled(_controller,env,ctx) {
     const {refreshSocoSnapshot}=await import('./soco_snapshot.mjs');
@@ -71,14 +84,38 @@ export default {
     }
 
     if (request.method === "OPTIONS") {
+      // B3-50: preflight only for known routes.
+      const known = /^\/(health|matches|channels|tv-schedule|highlights|backend-health)$/.test(url.pathname) ||
+        /^\/(matches|channels)\/[^/]+\/streams$/.test(url.pathname) ||
+        /^\/sources\/(soco|yyzb|fawa|cola|arena|repository)\/(matches|streams)$/.test(url.pathname) ||
+        /^\/p\/[A-Za-z0-9_-]+(?:\/.*)?$/.test(url.pathname) ||
+        /^\/(team-logos|channel-logos)\//.test(url.pathname) ||
+        /^\/admin\//.test(url.pathname);
+      if (!known) return json({ error: "Not found." }, 404);
       return new Response(null, { status: 204, headers: corsHeaders() });
+    }
+    // B3-50: HEAD on metadata routes = headers-only GET.
+    if (request.method === "HEAD" &&
+        ["/health", "/matches", "/channels", "/tv-schedule", "/highlights"].includes(url.pathname)) {
+      const getResponse = await this.fetch(new Request(request, { method: "GET" }), env, ctx);
+      await getResponse.body?.cancel().catch(() => {});
+      return new Response(null, { status: getResponse.status, headers: getResponse.headers });
     }
 
     if(url.pathname==='/highlights'&&request.method==='GET'){
       if(!(await allowRequest(request,env,'public-highlights',40)))return json({error:'Too many requests'},429);
       if(!env.SUPABASE_URL)return json({error:'Highlights unavailable'},503);
       const target=new URL(env.SUPABASE_URL.replace(/\/+$/,'')+'/functions/v1/public-highlights');
-      for(const key of ['action','offset','query','entry_id','refresh'])if(url.searchParams.has(key))target.searchParams.set(key,url.searchParams.get(key));
+      for(const key of ['action','offset','query','entry_id','refresh']){
+        const value=url.searchParams.get(key); if(value===null)continue;
+        // B3-06/25: bound cache-key params.
+        if(key==='action'&&!/^[a-z_]{1,32}$/.test(value))continue;
+        if(key==='offset'&&(!/^\d{1,5}$/.test(value)||Number(value)>15000))continue;
+        if(key==='query'&&value.length>80)continue;
+        if(key==='entry_id'&&value.length>128)continue;
+        if(key==='refresh'&&value!=='1')continue;
+        target.searchParams.set(key,value);
+      }
       try{
         const {data,status}=await fetchJsonWithTimeout(target.toString(),{method:'GET',headers:{Accept:'application/json'}},12000);
         return json(data,status,{'Cache-Control':status===200?'public, max-age=30, s-maxage=60, stale-while-revalidate=120':'no-store'});
@@ -192,6 +229,7 @@ export default {
         decodeURIComponent(streamRoute[1]),
         env,
         url.origin,
+        ctx,
       );
     }
 
@@ -217,8 +255,7 @@ async function freshBypassAllowed(request, env, scope) {
 async function handleChannelLogo(request, id, env) {
   const cache = globalThis.caches?.default;
   const imageKey = new URL(request.url);
-  const version = imageKey.searchParams.get('v');
-  imageKey.search = version && /^[a-f0-9]{24,64}$/.test(version) ? '?v=' + version : '';
+  imageKey.search = ''; // B3-12 unverified ?v= ignored in cache key
   const key = new Request(imageKey, {method: 'GET'});
   let failure = 'lookup_failed';
   try {
@@ -282,7 +319,7 @@ async function handleChannelLogo(request, id, env) {
     const etag = await etagForBytes(bytes);
     const image = new Response(bytes, {headers: {...corsHeaders(),
       'Content-Type': type, 'X-Content-Type-Options': 'nosniff', ETag: etag,
-      'Cache-Control': 'public, max-age=86400, s-maxage=604800, immutable'}});
+      'Cache-Control': 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=86400'}});
     if (cache) await cache.put(key, image.clone()).catch(() => {});
     if (ifNoneMatchHits(request, etag)) {
       return new Response(null, {status: 304, headers: image.headers});
@@ -292,7 +329,21 @@ async function handleChannelLogo(request, id, env) {
 }
 
 async function handleTeamLogo(request,id){
+ const cache=globalThis.caches?.default;
+ const cacheKey=new Request('https://football-api.nyeinchanaung.us.ci/_team-logo/'+id);
  try{
+  if(cache){const hit=await cache.match(cacheKey).catch(()=>null);
+   if(hit){const etag=hit.headers.get('ETag');
+    if(etag&&ifNoneMatchHits(request,etag))return new Response(null,{status:304,headers:hit.headers});
+    return new Response(request.method==='HEAD'?null:hit.body,hit);}}
+  if(request.method==='HEAD'){ // B3-12 header-only probe, no body download
+   const probe=await fetch('https://img.sofascore.com/api/v1/team/'+id+'/image',{method:'HEAD',
+    headers:{Accept:'image/png,image/webp,image/jpeg'},redirect:'manual',signal:AbortSignal.timeout(6000)});
+   await probe.body?.cancel();
+   if(probe.ok)return new Response(null,{headers:{...corsHeaders(),
+    'Content-Type':probe.headers.get('Content-Type')||'image/png',
+    'Cache-Control':'public, max-age=86400, s-maxage=86400'}});
+  }
   const response=await fetch('https://img.sofascore.com/api/v1/team/'+id+'/image',{
    headers:{Accept:'image/png,image/webp,image/jpeg', 'User-Agent':'Mozilla/5.0'},redirect:'manual',
    signal:AbortSignal.timeout(6000),cf:{cacheTtl:86400,cacheEverything:true}});
@@ -303,7 +354,8 @@ async function handleTeamLogo(request,id){
   finally{await reader.cancel().catch(()=>{});}
   const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
   const etag=await etagForBytes(bytes);
-  const headers={...corsHeaders(),'Content-Type':type,ETag:etag,'Cache-Control':'public, max-age=86400, s-maxage=604800, immutable'};
+  const headers={...corsHeaders(),'Content-Type':type,ETag:etag,'Cache-Control':'public, max-age=86400, s-maxage=86400, stale-while-revalidate=86400'};
+  if(cache)await cache.put(cacheKey,new Response(bytes,{headers})).catch(()=>{});
   if(ifNoneMatchHits(request,etag))return new Response(null,{status:304,headers});
   return new Response(request.method==='HEAD'?null:bytes,{headers});
  }catch{return json({error:'Team logo unavailable'},502,{'Cache-Control':'no-store'});}
@@ -463,7 +515,10 @@ async function handleSupabaseRelay(request, env) {
   // here; streamed bytes are counted in the transform below so chunked
   // bodies cannot bypass the cap. Storage uploads keep their larger cap.
   const relaySurface = incoming.pathname.split("/")[1] || "";
-  const requestBodyCap = relaySurface === "storage" ? 25 * 1024 * 1024 : 2 * 1024 * 1024;
+  // B3-14: auth bodies are small; a 16KB cap stops padding past the
+  // per-account identity read.
+  const requestBodyCap = relaySurface === "storage" ? 25 * 1024 * 1024
+    : relaySurface === "auth" ? 16 * 1024 : 2 * 1024 * 1024;
   if (!["GET", "HEAD"].includes(request.method) &&
       Number(request.headers.get("Content-Length") || 0) > requestBodyCap) {
     return new Response(JSON.stringify({ error: "Request body is too large." }), {
@@ -472,19 +527,50 @@ async function handleSupabaseRelay(request, env) {
     });
   }
 
-  const headers = new Headers(request.headers);
-  for (const name of ["host", "cf-connecting-ip", "cf-ipcountry", "cf-ray",
-    "forwarded", "x-forwarded-for", "x-real-ip", "true-client-ip", "x-client-ip",
-    "x-nca-relay", "x-nca-relay-client-ip", "x-nca-relay-ts", "x-nca-relay-signature"]) {
-    headers.delete(name);
+  // B3-15: allowlist forwarded headers per surface (no cookies/cf-*/sec-*
+  // smuggling); WebSocket handshake headers only on realtime.
+  const headers = new Headers();
+  for (const name of ["accept", "authorization", "apikey", "content-type", "prefer",
+    "range", "x-client-info", "x-supabase-api-version", "accept-profile",
+    "content-profile", "x-upsert", "if-match", "if-none-match", "if-range",
+    "if-modified-since", "if-unmodified-since", "cache-control", "origin",
+    "accept-language"]) {
+    const value = request.headers.get(name);
+    if (value) headers.set(name, value.slice(0, 2048));
+  }
+  const isWebSocketRequest = request.headers.get("Upgrade")?.toLowerCase() === "websocket";
+  if (isWebSocketRequest && relaySurface === "realtime") {
+    for (const name of ["sec-websocket-key", "sec-websocket-version",
+      "sec-websocket-protocol", "sec-websocket-extensions"]) {
+      const value = request.headers.get(name);
+      if (value) headers.set(name, value.slice(0, 512));
+    }
+    headers.set("Upgrade", "websocket");
+    headers.set("Connection", "Upgrade");
   }
   if (clientAddress) headers.set("X-Forwarded-For", clientAddress);
   headers.set("X-Forwarded-Host", incoming.host);
   headers.set("X-Forwarded-Proto", "https");
 
   let upstreamResponse;
-  const isWebSocket =
-    request.headers.get("Upgrade")?.toLowerCase() === "websocket";
+  const isWebSocket = isWebSocketRequest;
+  if (isWebSocket && relaySurface !== "realtime") {
+    return json({ error: "WebSocket is only available on realtime." }, 400,
+      { "Cache-Control": "no-store" });
+  }
+  // B3-15: per-IP concurrent WebSocket cap (per-isolate, no KV).
+  let wsRelease = null;
+  if (isWebSocket) {
+    const wsKey = clientAddress || "unknown";
+    const active = (WS_CONNECTIONS.get(wsKey) || 0);
+    if (active >= 20) return relay429("Too many realtime connections.");
+    WS_CONNECTIONS.set(wsKey, active + 1);
+    wsRelease = () => {
+      const next = (WS_CONNECTIONS.get(wsKey) || 1) - 1;
+      if (next <= 0) WS_CONNECTIONS.delete(wsKey); else WS_CONNECTIONS.set(wsKey, next);
+    };
+    setTimeout(wsRelease, 2 * 60 * 60 * 1000); // max lifetime accounting
+  }
   // Header deadline per surface (B2-20): admin functions and password
   // sign-in legitimately run long; REST/auth reads must not hang forever.
   const relayController = new AbortController();
@@ -540,7 +626,10 @@ async function handleSupabaseRelay(request, env) {
     return upstreamResponse;
   }
 
+  if (relayTimer) clearTimeout(relayTimer); // B3-13 header timer ends at headers
   const outHeaders = new Headers(upstreamResponse.headers);
+  if (relaySurface !== "auth") outHeaders.delete("Set-Cookie");
+  for (const name of ["connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade"]) outHeaders.delete(name);
   for (const [name, value] of Object.entries(
     supabaseCorsHeaders(request),
   )) {
@@ -586,14 +675,18 @@ async function handleSupabaseRelay(request, env) {
 
 // Counting transform for relay bodies: enforces byte cap and an absolute
 // deadline while streaming (never buffers). On breach it aborts upstream.
-function countRelayBytes(body, cap, controller, deadline = null, timer = null) {
+function countRelayBytes(body, cap, controller, deadline = null, timer = null, idleMs = 30000) {
   const reader = body.getReader();
   let size = 0;
   return new ReadableStream({
     async pull(stream) {
       try {
         if (deadline && Date.now() > deadline) throw new Error("Relay body deadline exceeded.");
-        const { done, value } = await reader.read();
+        // B3-13: idle-progress deadline, rearmed by every chunk; a
+        // progressing body is not cut by the header timer.
+        const { done, value } = await Promise.race([reader.read(),
+          new Promise((_, reject) => setTimeout(
+            () => reject(new Error("Relay body idle timeout.")), idleMs))]);
         if (done) {
           if (timer) clearTimeout(timer);
           stream.close();
@@ -663,7 +756,10 @@ async function handleAdminFunction(request, functionName, env) {
       "Cache-Control": "no-store",
     });
   }
-  if (!(await allowRequest(request, env, "admin-function", 60))) {
+  // B3-16: per-admin (token identity) + per-IP limits.
+  const adminIdentity = "admin:" + authorization.slice(7, 39);
+  if (!(await allowRequest(request, env, "admin-function", 60, adminIdentity)) ||
+      !(await allowRequest(request, env, "admin-function-ip", 120))) {
     return json({ error: "Too many Admin requests. Try again shortly." }, 429, {
       "Cache-Control": "no-store", "Retry-After": "60",
     });
@@ -672,6 +768,14 @@ async function handleAdminFunction(request, functionName, env) {
   const upstream = new URL(
     base.replace(/\/+$/, "") + "/functions/v1/" + functionName,
   );
+  // B3-16: preserve allowlisted query params instead of dropping all.
+  let copiedParams = 0;
+  for (const [name, value] of new URL(request.url).searchParams) {
+    if (copiedParams >= 8) break;
+    if (/^[a-z_]{1,32}$/.test(name) && value.length <= 128) {
+      upstream.searchParams.set(name, value); copiedParams += 1;
+    }
+  }
   const noStore = { "Cache-Control": "no-store" };
   if (Number(request.headers.get("Content-Length")) > MAX_ADMIN_REQUEST_BYTES) {
     return json({ error: "Request body is too large." }, 413, noStore);
@@ -711,7 +815,12 @@ async function handleAdminFunction(request, functionName, env) {
   const headers = new Headers(upstreamResponse.headers);
   for (const [name, value] of Object.entries(corsHeaders())) headers.set(name, value);
   headers.set("Cache-Control", "no-store");
-  return new Response(upstreamResponse.body, {
+  headers.delete("Content-Length");
+  // B3-16: cap admin response bytes while streaming.
+  const cappedBody = upstreamResponse.body
+    ? countRelayBytes(upstreamResponse.body, 8 * 1024 * 1024, null, Date.now() + 90000)
+    : null;
+  return new Response(cappedBody, {
     status: upstreamResponse.status,
     headers,
   });
@@ -723,18 +832,26 @@ async function handleMatches(env, request, ctx) {
   // stale-while-revalidate cuts Supabase reads and no-VPN latency. Explicit
   // fresh/no-cache/authenticated requests always bypass it.
   const cache = globalThis.caches?.default;
-  if (!(await allowRequest(request, env, 'matches-catalog', 90))) {
-    return json({ error: "Too many requests." }, 429, { "Retry-After": "60", "Cache-Control": "no-store" });
-  }
   const bypass = await freshBypassAllowed(request, env, 'matches-catalog');
   const cacheKey = new Request(
     "https://football-api.nyeinchanaung.us.ci/_matches-catalog/" +
     new URL(env.SUPABASE_URL || "https://unconfigured.invalid").hostname);
+  // B3-09: cache hits do not consume the limiter and honour If-None-Match.
   if (cache && !bypass) {
     try {
       const hit = await cache.match(cacheKey);
-      if (hit) return hit;
+      if (hit) {
+        const etag = hit.headers.get("ETag");
+        if (etag && ifNoneMatchHits(request, etag)) {
+          hit.body?.cancel().catch(() => {}); // never await a tee-branch cancel
+          return new Response(null, { status: 304, headers: hit.headers });
+        }
+        return hit;
+      }
     } catch (_) {}
+  }
+  if (!(await allowRequest(request, env, 'matches-catalog', 90))) {
+    return json({ error: "Too many requests." }, 429, { "Retry-After": "60", "Cache-Control": "no-store" });
   }
   try {
     const [loaded, combat] = await Promise.all([loadMatchRows(env), loadCombatSchedule(env)]);
@@ -746,6 +863,7 @@ async function handleMatches(env, request, ctx) {
     const response = await publicJson(request, {
       ok: true,
       source: loaded.source,
+      truncated: loaded.truncated === true, // B3-10
       matches,
       generated_at: new Date().toISOString(),
     }, { "Cache-Control": bypass
@@ -823,7 +941,8 @@ async function invokeViewerSourceFunctionOnce(env, body) {
 }
 
 async function handleSourceBrowserMatches(request, source, env) {
-  if (!(await allowRequest(request, env, "source-matches-" + source, 20))) {
+  const cachedPayload = completedCacheGet("src-matches:" + source);
+  if (!cachedPayload && !(await allowRequest(request, env, "source-matches-" + source, 20))) {
     return json({ error: "Too many source requests. Try again shortly." }, 429, {
       "Retry-After": "60",
       "Cache-Control": "no-store, max-age=0",
@@ -831,8 +950,8 @@ async function handleSourceBrowserMatches(request, source, env) {
   }
 
   try {
-    let payload;
-    if(source==='soco' && env.SOURCE_SNAPSHOTS){
+    let payload = cachedPayload;
+    if(!payload && source==='soco' && env.SOURCE_SNAPSHOTS){
       const {readSocoSnapshot}=await import('./soco_snapshot.mjs');
       payload=await readSocoSnapshot(env);
     }
@@ -852,6 +971,7 @@ async function handleSourceBrowserMatches(request, source, env) {
       if (!response.ok) {await response.body?.cancel(); throw error;}
       payload = socoCatalog(await readBoundedText(response, 6*1024*1024));
     }
+    if (!cachedPayload) completedCacheSet("src-matches:" + source, payload, 20000);
     const matches = Array.isArray(payload?.matches) ? payload.matches : [];
     return json({
       ok: true,
@@ -859,7 +979,7 @@ async function handleSourceBrowserMatches(request, source, env) {
       matches,
       results: matches.length,
       generated_at: payload?.generated_at || new Date().toISOString(),
-    }, 200, { "Cache-Control": "no-store, max-age=0" });
+    }, 200, { "Cache-Control": "public, max-age=15, stale-while-revalidate=30" });
   } catch (error) {
     return json({ error: "Source catalogue is temporarily unavailable." },
       Number(error?.status) || 502, {
@@ -884,8 +1004,12 @@ async function handleSourceBrowserStreams(request, source, env, publicOrigin) {
     }
     input = {};
   }
+  const streamsCacheKey = "src-streams:" + source + ":" + JSON.stringify([
+    input?.room_num ?? null, input?.schedule_id ?? null, input?.source_id ?? null,
+    input?.anchor_name ?? null]).slice(0, 512);
   try {
-    const payload = await invokeViewerSourceFunction(env, {
+    let payload = completedCacheGet(streamsCacheKey);
+    payload ??= await invokeViewerSourceFunction(env, {
       action: "streams", source,
       room_num: input?.room_num ?? null,
       schedule_id: input?.schedule_id ?? null,
@@ -894,6 +1018,7 @@ async function handleSourceBrowserStreams(request, source, env, publicOrigin) {
       anchor_name: input?.anchor_name ?? null,
       skip_probe: true,
     });
+    completedCacheSet(streamsCacheKey, payload, 12000); // B3-08
     const candidates = Array.isArray(payload?.lines) ? payload.lines : [];
     const room = String(input?.room_num || "room");
     const anchor = String(input?.anchor_name || "").trim();
@@ -922,7 +1047,7 @@ async function handleSourceBrowserStreams(request, source, env, publicOrigin) {
   }
 }
 
-async function handleStreams(request, matchId, env, publicOrigin) {
+async function handleStreams(request, matchId, env, publicOrigin, ctx = null) {
   if (!/^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{16,64})$/i.test(matchId)) {
     return json({ error: "Invalid match id." }, 400);
   }
@@ -955,9 +1080,9 @@ async function handleStreams(request, matchId, env, publicOrigin) {
       // Backend-14: write-scoped gateway secret for claim/apply RPCs when
       // configured; read secret still verifies the soco refresh context.
       const writeSecret = env.PLAYBACK_BACKEND_WRITE_SECRET?.trim() || secret;
-      const deadline=Date.now()+8000;
+      const deadline=Date.now()+(ctx?.waitUntil?8000:800); // B3-49
       const budget=(cap)=>{const left=deadline-Date.now();if(left<=0)throw new Error("Refresh budget exhausted");return Math.min(cap,left);};
-      const renewed=await refreshImportedSources(metadata,{
+      const refreshPromise=refreshImportedSources(metadata,{
         rpc:async(name,fields)=>{
           const {data}=await fetchJsonWithTimeout(env.SUPABASE_URL.replace(/\/+$/,'')+'/rest/v1/rpc/'+name,
             {method:'POST',headers:{apikey:env.SUPABASE_PUBLISHABLE_KEY,'Content-Type':'application/json'},body:JSON.stringify({...fields,p_secret:writeSecret})},budget(1500));
@@ -972,7 +1097,15 @@ async function handleStreams(request, matchId, env, publicOrigin) {
           return data;
         },
       });
-      if(renewed)metadata=await loadStreamMetadata(env,matchId);
+      if(ctx?.waitUntil){
+        // B3-49: return current lines now; refreshed lines land on the
+        // next stream-list request instead of delaying playback startup.
+        ctx.waitUntil(refreshPromise.catch(()=>{}));
+      } else {
+        const renewed=await Promise.race([refreshPromise.catch(()=>false),
+          new Promise(resolve=>setTimeout(()=>resolve(false),800))]);
+        if(renewed)metadata=await loadStreamMetadata(env,matchId);
+      }
     }
     if (!metadata.match_valid) {
       return json({ error: "Match not found." }, 404, {
@@ -1002,6 +1135,11 @@ async function handleStreams(request, matchId, env, publicOrigin) {
 }
 
 async function loadChannelRows(env, {fresh = false} = {}) {
+  // B3-11: single-flight shared by /channels and TV schedule.
+  return coalesceViewerLookup(env, 'channel-rows:' + (fresh ? 'fresh' : 'cached'),
+    () => loadChannelRowsOnce(env, {fresh}));
+}
+async function loadChannelRowsOnce(env, {fresh = false} = {}) {
   const base = env.SUPABASE_URL?.trim() || "";
   const key = env.SUPABASE_PUBLISHABLE_KEY?.trim() || "";
   if (!base || !key) throw new Error("Channel catalog is not configured.");
@@ -1020,17 +1158,23 @@ async function loadChannelRows(env, {fresh = false} = {}) {
     url.searchParams.set("select", "id,name,category,image_url,sort_order,epg_id,epg_source");
     url.searchParams.set("is_active", "eq.true");
     url.searchParams.set("order", "category.asc,sort_order.asc,name.asc,id.asc");
-    url.searchParams.set("limit", "500");
+    url.searchParams.set("limit", "1000");
     const data = [];
-    for (let offset = 0; ; offset += 500) {
+    const deadline = Date.now() + 12000; // B3-11 total deadline
+    for (let offset = 0; ; offset += 1000) {
       if (offset >= 10000) throw new Error("Channel catalog exceeds page budget.");
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        if (data.length) break;
+        throw new Error("Channel catalog deadline exceeded.");
+      }
       url.searchParams.set("offset", String(offset));
       const {data: page} = await fetchJsonWithTimeout(url, {
         headers: {apikey: key, Accept: "application/json"},
-      }, METADATA_TIMEOUT_MS);
+      }, Math.min(METADATA_TIMEOUT_MS, remaining));
       if (!Array.isArray(page)) throw new Error("Invalid channel catalog.");
       data.push(...page);
-      if (page.length < 500) break;
+      if (page.length < 1000) break;
     }
     if (cache) {
       await cache.put(cacheRequest, Response.json(data, {
@@ -1041,15 +1185,33 @@ async function loadChannelRows(env, {fresh = false} = {}) {
 }
 
 async function handleChannels(env, request) {
+  const fresh = await freshBypassAllowed(request, env, 'channels-catalog');
+  // B3-09: completed cache hit before limiter, with 304 support.
+  const cache = globalThis.caches?.default;
+  const responseKey = new Request('https://football-api.nyeinchanaung.us.ci/_channels-response/' +
+    new URL(env.SUPABASE_URL || 'https://unconfigured.invalid').hostname);
+  if (cache && !fresh) {
+    const hit = await cache.match(responseKey).catch(() => null);
+    if (hit) {
+      const etag = hit.headers.get('ETag');
+      if (etag && ifNoneMatchHits(request, etag)) {
+        hit.body?.cancel().catch(() => {}); // never await a tee-branch cancel
+        return new Response(null, {status: 304, headers: hit.headers});
+      }
+      return hit;
+    }
+  }
   if (!(await allowRequest(request, env, 'channels-catalog', 90))) {
     return json({error: "Too many requests."}, 429, {"Retry-After": "60", "Cache-Control": "no-store"});
   }
-  const fresh = await freshBypassAllowed(request, env, 'channels-catalog');
   try {
-    const channels = await coalesceViewerLookup(env, 'channels:' + (fresh ? 'fresh' : 'cached'),
-      () => loadChannelRows(env, {fresh}));
-    return publicJson(request, {ok: true, channels},
+    const channels = await loadChannelRows(env, {fresh});
+    const response = await publicJson(request, {ok: true, channels},
       {"Cache-Control": fresh ? 'no-store' : "public, max-age=15, s-maxage=30, stale-while-revalidate=60"});
+    if (cache && !fresh && response.status === 200) {
+      await cache.put(responseKey, response.clone()).catch(() => {});
+    }
+    return response;
   } catch (_) {
     return json({error: "Channel catalog is unavailable."}, 502);
   }
@@ -1065,13 +1227,20 @@ async function handleTvSchedule(request, env, incoming, ctx) {
 
   const fresh = await freshBypassAllowed(request, env, 'tv-schedule');
   const requestedDate = String(incoming.searchParams.get("date") || "");
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(requestedDate)
-    ? requestedDate
-    : new Date().toISOString().slice(0, 10);
+  // B3-06: real calendar date within a bounded window; anything else
+  // collapses to today so date variation cannot multiply guide fan-out.
+  const today = new Date().toISOString().slice(0, 10);
+  let date = today;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(requestedDate)) {
+    const parsed = new Date(requestedDate + "T00:00:00Z");
+    if (!Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === requestedDate) {
+      const offsetDays = Math.round((parsed - new Date(today + "T00:00:00Z")) / 86400000);
+      if (offsetDays >= -2 && offsetDays <= 7) date = requestedDate;
+    }
+  }
   const requestedDays = Number(incoming.searchParams.get("days") || TV_GUIDE_MAX_DAYS);
-  const days = Number.isFinite(requestedDays)
-    ? Math.min(TV_GUIDE_MAX_DAYS, Math.max(1, Math.floor(requestedDays)))
-    : TV_GUIDE_MAX_DAYS;
+  const days = [1, 3, 7, 8].includes(requestedDays) ? requestedDays : TV_GUIDE_MAX_DAYS;
+  const guideFanoutAllowed = date >= today; // past dates: published/cached only
 
   try {
     const cache = globalThis.caches?.default;
@@ -1138,6 +1307,11 @@ async function handleTvSchedule(request, env, incoming, ctx) {
     if (cached && catalog !== null && !fresh) {
       return publicJson(request, withCatalog(sanitizeTvSchedule(cached, date, days)),
         {'Cache-Control': 'public, max-age=60'});
+    }
+    if (!guideFanoutAllowed && catalog !== null) {
+      // B3-06: out-of-window dates never trigger Vercel guide fan-out.
+      return publicJson(request, withCatalog(sanitizeTvSchedule(cached || {}, date, days)),
+        {'Cache-Control': 'public, max-age=300'});
     }
     const upstream = new URL("/api/schedule", TV_GUIDE_ORIGIN);
     upstream.searchParams.set("date", date);
@@ -1286,7 +1460,12 @@ function loadExtendedTvGuide(date, days) {
     }
     while (EXTENDED_GUIDE_CACHE.size > 32) EXTENDED_GUIDE_CACHE.delete(EXTENDED_GUIDE_CACHE.keys().next().value);
   }
-  EXTENDED_GUIDE_CACHE.set(cacheKey, { until: Date.now() + 5 * 60000, handle });
+  const entry = { until: Date.now() + 5 * 60000, handle };
+  EXTENDED_GUIDE_CACHE.set(cacheKey, entry);
+  // B3-51: all-failed enrichment retries after 60s, not 5 minutes.
+  handle.settled.then((results) => {
+    if (!results.some((r) => r.ok)) entry.until = Math.min(entry.until, Date.now() + 60000);
+  }).catch(() => {});
   return handle;
 }
 
@@ -1335,7 +1514,7 @@ function mergeTvScheduleSources(base, supplements) {
     }
     channel.programmes = [...unique.values()]
       .sort((a, b) => Number(a.start) - Number(b.start))
-      .slice(0, 60);
+      .slice(0, 200);
   }
   const sourcesByName = new Map();
   for (const row of sourceRows) {
@@ -1351,15 +1530,22 @@ function sanitizeTvSchedule(raw, date, days) {
     typeof value === "string" ? value.trim().slice(0, limit) : "";
   const timestamp = (value) => {
     const number = Number(value);
-    return Number.isFinite(number) && number > 0 ? Math.floor(number) : null;
+    if (!Number.isFinite(number) || number <= 0) return null;
+    // Providers send epoch ms; window math is epoch seconds (B3-51).
+    return Math.floor(number > 1e12 ? number / 1000 : number);
   };
-  const programmes = (rows) => Array.isArray(rows) ? rows.slice(0, 60)
+  const windowStart = Date.parse(date + "T00:00:00+06:30") / 1000;
+  const windowEnd = windowStart + days * 86400;
+  const programmes = (rows) => Array.isArray(rows) ? rows
+    .filter((row) => { const start = timestamp(row?.start);
+      return start != null && start >= windowStart - 86400 && start < windowEnd; })
+    .sort((a, b) => Number(a.start) - Number(b.start)).slice(0, 200)
     .map((row) => {
       const start = timestamp(row?.start);
       if (start == null) return null;
       return {
-        start,
-        end: timestamp(row?.end),
+        start: Math.floor(Number(row.start)), // preserve provider unit (ms)
+        end: row?.end == null ? null : Math.floor(Number(row.end)),
         title: text(row?.title),
         subtitle: text(row?.subtitle, 260),
         description: text(row?.description, 360),
@@ -1385,7 +1571,7 @@ function sanitizeTvSchedule(raw, date, days) {
       .map((row) => ({
         id: text(row?.id, 100),
         name: text(row?.name),
-        image_url: text(row?.image_url, 2000),
+        image_url: /^https:\/\/[^\s]{1,2000}$/.test(text(row?.image_url, 2000)) ? text(row?.image_url, 2000) : "", 
         category: text(row?.category, 100),
         matchedEPG: row?.matchedEPG === true,
         guide_candidate: row?.guide_candidate === true,
@@ -1442,16 +1628,16 @@ async function combatGateway(env, id) {
   return data;
 }
 
-const combatSchedules = new WeakMap();
+let combatScheduleCache = null; // B3-55
 async function loadCombatSchedule(env) {
   if (!env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY || !env.PLAYBACK_BACKEND_SECRET) return [];
-  const cached = combatSchedules.get(env);
+  const cached = combatScheduleCache;
   if (cached?.until > Date.now()) return cached.rows;
   return coalesceViewerLookup(env, 'combat-schedule', async () => {
     try {
       const {matches} = await combatGateway(env, null);
       if (!Array.isArray(matches)) throw Error('Invalid combat schedule');
-      combatSchedules.set(env, {rows: matches, until: Date.now() + 30000});
+      combatScheduleCache = {rows: matches, until: Date.now() + 30000};
       return matches;
     } catch {
       return cached && cached.until > Date.now() - 60000 ? cached.rows : [];
@@ -1521,19 +1707,34 @@ async function loadMatchRowsOnce(env) {
       matchesUrl.searchParams.set("publish_state", "eq.published");
       matchesUrl.searchParams.set("is_featured", "eq.true");
       matchesUrl.searchParams.set("order", "kickoff_at.asc,sort_order.asc");
-      matchesUrl.searchParams.set("limit", "500");
-
-      const countsUrl = new URL(
-        base.replace(/\/+$/, "") + "/rest/v1/match_stream_counts",
-      );
-      countsUrl.searchParams.set("select", "match_id,stream_count");
-      countsUrl.searchParams.set("order", "match_id.asc");
-      countsUrl.searchParams.set("limit", "2000");
-
-      const [matchResult, countResult] = await Promise.allSettled([
+      // B3-10: kickoff window + one extra row as truncation signal.
+      // Live rows always stay (owner instruction on stale live match).
+      matchesUrl.searchParams.set("or", "(is_live.eq.true,and(kickoff_at.gte." +
+        new Date(Date.now() - 12 * 3600000).toISOString() + ",kickoff_at.lte." +
+        new Date(Date.now() + 7 * 86400000).toISOString() + "))");
+      matchesUrl.searchParams.set("limit", "501");
+      const matchResult = await Promise.allSettled([
         fetchJsonWithTimeout(matchesUrl, { headers }),
-        fetchJsonWithTimeout(countsUrl, { headers }),
-      ]);
+      ]).then(([r]) => r);
+      let countResult = { status: "fulfilled", value: { data: [] } };
+      if (matchResult.status === "fulfilled" && Array.isArray(matchResult.value.data) &&
+          matchResult.value.data.length) {
+        // Counts only for returned matches, chunked (no 2,000-row scan
+        // that silently zeroes later matches).
+        const ids = matchResult.value.data.slice(0, 500).map((row) => String(row.id)).filter(Boolean);
+        const chunks = [];
+        for (let i = 0; i < ids.length; i += 100) chunks.push(ids.slice(i, i + 100));
+        const settled = await Promise.allSettled(chunks.map((chunk) => {
+          const countsUrl = new URL(base.replace(/\/+$/, "") + "/rest/v1/match_stream_counts");
+          countsUrl.searchParams.set("select", "match_id,stream_count");
+          countsUrl.searchParams.set("match_id", "in.(" + chunk.join(",") + ")");
+          countsUrl.searchParams.set("limit", "100");
+          return fetchJsonWithTimeout(countsUrl, { headers });
+        }));
+        countResult = settled.every((r) => r.status === "fulfilled")
+          ? { status: "fulfilled", value: { data: settled.flatMap((r) => r.value.data || []) } }
+          : { status: "rejected" };
+      }
       if (matchResult.status === "fulfilled") {
         const matches = matchResult.value.data;
         if (Array.isArray(matches)) {
@@ -1557,7 +1758,8 @@ async function loadMatchRowsOnce(env) {
           }
           return {
             source: "supabase",
-            rows: matches.map((raw) => ({
+            truncated: matches.length > 500,
+            rows: matches.slice(0, 500).map((raw) => ({
               ...raw,
               stream_count: byMatch.get(String(raw.id || "")) || 0,
             })),
@@ -1567,12 +1769,28 @@ async function loadMatchRowsOnce(env) {
     } catch (_) {}
   }
 
+  // B3-54: negative-cache mirror failures briefly; edge-cache the mirror.
+  const mirrorFailure = completedCacheGet("matches-mirror-failure");
+  if (mirrorFailure) throw new Error("Mirror recently unavailable.");
   const mirror = env.GITHUB_MIRROR_URL?.trim() || DEFAULT_MIRROR;
-  const { data: rows } = await fetchJsonWithTimeout(mirror, {
-    headers: { Accept: "application/json", "Cache-Control": "no-cache" },
-  });
-  if (!Array.isArray(rows)) throw new Error("Invalid mirror response.");
-  return { rows, source: "github" };
+  let rows;
+  try {
+    ({ data: rows } = await fetchJsonWithTimeout(mirror, {
+      headers: { Accept: "application/json" },
+      cf: { cacheTtl: 60, cacheEverything: true },
+    }));
+  } catch (error) {
+    completedCacheSet("matches-mirror-failure", true, 20000);
+    throw error;
+  }
+  const mirrorRows = Array.isArray(rows) ? rows
+    : Array.isArray(rows?.matches) ? rows.matches : null;
+  if (!mirrorRows) throw new Error("Invalid mirror response.");
+  const mirrorAge = rows?.updated_at ? Date.now() - Date.parse(rows.updated_at) : NaN;
+  if (Number.isFinite(mirrorAge) && mirrorAge > 6 * 3600000) {
+    console.warn(JSON.stringify({ event: "matches_mirror_stale", age_ms: mirrorAge }));
+  }
+  return { rows: mirrorRows, source: "github" };
 }
 
 // Keep JSON metadata deadlines active through response-body parsing, rather
@@ -1716,6 +1934,7 @@ async function protectedClientLinks(raw, env, publicOrigin) {
 
     const upstreamUrl = String(link.stream_url || "").trim();
     if (!upstreamUrl) return null;
+    try { publicMediaTarget(upstreamUrl); } catch { return null; } // B3-53 validate at generation
 
     const keyId = String(link.key_id || "").trim();
     const keyData = String(link.key_data || "").trim();
@@ -1723,7 +1942,9 @@ async function protectedClientLinks(raw, env, publicOrigin) {
     // Key ID + Key Data pair. Incomplete key configuration is skipped.
     if ((keyId && !keyData) || (!keyId && keyData)) return null;
 
-    const declaredType = String(link.stream_type || "auto").toLowerCase();
+    const declaredRaw = String(link.stream_type || "auto").toLowerCase();
+    const declaredType = ["hls", "m3u8", "dash", "mpd", "mp4", "flv", "auto"].includes(declaredRaw)
+      ? declaredRaw : "auto"; // B3-53 allowlist
     const streamType =
       declaredType === "mpd"
         ? "dash"
@@ -1779,6 +2000,7 @@ async function protectedClientLinks(raw, env, publicOrigin) {
       priority: link.priority,
       available_from: link.available_from,
       expires_at: new Date(session.e * 1000).toISOString(),
+      session_expires_at: new Date(session.e * 1000).toISOString(), // B3-53
       health_status: link.health_status,
       protected_proxy: true,
     };
@@ -1814,7 +2036,7 @@ function publicMediaTarget(value) {
   if (!["http:", "https:"].includes(target.protocol) || target.username || target.password ||
       !mediaPorts.has(target.port) ||
       !host.includes(".") || host.includes(":") || /^(?:\d+\.){3}\d+$/.test(host) ||
-      /(?:^|\.)(?:localhost|local|internal|onion|lan|home|corp)\.?$/.test(host)) {
+      /(?:^|\.)(?:localhost|local|internal|onion|lan|home|corp|test|invalid|example|alt|arpa)\.?$/.test(host)) {
     throw new Error("Invalid upstream media target.");
   }
   return target;
@@ -1832,11 +2054,33 @@ async function handleProtectedPlayback(request, sessionToken, childPath, env) {
     return json({ error: "Protected playback is unavailable." }, 503);
   }
 
+  // B3-04: cheap shape check + negative cache + per-IP invalid bucket
+  // before any key derivation/decrypt work. No KV.
+  if (sessionToken.length < 40 || sessionToken.length > 8192 ||
+      completedCacheGet("bad-token:" + sessionToken.slice(0, 64) + ":" + sessionToken.length)) {
+    return json({ error: "Invalid or expired playback session." }, 410,
+      { "Cache-Control": "no-store" });
+  }
+  const invalidIp = request.headers.get("CF-Connecting-IP") || "unknown";
+  if ((INVALID_TOKEN_COUNTS.get(invalidIp)?.count || 0) >= 60 &&
+      INVALID_TOKEN_COUNTS.get(invalidIp).until > Date.now()) {
+    return json({ error: "Too many invalid playback sessions." }, 429,
+      { "Cache-Control": "no-store", "Retry-After": "60" });
+  }
   let session;
   try {
     session = await decryptPlaybackSession(sessionToken,
       playbackSessionDecryptSecrets(env, backendSecret));
   } catch (_) {
+    completedCacheSet("bad-token:" + sessionToken.slice(0, 64) + ":" + sessionToken.length, true, 60000);
+    const nowMs = Date.now();
+    const prior = INVALID_TOKEN_COUNTS.get(invalidIp);
+    if (INVALID_TOKEN_COUNTS.size < 4096 || prior) {
+      INVALID_TOKEN_COUNTS.set(invalidIp, {
+        count: prior && prior.until > nowMs ? prior.count + 1 : 1,
+        until: nowMs + 60000,
+      });
+    }
     return json({ error: "Invalid or expired playback session." }, 410, {
       "Cache-Control": "no-store",
     });
@@ -1861,7 +2105,8 @@ async function handleProtectedPlayback(request, sessionToken, childPath, env) {
       "Cache-Control": "no-store", "Retry-After": "60",
     });
   }
-  const budget = claimPlaybackBudget(request, sessionToken);
+  const verifiedRelayIp = await signedRelayClientIp(request, env);
+  const budget = claimPlaybackBudget(request, sessionToken, env, verifiedRelayIp, session.e);
   if (!budget.ok) {
     return json({ error: "Playback session limit reached. Reload the stream list." }, 429, {
       "Cache-Control": "no-store", "Retry-After": "60",
@@ -1895,17 +2140,19 @@ async function handleProtectedPlayback(request, sessionToken, childPath, env) {
     "Accept",
     fawa
       ? "application/vnd.apple.mpegurl,application/x-mpegURL,video/*,*/*;q=0.8"
-      : request.headers.get("Accept") || "*/*",
+      : (request.headers.get("Accept") || "*/*").slice(0, 256),
   );
   headers.set(
     "User-Agent",
     fawa
       ? "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36"
-      : request.headers.get("User-Agent") ||
-          "Mozilla/5.0 NCA-Protected-Playback",
+      : (request.headers.get("User-Agent") ||
+          "Mozilla/5.0 NCA-Protected-Playback").slice(0, 512),
   );
   const range = request.headers.get("Range");
-  if (range) headers.set("Range", range);
+  if (range && /^bytes=(?:\d*-\d*)(?:,\s*\d*-\d*)*$/.test(range.trim()) && range.length <= 128) {
+    headers.set("Range", range.trim());
+  }
   if (session.r) headers.set("Referer", session.r);
   if (session.o) headers.set("Origin", session.o);
 
@@ -1938,7 +2185,11 @@ async function handleProtectedPlayback(request, sessionToken, childPath, env) {
       const location = response.headers.get("Location");
       await response.body?.cancel();
       if (!location || hop === 4) throw new Error("Could not resolve upstream media redirect.");
-      upstream = publicMediaTarget(new URL(location, upstream));
+      const nextUpstream = publicMediaTarget(new URL(location, upstream));
+      if (nextUpstream.origin !== upstream.origin) {
+        headers.delete("Referer"); headers.delete("Origin"); // B3-22
+      }
+      upstream = nextUpstream;
     }
     clearTimeout(timer);
     // Aggregate only safe failure categories. Never log the URL, encrypted
@@ -2054,7 +2305,7 @@ const PLAYBACK_BUDGETS = new Map();
 const PLAYBACK_MAX_CONCURRENT = 12;
 const PLAYBACK_MAX_DISTINCT_IPS = 4;
 const PLAYBACK_MAX_BYTES = 8 * 1024 * 1024 * 1024;
-function claimPlaybackBudget(request, sessionToken) {
+function claimPlaybackBudget(request, sessionToken, env = null, verifiedRelayIp = null, sessionExpirySeconds = null) {
   // Per-isolate abuse budget for one bearer session: concurrency, distinct
   // client IPs and total bytes. Generous for one viewer (incl. mobile IP
   // changes and relay hops); a hotlinked token hits these quickly.
@@ -2064,25 +2315,31 @@ function claimPlaybackBudget(request, sessionToken) {
   // the per-isolate map with expiry + oldest-first eviction. No KV
   // writes, no paid add-on; limits still multiply across isolates,
   // which is the accepted free-plan trade-off (owner decision).
+  // B3-19: never evict unexpired/active entries; shed new sessions.
   if (PLAYBACK_BUDGETS.size > 4096) {
+    let scanned = 0;
     for (const [key, value] of PLAYBACK_BUDGETS) {
       if (value.expiresAt <= now && value.active === 0) PLAYBACK_BUDGETS.delete(key);
-    }
-    while (PLAYBACK_BUDGETS.size > 8192) {
-      const oldest = PLAYBACK_BUDGETS.keys().next().value;
-      if (oldest === id) break;
-      PLAYBACK_BUDGETS.delete(oldest);
+      if (++scanned >= 512) break;
     }
   }
   let entry = PLAYBACK_BUDGETS.get(id);
+  if ((!entry || entry.expiresAt <= now) && PLAYBACK_BUDGETS.size >= 8192 && !entry) {
+    return { ok: false, entry: { active: 0, bytes: 0, ips: new Set() }, release: () => {} };
+  }
   if (!entry || entry.expiresAt <= now) {
-    entry = { active: 0, bytes: 0, ips: new Set(), expiresAt: now + 2 * 60 * 60 * 1000 };
+    const sessionExpiry = Number(sessionExpirySeconds) * 1000;
+    entry = { active: 0, bytes: 0, ips: new Set(),
+      expiresAt: Number.isFinite(sessionExpiry) && sessionExpiry > now
+        ? sessionExpiry : now + 2 * 60 * 60 * 1000 };
     PLAYBACK_BUDGETS.set(id, entry);
   }
-  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-  // Relayed viewers share Vercel egress IPs, so distinct-IP counting only
-  // applies to direct clients; concurrency/bytes still bound relay abuse.
-  const countsIp = !isRelayedRequest(request);
+  const ip = verifiedRelayIp || request.headers.get("CF-Connecting-IP") || "unknown";
+  // B3-05: only a *signed* relay request is exempt from distinct-IP
+  // counting (its real client IP counts instead). Unsigned relay claims
+  // count as direct. Legacy exemption only when no signing secret is set.
+  const countsIp = verifiedRelayIp ? true
+    : !(isRelayedRequest(request) && !env?.RELAY_SIGNING_SECRET?.trim());
   const distinctIps = countsIp && !entry.ips.has(ip)
     ? entry.ips.size + 1 : entry.ips.size;
   let released = false;
@@ -2108,7 +2365,10 @@ function countPlaybackBytes(body, budget) {
   return new ReadableStream({
     async pull(controller) {
       try {
-        const { done, value } = await reader.read();
+        // B3-20: 30s idle-progress deadline; trickle cannot hold a slot.
+        const { done, value } = await Promise.race([reader.read(),
+          new Promise((_, reject) => setTimeout(
+            () => reject(new Error("Media body idle timeout.")), 30000))]);
         if (done) { budget.release(); controller.close(); return; }
         budget.entry.bytes += value.byteLength;
         if (budget.entry.bytes > PLAYBACK_MAX_BYTES) {
@@ -2150,7 +2410,8 @@ async function handleClearKeyLicense(request, env, session, sessionToken) {
   // Standard ClearKey JWK license response (W3C EME Clear Key).
   return json({ keys: [{ kty: "oct", kid: bytesToBase64Url(kid),
     k: bytesToBase64Url(key) }], type: "temporary" },
-    200, { "Cache-Control": "no-store, max-age=0" });
+    200, { "Cache-Control": "no-store, max-age=0",
+      "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" });
 }
 
 async function resolveProtectedTarget(childPath, session, requestUrl) {
@@ -2188,7 +2449,10 @@ async function resolveProtectedTarget(childPath, session, requestUrl) {
   }
 
   const incoming = new URL(requestUrl);
-  if (incoming.search) target.search = incoming.search;
+  // B3-21: merge query params; signed target params win.
+  for (const [name, value] of incoming.searchParams) {
+    if (!target.searchParams.has(name)) target.searchParams.set(name, value);
+  }
   return target.toString();
 }
 
@@ -2199,24 +2463,28 @@ async function rewriteHlsPlaylist(
   sessionKey,
   publicOrigin,
 ) {
-  const output = [];
-  for (const original of text.split(/\r?\n/)) {
-    const line = original.trim();
-    if (!line) {
-      output.push(original);
-      continue;
-    }
-    if (line.startsWith("#")) {
-      output.push(await rewriteHlsTagUris(
-        original, baseUrl, sessionToken, sessionKey, publicOrigin,
-      ));
-      continue;
-    }
-    const absolute = new URL(line, baseUrl).toString();
-    const sealed = await encryptTarget(absolute, sessionKey);
-    output.push(
-      publicOrigin.replace(/\/+$/, "") + "/p/" + sessionToken + "/" + sealed,
-    );
+  const lines = text.split(/\r?\n/);
+  const output = new Array(lines.length);
+  const importedKey = await importTargetKey(sessionKey);
+  // B3-20: bounded parallel batches; one invalid line is dropped, not fatal.
+  for (let i = 0; i < lines.length; i += 16) {
+    await Promise.all(lines.slice(i, i + 16).map(async (original, offset) => {
+      const line = original.trim();
+      if (!line) { output[i + offset] = original; return; }
+      try {
+        if (line.startsWith("#")) {
+          output[i + offset] = await rewriteHlsTagUris(
+            original, baseUrl, sessionToken, sessionKey, publicOrigin, importedKey);
+          return;
+        }
+        const absolute = new URL(line, baseUrl).toString();
+        const sealed = await encryptTarget(absolute, sessionKey, importedKey);
+        output[i + offset] =
+          publicOrigin.replace(/\/+$/, "") + "/p/" + sessionToken + "/" + sealed;
+      } catch {
+        output[i + offset] = line.startsWith("#") ? original : "# invalid line removed";
+      }
+    }));
   }
   return output.join("\n");
 }
@@ -2227,6 +2495,7 @@ async function rewriteHlsTagUris(
   sessionToken,
   sessionKey,
   publicOrigin,
+  importedKey = null,
 ) {
   const regex = /URI=(["'])([^"']+)\1/g;
   let match;
@@ -2235,7 +2504,7 @@ async function rewriteHlsTagUris(
   while ((match = regex.exec(line)) !== null) {
     result += line.slice(cursor, match.index);
     const absolute = new URL(match[2], baseUrl).toString();
-    const sealed = await encryptTarget(absolute, sessionKey);
+    const sealed = await encryptTarget(absolute, sessionKey, importedKey);
     result += 'URI=' + match[1] + publicOrigin.replace(/\/+$/, "") +
       "/p/" + sessionToken + "/" + sealed + match[1];
     cursor = match.index + match[0].length;
@@ -2284,7 +2553,7 @@ async function rewriteDashManifest(
 
   rewritten = await replaceAsync(
     rewritten,
-    /\b(media|initialization|sourceURL|index|href|xlink:href|value)\s*=\s*(["'])([^"']+)\2/gi,
+    /\b(media|initialization|sourceURL|index|href|xlink:href)\s*=\s*(["'])([^"']+)\2/gi,
     async (match, name, quote, rawValue) => {
       const value = decodeXmlText(rawValue.trim());
       if (!isDashExternalReference(value)) return match;
@@ -2483,22 +2752,39 @@ function escapeXmlAttribute(value, quote) {
 }
 
 async function replaceAsync(input, regex, replacer) {
-  let result = "";
-  let cursor = 0;
+  // B3-20: collect matches, replace in bounded parallel batches.
+  const matches = [];
   regex.lastIndex = 0;
   let match;
-
   while ((match = regex.exec(input)) !== null) {
-    result += input.slice(cursor, match.index);
-    result += await replacer(...match);
-    cursor = match.index + match[0].length;
+    matches.push(match);
     if (match[0].length === 0) regex.lastIndex += 1;
   }
-
+  const replacements = new Array(matches.length);
+  for (let i = 0; i < matches.length; i += 16) {
+    await Promise.all(matches.slice(i, i + 16).map(async (entry, offset) => {
+      try { replacements[i + offset] = await replacer(...entry); }
+      catch { replacements[i + offset] = entry[0]; }
+    }));
+  }
+  let result = "";
+  let cursor = 0;
+  matches.forEach((entry, index) => {
+    result += input.slice(cursor, entry.index) + replacements[index];
+    cursor = entry.index + entry[0].length;
+  });
   return result + input.slice(cursor);
 }
 
+const PLAYBACK_KEY_CACHE = new Map();
 async function playbackSessionKey(secret) {
+  const cachedKey = PLAYBACK_KEY_CACHE.get(secret);
+  if (cachedKey) return cachedKey;
+  const promise = playbackSessionKeyOnce(secret);
+  if (PLAYBACK_KEY_CACHE.size < 8) PLAYBACK_KEY_CACHE.set(secret, promise);
+  return promise;
+}
+async function playbackSessionKeyOnce(secret) {
   const material = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(
@@ -2584,11 +2870,12 @@ async function decryptPlaybackSession(token, secrets) {
   throw lastError || new Error("Invalid playback session.");
 }
 
-async function encryptTarget(targetUrl, sessionKey) {
-  const rawKey = base64UrlToBytes(sessionKey);
-  const key = await crypto.subtle.importKey(
-    "raw", rawKey, { name: "AES-GCM" }, false, ["encrypt"],
-  );
+async function importTargetKey(sessionKey) {
+  return crypto.subtle.importKey(
+    "raw", base64UrlToBytes(sessionKey), { name: "AES-GCM" }, false, ["encrypt"]);
+}
+async function encryptTarget(targetUrl, sessionKey, importedKey = null) {
+  const key = importedKey || await importTargetKey(sessionKey);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const encoded = new TextEncoder().encode(targetUrl);
   const ciphertext = new Uint8Array(await crypto.subtle.encrypt(
@@ -2639,20 +2926,42 @@ function isRelayedRequest(request) {
   return request.headers.get("User-Agent") === "NCA-Relay/1.0" ||
     request.headers.get("X-NCA-Relay") === "vercel";
 }
+const RELAY_NONCES = new Map();
+let relayHmacKeyCache = null;
 async function signedRelayClientIp(request, env) {
   const secret = env?.RELAY_SIGNING_SECRET?.trim();
   if (!secret || !isRelayedRequest(request)) return null;
   const ip = request.headers.get("X-NCA-Relay-Client-IP")?.trim() || "";
   const ts = request.headers.get("X-NCA-Relay-Ts")?.trim() || "";
   const signature = request.headers.get("X-NCA-Relay-Signature")?.trim() || "";
+  const nonce = request.headers.get("X-NCA-Relay-Nonce")?.trim() || "";
   if (!ip || ip.length > 64 || !/^\d{10}$/.test(ts) ||
-      Math.abs(Date.now() / 1000 - Number(ts)) > 180 ||
       !/^[a-f0-9]{64}$/.test(signature)) return null;
-  const key = await crypto.subtle.importKey("raw",
-    new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" },
-    false, ["sign"]);
-  const mac = await crypto.subtle.sign("HMAC", key,
-    new TextEncoder().encode(ip + "." + ts));
+  // B3-24: v2 binds method+path+nonce, 60s window, nonce replay cache.
+  // Legacy ip.ts (180s) accepted only during relay rollout.
+  const age = Math.abs(Date.now() / 1000 - Number(ts));
+  let message;
+  if (/^[a-f0-9]{24}$/.test(nonce)) {
+    if (age > 60) return null;
+    const nonceKey = nonce + ":" + ts;
+    if (RELAY_NONCES.has(nonceKey)) return null;
+    if (RELAY_NONCES.size >= 4096) {
+      for (const [k, until] of RELAY_NONCES) if (until <= Date.now()) RELAY_NONCES.delete(k);
+      if (RELAY_NONCES.size >= 4096) return null;
+    }
+    RELAY_NONCES.set(nonceKey, Date.now() + 120000);
+    message = ["v2", request.method, new URL(request.url).pathname, ip, ts, nonce].join(".");
+  } else {
+    if (age > 180) return null;
+    message = ip + "." + ts;
+  }
+  if (!relayHmacKeyCache || relayHmacKeyCache.secret !== secret) {
+    relayHmacKeyCache = { secret, key: await crypto.subtle.importKey("raw",
+      new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" },
+      false, ["sign"]) };
+  }
+  const mac = await crypto.subtle.sign("HMAC", relayHmacKeyCache.key,
+    new TextEncoder().encode(message));
   const expected = Array.from(new Uint8Array(mac),
     (byte) => byte.toString(16).padStart(2, "0")).join("");
   let diff = 0;
@@ -2661,9 +2970,13 @@ async function signedRelayClientIp(request, env) {
 }
 async function relayAuthAccount(request) {
   try {
-    const text = await readBoundedText(request.clone(), 8192);
+    const text = await readBoundedText(request.clone(), 16384);
     const body = JSON.parse(text || "{}");
-    const account = String(body?.email || body?.phone || "").trim().toLowerCase();
+    let account = String(body?.email || body?.phone || "").trim().toLowerCase();
+    if (account.includes("@")) { // B3-14 group +tag variants for limiting
+      const [local, domain] = account.split("@");
+      account = local.split("+")[0] + "@" + domain;
+    }
     return account && account.length <= 254 ? "account:" + account : null;
   } catch (_) {
     return null;
@@ -2689,27 +3002,29 @@ async function allowRequest(request, env, scope, limit, identityOverride = null)
     // With a signing secret configured, unsigned relay claims keep the
     // direct per-IP limit: spoofing the relay UA gains nothing.
   }
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(address),
-  );
-  const id = bytesToBase64Url(new Uint8Array(digest)).slice(0, 22);
+  // B3-23: no digest on the hot path for IP identities; hash only
+  // account/admin identities.
+  let id = String(address).slice(0, 64);
+  if (id.startsWith("account:") || id.startsWith("admin:")) {
+    const digest = await crypto.subtle.digest(
+      "SHA-256", new TextEncoder().encode(address));
+    id = bytesToBase64Url(new Uint8Array(digest)).slice(0, 22);
+  }
   const now = Date.now();
   const bucket = Math.floor(now / 60000);
   const fraction = (now % 60000) / 60000;
 
+  const key = scope + ":" + id + ":" + bucket;
   if (SOFT_RATE_LIMITS.size > 4096) {
+    let scanned = 0;
     for (const [candidate, value] of SOFT_RATE_LIMITS.entries()) {
-      if (!value || value.expiresAt <= now) {
-        SOFT_RATE_LIMITS.delete(candidate);
-      }
+      if (!value || value.expiresAt <= now) SOFT_RATE_LIMITS.delete(candidate);
+      if (++scanned >= 512) break;
     }
-    while (SOFT_RATE_LIMITS.size > 8192) {
-      SOFT_RATE_LIMITS.delete(SOFT_RATE_LIMITS.keys().next().value);
-    }
+    // B3-23: shed new keys rather than evicting unexpired buckets.
+    if (SOFT_RATE_LIMITS.size >= 8192 && !SOFT_RATE_LIMITS.has(key)) return false;
   }
 
-  const key = scope + ":" + id + ":" + bucket;
   const previous = SOFT_RATE_LIMITS.get(scope + ":" + id + ":" + (bucket - 1));
   const current = SOFT_RATE_LIMITS.get(key);
   const estimate = (previous?.count || 0) * (1 - fraction) + (current?.count || 0);
@@ -2775,6 +3090,7 @@ function json(data, status = 200, extraHeaders = {}) {
     status,
     headers: {
       "Content-Type": "application/json",
+      "Cache-Control": "no-store", // B3-50 errors/unknown routes
       ...corsHeaders(),
       ...extraHeaders,
     },

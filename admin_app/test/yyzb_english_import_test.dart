@@ -219,12 +219,12 @@ void main() {
             expect(find.textContaining('YYZB Server 1 (Cantonese)'),
                 findsOneWidget);
           }
-          await tester.tap(find.text('ADD'));
+          await tester.tap(find.text('Add'));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 600));
           await tester.tap(find.text('Home vs Away'));
           await tester.pumpAndSettle();
-          expect(find.text('ADDED ✓'), findsOneWidget);
+          expect(find.text('Added ✓'), findsOneWidget);
           await tester.tap(find.text('Close').last);
           await tester.pumpAndSettle();
         }

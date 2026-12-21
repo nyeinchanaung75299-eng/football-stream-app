@@ -54,5 +54,51 @@ class StampFlutterWebTests(unittest.TestCase):
             self.assertEqual((base / "index.html").read_text(), original)
 
 
+    def test_stamps_font_manifest_and_pwa_icons_and_minifies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            (base / "index.html").write_text(
+                "<!-- shell comment -->\n"
+                '<script src="flutter_bootstrap.js" async></script>\n'
+                "<script>const x = 1;  // keep  spacing</script>"
+                "<style>/* dead */ .a .b { padding: calc(7px + 2px);"
+                ' font-family: "Noto Sans Myanmar", sans-serif; }</style>', 
+                encoding="utf-8",
+            )
+            (base / "flutter_bootstrap.js").write_text(
+                '_flutter.buildConfig={"builds":[{"mainJsPath":"main.dart.js"}]};',
+                encoding="utf-8",
+            )
+            (base / "main.dart.js").write_text("bundle-v1", encoding="utf-8")
+            (base / "assets").mkdir()
+            (base / "assets/FontManifest.json").write_text(
+                '[{"family":"Noto","fonts":[{"asset":"assets/fonts/Noto.ttf"}]}]',
+                encoding="utf-8",
+            )
+            (base / "manifest.json").write_text(
+                '{"icons":[{"src":"icons/nca_icon.png"}]}', encoding="utf-8"
+            )
+            stamp_flutter_web(base, "abc123-5")
+            self.assertRegex(
+                (base / "assets/FontManifest.json").read_text(),
+                r"assets/fonts/Noto\.ttf\?v=abc123-5-",
+            )
+            self.assertRegex(
+                (base / "manifest.json").read_text(),
+                r"icons/nca_icon\.png\?v=abc123-5-",
+            )
+            html = (base / "index.html").read_text()
+            self.assertNotIn("shell comment", html)
+            self.assertIn("const x = 1;  // keep  spacing", html)
+            # W3-7: CSS comments/whitespace minified, calc() and quoted
+            # font names preserved.
+            self.assertNotIn("dead", html)
+            self.assertIn(
+                '.a .b{padding:calc(7px + 2px);'
+                'font-family:"Noto Sans Myanmar",sans-serif}',
+                html,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

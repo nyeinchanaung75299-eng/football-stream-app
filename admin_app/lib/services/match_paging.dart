@@ -8,9 +8,13 @@ Future<List<Map<String, dynamic>>> loadAdminMatches(SupabaseClient db,
     bool publishedOnly = false,
     DateTime? from,
     DateTime? until,
-    int maxRows = 5000}) async {
+    int maxRows = 5000,
+    void Function(List<Map<String, dynamic>> firstPage)? onFirstPage}) async {
   final result = <Map<String, dynamic>>[];
-  for (var offset = 0;; offset += 250) {
+  for (var offset = 0;; offset += 500) {
+    if (offset >= maxRows) {
+      throw StateError('Too many matches. Narrow the date range.');
+    }
     var query = db.from('matches').select(columns).isFilter('deleted_at', null);
     if (activeOnly) query = query.eq('is_active', true);
     if (publishedOnly)
@@ -24,12 +28,11 @@ Future<List<Map<String, dynamic>>> loadAdminMatches(SupabaseClient db,
     final page = await query
         .order('kickoff_at')
         .order('id')
-        .range(offset, offset + 249)
+        .range(offset, offset + 499)
         .timeout(const Duration(seconds: 12));
     result.addAll(List<Map<String, dynamic>>.from(page));
-    if (page.length < 250) return result;
-    if (offset >= maxRows)
-      throw StateError('Too many matches. Narrow the date range.');
+    if (offset == 0) onFirstPage?.call(List.of(result));
+    if (page.length < 500) return result;
   }
 }
 

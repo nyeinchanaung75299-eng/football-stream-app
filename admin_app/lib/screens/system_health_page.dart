@@ -3,10 +3,10 @@ import '../widgets/admin_feedback.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/system_monitor_service.dart';
+import '../services/myanmar_time.dart';
 import 'diagnostics_page.dart';
 import 'monitor_connections_page.dart';
 import 'source_sync_health_page.dart';
@@ -51,7 +51,9 @@ class _SystemHealthPageState extends State<SystemHealthPage>
     _timer?.cancel();
     if (!widget.active || !_foreground) return;
     _refresh();
-    _timer = Timer.periodic(const Duration(minutes: 5), (_) => _refresh());
+    _timer = Timer.periodic(const Duration(minutes: 5), (_) {
+      if (mounted && ModalRoute.of(context)?.isCurrent != false) _refresh();
+    });
   }
 
   @override
@@ -108,7 +110,7 @@ class _SystemHealthPageState extends State<SystemHealthPage>
 
   @override
   Widget build(BuildContext context) {
-    final services = _data?['services'] as List? ?? const [];
+    final services = (_data?['services'] is List ? _data!['services'] as List : const []).whereType<Map>().toList();
     return AdminMaxWidth(child: ListView(
       key: const PageStorageKey('system-health'),
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
@@ -120,7 +122,7 @@ class _SystemHealthPageState extends State<SystemHealthPage>
                 ?.copyWith(fontWeight: FontWeight.w900)),
         const SizedBox(height: 8),
         const Text('App errors, affected users, stream checks and deployments. '
-            'Refreshes every minute while this tab is open.'),
+            'Refreshes every 5 minutes while this page is open.'),
         const SizedBox(height: 12),
         Wrap(spacing: 8, runSpacing: 8, children: [
           FilledButton.icon(
@@ -198,9 +200,7 @@ class _ChecksAppBar extends StatelessWidget implements PreferredSizeWidget {
 
 String _time(Object? value) {
   final date = DateTime.tryParse(value?.toString() ?? '');
-  return date == null
-      ? 'Not available'
-      : DateFormat('yyyy-MM-dd h:mm:ss a', 'en_US').format(date.toLocal());
+  return date == null ? 'Unknown time' : myanmarLabel(date);
 }
 
 Future<void> openMonitorLink(String raw, BuildContext context) async {
@@ -292,7 +292,7 @@ class _ServiceCard extends StatelessWidget {
         : state == 'not_configured'
             ? Theme.of(context).colorScheme.onSurfaceVariant
             : Colors.orange;
-    final metrics = service['metrics'] as Map? ?? {};
+    final metrics = service['metrics'] is Map ? service['metrics'] as Map : const {};
     final events = service['events'] as List? ?? const [];
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
@@ -348,13 +348,13 @@ class _ServiceCard extends StatelessWidget {
               if (service['timing'] is Map) ...[
                 const SizedBox(height: 10),
                 Text(service['timing']['note']?.toString() ?? ''),
-                if ((service['timing']['rows'] as List? ?? const []).isNotEmpty)
+                if ((service['timing']['rows'] is List ? service['timing']['rows'] as List : const []).isNotEmpty)
                   ExpansionTile(
                     key: PageStorageKey('monitor-timing-${service['id']}'),
                     tilePadding: EdgeInsets.zero,
                     title: const Text('Loading / playback timing'),
                     children: [
-                      for (final t in service['timing']['rows'])
+                      for (final t in (service['timing']['rows'] is List ? service['timing']['rows'] as List : const []).whereType<Map>())
                         ListTile(
                           contentPadding: EdgeInsets.zero,
                           title: Text([
@@ -474,7 +474,7 @@ class _StreamsCard extends StatelessWidget {
                     'This report is limited to 500 lines. Counts below cover that sample.'),
               const SizedBox(height: 12),
               Wrap(spacing: 16, runSpacing: 10, children: [
-                for (final e in (data['counts'] as Map).entries)
+                for (final e in (data['counts'] is Map ? data['counts'] as Map : const {}).entries)
                   _Metric(label: e.key.toString(), value: e.value.toString()),
               ]),
               for (final source in data['sources'] as List? ?? const [])

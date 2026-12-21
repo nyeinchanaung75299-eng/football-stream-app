@@ -61,7 +61,7 @@ export async function readLimitedText(message, { limit, signal = AbortSignal.tim
  * timed-out bodies throw LimitedBodyError with an HTTP status. Non-strict
  * keeps the historical fallback behaviour for upstream payloads only.
  */
-export async function readLimitedJson(message, { limit, fallback = null, strict = false, allowEmpty = false } = {}) {
+export async function readLimitedJson(message, { limit, fallback = null, strict = false, allowEmpty = false, allowArray = false } = {}) {
   try {
     const text = await readLimitedText(message, { limit });
     if (!text.trim()) {
@@ -73,7 +73,7 @@ export async function readLimitedJson(message, { limit, fallback = null, strict 
       if (strict) throw new LimitedBodyError("body_invalid_json", 400);
       return fallback;
     }
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
+    if (!value || typeof value !== "object" || (Array.isArray(value) && !allowArray)) {
       if (strict) throw new LimitedBodyError("body_not_object", 400);
       return fallback;
     }

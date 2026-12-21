@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../services/error_logging.dart';
 import '../services/line_share_payload.dart';
 import 'line_share_sheet.dart';
+import 'secret_text.dart';
 
 String sourceSaveSummary(Map<String, dynamic> result) {
   final rows = result['lines'];
@@ -75,6 +76,7 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
   }
 
   Future<void> copy(Map<String, dynamic> line, {bool details = false}) async {
+    if ((details || lineHasSecret(line)) && !await confirmSecretCopy(context)) return;
     final text = details
         ? [
             'URL: ${line['url']}',
@@ -106,20 +108,17 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
       builder: (dialog) => AlertDialog(
               title: const Text('Line details'),
               content: SingleChildScrollView(
-                  child: SelectableText([
-                '${line['url']}',
-                for (final key in [
-                  'stream_type',
-                  'resolution',
-                  'referer',
-                  'origin',
-                  'key_id',
-                  'key_data'
-                ])
-                  if ('${line[key] ?? ''}'.isNotEmpty) '$key: ${line[key]}',
-                'Playlist: ${line['media_verified'] == true ? 'checked' : 'not verified'}',
-                'Video: not verified on this device',
-              ].join('\n'))),
+                  child: Column(mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start, children: [
+                SecretText(label: 'URL', value: '${line['url']}'),
+                for (final key in ['stream_type','resolution'])
+                  if ('${line[key] ?? ''}'.isNotEmpty) Text('$key: ${line[key]}'),
+                for (final key in ['referer','origin','key_id','key_data'])
+                  if ('${line[key] ?? ''}'.isNotEmpty)
+                    SecretText(label: key, value: '${line[key]}'),
+                Text('Playlist: ${line['media_verified'] == true ? 'checked' : 'not verified'}'),
+                const Text('Video: not verified on this device'),
+              ])),
               actions: [
                 PopupMenuButton<String>(
                     tooltip: 'Copy line',
@@ -134,6 +133,8 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
                       final text = field == 'all'
                           ? LineSharePayload.details(normalized)
                           : '${normalized[field] ?? ''}';
+                      if ((field == 'all' || const {'referer','origin','key_id','key_data','stream_url'}.contains(field)) &&
+                          !await confirmSecretCopy(dialog)) return;
                       try {
                         await Clipboard.setData(ClipboardData(text: text));
                         if (mounted)
@@ -205,7 +206,7 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
                       Padding(
                           padding: const EdgeInsets.symmetric(vertical: 8),
                           child: Text(message!)),
-                    for (var i = 0; i < widget.lines.length; i++)
+                    for (var i = 0; i < widget.lines.length && i < 50; i++)
                       Builder(builder: (context) {
                         final line = widget.lines[i];
                         return Card(
@@ -232,16 +233,12 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
                                               '${line['label'] ?? 'Stream'} • ${line['stream_type'] ?? 'auto'}',
                                               style: const TextStyle(
                                                   fontWeight: FontWeight.w800)),
-                                          Text('${line['url']}',
+                                          Text(maskedUrlLabel(line['url']),
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: const TextStyle(
                                                   fontSize: 12)),
-                                          for (final field in [
-                                            'resolution',
-                                            'referer',
-                                            'origin'
-                                          ])
+                                          for (final field in ['resolution'])
                                             if ('${line[field] ?? ''}'
                                                 .isNotEmpty)
                                               Text('$field: ${line[field]}',
@@ -255,7 +252,7 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
                                                 'Not tested · DRM player required'),
                                           Text(
                                               added.contains(i)
-                                                  ? 'ADDED ✓'
+                                                  ? 'Added ✓'
                                                   : '${line['health_status'] ?? 'unknown'} • Video not verified',
                                               style: const TextStyle(
                                                   fontSize: 12)),
@@ -275,8 +272,8 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
                                             onPressed:
                                                 working ? null : () => add([i]),
                                             child: Text(added.contains(i)
-                                                ? 'UPDATE'
-                                                : 'ADD')),
+                                                ? 'Update'
+                                                : 'Add')),
                                         TextButton(
                                             onPressed: () => details(line),
                                             child: const Text('Details')),
@@ -304,13 +301,16 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
                                       ]),
                                 ])));
                       }),
+                    if (widget.lines.length > 50)
+                      Text('Showing first 50 of ${widget.lines.length} lines. Refresh/filter to narrow.',
+                          style: const TextStyle(fontSize: 12)),
                     if (selected.isNotEmpty)
                       FilledButton.icon(
                           onPressed: working
                               ? null
                               : () => add(selected.toList()..sort()),
                           icon: const Icon(Icons.playlist_add),
-                          label: Text('ADD SELECTED (${selected.length})')),
+                          label: Text('Add selected (${selected.length})')),
                     if (matchId != null)
                       OutlinedButton.icon(
                           onPressed: working

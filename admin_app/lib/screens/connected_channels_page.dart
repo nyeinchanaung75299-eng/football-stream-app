@@ -193,7 +193,9 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
       notice(error is StateError ? error.message.toString() : 'Could not add this source line to the match.');
     }
   }
+  final _openingDetails = <Object?>{};
   Future<void> details(Map<String, dynamic> row) async {
+    if (!_openingDetails.add(row['id'])) return;
     try {
       final response = await service.request('details', {'entry_id': row['id']});
       if (!mounted) return;
@@ -234,9 +236,7 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
                   if (line['origin'] != null) const PopupMenuItem(value: 'origin', child: Text('Copy Origin')),
                 ],
                 onSelected: (field) async {
-                  final secret = field == 'all' ||
-                      field == 'key_id' ||
-                      field == 'key_data';
+                  final secret = field != 'stream_url' || lineHasSecret(line);
                   if (secret && !await confirmSecretCopy(sheet)) return;
                   await Clipboard.setData(ClipboardData(
                       text: field == 'all'
@@ -286,7 +286,7 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
           ]),
         )),
       );
-    } catch (_) { notice('Could not load source details.'); }
+    } catch (_) { notice('Could not load source details.'); } finally { _openingDetails.remove(row['id']); }
   }
   Widget entryTile(Map<String, dynamic> row, Map<String, String> sourceNames) {
     final connection = row['connection'] is Map ? Map<String, dynamic>.from(row['connection'] as Map) : <String, dynamic>{};

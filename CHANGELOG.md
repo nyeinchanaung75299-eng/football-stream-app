@@ -8,12 +8,25 @@ Versioning policy (Quality-6):
   (`Build Android APKs`, `NCA-Admin-Release-APKs`,
   `NCA-Viewer-Release-APKs`, `NCA-Web`) so they cannot go stale.
 - CI derives `--build-name` from pubspec. `--build-number` remains
-  `40000 + GITHUB_RUN_NUMBER`, shared by both apps, because Android
+  `42000 + GITHUB_RUN_NUMBER`, shared by both apps, because Android
   update monotonicity depends on it never decreasing; do not switch to
   the pubspec `+N` build number without a migration that keeps every
   published versionCode below the next one.
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
+
+## Viewer 9.8.38 / Admin 2.5.57
+
+- Audit3 fix-all batch (286 findings): Viewer, Admin (including slightly
+  larger readable Admin fonts), web/Vercel relay, backend, Telegram bots
+  and quality/CI guards merged together with nothing left behind.
+- Routing/cost: Cloudflare stays preferred when reachable, Vercel remains
+  the gated no-VPN fallback; query canonicalisation (including highlights
+  and logo parameters), cheap-response caps and cache budgets reduce
+  Vercel invocations and Cloudflare KV writes. ClearKey license POST for
+  no-VPN DASH playback is preserved.
+- Compact layouts kept: single-row bottom nav, no Live-tab search bar or
+  heading, compact player controls and source-tab spacing.
 
 ## Admin 2.5.56
 

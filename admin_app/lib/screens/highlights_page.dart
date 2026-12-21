@@ -77,8 +77,13 @@ class _HighlightsPageState extends State<HighlightsPage> {
         _error == null) _load(more: true);
   }
 
+  bool _pendingForce = false;
   Future<void> _load({bool force = false, bool more = false}) {
-    if (_inFlight != null) return _inFlight!; // A-23 dedupe, incl. force
+    if (_inFlight != null) {
+      // A3-6: queue newest query instead of dropping it.
+      if (force || !more) _pendingForce = true;
+      return _inFlight!;
+    }
     if (!force &&
         !more &&
         _loadedQuery == _search.text.trim() &&
@@ -92,6 +97,10 @@ class _HighlightsPageState extends State<HighlightsPage> {
     _inFlight = operation;
     operation.whenComplete(() {
       if (identical(_inFlight, operation)) _inFlight = null;
+      if (_pendingForce && mounted) {
+        _pendingForce = false;
+        unawaited(_load(force: true));
+      }
       if (mounted) {
         setState(() {});
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -141,7 +150,8 @@ class _HighlightsPageState extends State<HighlightsPage> {
           .showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _copy(String value) async {
+  Future<void> _copy(String value, {bool secret = false}) async {
+    if (secret && !await confirmSecretCopy(context)) return;
     try {
       await Clipboard.setData(ClipboardData(text: value));
       _notice('Copied.');
@@ -250,7 +260,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
                         const SizedBox(height: 8),
                         Text('${lines.length} extracted links • DasFootball'),
                         const Text(
-                            'ADD saves to Highlights. Video playback is not verified.',
+                            'Add saves to Highlights. Video playback is not verified.',
                             style: TextStyle(fontSize: 12)),
                         for (final line in lines)
                           Card(
@@ -362,7 +372,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
                                                 size: 18),
                                             label: const Text('Copy details'),
                                             onPressed: () => _copy(
-                                                highlightCopyDetails(line))),
+                                                highlightCopyDetails(line), secret: true)),
                                         TextButton.icon(
                                             icon: const Icon(
                                                 Icons.fact_check_outlined,

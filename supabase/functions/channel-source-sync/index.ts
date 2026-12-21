@@ -15,6 +15,8 @@ import {preserveRepositoryMatchLines} from '../_shared/repository_matches.mjs';
 import {repositoryChannelUpdates,publicRepositoryUpdate} from '../_shared/repository_updates.mjs';
 import {collectLive2Mpds} from '../_shared/repository_mpd_sync.mjs';
 import {readLimitedText} from '../_shared/limited_body.mjs';
+import {secretAttemptAllowed,noteSecretFailure} from '../_shared/secret_compare.mjs';
+import {allowRate} from '../_shared/rate_limit.mjs';
 
 const cors={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization,apikey,content-type,x-client-info"};
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{...cors,"Cache-Control":"no-store"}});
@@ -25,7 +27,9 @@ const check=async(query:any)=>{const {data,error}=await query;if(error){const fa
 // partial snapshot treated as complete.
 async function readAllPages(build:any,{pageSize=1000,maxRows=20000,label='catalog'}={}){
  const rows:any[]=[];
+ const deadline=Date.now()+45000; // B3-31 total deadline
  for(let offset=0;;offset+=pageSize){
+  if(Date.now()>deadline)throw new Error(label+' deadline exceeded; partial data not committed');
   if(offset>=maxRows){
    const extra=await check(build().range(offset,offset));
    if(extra.length)throw new Error(label+' exceeds sync budget; partial data not committed');
@@ -103,7 +107,7 @@ async function synchronize(client:any,force:boolean,source:string){
    ?await readAllPages(()=>client.from('channel_source_catalog')
      .select('id,provider,kind,name,category,image_url,source_file,playlist_url,streams,unsupported_count,event_meta')
      .eq('source_id','darkbyte').eq('is_present',true).order('id'),
-     {pageSize:250,maxRows:20000,label:'Previous catalogue'})
+     {pageSize:1000,maxRows:20000,label:'Previous catalogue'})
    :[];
   stage='published-snapshot';
   let snapshot:any;
@@ -161,13 +165,20 @@ async function synchronize(client:any,force:boolean,source:string){
   return {...result,entry_count:state.entry_count,expired_count:expiry.count};
  }catch(error){
   console.error('Channel source sync failed',{source,stage,code:(error as any)?.code||'source_fetch',reason:(error as Error)?.name});
-  await client.from("channel_source_state").update({status:"unavailable",last_checked_at:new Date().toISOString(),unavailable_source_files:[],
+  // B3-31: only mark unavailable pre-commit; a committed snapshot stays ok.
+  if(stage!=='commit')await client.from("channel_source_state").update({status:"unavailable",last_checked_at:new Date().toISOString(),unavailable_source_files:[],
    lease_id:null,lease_until:null}).eq("id",source).eq("lease_id",begun.lease);
+  else await client.from("channel_source_state").update({lease_id:null,lease_until:null})
+   .eq("id",source).eq("lease_id",begun.lease);
   throw new Error("The published channel source is unavailable. Saved channels were kept.");
  }
 }
+let githubRefreshPending:Promise<any>|null=null;
 function queueGithubRefresh(client:any,refreshHub:boolean){
- EdgeRuntime.waitUntil(refreshGithubCatalogues(client,refreshHub));
+ // B3-31: dedupe refresh queue per isolate.
+ githubRefreshPending ??= refreshGithubCatalogues(client,refreshHub)
+  .finally(()=>{githubRefreshPending=null;});
+ EdgeRuntime.waitUntil(githubRefreshPending);
  return json({ok:true,sync_pending:true});
 }
 async function refreshGithubCatalogues(client:any,refreshHub:boolean){
@@ -183,8 +194,15 @@ async function refreshGithubCatalogues(client:any,refreshHub:boolean){
 export async function channelSourceRequest(req:Request,client:any){
  if(req.method==="OPTIONS")return new Response("ok",{headers:cors});
  if(req.method!=="POST")return json({error:"POST only"},405);
+ if(req.headers.has("x-nca-channel-source-key")&&!secretAttemptAllowed("channel-source-pulse",req))
+  return json({error:"Too many attempts"},429);
  let role;
  try{role=await access(req,client);}catch{return json({error:"Could not verify Admin access"},503);}
+ if(!role&&req.headers.has("x-nca-channel-source-key"))noteSecretFailure("channel-source-pulse",req);
+ // B3-16 per-admin limit on expensive actions (direct calls included).
+ if(role==="admin"&&!allowRate("channel-source-sync-admin",
+   (req.headers.get("authorization")||"").slice(7,39),30))
+  return json({error:"Too many admin requests"},429);
  if(!role)return json({error:"Admin authorization required"},403);
  let body;
  try {
@@ -348,7 +366,7 @@ export async function channelSourceRequest(req:Request,client:any){
   if(action==='updates'&&source==='repository-imports'){
    const page=Math.max(0,Math.min(100,Number(body.page)||0));
    const {data,error,count}=await client.from('channel_repository_imports')
-    .select('repository,metadata,channel_lines(id,label,configuration_status,channels(id,name,category))',{count:'exact'})
+    .select('repository,metadata,channel_lines(id,label,configuration_status,channels(id,name,category))',{count:'estimated'})
     .order('fingerprint').range(page*100,page*100+99);
    if(error)throw new Error('Import update history unavailable');
    return json({ok:true,entries:(data||[]).map(publicRepositoryUpdate),total:count||0});
@@ -359,7 +377,7 @@ export async function channelSourceRequest(req:Request,client:any){
    const catalogTable = source !== "repository" ? "channel_source_catalog"
     : body.kind === "event" ? "repository_confirmed_catalog" : "repository_current_catalog";
    let query=client.from(catalogTable)
-    .select("id,provider,kind,name,category,image_url,stream_count,unsupported_count,playlist_url,updated_at,epg_id,epg_source,region,event_meta",{count:"exact"})
+    .select("id,provider,kind,name,category,image_url,stream_count,unsupported_count,playlist_url,updated_at,epg_id,epg_source,region,event_meta",{count:"estimated"})
     .eq("source_id",source)
     .eq("is_present",true);
    if([1,2,3,4,5,6,9,10,11,12,13,14,15].includes(Number(body.provider)))query=query.eq("provider",Number(body.provider));
@@ -396,7 +414,7 @@ export async function channelSourceRequest(req:Request,client:any){
     if(state.status==='unavailable'||state.status==='partial'){
      repositoryEmptyReason='source_sync_incomplete';
     }else if(typeof body.kickoff_day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(body.kickoff_day)){
-     let pending=client.from('repository_current_catalog').select('id',{count:'exact',head:true})
+     let pending=client.from('repository_current_catalog').select('id',{count:'estimated',head:true})
       .is('event_meta->>kickoff_at',null).eq('event_meta->>source_civil_date',body.kickoff_day);
      if(search){
       const pattern=JSON.stringify('%'+search+'%');

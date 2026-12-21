@@ -68,7 +68,7 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
     return Response.json({ name: 'fixture-message' });
   };
   try {
-    const shared = ['limited_body.mjs', 'admin_firebase_identity.mjs', 'admin_session.mjs']
+    const shared = ['limited_body.mjs', 'admin_firebase_identity.mjs', 'admin_session.mjs', 'rate_limit.mjs']
       .map(name => readFileSync(new URL('../supabase/functions/_shared/' + name, import.meta.url), 'utf8')
         .replace(/^import .+\r?\n/gm, '')
         .replace(/^export \{[^}]*\};?\r?\n/gm, '')
@@ -104,10 +104,10 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
     assert.equal(fetches, 0);
 
     existing = false;
-    assert.equal((await handler(request({ imageUrl: 'http://example.invalid/logo.png' }))).status, 400);
+    assert.equal((await handler(request({ imageUrl: 'http://cdn.example.org/logo.png' }))).status, 400);
     assert.equal(fetches, 0);
 
-    const imageUrl = 'https://example.invalid/logo.png';
+    const imageUrl = 'https://cdn.example.org/logo.png';
     assert.equal((await handler(request({
       imageUrl, testInstallation: 'f6648497-0116-4078-8106-b8592ce8d781',
     }))).status, 200);

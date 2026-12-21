@@ -43,6 +43,7 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
     _SourceOption('roxie', 'RoxieStreams', Icons.sports_soccer_rounded),
     _SourceOption('crichd', 'CricHD', Icons.sports_soccer_rounded),
     _SourceOption('highlights', 'Highlights', Icons.video_library_outlined),
+    _SourceOption('playz', 'Manual HLS', Icons.playlist_add_rounded),
   ];
 
   Future<void> _open(BuildContext context, _SourceOption source) async {
@@ -68,10 +69,7 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
   @override
   Widget build(BuildContext context) {
     final content = LayoutBuilder(builder: (context, constraints) {
-      final columns = constraints.maxWidth >= 360 &&
-              MediaQuery.textScalerOf(context).scale(16) < 24
-          ? 2
-          : 1;
+      final columns = constraints.maxWidth >= 560 ? 3 : 2;
       return CustomScrollView(
           key: const PageStorageKey('stream-source-picker'),
           slivers: [
@@ -94,7 +92,7 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
                                       name: '/admin/stream-detector'),
                                   builder: (_) => const StreamDetectorPage())),
                           icon: const Icon(Icons.link_rounded),
-                          label: const Text('Player URL')),
+                          label: const Text('Detect from web page')),
                     ]))),
             if (AdminWebSourceCache.recentSources.isNotEmpty ||
                 AdminWebSourceCache.recentMatchId != null)
@@ -102,11 +100,6 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                   sliver: SliverToBoxAdapter(
                       child: Wrap(spacing: 8, runSpacing: 8, children: [
-                    for (final id in AdminWebSourceCache.recentSources)
-                      for (final option in _sources.where((s) => s.id == id))
-                        ActionChip(
-                            label: Text('Recent • ${option.label}'),
-                            onPressed: () => _open(context, option)),
                     if (AdminWebSourceCache.recentMatchId != null)
                       ActionChip(
                           label: const Text('Last imported match'),
@@ -121,7 +114,7 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
                 sliver: SliverGrid(
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                         crossAxisCount: columns,
-                        mainAxisExtent: 120,
+                        mainAxisExtent: 64,
                         crossAxisSpacing: 10,
                         mainAxisSpacing: 10),
                     delegate: SliverChildBuilderDelegate((context, index) {
@@ -132,22 +125,22 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
                           child: InkWell(
                               onTap: () => _open(context, source),
                               child: Padding(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Column(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  child: Row(
                                       mainAxisAlignment:
                                           MainAxisAlignment.center,
                                       children: [
                                         Icon(source.icon,
-                                            size: 30,
+                                            size: 22,
                                             color: Theme.of(context)
                                                 .colorScheme
                                                 .primary),
-                                        const SizedBox(height: 8),
-                                        Text(source.label,
+                                        const SizedBox(width: 8),
+                                        Flexible(child: Text(AdminWebSourceCache.recentSources.contains(source.id) ? '${source.label} · Recent' : source.label,
                                             maxLines: 2,
                                             textAlign: TextAlign.center,
                                             style: const TextStyle(
-                                                fontWeight: FontWeight.w800)),
+                                                fontSize: 14.5, fontWeight: FontWeight.w800))),
                                       ]))));
                     }, childCount: _sources.length))),
           ]);

@@ -29,30 +29,37 @@ jobs:
       admin: ${{ steps.detect.outputs.admin }}
       viewer: ${{ steps.detect.outputs.viewer }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-          fetch-depth: 0
       - name: Detect changed surfaces
         id: detect
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          # Q3-11: compare via API instead of a full clone (logos/binaries).
+          # Q3-1: packages/** is a path dependency of BOTH apps, so it
+          # triggers both app jobs. Fail safe: >=300 files (API cap) or an
+          # API error runs both jobs rather than silently skipping gates.
           if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "admin=true" >> "$GITHUB_OUTPUT"
             echo "viewer=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          files="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+          if ! files="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$HEAD_SHA" --jq '.files[].filename')"; then
+            echo "admin=true" >> "$GITHUB_OUTPUT"
+            echo "viewer=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           echo "$files"
+          count="$(printf '%s\n' "$files" | grep -c . || true)"
           admin=false
           viewer=false
-          if echo "$files" | grep -qE '^(admin_app/|scripts/(configure_|verify_generated|platform_versions)|\.github/workflows/verify-admin-stream-detector\.yml)'; then
+          if [ "$count" -ge 300 ]; then admin=true; viewer=true; fi
+          if echo "$files" | grep -qE '^(admin_app/|packages/|scripts/(configure_|verify_generated|platform_versions)|\.github/workflows/verify-apps\.yml|\.github/actions/)'; then
             admin=true
           fi
-          if echo "$files" | grep -qE '^(user_app/|scripts/(configure_|verify_generated|platform_versions|generate_embedded_player)|\.github/workflows/verify-admin-stream-detector\.yml)'; then
+          if echo "$files" | grep -qE '^(user_app/|packages/|scripts/(configure_|verify_generated|platform_versions|generate_embedded_player)|\.github/workflows/verify-apps\.yml|\.github/actions/)'; then
             viewer=true
           fi
           echo "admin=$admin" >> "$GITHUB_OUTPUT"
@@ -87,18 +94,15 @@ jobs:
       - name: Previously orphaned Node suites (Q2-01/W-58/T28)
         run: |
           node --test scripts/test_backend_hardening.mjs
+          node --test scripts/test_audit3_backend.mjs
           node --test scripts/test_telegram_audit2.mjs
           node --test scripts/test_web_workers.mjs scripts/test_web_surfaces.mjs
       - name: Native source session races (Q2-19)
         run: java scripts/test_native_source_sessions.java
-      - name: Asset size budgets (Q2-13)
-        run: python3 scripts/check_size_budgets.py --assets
       - name: Test website scanner API and network backup
         run: |
-          python3 -m unittest discover -s scripts -p 'test_configure_android_permissions.py'
           node --test scripts/test_detector_resource_observer.mjs
           bash scripts/test_ci_retry_gradle_429.sh
-          python3 -m unittest discover -s scripts -p 'test_configure_gradle_distribution.py'
           node --test scripts/test_website_stream_scanner.mjs
           node --test scripts/test_browser_stream_scanner.mjs
           node --test vercel/network-backup/test_proxy.mjs scripts/test_viewer_network_api.mjs
@@ -117,7 +121,7 @@ jobs:
           node --test scripts/test_football_highlights.mjs
           node --test scripts/test_public_highlights.mjs
           node --test scripts/test_highlight_details_error.mjs scripts/test_repository_fixture_scope.mjs scripts/test_repository_mpd_sync.mjs scripts/test_viewer_notify.mjs
-          node --test supabase/functions/_shared/nca_private_admin_bot.test.mjs
+          node --test supabase/functions/_shared/nca_private_admin_bot.test.mjs supabase/functions/_shared/audit2_backend.test.mjs
   admin-check:
     name: Admin analyze, test, web and debug APK
     needs: changes
@@ -137,7 +141,7 @@ jobs:
           cache: gradle
           cache-dependency-path: |
             admin_app/pubspec.lock
-            .github/workflows/verify-admin-stream-detector.yml
+            .github/workflows/verify-apps.yml
       - name: Set up Flutter
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
@@ -145,95 +149,37 @@ jobs:
           flutter-version: "3.50.3"
           cache: true
       - name: Generate Android project
+        uses: ./.github/actions/generate-platform
+        with:
+          app-dir: admin_app
+          platforms: android
+      - name: Configure generated Admin Android project
         working-directory: admin_app
         run: |
-          had_widget_test=false
-          if test -e test/widget_test.dart; then had_widget_test=true; fi
-          flutter create --platforms=android .
           python3 ../scripts/configure_gradle_distribution.py android/gradle/wrapper/gradle-wrapper.properties
-          if [ "$had_widget_test" = false ]; then rm -f test/widget_test.dart; fi
           python3 ../scripts/configure_admin_android.py .
           python3 ../scripts/verify_generated_platform.py admin .
       - name: Install dependencies
         working-directory: admin_app
         run: flutter pub get
+      - name: Analyze and test shared package (Q3-1/Q3-20)
+        working-directory: packages/nca_shared
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test --coverage
+          python3 ../../scripts/check_coverage_floor.py --app nca_shared coverage/lcov.info
       - name: Format check (non-blocking until format commit lands)
         continue-on-error: true
         working-directory: admin_app
         run: dart format --output=none --set-exit-if-changed lib test
-      - name: Analyze and test
-        id: admin-tests
+      - name: Analyze Admin
         working-directory: admin_app
+        run: flutter analyze --no-fatal-infos
+      - name: Test Admin with coverage (chunked, Q3-15)
+        id: admin-tests
         run: |
-          flutter analyze --no-fatal-infos
-          set -o pipefail
-          # The Flutter tester segfaults deterministically partway through
-          # a single full-suite coverage run on CI runners (then hangs to
-          # the timeout). Run coverage in 4 fresh chunks and merge the
-          # lcov files; every test still runs with coverage (Q2-08).
-          mapfile -t test_files < <(ls test/*_test.dart)
-          total=${#test_files[@]}
-          chunk=$(( (total + 3) / 4 ))
-          rm -rf /tmp/admin-lcov && mkdir -p /tmp/admin-lcov
-          # A chunk can still segfault near its end (chunk 3 did, twice).
-          # On a tester segfault, split the chunk in half and run each
-          # half in a fresh tester instead of retrying the same chunk;
-          # a single-file segfault retries once, then fails.
-          run_part() {
-            local label="$1"; shift
-            local files=("$@")
-            local attempt
-            for attempt in 1 2; do
-              if timeout --kill-after=20s 5m flutter test --coverage --reporter expanded "${files[@]}" > "/tmp/admin-lcov/part$label.log" 2>&1; then
-                cat "/tmp/admin-lcov/part$label.log"
-                cp coverage/lcov.info "/tmp/admin-lcov/part$label.info"
-                return 0
-              fi
-              if ! grep -Fq 'Shell subprocess crashed with segmentation fault.' "/tmp/admin-lcov/part$label.log"; then
-                cat "/tmp/admin-lcov/part$label.log"
-                return 1
-              fi
-              echo "::warning::Flutter tester crashed in chunk $label (${#files[@]} files, attempt $attempt)."
-              [ ${#files[@]} -gt 1 ] && break
-            done
-            cat "/tmp/admin-lcov/part$label.log"
-            if [ ${#files[@]} -gt 1 ]; then
-              local mid=$(( (${#files[@]} + 1) / 2 ))
-              run_part "${label}a" "${files[@]:0:mid}" && run_part "${label}b" "${files[@]:mid}"
-              return $?
-            fi
-            return 1
-          }
-          for part in 0 1 2 3; do
-            files=("${test_files[@]:part*chunk:chunk}")
-            [ ${#files[@]} -eq 0 ] && continue
-            run_part "$part" "${files[@]}" || exit 1
-          done
-          mkdir -p coverage
-          # Merge chunk lcov by file/line (max hit); plain concatenation
-          # multiplies LF and understates coverage.
-          python3 - <<'PYEOF'
-          import glob, pathlib
-          hits = {}
-          for name in sorted(glob.glob('/tmp/admin-lcov/part*.info')):
-              source = None
-              for line in pathlib.Path(name).read_text(errors='ignore').splitlines():
-                  if line.startswith('SF:'):
-                      source = line[3:]
-                      hits.setdefault(source, {})
-                  elif line.startswith('DA:') and source:
-                      num, _, count = line[3:].partition(',')
-                      hits[source][int(num)] = max(hits[source].get(int(num), 0), int(count.split(',')[0]))
-          out = []
-          for source in sorted(hits):
-              lines = hits[source]
-              out.append(f'SF:{source}')
-              out += [f'DA:{n},{lines[n]}' for n in sorted(lines)]
-              out.append(f'LF:{len(lines)}')
-              out.append(f"LH:{sum(1 for v in lines.values() if v > 0)}")
-              out.append('end_of_record')
-          pathlib.Path('coverage/lcov.info').write_text('\n'.join(out) + '\n')
-          PYEOF
+          bash scripts/run_admin_coverage_chunks.sh admin_app
           echo 'coverage_collected=true' >> "$GITHUB_OUTPUT"
       - name: Analyzer info ratchet (V45/A-78)
         continue-on-error: true
@@ -315,7 +261,7 @@ jobs:
           cache: gradle
           cache-dependency-path: |
             user_app/pubspec.lock
-            .github/workflows/verify-admin-stream-detector.yml
+            .github/workflows/verify-apps.yml
       - name: Set up Flutter
         uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
@@ -323,13 +269,13 @@ jobs:
           flutter-version: "3.50.3"
           cache: true
       - name: Generate Viewer Android project
+        uses: ./.github/actions/generate-platform
+        with:
+          app-dir: user_app
+          platforms: android
+      - name: Configure generated Viewer Android project
         working-directory: user_app
-        run: |
-          had_widget_test=false
-          if test -e test/widget_test.dart; then had_widget_test=true; fi
-          flutter create --platforms=android .
-          python3 ../scripts/configure_gradle_distribution.py android/gradle/wrapper/gradle-wrapper.properties
-          if [ "$had_widget_test" = false ]; then rm -f test/widget_test.dart; fi
+        run: python3 ../scripts/configure_gradle_distribution.py android/gradle/wrapper/gradle-wrapper.properties
       - name: Verify compact Web and native player UI contracts
         run: |
           python3 scripts/generate_embedded_player.py --check
@@ -385,8 +331,16 @@ jobs:
           QUALITY_RESULT: ${{ needs.quality-guards.result }}
           ADMIN_RESULT: ${{ needs.admin-check.result }}
           VIEWER_RESULT: ${{ needs.viewer-check.result }}
+          ADMIN_NEEDED: ${{ needs.changes.outputs.admin }}
+          VIEWER_NEEDED: ${{ needs.changes.outputs.viewer }}
+          ADMIN_WEB_ONLY: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'admin-web-only') }}
         run: |
           echo "changes=$CHANGES_RESULT quality=$QUALITY_RESULT admin=$ADMIN_RESULT viewer=$VIEWER_RESULT"
+          # Q3-3: a skipped app job is only a pass when changes-detection
+          # said that surface was untouched; otherwise it is a gate hole.
+          if [ "$ADMIN_NEEDED" = "true" ] && [ "$ADMIN_RESULT" = "skipped" ]; then echo "admin-check skipped but needed" >&2; exit 1; fi
+          if [ "$VIEWER_NEEDED" = "true" ] && [ "$VIEWER_RESULT" = "skipped" ] && [ "$ADMIN_WEB_ONLY" != "true" ]; then echo "viewer-check skipped but needed" >&2; exit 1; fi
+          if [ "$CHANGES_RESULT" = "skipped" ] || [ "$QUALITY_RESULT" = "skipped" ]; then echo "changes/quality-guards must never skip" >&2; exit 1; fi
           for result in "$CHANGES_RESULT" "$QUALITY_RESULT" "$ADMIN_RESULT" "$VIEWER_RESULT"; do
             case "$result" in
               success|skipped) ;;

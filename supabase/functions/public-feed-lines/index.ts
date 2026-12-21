@@ -15,7 +15,7 @@ function allowFeed(req: Request): boolean {
   const now = Date.now();
   if (feedLimits.size > 4096) {
     for (const [key, value] of feedLimits) if (value.until <= now) feedLimits.delete(key);
-    while (feedLimits.size > 4096) feedLimits.delete(feedLimits.keys().next().value);
+    if (feedLimits.size >= 8192 && !feedLimits.has(ip)) return false; // shed, never evict unexpired
   }
   const entry = feedLimits.get(ip);
   if (!entry || entry.until <= now) {
@@ -57,6 +57,9 @@ Deno.serve(async (req) => {
     // When FEED_SYNC_SECRET is configured (function secret + the sync
     // workflow secret), only the scheduled publisher may call this.
     const feedSecret = Deno.env.get("FEED_SYNC_SECRET");
+    // B3-02 fail closed. DEPLOY ORDER: set GitHub Actions secret first,
+    // then this Edge secret, then deploy this function.
+    if (!feedSecret) return json({ error: "Feed sync is not configured." }, 503);
     if (feedSecret) {
       if (!secretAttemptAllowed("public-feed-lines", req) ||
           !(await sameSecret(req.headers.get("x-feed-sync-secret"), feedSecret))) {
@@ -92,6 +95,10 @@ Deno.serve(async (req) => {
         .from("matches").select("id")
         .eq("is_active", true).eq("is_featured", true)
         .eq("publish_state", "published").is("deleted_at", null)
+        // B3-27 kickoff window (live rows always stay)
+        .or("is_live.eq.true,and(kickoff_at.gte." +
+          new Date(Date.now() - 12 * 3600000).toISOString() + ",kickoff_at.lte." +
+          new Date(Date.now() + 7 * 86400000).toISOString() + ")")
         .order("kickoff_at", { ascending: true }).order("id", { ascending: true })
         .range(offset, offset + 499);
       if (pageError) throw pageError;
@@ -110,17 +117,33 @@ Deno.serve(async (req) => {
 
     const streams: StreamRow[] = [];
     let streamsTruncated = false;
-    for (let offset = 0; ; offset += 1000) {
-      if (offset >= 5000) { streamsTruncated = true; break; }
-      const { data: page, error: pageError } = await admin
-        .from("stream_links")
-        .select("id,match_id,label,resolution,stream_type,stream_url,referer,origin,use_webview,is_active,priority,available_from,expires_at,health_status,key_id,key_data")
-        .in("match_id", matchIds).eq("is_active", true).eq("use_webview", false)
-        .order("priority", { ascending: true }).order("id", { ascending: true })
-        .range(offset, offset + 999);
-      if (pageError) throw pageError;
-      streams.push(...((page ?? []) as StreamRow[]));
-      if ((page ?? []).length < 1000) break;
+    // B3-27: chunked IN lists in parallel; order by match then priority
+    // so truncation cannot drop every line of some matches.
+    const chunks: string[][] = [];
+    for (let i = 0; i < matchIds.length; i += 200) chunks.push(matchIds.slice(i, i + 200));
+    const settled = await Promise.all(chunks.map(async (chunk) => {
+      const rows: StreamRow[] = [];
+      for (let offset = 0; ; offset += 1000) {
+        if (offset >= 5000) { streamsTruncated = true; break; }
+        const { data: page, error: pageError } = await admin
+          .from("stream_links")
+          .select("id,match_id,label,resolution,stream_type,stream_url,referer,origin,use_webview,is_active,priority,available_from,expires_at,health_status,key_id,key_data")
+          .in("match_id", chunk).eq("is_active", true).eq("use_webview", false)
+          .order("match_id", { ascending: true })
+          .order("priority", { ascending: true }).order("id", { ascending: true })
+          .range(offset, offset + 999);
+        if (pageError) throw pageError;
+        rows.push(...((page ?? []) as StreamRow[]));
+        if ((page ?? []).length < 1000) break;
+      }
+      return rows;
+    }));
+    const perMatch = new Map<string, number>();
+    for (const row of settled.flat()) {
+      const count = perMatch.get(row.match_id) || 0;
+      if (count >= 20) { streamsTruncated = true; continue; }
+      perMatch.set(row.match_id, count + 1);
+      streams.push(row);
     }
 
     const now = Date.now();

@@ -40,8 +40,8 @@ class _TabSwipeRegionState extends State<TabSwipeRegion> {
         // chrome (top), the bottom navigation (bottom), or the wide-layout
         // NavigationRail (left) must not change tab.
         final start = details.localPosition;
-        _ignoredStart = start.dy < 84 ||
-            (_height > 0 && start.dy > _height - 104) ||
+        _ignoredStart = start.dy < 56 ||
+            (_height > 0 && start.dy > _height - 72) ||
             (_width >= 900 && start.dx < 88);
       } : null,
       onHorizontalDragUpdate: enabled ? (event) {
@@ -54,7 +54,9 @@ class _TabSwipeRegionState extends State<TabSwipeRegion> {
         _distance = 0;
         if (_ignoredStart) return;
         if (ModalRoute.of(context)?.isCurrent == false ||
-            MediaQuery.viewInsetsOf(context).bottom > 0) return;
+            MediaQuery.viewInsetsOf(context).bottom > 0) {
+          return;
+        }
         final velocity = event.primaryVelocity ?? 0;
         // Viewer-14: deliberate, mostly-horizontal swipe only; diagonal
         // list scrolling must not change source.
