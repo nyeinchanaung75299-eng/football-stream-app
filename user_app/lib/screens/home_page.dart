@@ -41,6 +41,7 @@ import '../viewer_helpers.dart';
 import '../viewer_preferences.dart';
 import '../home_widget_bridge.dart';
 import '../voice_search.dart';
+import '../search_fuzzy.dart';
 import '../widgets/viewer_settings_section.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -2669,13 +2670,27 @@ class _MatchSearchDelegate extends SearchDelegate<Map<String, dynamic>?> {
       '${m['home_team'] ?? ''} vs ${m['away_team'] ?? ''}';
 
   List<Map<String, dynamic>> _results(String q) {
-    final needle = q.trim().toLowerCase();
+    final needle = expandVoiceAliases(q);
     if (needle.isEmpty) return const [];
-    return rows.where((m) {
+    final exact = rows.where((m) {
       final haystack =
           '${m['home_team']} ${m['away_team']} ${m['league']}'.toLowerCase();
       return haystack.contains(needle);
     }).take(30).toList();
+    if (exact.isNotEmpty) return exact;
+    // Voice mishearings / typos: nearest team or league first instead
+    // of an empty list ("chao sea" still finds Chelsea).
+    final scored = <(double, Map<String, dynamic>)>[];
+    for (final m in rows) {
+      var best = 0.0;
+      for (final name in [m['home_team'], m['away_team'], m['league']]) {
+        final score = fuzzySearchScore(needle, '${name ?? ''}');
+        if (score > best) best = score;
+      }
+      if (best >= fuzzySearchThreshold) scored.add((best, m));
+    }
+    scored.sort((a, b) => b.$1.compareTo(a.$1));
+    return scored.take(30).map((e) => e.$2).toList();
   }
 
   @override
@@ -2684,16 +2699,21 @@ class _MatchSearchDelegate extends SearchDelegate<Map<String, dynamic>?> {
           tooltip: viewerText(context, 'Voice search', 'အသံဖြင့် ရှာရန်'),
           icon: const Icon(Icons.mic_rounded),
           onPressed: () async {
-            final burmese =
-                Localizations.localeOf(context).languageCode == 'my';
-            final heard = await VoiceSearch.recognize(burmese: burmese);
+            final candidates = <String>{
+              for (final m in rows) ...[
+                '${m['home_team'] ?? ''}',
+                '${m['away_team'] ?? ''}',
+                '${m['league'] ?? ''}',
+              ],
+            };
+            final heard = await VoiceSearch.recognizeQuery(candidates);
             if (!context.mounted) return;
             if (heard == null) {
               ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                content: Text(viewerText(
-                    context,
-                    'Voice search is not available on this device.',
-                    'ဒီဖုန်းတွင် အသံဖြင့် ရှာမရပါ။')),
+                content: Text(VoiceSearch.failureMessage(
+                    burmese:
+                        Localizations.localeOf(context).languageCode ==
+                            'my')),
               ));
               return;
             }

@@ -74,16 +74,15 @@ void main() {
       expect(VoiceSearch.cleanTranscript('x' * 81), isNull);
     });
 
-    test('recognize passes locale and cleans result', () async {
+    test('recognize uses en-US for English names and cleans result',
+        () async {
       String? seenLocale;
       VoiceSearch.debugRecognizer = (locale) async {
         seenLocale = locale;
         return 'Chelsea.';
       };
       addTearDown(() => VoiceSearch.debugRecognizer = null);
-      expect(await VoiceSearch.recognize(burmese: true), 'Chelsea');
-      expect(seenLocale, 'my-MM');
-      expect(await VoiceSearch.recognize(burmese: false), 'Chelsea');
+      expect(await VoiceSearch.recognize(), 'Chelsea');
       expect(seenLocale, 'en-US');
     });
 
@@ -91,7 +90,7 @@ void main() {
       VoiceSearch.debugRecognizer = (_) async =>
           throw PlatformException(code: 'VOICE_UNAVAILABLE');
       addTearDown(() => VoiceSearch.debugRecognizer = null);
-      expect(await VoiceSearch.recognize(burmese: false), isNull);
+      expect(await VoiceSearch.recognize(), isNull);
     });
   });
 

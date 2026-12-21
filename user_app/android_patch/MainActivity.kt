@@ -74,10 +74,14 @@ class MainActivity : FlutterActivity() {
         if (requestCode != VOICE_REQUEST) return
         val result = voiceResult
         voiceResult = null
+        // All hypotheses, best first: the correct team/channel name is
+        // often not the recognizer's top guess, and Dart fuzzy-matches
+        // the alternatives against loaded names.
         val heard = if (resultCode == Activity.RESULT_OK) {
             data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()?.trim().orEmpty()
-        } else ""
+                ?.map { it.trim() }?.filter { it.isNotEmpty() }
+                .orEmpty()
+        } else emptyList()
         result?.success(heard.ifEmpty { null })
     }
 
@@ -112,7 +116,7 @@ class MainActivity : FlutterActivity() {
                 val recognizer = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                         RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                     if (localeTag.isNotBlank()) {
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
