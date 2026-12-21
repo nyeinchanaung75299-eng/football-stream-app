@@ -296,14 +296,18 @@ jobs:
         run: |
           CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
           test -n "$CHROME_BIN"
-          python3 -m http.server 8931 --directory user_app/build/web >/tmp/web-smoke.log 2>&1 &
+          # Build uses base-href /football-stream-app/ (Pages path), so
+          # serve it under that subpath or every asset 404s in the smoke.
+          mkdir -p /tmp/web-smoke-root
+          ln -sfn "$PWD/user_app/build/web" /tmp/web-smoke-root/football-stream-app
+          python3 -m http.server 8931 --directory /tmp/web-smoke-root >/tmp/web-smoke.log 2>&1 &
           server_pid=$!
           trap 'kill $server_pid' EXIT
           for _ in $(seq 1 30); do
-            curl -fsS -o /dev/null http://127.0.0.1:8931/ && break
+            curl -fsS -o /dev/null http://127.0.0.1:8931/football-stream-app/ && break
             sleep 0.5
           done
-          curl -fsS -o /dev/null http://127.0.0.1:8931/
+          curl -fsS -o /dev/null http://127.0.0.1:8931/football-stream-app/
           # W3-22: a real first frame removes the loading shell and mounts
           # flutter-view; the shell alone contains "NCA" and must not pass.
           # CanvasKit needs WebGL: newer Chrome deprecated the SwiftShader
@@ -313,7 +317,7 @@ jobs:
           for attempt in 1 2; do
             "$CHROME_BIN" --headless=new --disable-gpu --no-sandbox \
               --disable-dev-shm-usage --enable-unsafe-swiftshader \
-              --virtual-time-budget=30000 --dump-dom http://127.0.0.1:8931/ \
+              --virtual-time-budget=30000 --dump-dom http://127.0.0.1:8931/football-stream-app/ \
               > /tmp/web-dom.html 2>/tmp/web-chrome.log || true
             if grep -q 'flutter-view' /tmp/web-dom.html && \
                ! grep -q 'id="nca-app-loading"' /tmp/web-dom.html; then
