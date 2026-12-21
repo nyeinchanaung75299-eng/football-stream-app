@@ -75,7 +75,8 @@ class _SystemHealthPageState extends State<SystemHealthPage>
     try {
       final data = await (widget.loader ?? SystemMonitorService.load)();
       if (mounted) setState(() => _data = data);
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('system health page', error, stack);
       if (mounted) {
         setState(
           () => _error =
@@ -105,7 +106,8 @@ class _SystemHealthPageState extends State<SystemHealthPage>
           ),
         );
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('system health page', error, stack);
       if (mounted) {
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('Could not copy the report.')),

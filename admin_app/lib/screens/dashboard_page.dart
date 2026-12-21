@@ -10,11 +10,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 
 import '../analytics_service.dart';
+import '../app_theme.dart';
 import '../widgets/admin_settings_section.dart';
 import '../services/error_logging.dart';
 import '../widgets/dashboard_action_card.dart';
 import '../admin_update_service.dart';
-import '../widgets/theme_mode_button.dart';
 import '../widgets/tab_swipe_region.dart';
 import '../widgets/admin_version_dialog.dart';
 import '../widgets/admin_feedback.dart';
@@ -282,7 +282,6 @@ class _DashboardPageState extends State<DashboardPage> {
             icon: const Icon(Icons.system_update_alt_rounded),
             onPressed: () => AdminUpdateService.check(context),
           ),
-          const ThemeModeButton(),
           IconButton(
             tooltip: 'Logout',
             onPressed: () async {
@@ -401,44 +400,40 @@ class _DashboardPageState extends State<DashboardPage> {
     );
   }
 
-  Widget _cardSearch() => TextField(
-        decoration: const InputDecoration(
-          isDense: true,
-          prefixIcon: Icon(Icons.search, size: 18),
-          hintText: 'Search tools',
-          border: OutlineInputBorder(),
-        ),
-        onChanged: (v) => dashboardCardQuery.value = v.trim().toLowerCase(),
-      );
 
   Widget _controls(BuildContext context, ColorScheme colors) => AdminMaxWidth(
       child: ListView(
         key: const PageStorageKey('admin-controls'),
-        padding: const EdgeInsets.fromLTRB(12, 14, 12, 22),
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 22),
         children: [
           Text(
             'Live Management',
-          style: Theme.of(context).textTheme.headlineSmall
+          style: Theme.of(context).textTheme.titleLarge
                 ?.copyWith(fontWeight: FontWeight.w900, letterSpacing: -.4),
           ),
         if (_summaryLine != null) ...[
           const SizedBox(height: 4),
-          Text(
-            _summaryLine!,
-            style: TextStyle(
-              color: colors.onSurfaceVariant,
-              fontWeight: FontWeight.w700,
+          // Checklist 71: tap the broken-lines summary for detail.
+          InkWell(
+            onTap: () => open(context, const ChannelHealthPage(), 'channel-health'),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Flexible(child: Text(_summaryLine!, style: TextStyle(
+                  color: colors.onSurfaceVariant, fontWeight: FontWeight.w700))),
+              Icon(Icons.chevron_right_rounded, size: 18, color: colors.onSurfaceVariant),
+            ]),
+          ),
+        ],
             ),
           ),
         ],
           const SizedBox(height: 8),
-          _cardSearch(),
+          const DashboardCardSearch(),
           const SizedBox(height: 8),
           DashboardActionCard(
             icon: Icons.star_rounded,
             title: 'Pick Big Matches',
             subtitle: 'Choose fixtures to publish for viewers',
-            iconColor: const Color(0xFFF59E0B),
+            iconColor: AppTheme.accentGold(Theme.of(context).brightness),
             onTap: () => open(
                 context,
             FixtureImportPage(onPublished: _invalidateGuidesAfterEdit),
@@ -450,7 +445,7 @@ class _DashboardPageState extends State<DashboardPage> {
             icon: Icons.add_circle_outline_rounded,
             title: 'Upload live match',
             subtitle: 'Create a match manually (teams, kickoff, logos)',
-            iconColor: const Color(0xFF0EA5E9),
+            iconColor: AppTheme.accentTeal(Theme.of(context).brightness),
             onTap: () => open(context, const LiveUploadPage(), 'manual-match'),
           ),
           const SizedBox(height: 8),
@@ -458,7 +453,7 @@ class _DashboardPageState extends State<DashboardPage> {
             icon: Icons.link_rounded,
             title: 'Add live stream lines',
             subtitle: 'Add stream lines (servers) to a match',
-            iconColor: const Color(0xFF7C3AED),
+            iconColor: colors.primary,
             onTap: () => open(context, const LiveLinksPage(), 'stream-servers'),
           ),
           const SizedBox(height: 8),
@@ -489,7 +484,7 @@ class _DashboardPageState extends State<DashboardPage> {
             icon: Icons.live_tv_outlined,
             title: 'Upload Channels',
             subtitle: 'Add a new TV channel with its stream lines',
-            iconColor: const Color(0xFF54E6C1),
+            iconColor: AppTheme.accentTeal(Theme.of(context).brightness),
             onTap: () =>
                 open(context, const ChannelUploadPage(), 'upload-channels'),
           ),
@@ -498,7 +493,7 @@ class _DashboardPageState extends State<DashboardPage> {
             icon: Icons.edit_note_rounded,
             title: 'Edit & Delete Channels',
             subtitle: 'Change channel details, lines, or remove a channel',
-            iconColor: const Color(0xFF6099FF),
+            iconColor: AppTheme.accentLime(Theme.of(context).brightness),
             onTap: () =>
                 open(context, const ChannelsPage(), 'channel-management'),
           ),
@@ -507,7 +502,7 @@ class _DashboardPageState extends State<DashboardPage> {
             icon: Icons.health_and_safety_outlined,
             title: 'Channel Health',
             subtitle: 'Check which channel lines are reachable',
-            iconColor: const Color(0xFF10B981),
+            iconColor: colors.primary,
             onTap: () =>
                 open(context, const ChannelHealthPage(), 'channel-health'),
           ),
@@ -516,7 +511,7 @@ class _DashboardPageState extends State<DashboardPage> {
             icon: Icons.restore_rounded,
             title: 'Deleted source lines · Allow again',
             subtitle: 'Restore source lines that were blocked before',
-            iconColor: const Color(0xFF6099FF),
+            iconColor: AppTheme.accentLime(Theme.of(context).brightness),
           onTap: () => open(
             context,
             const SuppressedSourceLinesPage(),
@@ -551,6 +546,11 @@ class _DashboardPageState extends State<DashboardPage> {
               settingsContext,
               const BackupRestorePage(),
               'backup-restore',
+            ),
+            onNotifications: () => open(
+              settingsContext,
+              const ViewerNotificationsPage(),
+              'viewer-notifications',
             ),
           ),
           DashboardActionCard(
@@ -648,15 +648,15 @@ class _DashboardPageState extends State<DashboardPage> {
   Widget _tools(BuildContext context, ColorScheme colors) => AdminMaxWidth(
       child: ListView(
         key: const PageStorageKey('admin-tools'),
-        padding: const EdgeInsets.fromLTRB(12, 14, 12, 22),
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 22),
         children: [
           Text(
             'Tools',
-          style: Theme.of(context).textTheme.headlineSmall
+          style: Theme.of(context).textTheme.titleLarge
                 ?.copyWith(fontWeight: FontWeight.w900, letterSpacing: -.4),
           ),
           const SizedBox(height: 8),
-          _cardSearch(),
+          const DashboardCardSearch(),
           const SizedBox(height: 8),
           DashboardActionCard(
             icon: Icons.sports_soccer_rounded,
@@ -674,7 +674,7 @@ class _DashboardPageState extends State<DashboardPage> {
             icon: Icons.sports_martial_arts_rounded,
             title: 'Combat Sports',
             subtitle: 'UFC, MMA, boxing and ONE events from connected sources',
-            iconColor: const Color(0xFF54E6C1),
+            iconColor: AppTheme.accentTeal(Theme.of(context).brightness),
             onTap: () => open(context,const CombatSportsPage(),'combat-sports'),
           ),
           const SizedBox(height:8),
@@ -682,7 +682,7 @@ class _DashboardPageState extends State<DashboardPage> {
             icon: Icons.hub_outlined,
             title: 'Connected channels',
             subtitle: 'Connected source channels (Stream Hub) to import or link',
-            iconColor: const Color(0xFF54E6C1),
+            iconColor: AppTheme.accentTeal(Theme.of(context).brightness),
             onTap: () => open(
             context,
             const ConnectedChannelsPage(),
@@ -715,7 +715,7 @@ class _DashboardPageState extends State<DashboardPage> {
             icon: Icons.link_rounded,
             title: 'Stream Detector',
             subtitle: 'Find a playable stream URL on a web page',
-            iconColor: const Color(0xFF6099FF),
+            iconColor: AppTheme.accentLime(Theme.of(context).brightness),
           onTap: () =>
               open(context, const StreamDetectorPage(), 'stream-detector'),
           ),

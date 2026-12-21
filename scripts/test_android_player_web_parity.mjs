@@ -4,13 +4,14 @@ import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 
 const native = readFileSync('user_app/android_patch/NativePlayerActivity.kt','utf8');
+const mainActivity = readFileSync('user_app/android_patch/MainActivity.kt','utf8');
 const web = readFileSync('user_app/web/index.html','utf8') + readFileSync('user_app/web/player.js','utf8');
 const embedded = readFileSync('scripts/fixtures/embedded_player.html','utf8');
 
 test('Android portrait player is top-aligned and landscape header overlays picture', () => {
   assert.match(native, /height = if \(landscape\) root.height else portraitHeight/);
   assert.match(native, /videoHost\.addView\(\s*serverRailScroll/);
-  assert.match(native, /bottomMargin = dp\(36\)/);
+  assert.match(native, /bottomMargin = dp\(40\)/);
   assert.match(native, /topMargin = 0/);
   assert.doesNotMatch(native, /\(root\.height - headerHeight - portraitHeight - railHeight\) \/ 2/);
   assert.match(native, /val portraitHeight = \(root\.width \* 9f \/ 16f\)/);
@@ -137,3 +138,28 @@ test('Backend-3 ClearKey license URL is used by Android and Web players', () => 
   }
 });
 
+test('Android player chrome is truly compact with one flat Change-line chip', () => {
+  // 36dp flat top buttons, one-line title, no filled square frame.
+  assert.match(native, /topBar\.addView\(back, LinearLayout\.LayoutParams\(dp\(36\), dp\(36\)\)\)/);
+  assert.match(native, /displayModeButton,\s*LinearLayout\.LayoutParams\(dp\(36\), dp\(36\)\)/);
+  assert.match(native, /topBar\.addView\(rotateButton, LinearLayout\.LayoutParams\(dp\(36\), dp\(36\)\)\)/);
+  assert.doesNotMatch(native, /LayoutParams\(dp\(48\), dp\(48\)\)/);
+  assert.match(native, /maxLines = 1/);
+  // Single flat 30dp chip in a 34dp rail exactly above the 40dp
+  // transport row: no green stroke frame, no overlap/clipping.
+  assert.match(native, /ViewGroup\.LayoutParams\.WRAP_CONTENT, dp\(30\)/);
+  assert.match(native, /MATCH_PARENT, dp\(34\), Gravity\.BOTTOM/);
+  assert.doesNotMatch(native, /setStroke\(dp\(1\), Color\.rgb\(56, 216, 138\)\)/);
+  assert.match(native, /MATCH_PARENT, dp\(40\), Gravity\.BOTTOM/);
+  assert.match(native, /LayoutParams\(dp\(36\), dp\(40\)\)/);
+});
+
+test('Android data-saver is forwarded, read and caps adaptive quality', () => {
+  assert.match(mainActivity, /putExtra\("dataSaver"/);
+  assert.match(native, /getBooleanExtra\("dataSaver", false\)/);
+  assert.match(native, /setMaxVideoSize\(854, 480\)/);
+  assert.match(native, /setMaxVideoBitrate\(1_200_000\)/);
+  // Faster watchdog only when another line/route can take over.
+  assert.match(native, /hasAlternative -> 14000L/);
+  assert.match(native, /progressTimeoutMs = if \(hasAlternative\) 15000L else 25000L/);
+});

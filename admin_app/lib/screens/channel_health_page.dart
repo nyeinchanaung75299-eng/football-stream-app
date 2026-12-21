@@ -204,7 +204,8 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
         body: {'channel_id': id},
       ).timeout(const Duration(seconds: 40));
       _refresh();
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channel health page', error, stack);
       if (mounted)
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(

@@ -263,6 +263,12 @@ class ViewerPreferences extends ChangeNotifier {
     }
   });
 
+  /// Remove one delivered report (matched by category + timestamp).
+  Future<void> removeReport(Map<String, String> report) => update(() {
+    reportQueue.removeWhere((row) =>
+        row['category'] == report['category'] && row['at'] == report['at']);
+  });
+
   void addSessionDataMb(double mb) {
     if (mb <= 0) return;
     sessionDataMb += mb;

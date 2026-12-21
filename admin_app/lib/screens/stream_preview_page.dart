@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import '../services/error_logging.dart';
 import '../widgets/admin_feedback.dart';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
@@ -90,7 +91,8 @@ class _StreamPreviewPageState extends State<StreamPreviewPage> {
           const SnackBar(content: Text('Could not open source website.')),
         );
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('stream preview page', error, stack);
       if (mounted) {
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('Could not open source website.')),

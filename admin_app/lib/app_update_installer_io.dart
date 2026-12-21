@@ -116,7 +116,8 @@ Future<void> downloadAndInstallApk(
           throw StateError('APK download was incomplete.');
         }
         break;
-      } catch (_) {
+      } catch (error, stack) {
+        logCaughtError('app update installer io', error, stack);
         // Transient network/idle failure: keep received bytes and retry with
         // a matching Content-Range. A hash mismatch never starts an install.
         if (attempt == 2) rethrow;

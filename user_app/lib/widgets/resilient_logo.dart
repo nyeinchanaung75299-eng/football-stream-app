@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import '../repository_logo.dart';
+import '../viewer_preferences.dart';
 
 /// Keep a failed transport from removing a badge which another route serves.
 ///
@@ -115,9 +116,14 @@ class _ResilientLogoState extends State<ResilientLogo> {
     // exact-size resize that stretches non-square logos (e.g. wide TNT
     // badges squeezed into a square). Width-only keeps the aspect ratio;
     // BoxFit.contain then letterboxes inside the display box.
-    final cacheW = widget.width == null || !widget.width!.isFinite
+    final fullCacheW = widget.width == null || !widget.width!.isFinite
         ? 384
         : (widget.width! * dpr).ceil().clamp(48, 512);
+    // Data saver (checklist 59): decode logos at half width; the
+    // contain fit keeps the same box, only bytes/sharpness drop.
+    final cacheW = ViewerPreferences.instance.dataSaver
+        ? (fullCacheW ~/ 2).clamp(48, 512)
+        : fullCacheW;
     if (_index >= _urls.length) {
       return ExcludeSemantics(child: widget.fallback);
     }

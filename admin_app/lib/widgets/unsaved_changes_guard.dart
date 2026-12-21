@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../services/error_logging.dart';
 
 import '../services/admin_identity.dart';
 import 'admin_feedback.dart';
@@ -58,7 +59,8 @@ class _UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
   String? user() {
     try {
       return AdminIdentity.userId;
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('unsaved changes guard', error, stack);
       return null;
     }
   }

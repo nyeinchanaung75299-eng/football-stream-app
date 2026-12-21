@@ -1,9 +1,11 @@
 import 'dart:async';
+import '../services/error_logging.dart';
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../admin_settings.dart';
 import '../analytics_service.dart';
 import '../services/match_paging.dart';
 import '../services/myanmar_time.dart';
@@ -175,7 +177,8 @@ class _EditLivePageState extends State<EditLivePage> {
         copyToHighlights ? 'Match moved to Highlights.' : 'Match deleted.',
       );
       _reload();
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('edit live page', error, stack);
       unawaited(
         AnalyticsService.capture(
           'match delete failed',
@@ -380,7 +383,9 @@ class _EditLivePageState extends State<EditLivePage> {
               ),
             ),
             const SizedBox(height: 8),
-              Row(
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
                 children: [
                   for (final filter in _MatchFilter.values) ...[
                     Expanded(
@@ -411,6 +416,7 @@ class _EditLivePageState extends State<EditLivePage> {
                   ],
                 ],
               ),
+            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
               child: Align(
@@ -491,7 +497,7 @@ class _LiveEditCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final kickoff = myanmarTime(_kickoffOf(match));
+    final kickoff = AdminSettings.instance.displayTime(_kickoffOf(match));
     final status = _matchFilter(match);
     final counts = match['stream_links'];
     final linkCount = counts is List && counts.isNotEmpty && counts.first is Map
@@ -520,12 +526,12 @@ class _LiveEditCard extends StatelessWidget {
                     ),
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 2),
-            Wrap(
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Wrap(
               spacing: 6,
               runSpacing: 4,
+              alignment: WrapAlignment.end,
               children: [
                 _StatusPill(
                   label: switch (status) {
@@ -544,6 +550,9 @@ class _LiveEditCard extends StatelessWidget {
                   const _StatusPill(label: 'STALE LIVE?'),
                 if ((match['publish_state'] ?? 'published') != 'published')
                   const _StatusPill(label: 'DRAFT'),
+              ],
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 2),

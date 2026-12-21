@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../services/error_logging.dart';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -204,7 +205,8 @@ class GatewayRequest {
       if (response.body.trim().isNotEmpty) {
         try {
           decoded = jsonDecode(response.body);
-        } catch (_) {
+        } catch (error, stack) {
+          logCaughtError('gateway request', error, stack);
           decoded = response.body;
         }
       }
@@ -273,7 +275,8 @@ class GatewayRequest {
     try {
       final timeout = remaining();
       directData = await direct().timeout(timeout);
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('gateway request', error, stack);
       if (!repeatable) {
         throw StateError(
           'Could not confirm the result. Refresh before trying again.',

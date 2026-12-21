@@ -172,6 +172,9 @@ class NativePlayerActivity : Activity() {
     private var selectedAudioLabel: String? = null
     private var selectedSubtitleLabel: String? = null
     private var displayMode = 0 // 0=Fit, 1=Full, 2=Zoom
+    // Data-saver preference from Dart (was sent but never forwarded/read,
+    // so the cap below never applied on Android).
+    private var dataSaver = false
     private var restoredIndex: Int? = null
     private var pendingRestorePositionMs: Long = 0L
     private var lastLayoutKey: String = ""
@@ -191,7 +194,7 @@ class NativePlayerActivity : Activity() {
     private var selectedServerIndex = 0
     private val bandwidthMeter by lazy {
         DefaultBandwidthMeter.Builder(applicationContext)
-            .setInitialBitrateEstimate(600000L)
+            .setInitialBitrateEstimate(if (dataSaver) 400000L else 1000000L)
             .build()
     }
     private var matchId = ""
@@ -328,6 +331,7 @@ class NativePlayerActivity : Activity() {
     private fun createPlayerScreen() {
         // Parse the payload before doing any ExoPlayer work.
         matchId = intent.getStringExtra("matchId").orEmpty()
+        dataSaver = intent.getBooleanExtra("dataSaver", false)
         // F1#32 resume position (only when no recreation restore exists).
         if (pendingRestorePositionMs == 0L) {
             pendingRestorePositionMs =
@@ -416,15 +420,15 @@ class NativePlayerActivity : Activity() {
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(7), dp(4), dp(7), dp(4))
-            setBackgroundColor(Color.rgb(21, 21, 30))
+            setPadding(dp(7), dp(2), dp(7), dp(2))
+            setBackgroundColor(Color.rgb(11, 17, 20)) // premium ink-teal surface
             // Server name / quality / back button stay hidden until player
             // controls are shown by a tap.
             visibility = View.GONE
         }
 
         val back = overlayButton("←").apply {
-            textSize = 21f
+            textSize = 18f
             contentDescription = "Back"
             setOnClickListener {
                 emitPlaybackEvent("playback closed")
@@ -444,10 +448,10 @@ class NativePlayerActivity : Activity() {
             setTextColor(Color.WHITE)
             textSize = 12f
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
-            maxLines = 2
+            maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), 0, dp(6), 0)
+            setPadding(dp(4), 0, dp(4), 0)
             contentDescription = "Match: $safeTitle"
         }
 
@@ -459,6 +463,7 @@ class NativePlayerActivity : Activity() {
         }
 
         val rotateButton = overlayButton("↻").apply {
+            textSize = 16f
             contentDescription = "Rotate video"
             setOnClickListener {
                 val landscape = resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
@@ -471,16 +476,18 @@ class NativePlayerActivity : Activity() {
         // Desired layout (owner screenshot 2026-12-19): top bar is only
         // back, title, Fit, rotate. Lines via Change-line pill, quality
         // via settings gear. (V18: dead server/quality buttons removed.)
-        topBar.addView(back, LinearLayout.LayoutParams(dp(48), dp(48)))
+        // Truly compact top chrome: 36dp flat buttons (no filled square
+        // frame), one-line title. 48dp squares still looked big on device.
+        topBar.addView(back, LinearLayout.LayoutParams(dp(36), dp(36)))
         topBar.addView(
             titleText,
-            LinearLayout.LayoutParams(0, dp(48), 1f)
+            LinearLayout.LayoutParams(0, dp(36), 1f)
         )
         topBar.addView(
             displayModeButton,
-            LinearLayout.LayoutParams(dp(48), dp(48))
+            LinearLayout.LayoutParams(dp(36), dp(36))
         )
-        topBar.addView(rotateButton, LinearLayout.LayoutParams(dp(48), dp(48)))
+        topBar.addView(rotateButton, LinearLayout.LayoutParams(dp(36), dp(36)))
 
         root.addView(
             topBar,
@@ -512,8 +519,8 @@ class NativePlayerActivity : Activity() {
         // hiding it cannot leave a black strip or reduce fullscreen video.
         videoHost.addView(
             serverRailScroll,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(45), Gravity.BOTTOM).apply {
-                bottomMargin = dp(36)
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34), Gravity.BOTTOM).apply {
+                bottomMargin = dp(40)
             }
         )
         // One compact transport row. No Previous/Next server shortcuts.
@@ -528,7 +535,7 @@ class NativePlayerActivity : Activity() {
             TextView(this).apply {
                 text = label
                 contentDescription = description
-                textSize = 12f
+                textSize = 11.5f
                 setTextColor(Color.WHITE)
                 gravity = Gravity.CENTER
                 setPadding(0, 0, 0, 0)
@@ -543,7 +550,7 @@ class NativePlayerActivity : Activity() {
             }
         }
         compactPlay = transportButton("Ⅱ", "Play or pause").apply {
-            textSize = 16f
+            textSize = 15f
             setOnClickListener {
                 val exo = player ?: return@setOnClickListener
                 if (exo.isPlaying) exo.pause() else exo.play()
@@ -641,25 +648,25 @@ class NativePlayerActivity : Activity() {
             })
         }
         settingsButton = overlayButton("⚙").apply {
-            textSize = 18f
+            textSize = 16f
             background = null
             visibility = View.VISIBLE
             contentDescription = "Resolution audio and playback speed"
             setOnClickListener { showPlaybackSettings(); setControlsVisible(true) }
         }
         for (view in listOf(rewindButton, compactPlay, forwardButton)) {
-            compactControls.addView(view, LinearLayout.LayoutParams(dp(48), dp(48)))
+            compactControls.addView(view, LinearLayout.LayoutParams(dp(36), dp(40)))
         }
         // V18: Back-to-live is actually attached (was created but never
         // added, while status text told users to tap LIVE).
         compactControls.addView(liveButton, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
         compactControls.addView(compactTime, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
-        compactControls.addView(compactSeek, LinearLayout.LayoutParams(0, dp(48), 1f))
-        compactControls.addView(settingsButton, LinearLayout.LayoutParams(dp(48), dp(48)))
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
+        compactControls.addView(compactSeek, LinearLayout.LayoutParams(0, dp(40), 1f))
+        compactControls.addView(settingsButton, LinearLayout.LayoutParams(dp(36), dp(40)))
         videoHost.addView(compactControls, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(48), Gravity.BOTTOM
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(40), Gravity.BOTTOM
         ))
         tickerRunnable = object : Runnable {
             override fun run() {
@@ -703,9 +710,9 @@ class NativePlayerActivity : Activity() {
             serverRailScroll.layoutParams =
                 (serverRailScroll.layoutParams as FrameLayout.LayoutParams).apply {
                     width = ViewGroup.LayoutParams.MATCH_PARENT
-                    height = dp(45)
+                    height = dp(34)
                     gravity = Gravity.BOTTOM
-                    bottomMargin = dp(36)
+                    bottomMargin = dp(40)
                 }
             serverRailScroll.visibility = if (hasLines && controlsVisible) View.VISIBLE else View.GONE
             if (::settingsPanel.isInitialized) positionSettingsPanel(root, landscape)
@@ -799,12 +806,19 @@ class NativePlayerActivity : Activity() {
             contentDescription = "Choose another line"
             setOnClickListener { showServerMenu() }
         }
+        for (button in listOf(retryButton, chooseButton)) {
+            button.setPadding(dp(14), 0, dp(14), 0)
+            button.background = GradientDrawable().apply {
+                cornerRadius = dp(999).toFloat()
+                setColor(Color.argb(220, 18, 27, 31))
+            }
+        }
         terminalActions.addView(retryButton,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply {
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)).apply {
                 marginEnd = dp(10)
             })
         terminalActions.addView(chooseButton,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
         root.addView(
             terminalActions,
             FrameLayout.LayoutParams(
@@ -829,8 +843,8 @@ class NativePlayerActivity : Activity() {
                 val safeLeft = if (landscape) cutout?.safeInsetLeft ?: 0 else 0
                 val safeRight = if (landscape) cutout?.safeInsetRight ?: 0 else 0
                 val safeTop = if (!landscape) cutout?.safeInsetTop ?: 0 else 0
-                topBar.setPadding(dp(7) + safeLeft, dp(4) + safeTop,
-                    dp(7) + safeRight, dp(4))
+                topBar.setPadding(dp(7) + safeLeft, dp(2) + safeTop,
+                    dp(7) + safeRight, dp(2))
                 compactControls.setPadding(dp(4) + safeLeft, 0,
                     dp(4) + safeRight, 0)
                 serverRail.setPadding(dp(7) + safeLeft, dp(2),
@@ -941,8 +955,16 @@ class NativePlayerActivity : Activity() {
         }
 
         sameLineRecoveryUsed = recoveringSameLine
+        // Faster watchdog when another line/route can take over; a lone
+        // line keeps the patient timeout for slow Myanmar networks.
+        val hasAlternative = hasPendingRoute(index) || sources.length() > 1
         progressWatchdog = PlaybackProgressWatchdog(
-            startupTimeoutMs = if (hasPendingRoute(index)) 8000L else 20000L
+            startupTimeoutMs = when {
+                hasPendingRoute(index) -> 8000L
+                hasAlternative -> 14000L
+                else -> 20000L
+            },
+            progressTimeoutMs = if (hasAlternative) 15000L else 25000L
         )
         openingStartedAt = SystemClock.elapsedRealtime()
         progressWatchdog.resetBaseline(openingStartedAt, 0L)
@@ -984,8 +1006,8 @@ class NativePlayerActivity : Activity() {
                 // redirect; HTTP lines may still upgrade to HTTPS.
                 .setAllowCrossProtocolRedirects(
                     !url.startsWith("https://", ignoreCase = true))
-                .setConnectTimeoutMs(12000)
-                .setReadTimeoutMs(15000)
+                .setConnectTimeoutMs(10000)
+                .setReadTimeoutMs(12000)
                 .setDefaultRequestProperties(headers)
 
             val mediaSourceFactory = DefaultMediaSourceFactory(httpFactory)
@@ -1057,7 +1079,15 @@ class NativePlayerActivity : Activity() {
 
             val selector = trackSelector ?: DefaultTrackSelector(this)
             trackSelector = selector
-            val metered = runCatching {
+            // Data-saver counts as metered for buffering and caps the
+            // adaptive rendition unless the user picks a quality manually.
+            if (dataSaver && forcedQualityHeight == null) {
+                selector.parameters = selector.buildUponParameters()
+                    .setMaxVideoSize(854, 480)
+                    .setMaxVideoBitrate(1_200_000)
+                    .build()
+            }
+            val metered = dataSaver || runCatching {
                 val manager = getSystemService(
                     android.net.ConnectivityManager::class.java)
                 val caps = manager?.getNetworkCapabilities(manager.activeNetwork)
@@ -1069,8 +1099,8 @@ class NativePlayerActivity : Activity() {
                 .setBandwidthMeter(bandwidthMeter)
                 .setLoadControl(DefaultLoadControl.Builder()
                     .setBufferDurationsMs(
-                        if (metered) 6000 else 10000,
-                        if (metered) 12000 else 20000, 1000, 2500)
+                        if (metered) 6000 else 8000,
+                        if (metered) 12000 else 20000, 700, 1500)
                     .build())
                 .setAudioAttributes(AudioAttributes.DEFAULT, true)
                 .setHandleAudioBecomingNoisy(true)
@@ -1276,12 +1306,12 @@ class NativePlayerActivity : Activity() {
                     recoverOrFallback(if (startedReported) "Playback stalled" else "Stream startup timed out")
                     return
                 }
-                playerView.postDelayed(this, 1000L)
+                playerView.postDelayed(this, 500L)
             }
         }
         lastSamplePosition = exo.currentPosition
         progressCheck = check
-        playerView.postDelayed(check, 1000L)
+        playerView.postDelayed(check, 500L)
     }
 
     private var lastSamplePosition = 0L
@@ -1383,7 +1413,7 @@ class NativePlayerActivity : Activity() {
                 }
                 pendingFallback?.let { playerView.removeCallbacks(it) }
                 pendingFallback = fallback
-                playerView.postDelayed(fallback, 550)
+                playerView.postDelayed(fallback, 250)
                 return
             }
         }
@@ -1531,20 +1561,21 @@ class NativePlayerActivity : Activity() {
             textSize = 10.5f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(7), 0, dp(7), 0)
+            setPadding(dp(10), 0, dp(10), 0)
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
             maxWidth = resources.displayMetrics.widthPixels - dp(16)
             contentDescription = "Current line ${serverLabel(selectedServerIndex)}. Change line"
+            // One flat chip only: no green stroke frame inside a second
+            // rail layer, and 30dp so it never overlaps the transport row.
             background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(Color.argb(235, 19, 48, 37))
-                setStroke(dp(1), Color.rgb(56, 216, 138))
+                cornerRadius = dp(999).toFloat()
+                setColor(Color.argb(170, 0, 0, 0))
             }
             setOnClickListener { showServerMenu() }
         }
         serverRail.addView(current, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)
         ))
     }
 
@@ -1637,9 +1668,9 @@ class NativePlayerActivity : Activity() {
             contentDescription = "Close player settings"
             setOnClickListener { closeSettingsMenu() }
         }
-        header.addView(back, LinearLayout.LayoutParams(dp(48), dp(48)))
-        header.addView(heading, LinearLayout.LayoutParams(0, dp(48), 1f))
-        header.addView(close, LinearLayout.LayoutParams(dp(48), dp(48)))
+        header.addView(back, LinearLayout.LayoutParams(dp(36), dp(36)))
+        header.addView(heading, LinearLayout.LayoutParams(0, dp(36), 1f))
+        header.addView(close, LinearLayout.LayoutParams(dp(36), dp(36)))
         settingsPanel.addView(header, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(45)))
 
@@ -1780,7 +1811,7 @@ class NativePlayerActivity : Activity() {
                 contentDescription = label + if (active) ", selected tab" else " tab"
                 setOnClickListener { openSettingsMenu(key) }
             }
-            tabs.addView(tab, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+            tabs.addView(tab, LinearLayout.LayoutParams(0, dp(36), 1f).apply {
                 marginEnd = if (key != "speed") dp(3) else 0
             })
         }
@@ -1800,7 +1831,9 @@ class NativePlayerActivity : Activity() {
                 choice("Auto", "Adaptive quality", forcedQualityLabel == null) {
                     if (generation != playbackGeneration || selector == null) return@choice
                     selector.parameters = selector.buildUponParameters()
-                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO).build()
+                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                        .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                        .setMaxVideoBitrate(Int.MAX_VALUE).build()
                     forcedQualityLabel = null
                     forcedQualityHeight = null
                     emitPlaybackEvent("playback quality selected", mapOf("quality" to "auto"))
@@ -1811,6 +1844,8 @@ class NativePlayerActivity : Activity() {
                         val override = TrackSelectionOverride(option.group.mediaTrackGroup, option.trackIndex)
                         selector.parameters = selector.buildUponParameters()
                             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                            .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                            .setMaxVideoBitrate(Int.MAX_VALUE)
                             .setOverrideForType(override).build()
                         forcedQualityLabel = option.label
                         forcedQualityHeight = option.height
@@ -2034,11 +2069,9 @@ class NativePlayerActivity : Activity() {
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                cornerRadius = dp(7).toFloat()
-                setColor(Color.rgb(30, 30, 41))
-                setStroke(dp(1), Color.rgb(57, 57, 69))
-            }
+            // Flat glyph only: the filled+stroked square frame is what made
+            // back/Fit/rotate look like big boxes on device.
+            background = null
             isClickable = true
             isFocusable = true
         }
@@ -2244,7 +2277,7 @@ class NativePlayerActivity : Activity() {
         val fallback = pendingFallback
         if (fallback != null) {
             playerView.removeCallbacks(fallback)
-            playerView.postDelayed(fallback, 550L)
+            playerView.postDelayed(fallback, 250L)
         } else if (exo.playbackState == Player.STATE_ENDED) {
             if (exo.playWhenReady && exo.isCurrentMediaItemLive) recoverOrFallback("Live stream ended")
         } else {

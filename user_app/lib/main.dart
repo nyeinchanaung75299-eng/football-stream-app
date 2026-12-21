@@ -17,7 +17,7 @@ import 'viewer_preferences.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // V3-9: VPN detection must not block the first frame.
-  unawaited(VpnRoute.initialize().catchError((Object _) {}));
+  unawaited(VpnRoute.initialize().catchError((Object e, StackTrace s) { logCaughtError('vpn route init', e, s); }));
   // V3-9/V3-59: preload local prefs (theme/language/route) before the
   // first frame, bounded so a slow store cannot stall startup.
   await Future.wait([
@@ -30,7 +30,7 @@ Future<void> main() async {
   final backendReady = _initializeBackend();
   runApp(FootballViewerApp(backendReady: backendReady));
   WidgetsBinding.instance.addPostFrameCallback((_) {
-    unawaited(ViewerNotifications.instance.initialize(backendReady).catchError((Object _) {}));
+    unawaited(ViewerNotifications.instance.initialize(backendReady).catchError((Object e, StackTrace s) { logCaughtError('viewer notifications init', e, s); }));
     unawaited(AnalyticsService.initialize());
   });
 }

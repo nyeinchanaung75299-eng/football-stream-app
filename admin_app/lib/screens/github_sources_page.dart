@@ -32,7 +32,8 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
     setState(() => _listing = listing);
     try {
       await listing;
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('github sources page', error, stack);
       // FutureBuilder displays the retry action.
     }
   }
@@ -219,7 +220,8 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('Source backup JSON copied.')),
         );
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('github sources page', error, stack);
       if (mounted)
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('Could not copy the source backup.')),
@@ -510,7 +512,8 @@ class _RestoreSourcesDialogState extends State<_RestoreSourcesDialog> {
         ),
       );
       if (ok == true && mounted) Navigator.pop(context, value);
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('github sources page', error, stack);
       setState(() => _error = 'Paste a valid NCA source backup.');
     }
   }

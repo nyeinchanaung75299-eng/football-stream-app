@@ -1,4 +1,5 @@
 import '../widgets/guide_clock.dart';
+import '../services/error_logging.dart';
 import 'package:flutter/material.dart';
 import '../widgets/admin_feedback.dart';
 import '../widgets/resilient_logo.dart';
@@ -78,7 +79,7 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
         if (!mounted || _lastGuide != null) return;
         final catalog = await TvScheduleService().loadCatalog();
         if (mounted && _lastGuide == null) setState(() => _lastGuide = catalog);
-      }).catchError((Object _) {});
+      }).catchError((Object e, StackTrace s) { logCaughtError('my channels guide', e, s); });
     }
   }
 
@@ -87,7 +88,8 @@ class _MyChannelsGuidePageState extends State<MyChannelsGuidePage>
       final positions =
           await ChannelGroupOrderService(Supabase.instance.client).positions();
       if (mounted) setState(() => groupPositions = positions);
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('my channels guide page', error, stack);
       // The TV guide continues with alphabetical groups while offline.
     }
   }

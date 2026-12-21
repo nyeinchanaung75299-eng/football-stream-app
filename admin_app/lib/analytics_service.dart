@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'services/error_logging.dart';
 
 import 'package:flutter/foundation.dart';
 
@@ -75,7 +76,8 @@ class AnalyticsService {
       _ready = !_optedOut;
       readyListenable.value = _ready;
       unawaited(capture('admin app opened'));
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('analytics service', error, stack);
       // Analytics must never block Admin startup.
     }
   }
@@ -96,7 +98,8 @@ class AnalyticsService {
           ...?properties,
         },
         ).timeout(const Duration(seconds: 1));
-      } catch (_) {
+      } catch (error, stack) {
+        logCaughtError('analytics service', error, stack);
         // Admin workflows must never depend on analytics delivery.
       }
     }());

@@ -291,6 +291,7 @@ async function probeStreamLink(
 
   const result = await probeStreamFirstChunk(url, {
     headers, timeoutMs: 6500, slowMs: 2800,
+    validateFirstChunk: link.use_webview ? () => true : null,
   });
   const status = result.status;
   const latency = result.latencyMs;

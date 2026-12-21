@@ -2594,7 +2594,7 @@ Future<bool> _scheduleKickoffReminder(
           'id': id,
           'title': title,
           'kickoff': kickoff.millisecondsSinceEpoch,
-          'language': ViewerLanguageController.instance.choice,
+          'language': Localizations.localeOf(context).languageCode,
         });
   } on PlatformException {
     status = null;

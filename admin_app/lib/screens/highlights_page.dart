@@ -1,11 +1,11 @@
 import 'highlight_matches_page.dart';
+import '../services/error_logging.dart';
 import '../widgets/admin_feedback.dart';
 import '../widgets/secret_text.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
-
 import '../services/highlights_service.dart';
 
 /// Session-scoped, lazy direct-link catalogue. No media is downloaded until
@@ -138,7 +138,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
           _loadedAt = DateTime.now();
         }
       });
-    } catch (_) {
+    } catch (error, stack) { logCaughtError('highlights', error, stack);
       if (mounted && epoch == _epoch)
         setState(() => _error = 'Could not refresh highlights.');
     }
@@ -155,7 +155,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
     try {
       await Clipboard.setData(ClipboardData(text: value));
       _notice('Copied.');
-    } catch (_) {
+    } catch (error, stack) { logCaughtError('highlights', error, stack);
       _notice('Copy failed. Select and copy the URL shown in the details.');
     }
   }
@@ -168,7 +168,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
       final result =
           await widget.service.request('details', {'entry_id': row['id']});
       entry = Map<String, dynamic>.from(result['entry'] as Map);
-    } catch (_) {
+    } catch (error, stack) { logCaughtError('highlights', error, stack);
       _notice('Could not extract links. Please retry.');
       return;
     } finally {
@@ -349,7 +349,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
                                                             added.add(id));
                                                       _notice(
                                                           'Added to Highlights.');
-                                                    } catch (_) {
+                                                    } catch (error, stack) { logCaughtError('highlights', error, stack);
                                                       _notice(
                                                           'Could not add highlight. Please retry.');
                                                     } finally {
@@ -404,7 +404,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
                                                         update(() => checks[
                                                                 id] =
                                                             '${check['status'] == 'reachable' ? 'Link reachable' : 'Failed / invalid link'} • HTTP ${check['http']} • ${check['ms']} ms');
-                                                    } catch (_) {
+                                                    } catch (error, stack) { logCaughtError('highlights', error, stack);
                                                       if (sheet.mounted)
                                                         update(() => checks[
                                                                 id] =
@@ -703,7 +703,7 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
           },
         );
       }
-    } catch (_) {
+    } catch (error, stack) { logCaughtError('highlights', error, stack);
       if (mounted)
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
             const SnackBar(content: Text('Delete failed. Refresh and retry.')));

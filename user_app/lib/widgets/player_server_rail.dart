@@ -102,83 +102,124 @@ class PlayerServerRail extends StatelessWidget {
       ].join(' · ');
     }
 
-    return Material(
-      key: const ValueKey('player-server-rail'),
-      color: Colors.black,
-      child: ListTile(
-        minTileHeight: 52,
-        leading: Icon(
-          Icons.check_rounded,
-          key: ValueKey('player-line-check-$current'),
-          color: colors.primary,
-        ),
-        title: Text(
-          playerServerLabel(sources[current], current),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        subtitle: detail(current).isEmpty ? null : Text(detail(current)),
-        trailing: loadingIndex == current
-            ? SizedBox(
-                key: ValueKey('player-line-loading-$current'),
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
+    // One flat chip only (no ListTile title+subtitle double layer, no
+    // green frame): check + label/detail on a single 34dp row.
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 2, 8, 2),
+      child: Material(
+        key: const ValueKey('player-server-rail'),
+        color: Colors.black.withValues(alpha: .55),
+        borderRadius: BorderRadius.circular(999),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: () => showModalBottomSheet<void>(
+            context: context,
+            isScrollControlled: true,
+            builder: (sheetContext) => SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                    maxHeight: MediaQuery.sizeOf(sheetContext).height * .6),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ListTile(
+                      minTileHeight: 44,
+                      title: Text(viewerText(
+                          sheetContext, 'Choose line', 'လိုင်း ရွေးပါ')),
+                      trailing: IconButton(
+                        tooltip:
+                            viewerText(sheetContext, 'Close', 'ပိတ်မယ်'),
+                        icon: const Icon(Icons.close_rounded, size: 20),
+                        style: IconButton.styleFrom(
+                            minimumSize: const Size(36, 36),
+                            padding: EdgeInsets.zero,
+                            tapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap),
+                        constraints: const BoxConstraints(
+                            minWidth: 36, minHeight: 36),
+                        padding: EdgeInsets.zero,
+                        onPressed: () => Navigator.pop(sheetContext),
+                      ),
+                    ),
+                    Flexible(
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: visible.length,
+                        itemBuilder: (_, position) {
+                          final index = visible[position];
+                          return ListTile(
+                            key: ValueKey('player-line-chip-$index'),
+                            minTileHeight: 44,
+                            selected: index == current,
+                            leading: Icon(
+                              index == current
+                                  ? Icons.check_rounded
+                                  : failedIndices.contains(index)
+                                  ? Icons.error_outline_rounded
+                                  : Icons.play_arrow,
+                              size: 20,
+                            ),
+                            title: Text(playerServerLabel(sources[index], index),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis),
+                            subtitle: detail(index).isEmpty
+                                ? null
+                                : Text(detail(index)),
+                            onTap: () {
+                              Navigator.pop(sheetContext);
+                              if (index != current) onSelected(index);
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          child: SizedBox(
+            height: 34,
+            child: Row(
+              children: [
+                const SizedBox(width: 10),
+                Icon(
+                  Icons.check_rounded,
+                  key: ValueKey('player-line-check-$current'),
+                  size: 16,
                   color: colors.primary,
                 ),
-              )
-            : const Icon(Icons.expand_more),
-        onTap: () => showModalBottomSheet<void>(
-          context: context,
-          isScrollControlled: true,
-          builder: (sheetContext) => SafeArea(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                  maxHeight: MediaQuery.sizeOf(sheetContext).height * .6),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ListTile(
-                    title: Text(viewerText(
-                        sheetContext, 'Choose line', 'လိုင်း ရွေးပါ')),
-                    trailing: IconButton(
-                      tooltip:
-                          viewerText(sheetContext, 'Close', 'ပိတ်မယ်'),
-                      icon: const Icon(Icons.close_rounded),
-                      onPressed: () => Navigator.pop(sheetContext),
-                    ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    [
+                      playerServerLabel(sources[current], current),
+                      if (detail(current).isNotEmpty) detail(current),
+                      viewerText(context, 'Change line', 'လိုင်း ပြောင်းမယ်'),
+                    ].join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600),
                   ),
-                  Flexible(
-                    child: ListView.builder(
-                      shrinkWrap: true,
-                      itemCount: visible.length,
-                      itemBuilder: (_, position) {
-                        final index = visible[position];
-                        return ListTile(
-                          key: ValueKey('player-line-chip-$index'),
-                          selected: index == current,
-                          leading: Icon(
-                            index == current
-                                ? Icons.check_rounded
-                                : failedIndices.contains(index)
-                                ? Icons.error_outline_rounded
-                                : Icons.play_arrow,
-                          ),
-                          title: Text(playerServerLabel(sources[index], index)),
-                          subtitle: detail(index).isEmpty
-                              ? null
-                              : Text(detail(index)),
-                          onTap: () {
-                            Navigator.pop(sheetContext);
-                            if (index != current) onSelected(index);
-                          },
-                        );
-                      },
+                ),
+                if (loadingIndex == current)
+                  SizedBox(
+                    key: ValueKey('player-line-loading-$current'),
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: colors.primary,
                     ),
-                  ),
-                ],
-              ),
+                  )
+                else
+                  const Icon(Icons.expand_more,
+                      size: 18, color: Colors.white70),
+                const SizedBox(width: 8),
+              ],
             ),
           ),
         ),

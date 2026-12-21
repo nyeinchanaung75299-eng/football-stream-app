@@ -110,13 +110,33 @@ Deno.serve(async (req) => {
     if (action === 'work') {
       if (!cronAuthorized) return json({error:'Worker authorization required'},403);
       const items = await rpc('claim_channel_health_items',{p_limit:24}) || [];
-      let cursor=0;
+      // Per-item isolation: one probe/finish failure must not abandon
+      // the rest of the claimed batch (they would sit in 'checking'
+      // until lease expiry) or kill the self-invocation chain. A
+      // failed finish leaves the item leased; the claim RPC caps
+      // attempts so a poison item cannot loop forever.
+      let cursor=0, processed=0, failedItems=0;
       await Promise.all(Array.from({length:6},async()=>{while(cursor<items.length){
         const item=items[cursor++];
-        const result=item.configuration ? await probeChannelMedia(item.configuration) : {
-          health_status:'unknown',http_status:0,latency_ms:0,manifest_status:'not_tested',segment_status:'not_tested',drm_status:'unknown',detail:'Line removed',
-        };
-        await rpc('finish_channel_health_item',{p_item:item.item_id,p_hash:item.config_hash,p_result:result});
+        try {
+          let result;
+          try {
+            result=item.configuration ? await probeChannelMedia(item.configuration) : {
+              health_status:'unknown',http_status:0,latency_ms:0,manifest_status:'not_tested',segment_status:'not_tested',drm_status:'unknown',detail:'Line removed',
+            };
+          } catch {
+            result={health_status:'unknown',http_status:0,latency_ms:0,
+              manifest_status:'unavailable',segment_status:'not_tested',
+              drm_status:'unknown',detail:'Media check error'};
+          }
+          await rpc('finish_channel_health_item',{p_item:item.item_id,p_hash:item.config_hash,p_result:result});
+          processed++;
+        } catch (itemError) {
+          failedItems++;
+          console.error(JSON.stringify({event:'channel_health_item_failed',
+            item_id:item.item_id ?? null,
+            code:(itemError as any)?.code || null}));
+        }
       }}));
       const job=await rpc('channel_health_job_status');
       // B2-29: self-invocation chain is budgeted by count and deadline so
@@ -135,7 +155,7 @@ Deno.serve(async (req) => {
         }).then(response=>response.body?.cancel()).catch(()=>{});
         EdgeRuntime.waitUntil(next);
       }
-      return json({ok:true,processed:items.length,job});
+      return json({ok:true,processed,failed:failedItems,claimed:items.length,job});
     }
     if (action) {
       if(!adminAuthorized)return json({error:'Admin access required'},403);
@@ -208,15 +228,8 @@ Deno.serve(async (req) => {
       const { data, error } = await channelQuery;
       if (error) throw error;
       const lines = (data ?? []) as ChannelLineRow[];
-      const results: Record<string, unknown>[] = [];
-
-      for (let offset = 0; offset < lines.length; offset += 4) {
-        const chunk = lines.slice(offset, offset + 4);
-        const checked = await Promise.all(
-          chunk.map((line) => checkChannelLine(admin, line)),
-        );
-        results.push(...checked);
-      }
+      const results = await mapPool(lines, 6,
+        (line) => checkChannelLine(admin, line));
 
       if (channelLineId && results.length === 1) {
         return json({ ok: true, ...results[0] });
@@ -255,15 +268,8 @@ Deno.serve(async (req) => {
 
     const links = (data ?? []) as LinkRow[];
 
-    const results: Record<string, unknown>[] = [];
-
-    for (let offset = 0; offset < links.length; offset += 4) {
-      const chunk = links.slice(offset, offset + 4);
-      const checked = await Promise.all(
-        chunk.map((link) => checkLink(admin, link)),
-      );
-      results.push(...checked);
-    }
+    const results = await mapPool(links, 6,
+      (link) => checkLink(admin, link));
 
     if (linkId && results.length === 1) {
       return json({ ok: true, ...results[0] });
@@ -308,7 +314,10 @@ async function checkLink(
     if (link.referer) headers["Referer"] = link.referer;
     if (link.origin) headers["Origin"] = link.origin;
 
-    const result = await probeStreamFirstChunk(url, { headers });
+    const result = await probeStreamFirstChunk(url, { headers,
+      // A WebView page is HTML by design; media lines get the
+      // probe's HTML-page guard.
+      validateFirstChunk: link.use_webview ? () => true : null });
     health = result.status;
     statusCode = result.httpStatus;
     latency = result.latencyMs;
@@ -317,7 +326,7 @@ async function checkLink(
 
   const checkedAt = new Date().toISOString();
 
-  await admin
+  const { error: saveError } = await admin
     .from("stream_links")
     .update({
       health_status: health,
@@ -325,6 +334,10 @@ async function checkLink(
       last_checked_at: checkedAt,
     })
     .eq("id", link.id);
+  if (saveError) {
+    console.error(JSON.stringify({event:'stream_health_save_failed',
+      code:saveError.code || null}));
+  }
 
   return {
     id: link.id,
@@ -334,6 +347,7 @@ async function checkLink(
     http_status: statusCode,
     checked_at: checkedAt,
     detail,
+    persisted: !saveError,
   };
 }
 
@@ -348,7 +362,7 @@ async function checkChannelLine(
   const after = await admin.rpc('channel_line_config_hash',{p_id:line.id});
   if(before.error || after.error || before.data!==after.data)return {id:line.id,channel_id:line.channel_id,health_status:'unknown',detail:'Source changed during check'};
 
-  await admin
+  const { error: saveError } = await admin
     .from("channel_lines")
     .update({
       health_status: result.health,
@@ -367,7 +381,26 @@ async function checkChannelLine(
     http_status: result.statusCode,
     checked_at: checkedAt,
     manifest_status:media.manifest_status,segment_status:media.segment_status,drm_status:media.drm_status,
+    persisted: !saveError,
   };
+}
+
+// Bounded worker pool: a slow line occupies one slot instead of
+// stalling a whole sequential wave; result order is preserved.
+async function mapPool<T, R>(
+  items: T[], concurrency: number, work: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  await Promise.all(Array.from(
+    { length: Math.min(concurrency, items.length) },
+    async () => {
+      while (cursor < items.length) {
+        const index = cursor++;
+        results[index] = await work(items[index]);
+      }
+    }));
+  return results;
 }
 
 function healthSummary(results: Record<string, unknown>[]) {

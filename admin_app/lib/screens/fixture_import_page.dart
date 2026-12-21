@@ -1,4 +1,5 @@
 import '../network_endpoints.dart';
+import '../services/error_logging.dart';
 import '../services/admin_identity.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -35,7 +36,6 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
   static const _pagesColaMirror = '$githubPagesBase/sources/cola.json';
   static const _rawColaMirror = '$rawFeedBase/sources/cola.json';
 
-  static const bool _enableNoVpnFallback = enableNoVpnFallback;
   DateTime selectedDate = DateTime.now().toUtc()
       .add(const Duration(hours: 6, minutes: 30));
   String mode = 'date';
@@ -311,21 +311,17 @@ Uri.parse(url),
       return _loadHubFixtures(provider, requestedMode, requestedDate);
     }
     dynamic data;
-    if (!_enableNoVpnFallback) {
+    try {
       data = await FunctionGateway.invoke(
         'source-match-list',
         body: {'source': provider, 'date': DateFormat('yyyy-MM-dd').format(requestedDate)},
       );
-    } else {
-      try {
-        data = await FunctionGateway.invoke(
-          'source-match-list',
-          body: {'source': provider, 'date': DateFormat('yyyy-MM-dd').format(requestedDate)},
-        );
-      } catch (_) {
-        if (provider != 'cola') rethrow;
-        data = await _loadColaMirror();
-      }
+    } catch (error, stack) {
+      // No-VPN mirror fallback (GitHub Pages/raw, never Vercel): only
+      // after the gateway fails, and only Cola has a published mirror.
+      logCaughtError('fixture import page', error, stack);
+      if (provider != 'cola') rethrow;
+      data = await _loadColaMirror();
     }
     if (provider == fixtureSource && provider != 'cola') {
       _sourceFixtureDiagnostic = _diagnoseFixturePayload(data, provider);
@@ -458,7 +454,8 @@ Uri.parse(url),
           _trustedColaBadgesCache = trusted;
           _trustedColaBadgesCheckedAt = DateTime.now();
           return trusted;
-        } catch (_) {
+        } catch (error, stack) {
+          logCaughtError('fixture import page', error, stack);
           // Cache failures too: no repeated gateway calls per load (A-11).
           _trustedColaBadgesCache = <dynamic>[];
           _trustedColaBadgesCheckedAt = DateTime.now();
@@ -478,7 +475,8 @@ Uri.parse(url),
           if (trusted is! List) return <dynamic>[];
           _trustedBadgeFixturesCache[fixtureDate] = trusted;
           return trusted;
-        } catch (_) {
+        } catch (error, stack) {
+          logCaughtError('fixture import page', error, stack);
           _trustedBadgeFixturesCache[fixtureDate] = <dynamic>[];
           return <dynamic>[];
         }
@@ -562,7 +560,8 @@ Uri.parse(url),
                   if (current()) _sourceFixtureDiagnostic = detail;
                 })
             : await _loadSourceFixtures(provider, requestedMode, requestedDate);
-      } catch (_) {
+      } catch (error, stack) {
+        logCaughtError('fixture import page', error, stack);
         if (provider != 'cola') rethrow;
         rows = const [];
       }
@@ -746,7 +745,8 @@ Uri.parse(url),
             };
             errors.add('$title: $reason');
           }
-        } catch (_) {
+        } catch (error, stack) {
+          logCaughtError('fixture import page', error, stack);
           errors.add('$title: request failed; check Controls before retrying');
         }
       }

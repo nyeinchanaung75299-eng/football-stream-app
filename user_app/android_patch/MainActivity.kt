@@ -189,6 +189,7 @@ class MainActivity : FlutterActivity() {
                     putExtra("sleepTimerMinutes", call.argument<Number>("sleepTimerMinutes")?.toInt() ?: 0)
                     putExtra("backgroundPlay", call.argument<Boolean>("backgroundPlay") ?: false)
                     putExtra("statsForNerds", call.argument<Boolean>("statsForNerds") ?: false)
+                    putExtra("dataSaver", call.argument<Boolean>("dataSaver") ?: false)
                 })
             } catch (_: Exception) {
                 NativePlayerActivity.cancelOpeningSession(sessionId)
@@ -204,7 +205,10 @@ class MainActivity : FlutterActivity() {
 class KickoffReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val kickoff = intent.getLongExtra("kickoff", 0L)
-        if (System.currentTimeMillis() >= kickoff) return
+        // Doze may deliver late; still show within 30 min of kickoff
+        // (as "started") instead of silently dropping the reminder.
+        val lateMs = System.currentTimeMillis() - kickoff
+        if (lateMs > 30 * 60 * 1000) return
         val notifications = context.getSystemService(NotificationManager::class.java)
         val channel = "kickoff_reminders"
         if (Build.VERSION.SDK_INT >= 26) {
@@ -229,7 +233,9 @@ class KickoffReminderReceiver : BroadcastReceiver() {
             .setContentTitle(intent.getStringExtra("title") ?: "Match kickoff")
             .setContentText(
                 if (intent.getStringExtra("language") == "my")
-                    "ပွဲစတော့မည်။" else "Kickoff is coming up.")
+                    if (lateMs >= 0) "ပွဲစပြီ။" else "ပွဲစတော့မည်။"
+                else if (lateMs >= 0) "The match has started."
+                else "Kickoff is coming up.")
             .setContentIntent(open)
             .setAutoCancel(true)
             .build())

@@ -66,7 +66,8 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
         matchId = result['match_id']?.toString();
         message = sourceSaveSummary(result);
       });
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('source quality sheet', error, stack);
       if (mounted)
         setState(() => message =
             'Save was not confirmed. Your selection is kept. Retry uses the same request.');
@@ -96,7 +97,8 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
       if (mounted)
         setState(
             () => message = details ? 'Details copied ✓' : 'Link copied ✓');
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('source quality sheet', error, stack);
       if (mounted)
         setState(
             () => message = 'Copy failed. Open Details to select the link.');
@@ -287,7 +289,8 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
                                                         () => testing.add(i));
                                                     try {
                                                       await widget.onTest(line);
-                                                    } catch (_) {
+                                                    } catch (error, stack) {
+                                                      logCaughtError('source quality sheet', error, stack);
                                                       if (mounted)
                                                         setState(() => message =
                                                             'Could not open this video. Retry or refresh links.');

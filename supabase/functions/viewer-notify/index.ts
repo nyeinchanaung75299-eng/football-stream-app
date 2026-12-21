@@ -15,6 +15,23 @@ const cors = {
 const json = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { ...cors, "Cache-Control": "no-store" } });
 
+// Asia/Yangon is UTC+6:30 year-round (no DST). Quiet hours are reported
+// to Admin on preview/send, not enforced here: broadcasts use the FCM
+// topic (no per-device preference reaches the server) and legitimate
+// match announcements often fall in the 23:00-07:00 window, so a hard
+// server block would break night-match alerts. Per-user quiet hours
+// stay client-side; the FCM TTL below stops a stale night announcement
+// from being delivered the next morning.
+function yangonQuietHours(now = new Date()) {
+  const yangon = new Date(now.getTime() + (6 * 60 + 30) * 60000);
+  const hour = yangon.getUTCHours();
+  return {
+    yangon_time: String(hour).padStart(2, "0") + ":" +
+      String(yangon.getUTCMinutes()).padStart(2, "0"),
+    quiet_hours_yangon: hour >= 23 || hour < 7,
+  };
+}
+
 interface Account {
   project_id: string;
   client_email: string;
@@ -193,7 +210,7 @@ Deno.serve(async (req) => {
     if (error || !Number.isSafeInteger(count) || count < 0) {
       return json({ error: "Could not read notification audience." }, 502);
     }
-    return json({ count,
+    return json({ count, ...yangonQuietHours(),
       audience_basis: "opted_in_token_installations",
       delivery: "topic_nca_viewers",
       note: "Count is opted-in token installations; broadcast delivery uses the nca_viewers topic, so recipients may differ." });
@@ -280,34 +297,76 @@ Deno.serve(async (req) => {
     }).then(() => {}, () => {});
     broadcastCooldownOwner = null;
   };
+  // Content dedupe: campaign-id idempotency cannot stop the same
+  // announcement re-created under a fresh ID (Admin reinstall, second
+  // admin, cleared form state). A DB lease keyed by the normalized
+  // content hash makes the check atomic across isolates for 10 minutes;
+  // it is released on known failure so a genuine retry still works, and
+  // kept on accepted/unknown so viewers never get the same broadcast
+  // twice. Test sends are exempt (rate-limited above instead).
+  let dedupeOwner: string | null = null;
+  let dedupeName = "";
+  const releaseDedupe = async () => {
+    if (!dedupeOwner) return;
+    await admin.rpc("release_maintenance_lease", {
+      p_name: dedupeName, p_owner: dedupeOwner,
+    }).then(() => {}, () => {});
+    dedupeOwner = null;
+  };
+  const releaseSendGuards = async () => {
+    await releaseDedupe();
+    await releaseBroadcastCooldown();
+  };
   if (!isTestRequest) {
+    const normalize = (value: string) =>
+      value.trim().replace(/\s+/g, " ").toLowerCase();
+    const dedupeHash = Array.from(new Uint8Array(await crypto.subtle.digest(
+      "SHA-256", new TextEncoder().encode(
+        [normalize(title), normalize(body), destination, image].join("\n")))),
+      (byte) => byte.toString(16).padStart(2, "0")).join("");
+    dedupeName = "viewer-notify-dedupe-" + dedupeHash.slice(0, 32);
+    dedupeOwner = crypto.randomUUID();
+    const dedupe = await admin.rpc("claim_maintenance_lease", {
+      p_name: dedupeName, p_owner: dedupeOwner, p_ttl_seconds: 600,
+    }).abortSignal(AbortSignal.timeout(8000));
+    if (dedupe.error) {
+      dedupeOwner = null;
+      return json({ error: "Could not verify notification dedupe." }, 503);
+    }
+    if (dedupe.data !== true) {
+      dedupeOwner = null;
+      return json({ error: "The same announcement was already sent in the last 10 minutes. Change the text or wait before sending it again.",
+        duplicate: true, content_duplicate: true }, 409);
+    }
     // B2-28: one broadcast per admin per minute (DB lease, cross-isolate).
     broadcastCooldownOwner = crypto.randomUUID();
     const cooldown = await admin.rpc("claim_maintenance_lease", {
       p_name: "viewer-notify-broadcast-" + actor,
       p_owner: broadcastCooldownOwner, p_ttl_seconds: 60,
     }).abortSignal(AbortSignal.timeout(8000));
-    if (cooldown.error) return json({ error: "Could not verify broadcast cooldown." }, 503);
+    if (cooldown.error) { await releaseDedupe();
+      return json({ error: "Could not verify broadcast cooldown." }, 503); }
     if (cooldown.data !== true) {
+      await releaseDedupe();
       return json({ error: "A broadcast was just sent. Wait a minute before sending another." }, 429);
     }
   }
   const audience = await admin.rpc("viewer_push_audience", {
     p_test_installation: testInstallation ?? null,
   }).abortSignal(AbortSignal.timeout(8000));
-  if (audience.error) { await releaseBroadcastCooldown(); return json({ error: "Could not read notification audience." }, 502); }
+  if (audience.error) { await releaseSendGuards(); return json({ error: "Could not read notification audience." }, 502); }
   const targeted = Number(audience.data?.count);
   const isTest = typeof testInstallation === "string";
   if (!Number.isSafeInteger(targeted) || targeted < 1 ||
       (isTest && typeof audience.data?.test_token !== "string")) {
-    await releaseBroadcastCooldown();
+    await releaseSendGuards();
     return json({ error: isTest ? "Enable announcements on the test device first." : "No devices opted in yet." }, 400);
   }
   let token: string;
   try {
     token = await accessToken(account, "https://www.googleapis.com/auth/firebase.messaging");
   } catch {
-    await releaseBroadcastCooldown();
+    await releaseSendGuards();
     return json({ error: "Firebase credentials could not be verified." }, 502);
   }
   let saved = await admin.from("viewer_notification_campaigns").insert({
@@ -324,7 +383,7 @@ Deno.serve(async (req) => {
     });
   }
   if (saved.error?.code === "23505") return json({ state: "sending", duplicate: true });
-  if (saved.error) { await releaseBroadcastCooldown(); return json({ error: "Could not record the notification." }, 502); }
+  if (saved.error) { await releaseSendGuards(); return json({ error: "Could not record the notification." }, 502); }
   const recipient = isTest ? { token: audience.data.test_token } : { topic: "nca_viewers" };
   try {
     const result = await fetch("https://fcm.googleapis.com/v1/projects/nca-admin/messages:send", {
@@ -335,9 +394,15 @@ Deno.serve(async (req) => {
         notification: { title, body, ...(image ? { image } : {}) },
         android: {
           priority: "high",
+          // Stale announcements must not deliver hours later when a
+          // phone comes back online; offline broadcasts collapse to
+          // the latest one per destination instead of stacking.
+          ttl: isTest ? "3600s" : "14400s",
+          ...(isTest ? {} : { collapse_key: "nca_announcements_" + destination }),
           notification: {
             channel_id: "nca_viewer_announcements",
             icon: "nca_icon",
+            tag: id,
           },
         },
         data: { campaign_id: id, destination },
@@ -349,7 +414,10 @@ Deno.serve(async (req) => {
     const state = result.ok ? "accepted" : "failed";
     const finished = await admin.from("viewer_notification_campaigns").update({ state }).eq("id", id);
     if (finished.error) return json({ error: "Send status is pending. Check the report before retrying." }, 502);
-    return result.ok ? json({ state, targeted,
+    // Known FCM rejection: allow an immediate corrected retry of the
+    // same text (the 60s broadcast cooldown still applies).
+    if (!result.ok) await releaseDedupe();
+    return result.ok ? json({ state, targeted, ...yangonQuietHours(),
       audience_basis: isTest ? "test_installation" : "opted_in_token_installations",
       delivery: isTest ? "token" : "topic_nca_viewers" })
       : json({ error: "Firebase rejected this notification." }, 502);

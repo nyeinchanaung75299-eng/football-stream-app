@@ -1,6 +1,6 @@
 # Channel logo images
 
-Cached PNG, JPEG and WebP display images for the imported channel catalog. Filenames use content hashes so unchanged logos share one asset.
+Cached PNG, JPEG and WebP display images for the imported channel catalog. Filenames use content hashes so unchanged logos share one asset. Display copies are capped at 256px on the longest side and recompressed (checklist 62: 4.7 MB -> 0.8 MB); filenames are unchanged so existing references keep working.
 
 Sources: the supplied Shareext playlist at commit fab806521c1567e5acd5b6bff9b7be7a4a3735f4 and the public IPTV-org logo catalog (https://iptv-org.github.io/api/logos.json). The generic television image is from Twemoji (https://github.com/twitter/twemoji), CC-BY 4.0 graphics.
 

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../services/error_logging.dart';
 
 /// Pure helpers for Admin improvements (B2/F6/F7). No I/O here so every
 /// rule is unit-testable and reused by the screens that wire it up.
@@ -288,7 +289,8 @@ parseBackupJson(String text) {
       channels: rows(decoded['channels']),
       matches: rows(decoded['matches']),
     );
-  } catch (_) {
+  } catch (error, stack) {
+    logCaughtError('admin improvements', error, stack);
     return null;
   }
 }

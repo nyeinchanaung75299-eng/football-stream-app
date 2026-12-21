@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/error_logging.dart';
 
 import '../widgets/admin_feedback.dart';
 import '../services/myanmar_time.dart';
@@ -112,7 +113,8 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
                 showAdminMessage(context, 'Deletion block restored.');
                 _refresh();
               }
-            } catch (_) {
+            } catch (error, stack) {
+              logCaughtError('suppressed source lines page', error, stack);
               if (mounted) {
                 showAdminMessage(
                   context,
@@ -124,7 +126,8 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
         );
       }
       _refresh();
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('suppressed source lines page', error, stack);
       if (mounted) {
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(

@@ -1,4 +1,5 @@
 import 'admin_identity.dart';
+import '../services/error_logging.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -71,7 +72,8 @@ class DiagnosticsService {
         detail: await action(),
         ms: watch.elapsedMilliseconds,
       );
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('diagnostics service', error, stack);
       // Never copy SDK errors, JWTs, passwords, or protected playback URLs.
       return DiagnosticResult(
         id: id,
@@ -245,7 +247,8 @@ class DiagnosticsService {
             '${date == null ? '' : ' · ${date.toUtc().toIso8601String()}'}.'
             ' A newer build may still be running. This is not a device playback test.',
       );
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('diagnostics service', error, stack);
       return DiagnosticResult(
         id: id,
         title: title,

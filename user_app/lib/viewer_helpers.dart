@@ -249,3 +249,19 @@ String matchIcs({
       'BEGIN:VALARM\r\nTRIGGER:-PT15M\r\nACTION:DISPLAY\r\nEND:VALARM\r\n'
       'END:VEVENT\r\nEND:VCALENDAR\r\n';
 }
+
+
+/// Line height from a resolution label ("1080p", "720", ...); 0 unknown.
+int lineHeight(Object? resolution) =>
+    int.tryParse(
+      RegExp(r'(\d{3,4})').firstMatch((resolution ?? '').toString())?.group(1) ??
+          '',
+    ) ??
+    0;
+
+/// Checklist 60: warn before HD on metered data (any tab, not just Live).
+bool shouldWarnHdOnMetered({
+  required bool warnEnabled,
+  required bool metered,
+  required Object? resolution,
+}) => warnEnabled && metered && lineHeight(resolution) >= 720;

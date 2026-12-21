@@ -15,6 +15,13 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Viewer 9.8.42 / Admin 2.5.60
+
+- Player controls truly compact: 36dp flat top buttons, single flat Change-line chip, 40dp bottom row. Premium ink-teal/emerald/gold palette in Viewer and Admin with AA contrast.
+- Faster loading and line reliability: DNS prewarm, faster watchdog/auto-switch, data-saver cap wired through, broken-line reports reach Admin, channel logos compressed.
+- Admin settings complete (font, theme, compact, detector, copy format, timezone, cache clear), single-row chips, easier search.
+- Notification dedupe/TTL, line-health reliability, cache/KV reductions.
+
 ## Viewer 9.8.41 / Admin 2.5.59
 
 - Admin font tuned to middle size; bottom nav compact single-line labels (TV/Channels). Admin settings now include font size, theme, system health and backup shortcuts. Edit Live filter chips and Edit match/Links/menu each fit one row; Clone removed.

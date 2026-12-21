@@ -100,7 +100,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
           'football-api.nyeinchanaung.ccwu.cc',
           'football-public-api.nyeinchanaung75299-eng.workers.dev',
           vercelBackupHost,
-          'nca-network-backup-test.vercel.app',
+          legacyVercelHost,
         }.contains(uri.host);
   }
 
@@ -208,7 +208,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
           'playback first frame',
           properties: {..._eventProperties(), 'tap_to_first_frame_ms': elapsed},
         ));
-      }).catchError((Object _) {}));
+      }).catchError((Object e, StackTrace s) { logCaughtError('first frame analytics', e, s); }));
     }
 
 
@@ -550,7 +550,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
           'football-api.nyeinchanaung.ccwu.cc',
           'football-public-api.nyeinchanaung75299-eng.workers.dev',
           vercelBackupHost,
-          'nca-network-backup-test.vercel.app',
+          legacyVercelHost,
         }.contains(uri.host) ||
         uri.pathSegments.length != 3 ||
         uri.pathSegments[0] != 'p' ||
@@ -658,7 +658,11 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       if (!await property('demuxer-lavf-format', 'hls')) return false;
       // Prefer a stable live rendition over immediately pulling the heaviest
       // variant through a VPN. Users can still choose another server/line.
-      if (!await property('hls-bitrate', '3000000')) return false;
+      // Data-saver default caps HLS near 1.2 Mbps; otherwise 3 Mbps.
+      if (!await property('hls-bitrate',
+          ViewerPreferences.instance.dataSaver ? '1200000' : '3000000')) {
+        return false;
+      }
     } else if (type == 'dash') {
       if (!await property('demuxer-lavf-format', 'dash')) return false;
       final key = await _cencKeyForSource(source);
@@ -690,8 +694,14 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     _acceptProgress = false;
     _sawPlayingInAttempt = false;
     _userPaused = false;
+    // Faster watchdog when another line can take over; a lone line keeps
+    // the patient timeout for slow Myanmar networks.
+    final hasAlternative =
+        _hasPendingRoute(index) || widget.sources.length > 1;
     _progress = NativePlaybackProgress(
-      startupTimeout: Duration(seconds: _hasPendingRoute(index) ? 8 : 20),
+      startupTimeout: Duration(
+          seconds: _hasPendingRoute(index) ? 8 : hasAlternative ? 14 : 20),
+      stallTimeout: Duration(seconds: hasAlternative ? 15 : 25),
     );
     _attemptClock
       ..reset()
@@ -701,7 +711,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     _syncProgressSuspension();
     // Arm before stop/configuration/open: any of those native awaits can hang.
     // playing=true only means mpv is unpaused, not that a frame has arrived.
-    _progressTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+    _progressTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
       if (_disposed || token != _playbackToken) return;
       final reason = _progress?.timeoutReason(_attemptClock.elapsed);
       if (reason != null) unawaited(_recoverOrFallback(reason));
@@ -1091,24 +1101,37 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       appBar: !showChrome
           ? null
           : AppBar(
-        toolbarHeight: 48,
-        backgroundColor: const Color(0xFF15151E),
+        toolbarHeight: 40,
+        leadingWidth: 40,
+        leading: IconButton(
+          tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+          icon: const Icon(Icons.arrow_back_rounded, size: 19),
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+          onPressed: () => Navigator.of(context).maybePop(),
+        ),
+        backgroundColor: const Color(0xFF0B1114),
         foregroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
         titleSpacing: 0,
         title: Text(
           widget.title,
-          maxLines: 2,
+          maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(
             color: Colors.white,
-            fontSize: 12,
+            fontSize: 12.5,
             height: 1.2,
             fontWeight: FontWeight.w700,
           ),
         ),
         actions: [
           TextButton(
+            style: TextButton.styleFrom(
+              minimumSize: const Size(36, 36),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
             onPressed: () {
               setState(() {
                 _fitMode = _fitMode == BoxFit.contain
@@ -1130,7 +1153,13 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
             tooltip: viewerText(context, 'Lock controls', 'Controls lock'),
             icon: Icon(_controlsLocked
                 ? Icons.lock_rounded
-                : Icons.lock_open_rounded),
+                : Icons.lock_open_rounded, size: 18),
+            padding: EdgeInsets.zero,
+            style: IconButton.styleFrom(
+                minimumSize: const Size(36, 36),
+                padding: EdgeInsets.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
             onPressed: () =>
                 setState(() => _controlsLocked = !_controlsLocked),
           ),
@@ -1138,12 +1167,24 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
             tooltip: viewerText(context, 'Audio only', 'အသံသာ'),
             icon: Icon(_audioOnly
                 ? Icons.headphones_rounded
-                : Icons.headphones_outlined),
+                : Icons.headphones_outlined, size: 18),
+            padding: EdgeInsets.zero,
+            style: IconButton.styleFrom(
+                minimumSize: const Size(36, 36),
+                padding: EdgeInsets.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
             onPressed: () => setState(() => _audioOnly = !_audioOnly),
           ),
           IconButton(
             tooltip: viewerText(context, 'Report line', 'Line တိုင်ကြားရန်'),
-            icon: const Icon(Icons.flag_outlined),
+            icon: const Icon(Icons.flag_outlined, size: 18),
+            padding: EdgeInsets.zero,
+            style: IconButton.styleFrom(
+                minimumSize: const Size(36, 36),
+                padding: EdgeInsets.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
             onPressed: () => showReportBrokenLine(context,
                 matchId: widget.matchId,
                 lineId: widget.sources.isEmpty
@@ -1153,7 +1194,8 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
           PopupMenuButton<String>(
             tooltip: viewerText(context, 'Audio / subtitles / external',
                 'အသံ / စာတန်း / အပြင် player'),
-            icon: const Icon(Icons.more_vert_rounded),
+            icon: const Icon(Icons.more_vert_rounded, size: 18),
+            padding: EdgeInsets.zero,
             onSelected: _playerMenuAction,
             itemBuilder: (menuContext) => [
               PopupMenuItem(
@@ -1174,7 +1216,13 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
             tooltip: _portraitChannel
                 ? 'This channel is portrait only'
                 : 'Rotate video',
-            icon: const Icon(Icons.screen_rotation),
+            icon: const Icon(Icons.screen_rotation, size: 18),
+            padding: EdgeInsets.zero,
+            style: IconButton.styleFrom(
+                minimumSize: const Size(36, 36),
+                padding: EdgeInsets.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
             // Derive from actual orientation (no desync); respect
             // portrait-only channels.
             onPressed: _portraitChannel

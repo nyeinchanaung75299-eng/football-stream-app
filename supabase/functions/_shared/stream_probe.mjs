@@ -42,9 +42,13 @@ export async function probeStreamFirstChunk(url, {
       });
     }
     httpStatus = response.status;
-    if (!response.ok && !(httpStatus >= 300 && httpStatus < 400)) {
+    if (!response.ok) {
+      // Redirects are followed manually above; any other 3xx (300/304)
+      // proves nothing about the media body, so it is inconclusive,
+      // never "healthy".
       return {
-        status: [401, 403, 405, 429].includes(httpStatus) ? "unknown" : "failed",
+        status: [401, 403, 405, 429].includes(httpStatus) ||
+          (httpStatus >= 300 && httpStatus < 400) ? "unknown" : "failed",
         latencyMs: Date.now() - started, httpStatus, detail: `HTTP ${httpStatus}`,
       };
     }
@@ -59,16 +63,44 @@ export async function probeStreamFirstChunk(url, {
     if (validateFirstChunk && !validateFirstChunk(firstChunk, httpStatus)) {
       throw new Error("Response body is not a valid stream manifest.");
     }
+    if (!validateFirstChunk) {
+      // An HTML error/parked page with HTTP 200 is not a playable
+      // stream. Callers probing an intentional WebView page pass an
+      // explicit validator to opt out; everyone else gets
+      // "unknown" (inconclusive), not a false "healthy" that ranks
+      // a dead line first.
+      const contentType = response.headers.get("Content-Type") || "";
+      const head = new TextDecoder().decode(firstChunk.subarray(0, 512))
+        .trimStart().toLowerCase();
+      if (/^text\/html\b/i.test(contentType) ||
+          head.startsWith("<!doctype html") || head.startsWith("<html")) {
+        return {
+          status: "unknown", latencyMs: Date.now() - started, httpStatus,
+          detail: "Upstream returned an HTML page, not media.",
+        };
+      }
+    }
     const latencyMs = Date.now() - started;
     return {
       status: latencyMs > slowMs ? "slow" : "healthy", latencyMs, httpStatus,
       detail: "Upstream headers and first body chunk reachable; playback not verified.",
     };
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // No HTTP response at all (connect timeout, DNS, refused, reset)
+    // is inconclusive from this network, matching channel_media_probe:
+    // the same line may play on a device/VPN, so do not persist it as
+    // a dead line. A stalled body after headers, an empty body, an
+    // invalid manifest and an unsafe address stay "failed".
+    const inconclusive = !httpStatus &&
+      message !== "The media address or redirect is unavailable.";
     return {
-      status: "failed", latencyMs: Date.now() - started, httpStatus,
-      detail: controller.signal.aborted ? "First body chunk timed out."
-        : error instanceof Error ? error.message : String(error),
+      status: inconclusive ? "unknown" : "failed",
+      latencyMs: Date.now() - started, httpStatus,
+      detail: controller.signal.aborted
+        ? (httpStatus ? "First body chunk timed out."
+           : "Connection timed out before any HTTP response.")
+        : message,
     };
   } finally {
     clearTimeout(timer);

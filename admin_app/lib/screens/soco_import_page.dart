@@ -1,4 +1,5 @@
 import '../services/admin_identity.dart';
+import '../services/error_logging.dart';
 import '../widgets/admin_feedback.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -184,7 +185,6 @@ class _SocoImportPageState extends State<SocoImportPage> {
   static const _rawMirrorBase =
       'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public/sources';
 
-  static const bool _enableNoVpnFallback = enableNoVpnFallback;
   late final SourceImportService _importer =
       SourceImportService(Supabase.instance.client);
   Map<String, dynamic>? _destinationSourceMatch;
@@ -489,7 +489,9 @@ Uri.parse(base + '/' + provider + '.json'),
       String? loadDiagnostic;
       final parsed = await AdminWebSourceCache.load(cacheKey, () async {
         dynamic data;
-        if (!_enableNoVpnFallback || isCombat) {
+        // Combat has no mirror; other sources fall back to the
+        // GitHub Pages/raw mirror (never Vercel) on gateway failure.
+        if (isCombat) {
           data = await FunctionGateway.invoke(
             'source-match-list',
             body: requestBody,
@@ -506,7 +508,8 @@ Uri.parse(base + '/' + provider + '.json'),
             try {
               data = await _loadSourceMirror(provider);
               validateSourceMatchRows(data, provider);
-            } catch (_) {
+            } catch (error, stack) {
+              logCaughtError('soco import page', error, stack);
               Error.throwWithStackTrace(primaryError, primaryStack);
             }
           }
@@ -754,7 +757,8 @@ Uri.parse(base + '/' + provider + '.json'),
           } else {
             _anchorStatuses[key] = 'offline';
           }
-        } catch (_) {
+        } catch (error, stack) {
+          logCaughtError('soco import page', error, stack);
           if (_currentSession && source == provider && epoch == _anchorStatusEpoch) {
             _anchorStatuses[key] = 'unknown';
           }
@@ -1058,7 +1062,8 @@ Uri.parse(base + '/' + provider + '.json'),
                       'discovery_mode': 'source_browser',
                     })
                 .toList();
-          } catch (_) {
+          } catch (error, stack) {
+            logCaughtError('soco import page', error, stack);
             // Browser Run may be unavailable or the publisher may deny
             // the visit. The existing DETECT/manual flow stays intact.
           }
@@ -1274,7 +1279,8 @@ Uri.parse(base + '/' + provider + '.json'),
   }) async {
     try {
       return await _addLines([line], anchorName) != null;
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('soco import page', error, stack);
       message('Save was not confirmed. Your selection is kept.');
       return false;
     }
@@ -1336,7 +1342,8 @@ Uri.parse(base + '/' + provider + '.json'),
       message('$name saved to the private HLS Library.');
     } on TimeoutException {
       message('Library save timed out. Refresh before trying again.');
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('soco import page', error, stack);
       message('Could not save this HLS entry. Please retry.');
     } finally {
       if (mounted) setState(() => _savingLibrary = false);
@@ -1413,12 +1420,14 @@ Uri.parse(base + '/' + provider + '.json'),
             );
             _refreshLibrary();
             if (mounted) message('${entry.label} restored to the Library.');
-          } catch (_) {
+          } catch (error, stack) {
+            logCaughtError('soco import page', error, stack);
             if (mounted) message('Could not restore this Library entry.');
           }
         },
       );
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('soco import page', error, stack);
       message('Could not delete this Library entry.');
     } finally {
       if (mounted) setState(() => _deletingLibraryId = null);

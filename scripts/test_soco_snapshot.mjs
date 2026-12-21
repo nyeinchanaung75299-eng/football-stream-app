@@ -42,3 +42,18 @@ test('viewer reads are served from in-isolate cache, not a KV get per request',a
  for(let i=0;i<20;i++)assert.equal((await readSocoSnapshot(e,{now:now+i*1000})).matches.length,1);
  assert.equal(gets,1);
 });
+test('unchanged snapshot puts by age 45, never crossing the 55m read window',async()=>{
+ const e=env();let puts=0;const put=e.SOURCE_SNAPSHOTS.put;
+ e.SOURCE_SNAPSHOTS.put=async(...args)=>{puts++;return put(...args);};
+ await refreshSocoSnapshot(e,{now,fetcher:async()=>new Response(fixture)});
+ assert.equal(puts,1);
+ for(const age of [15,30]){
+  const skipped=await refreshSocoSnapshot(e,{now:now+age*60000,fetcher:async()=>new Response(fixture)});
+  assert.equal(skipped.unchanged,true);
+  assert.equal(puts,1,'unchanged at '+age+'m must skip the KV put');
+ }
+ const renewed=await refreshSocoSnapshot(e,{now:now+45*60000,fetcher:async()=>new Response(fixture)});
+ assert.equal(renewed.unchanged,undefined);
+ assert.equal(puts,2,'put must land at 45m, before MAX_AGE 55m');
+ assert.equal((await readSocoSnapshot(e,{now:now+56*60000})).matches.length,1);
+});

@@ -217,10 +217,10 @@ Rollback per surface: docs/ROLLBACK.md.
 
 ## Audit3 deploy order (B3-02/B3-03/B3-26)
 
-1. Set GitHub Actions secret `FEED_SYNC_SECRET`, then the same value as
-   the `public-feed-lines` Edge secret. Verify a no-header request gets
-   401 and the sync workflow still succeeds. Only then deploy the
-   fail-closed `public-feed-lines` (B3-02).
+1. B3-02 is closed by GitHub OIDC (no shared `FEED_SYNC_SECRET`): the
+   sync workflow mints a short-lived OIDC token and
+   `public-feed-lines` verifies it. Do not set a feed shared secret.
+   Verify a no-header request gets 401 and the sync workflow succeeds.
 2. Set Edge secret `VIEWER_PUBLIC_API_KEY` (current publishable key)
    before deploying `viewer-network-api` (hardcoded fallback removed).
 3. Gateway rotation (B3-03): set `PLAYBACK_SESSION_SECRET`, deploy
@@ -248,11 +248,7 @@ secrets, and `private.gateway_secrets` held only the legacy
 current publishable key (B3-26 done; it is a public key, not a secret).
 Still blocked on a coordinated push/deploy window, in this order:
 
-1. B3-02: generate `FEED_SYNC_SECRET`, set the GitHub Actions secret
-   (the sync workflow now forwards it), then the same value as the Edge
-   secret, then verify no-header = 401 and the sync workflow succeeds.
-   Setting the Edge secret before the workflow change is pushed breaks
-   the feed sync, so do not set it early.
+1. B3-02: closed by GitHub OIDC (see above); no secret to generate.
 2. B3-03: gateway rotation per §2, then set Worker
    `PLAYBACK_SESSION_LEGACY_DECRYPT=0` and delete the legacy
    `cloudflare_playback` row. Optional: `PLAYBACK_BIND_IP=1` after
@@ -266,3 +262,21 @@ Rate limiting (B3-18/23) now uses free Workers Rate Limiting bindings
 the per-isolate limiter; no paid WAF/DO is required. Soco cron is
 `*/15` with volatile-change deferral (B3-07): worst case 96 KV puts/day
 changed-every-run, ~32/day unchanged.
+
+## Next backend batch (local, not yet deployed)
+
+Deploy order: apply
+`20261222130000_next_backend_health_attempts.sql` (channel-health
+attempt caps; safe before or after the Edge Function), then Edge
+Functions (`viewer-notify`, `stream-health`, `football-score-sync`,
+`public-highlights`), then the Worker. No new secrets and no APK
+change are required: notification content-dedupe reuses the existing
+maintenance-lease RPC, and the FCM TTL/collapse/tag fields are
+server-side only. Quiet hours are reported on audience preview
+(`quiet_hours_yangon`) but not enforced server-side, because topic
+broadcasts carry no per-device preference and night-match
+announcements are legitimate; per-user quiet hours stay client-side.
+After deploy, verify: audience preview count, one test-send, one
+broadcast (a repeat of the same text within 10 minutes must return
+409), Channel Health scan completes, Soco catalogue stays populated
+across the hour, and highlights/source catalogues return ETag/304.

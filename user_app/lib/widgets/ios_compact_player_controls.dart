@@ -67,14 +67,19 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
     return total >= 3600 ? '${total ~/ 3600}:$minutes:$seconds' : '${total ~/ 60}:$seconds';
   }
 
-  // Viewer-20: 44pt hit areas (glyphs stay compact).
+  // Truly compact: 36dp flat controls in one 40dp row (44/52 still
+  // looked big on device).
   Widget _control(IconData icon, String tooltip, VoidCallback? onPressed) =>
       IconButton(
         tooltip: tooltip,
         onPressed: onPressed,
-        icon: Icon(icon, size: 19, color: Colors.white),
+        icon: Icon(icon, size: 18, color: Colors.white),
         padding: EdgeInsets.zero,
-        constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+        style: IconButton.styleFrom(
+            minimumSize: const Size(36, 36),
+            padding: EdgeInsets.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
       );
 
   Future<void> _chooseVideo(BuildContext context) async {
@@ -254,7 +259,7 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
     return ColoredBox(
     color: const Color(0xB3000000),
     child: SizedBox(
-      height: 52,
+      height: 40,
       child: Row(
         children: [
           _control(
@@ -274,7 +279,7 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
             'Play or pause',
             () => unawaited(player.playOrPause()),
           ),
-          SizedBox(width: 44, height: 44, child: TextButton(
+          SizedBox(width: 36, height: 36, child: TextButton(
             style: TextButton.styleFrom(padding: EdgeInsets.zero, foregroundColor: Colors.white),
             onPressed: seekable
                 ? () {
@@ -307,8 +312,8 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
               return SliderTheme(
                 data: SliderTheme.of(context).copyWith(
                   trackHeight: 3,
-                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
-                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 22),
+                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
                 ),
                 child: Slider(
                   // Viewer-25: scrub locally, seek once on release.

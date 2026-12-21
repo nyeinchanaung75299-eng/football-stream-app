@@ -48,7 +48,7 @@ void main() {
 
     expect(find.byKey(const ValueKey('player-server-rail')), findsOneWidget);
     expect(find.byKey(const ValueKey('player-line-check-0')), findsOneWidget);
-    expect(find.text('Primary HD'), findsOneWidget);
+    expect(find.textContaining('Primary HD'), findsOneWidget);
     expect(find.textContaining('token=hidden'), findsNothing);
     expect(find.textContaining('not-for-the-ui'), findsNothing);
     expect(find.textContaining('private.example'), findsNothing);
@@ -107,8 +107,28 @@ void main() {
       ),
     );
 
-    expect(find.text('Line 1'), findsOneWidget);
+    expect(find.textContaining('Line 1'), findsOneWidget);
     expect(find.textContaining('private.invalid'), findsNothing);
     expect(find.textContaining('SECRET'), findsNothing);
+  });
+
+  testWidgets('is one flat 34dp chip with no double-layer frame', (
+    tester,
+  ) async {
+    await tester.pumpWidget(app(selectedIndex: 0, onSelected: (_) {}));
+
+    final chip = find.byKey(const ValueKey('player-server-rail'));
+    expect(tester.getSize(chip).height, 34);
+    // Single chip: no ListTile title/subtitle stack inside the rail.
+    expect(
+      find.descendant(of: chip, matching: find.byType(ListTile)),
+      findsNothing,
+    );
+    final material = tester.widget<Material>(chip);
+    expect(material.shape, isNull);
+    expect(material.color, Colors.black.withValues(alpha: .55));
+    // Label, detail and the Change-line affordance share one text line.
+    expect(find.textContaining('Change line'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

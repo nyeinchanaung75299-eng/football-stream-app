@@ -21,7 +21,7 @@ binding = "BROWSER"
 
 # One shared football metadata refresh, independent of Viewer visits.
 [triggers]
-crons = ["*/10 * * * *"]
+crons = ["*/15 * * * *"]  # B3-07: match wrangler.toml; */10 burns KV puts
 
 [[kv_namespaces]]
 binding = "SOURCE_SNAPSHOTS"
