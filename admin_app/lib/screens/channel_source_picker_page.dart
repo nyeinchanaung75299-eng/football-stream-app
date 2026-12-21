@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/error_logging.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/channel_source_service.dart';
 import '../widgets/channel_search_field.dart';
@@ -28,7 +29,8 @@ class _ChannelSourcePickerPageState extends State<ChannelSourcePickerPage> {
   Future<List<Map<String, dynamic>>> _loadGuide() async {
     try {
       return await service.listEpgFixtureChannels();
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channel source picker page', error, stack);
       _guideFailed = true;
       return <Map<String, dynamic>>[];
     }
@@ -130,7 +132,8 @@ class _ChannelSourcePickerPageState extends State<ChannelSourcePickerPage> {
     try {
       final selected = await service.select(row);
       if (mounted) Navigator.of(context).pop(selected);
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channel source picker page', error, stack);
       if (mounted) {
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(

@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../services/error_logging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -158,7 +159,8 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
                                           style: TextStyle(fontSize: 12)),
                                   ]))),
                   ])));
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('combat sports page', error, stack);
       if (mounted)
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
             content: Text('Could not load event lines. Refresh and retry.')));

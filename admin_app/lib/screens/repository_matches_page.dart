@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../services/error_logging.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
@@ -125,7 +126,8 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
               : 'Repository matches synced.');
         }
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('repository matches page', error, stack);
       notice('Source check unavailable. The last complete catalog was kept.');
     } finally {
       if (mounted) setState(() => working = false);
@@ -195,7 +197,8 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
           ),
         ),
       );
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('repository matches page', error, stack);
       notice('Could not load match lines.');
     } finally {
       _openingDetails.remove(row['id']);
@@ -293,7 +296,8 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
                                 .request('settings', {'enabled': value});
                             if (kIsWeb) widget.onMutated?.call();
                             refresh();
-                          } catch (_) {
+                          } catch (error, stack) {
+                            logCaughtError('repository matches page', error, stack);
                             notice('Could not change auto-sync. Refresh and retry.');
                           } finally {
                             if (mounted) setState(() => working = false);

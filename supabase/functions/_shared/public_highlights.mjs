@@ -19,7 +19,11 @@ function publicEntry(entry,details=false,trusted=false){
 const cache=new Map(); // key -> {until, body}
 const inflight=new Map();
 export async function publicHighlightsRequest(request,{fetcher=fetch,trusted=false}={}){
- const reply=(data,status=200)=>Response.json(data,{status,headers:{...cors,'Cache-Control':'no-store'}});
+ const reply=(data,status=200,cache='no-store')=>Response.json(data,{status,headers:{...cors,'Cache-Control':cache}});
+ // Catalogue entries are public metadata (details carry lines and stay
+ // no-store); let CDNs/clients cache the catalogue briefly instead of
+ // re-invoking the function for every viewer poll.
+ const catalogCache='public, max-age=30, s-maxage=60, stale-while-revalidate=120';
  if(request.method==='OPTIONS')return new Response(null,{status:204,headers:cors});
  if(request.method!=='GET')return reply({error:'GET only'},405);
  const params=new URL(request.url).searchParams,action=params.get('action')||'catalog';
@@ -42,11 +46,11 @@ export async function publicHighlightsRequest(request,{fetcher=fetch,trusted=fal
    Date.now()-(cache.get('force:'+key)?.until||0)>60000;
  if(force)cache.set('force:'+key,{until:Date.now(),body:null});
  const hit=force?null:cache.get(key);
- if(hit?.body&&hit.until>Date.now())return reply(hit.body);
+ if(hit?.body&&hit.until>Date.now())return reply(hit.body,200,action==='catalog'?catalogCache:'no-store');
  const negative=cache.get('neg:'+key);
  if(negative&&negative.until>Date.now())return reply({error:'Highlights temporarily unavailable'},503);
  const pending=inflight.get(key);
- if(pending){try{return reply(await pending);}catch{/* own fill below */}}
+ if(pending){try{return reply(await pending,200,action==='catalog'?catalogCache:'no-store');}catch{/* own fill below */}}
  if(inflight.size>=64)return reply({error:'Highlights temporarily unavailable'},503);
  const fill=(async()=>{
   const data=await footballHighlights({action,provider:'dasfootball',offset,query,entry_id:entryId||null,force},{fetcher});
@@ -58,9 +62,9 @@ export async function publicHighlightsRequest(request,{fetcher=fetch,trusted=fal
  try{
   const body=await fill;
   if(cache.size>128)for(const [k,v] of cache)if(v.until<=Date.now())cache.delete(k);
-  if(cache.size>=256&&!cache.has(key))return reply(body); // shed, never evict unexpired
+  if(cache.size>=256&&!cache.has(key))return reply(body,200,action==='catalog'?catalogCache:'no-store'); // shed, never evict unexpired
   cache.set(key,{until:Date.now()+60000,body});
-  return reply(body);
+  return reply(body,200,action==='catalog'?catalogCache:'no-store');
  }catch{
   if(cache.size<256)cache.set('neg:'+key,{until:Date.now()+10000,body:null});
   return reply({error:'Highlights temporarily unavailable'},503);

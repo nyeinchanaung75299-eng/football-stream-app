@@ -244,7 +244,8 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
         }
       } catch (error) { logCaughtError('live links load', error); }
       return guide;
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('live links page', error, stack);
       return <Map<String, dynamic>>[];
     }
   }
@@ -756,7 +757,8 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
         message('Could not confirm the change. Refresh to check the line.');
         reloadLinks();
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('live links page', error, stack);
       if (mounted) message('Could not update the line. Please retry.');
     } finally {
       if (mounted) setState(() => updatingLinks.remove(id));
@@ -1112,7 +1114,8 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                         if (sheetContext.mounted)
                                           sheetExit.savedPop(
                                               sheetContext, true);
-                                      } catch (_) {
+                                      } catch (error, stack) {
+                                        logCaughtError('live links page', error, stack);
                                         if (sheetContext.mounted)
                                           setSheetState(() => sheetError =
                                               'Save was not confirmed. Your changes are kept. Refresh the line before retrying.');

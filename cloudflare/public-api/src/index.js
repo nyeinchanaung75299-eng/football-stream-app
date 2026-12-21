@@ -82,7 +82,12 @@ async function loadAppControls(env) {
           generated_at:data.generated_at || null};
       }
     }
-  } catch { /* fail open with the fallback above */ }
+  } catch (error) {
+    // Fail open with the fallback above, but never silently: a controls
+    // outage disables kill switches/banner, so it must be visible.
+    console.error(JSON.stringify({event:'app_controls_load_failed',
+      category:error?.name || 'Error'}));
+  }
   completedCacheSet('app-controls', controls, 60000);
   return controls;
 }
@@ -323,11 +328,13 @@ export default {
           data.entry.lines=await protectedHighlightLines(
             data.entry.lines,env,url.origin,request);
         }
-        return json(data,status,{'Cache-Control':
-          status===200&&action!=='details'
-            ?'public, max-age=30, s-maxage=60, stale-while-revalidate=120'
-            :'no-store'});
-      }catch{return json({error:'Highlights unavailable'},503,{'Cache-Control':'no-store'});}
+        if(status===200&&action!=='details')
+          return publicJson(request,data,{'Cache-Control':
+            'public, max-age=30, s-maxage=60, stale-while-revalidate=120, stale-if-error=300'});
+        return json(data,status,{'Cache-Control':'no-store'});
+      }catch(error){console.error(JSON.stringify(
+        {event:'highlights_upstream_failed',category:error?.name||'Error'}));
+        return json({error:'Highlights unavailable'},503,{'Cache-Control':'no-store'});}
     }
 
     if (url.pathname === "/admin/stream-detect-browser" && request.method === "POST") {
@@ -1088,7 +1095,8 @@ async function handleMatches(env, request, ctx) {
     }, { "Cache-Control": bypass
       ? "no-store, max-age=0"
       : "public, max-age=" + MATCHES_CACHE_TTL_SECONDS +
-        ", stale-while-revalidate=30" });
+        ", s-maxage=" + MATCHES_CACHE_TTL_SECONDS +
+        ", stale-while-revalidate=30, stale-if-error=120" });
     if (response.status === 304) return response;
     if (cache && !bypass) {
       const store = cache.put(cacheKey, response.clone()).catch(() => {});
@@ -1161,7 +1169,11 @@ async function invokeViewerSourceFunctionOnce(env, body) {
 
 async function handleSourceBrowserMatches(request, source, env) {
   const killed = await sourceKillSwitch(env, source); if (killed) return killed;
-  const cachedPayload = completedCacheGet("src-matches:" + source);
+  // fresh=1/no-cache bypasses the completed-result cache and the Soco
+  // KV snapshot under the same small fresh budget as other catalogues;
+  // over-budget fresh requests serve the normal cached catalogue.
+  const fresh = await freshBypassAllowed(request, env, "source-matches-" + source);
+  const cachedPayload = fresh ? null : completedCacheGet("src-matches:" + source);
   if (!cachedPayload && !(await allowRequest(request, env, "source-matches-" + source, 20))) {
     return json({ error: "Too many source requests. Try again shortly." }, 429, {
       "Retry-After": "60",
@@ -1171,7 +1183,7 @@ async function handleSourceBrowserMatches(request, source, env) {
 
   try {
     let payload = cachedPayload;
-    if(!payload && source==='soco' && env.SOURCE_SNAPSHOTS){
+    if(!payload && !fresh && source==='soco' && env.SOURCE_SNAPSHOTS){
       const {readSocoSnapshot}=await import('./soco_snapshot.mjs');
       payload=await readSocoSnapshot(env);
     }
@@ -1193,13 +1205,14 @@ async function handleSourceBrowserMatches(request, source, env) {
     }
     if (!cachedPayload) completedCacheSet("src-matches:" + source, payload, 20000);
     const matches = Array.isArray(payload?.matches) ? payload.matches : [];
-    return json({
+    return publicJson(request, {
       ok: true,
       source,
       matches,
       results: matches.length,
       generated_at: payload?.generated_at || new Date().toISOString(),
-    }, 200, { "Cache-Control": "public, max-age=15, stale-while-revalidate=30" });
+    }, { "Cache-Control": fresh ? "no-store, max-age=0"
+      : "public, max-age=15, s-maxage=30, stale-while-revalidate=60, stale-if-error=300" });
   } catch (error) {
     return json({ error: "Source catalogue is temporarily unavailable." },
       Number(error?.status) || 502, {
@@ -2339,19 +2352,11 @@ async function handleProtectedPlayback(request, sessionToken, childPath, env) {
     });
   }
 
-  if (childPath === "clearkey") {
-    return handleClearKeyLicense(request, env, session, sessionToken);
-  }
-
-  if (!(await allowRequest(request, env, "playback:" + sessionToken.slice(0, 22), 360))) {
-    return json({ error: "Too many media requests for this playback session." }, 429, {
-      "Cache-Control": "no-store", "Retry-After": "60",
-    });
-  }
-  const verifiedRelayIp = await signedRelayClientIp(request, env);
   // B3-19 network binding (see playbackNetworkHash): hard only when the
   // operator enables PLAYBACK_BIND_IP=1, otherwise mismatch shrinks the
-  // distinct-IP budget in claimPlaybackBudget.
+  // distinct-IP budget in claimPlaybackBudget. Checked before the
+  // ClearKey license too: the license is the most sensitive part of
+  // the session and must not bypass the bind.
   let networkMismatch = false;
   if (session.n) {
     const currentNetwork = await playbackNetworkHash(request, env);
@@ -2361,6 +2366,17 @@ async function handleProtectedPlayback(request, sessionToken, childPath, env) {
         { "Cache-Control": "no-store" });
     }
   }
+  if (childPath === "clearkey") {
+    return handleClearKeyLicense(request, env, session, sessionToken,
+      networkMismatch);
+  }
+
+  if (!(await allowRequest(request, env, "playback:" + sessionToken.slice(0, 22), 360))) {
+    return json({ error: "Too many media requests for this playback session." }, 429, {
+      "Cache-Control": "no-store", "Retry-After": "60",
+    });
+  }
+  const verifiedRelayIp = await signedRelayClientIp(request, env);
   const budget = claimPlaybackBudget(request, sessionToken, env, verifiedRelayIp, session.e, networkMismatch);
   if (!budget.ok) {
     return json({ error: "Playback session limit reached. Reload the stream list." }, 429, {
@@ -2645,7 +2661,7 @@ function countPlaybackBytes(body, budget) {
     },
   });
 }
-async function handleClearKeyLicense(request, env, session, sessionToken) {
+async function handleClearKeyLicense(request, env, session, sessionToken, networkMismatch = false) {
   if (!['GET','POST'].includes(request.method)) {
     return json({ error: "Method not allowed." }, 405,
       { "Cache-Control": "no-store", Allow: "GET, POST" });
@@ -2655,7 +2671,7 @@ async function handleClearKeyLicense(request, env, session, sessionToken) {
       { "Cache-Control": "no-store" });
   }
   if (!(await allowRequest(request, env,
-      "clearkey:" + sessionToken.slice(0, 22), 30))) {
+      "clearkey:" + sessionToken.slice(0, 22), networkMismatch ? 5 : 30))) {
     return json({ error: "Too many license requests." }, 429,
       { "Cache-Control": "no-store", "Retry-After": "60" });
   }
@@ -3405,9 +3421,9 @@ function ifNoneMatchHits(request, etag) {
 async function publicJson(request, data, extraHeaders = {}) {
   const cacheControl = extraHeaders["Cache-Control"] || "";
   if (!cacheControl.includes("public")) return json(data, 200, extraHeaders);
-  // generated_at changes per response; exclude it so unchanged catalogues
-  // actually revalidate as 304.
-  const { generated_at: _ignored, ...stable } =
+  // generated_at/updated_at change per fill; exclude them so unchanged
+  // catalogues actually revalidate as 304.
+  const { generated_at: _ignored, updated_at: _ignoredUpdated, ...stable } =
     data && typeof data === "object" ? data : { value: data };
   const etag = await etagFor(JSON.stringify(stable));
   const headers = { ...extraHeaders, ETag: etag };

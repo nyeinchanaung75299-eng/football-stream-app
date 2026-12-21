@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../services/error_logging.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -398,7 +399,8 @@ class TvScheduleService {
           _lastGuide = guide;
         }
         return guide;
-      } catch (_) {
+      } catch (error, stack) {
+        logCaughtError('tv schedule service', error, stack);
         if (generation == _sharedGeneration) {
           _sharedGuide = null;
           _sharedDate = null;

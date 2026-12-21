@@ -36,9 +36,28 @@ class NativePlayer {
   static List<Map<String, dynamic>>? _iosSources;
   static ValueNotifier<int>? _iosSourceUpdates;
 
-  // Native players ship with their playback engines, so there is no script
-  // download to warm before the line picker is shown.
-  static void prewarm({required List<Map<String, dynamic>> sources}) {}
+  static final Set<String> _prewarmedHosts = <String>{};
+
+  // Warm DNS for the first line hosts while the picker is shown, so the
+  // tap-to-first-frame path skips one lookup. DNS only: no manifest or
+  // segment fetch (no token burn, no Vercel traffic), skipped entirely
+  // under data-saver.
+  static void prewarm({required List<Map<String, dynamic>> sources}) {
+    if (ViewerPreferences.instance.dataSaver) return;
+    var warmed = 0;
+    for (final source in sources) {
+      if (warmed >= 2) break;
+      final uri = Uri.tryParse(
+          (source['url'] ?? source['stream_url'] ?? '').toString().trim());
+      if (uri == null || uri.host.isEmpty) continue;
+      if (uri.host.endsWith('.vercel.app')) continue;
+      if (!_prewarmedHosts.add(uri.host)) continue;
+      warmed++;
+      unawaited(InternetAddress.lookup(uri.host)
+          .timeout(const Duration(seconds: 3))
+          .then((_) {}, onError: (Object _) {}));
+    }
+  }
 
   static void _ensureEventHandler() {
     if (_eventHandlerInstalled) return;

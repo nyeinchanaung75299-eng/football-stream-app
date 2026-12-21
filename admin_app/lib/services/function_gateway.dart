@@ -1,4 +1,5 @@
 import 'admin_identity.dart';
+import '../services/error_logging.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -180,7 +181,8 @@ class FunctionGateway {
         if (result.statusCode != null) 'status_code': result.statusCode!,
       }));
       return result.data;
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('function gateway', error, stack);
       unawaited(AnalyticsService.capture('admin function failed', properties: {
         'function': functionName,
         'reason': 'request_failed',

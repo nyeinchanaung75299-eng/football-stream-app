@@ -16,10 +16,8 @@ const supabaseDirectBase = 'https://woggzixprvyjnfjzsglz.supabase.co';
 const githubPagesBase =
     'https://nyeinchanaung75299-eng.github.io/football-stream-app';
 const posthogHost = 'https://us.i.posthog.com';
-/// A3-32: single shared build flag (default off; set via
-/// --dart-define=ENABLE_NO_VPN_FALLBACK=1 only for no-VPN mirror builds).
-const enableNoVpnFallback =
-    String.fromEnvironment('ENABLE_NO_VPN_FALLBACK', defaultValue: '0') == '1';
+const vercelBackupHost = 'nca25-live-relay.vercel.app';
+const legacyVercelHost = 'nca-network-backup-test.vercel.app';
 const vpnFreeViewerOrigin = 'https://nca.nyeinchanaung.us.ci';
 /// Placeholder line for a restored channel with no stream URL yet;
 /// the channel stays hidden until a real line is added and published.

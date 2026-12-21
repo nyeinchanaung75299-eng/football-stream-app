@@ -2,7 +2,6 @@ import '../source_route_policy.dart';
 import '../source_match_discovery.dart';
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -2594,7 +2593,7 @@ Future<bool> _scheduleKickoffReminder(
           'id': id,
           'title': title,
           'kickoff': kickoff.millisecondsSinceEpoch,
-          'language': ViewerLanguageController.instance.choice,
+          'language': Localizations.localeOf(context).languageCode,
         });
   } on PlatformException {
     status = null;

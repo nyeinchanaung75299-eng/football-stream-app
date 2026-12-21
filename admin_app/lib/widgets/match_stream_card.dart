@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../admin_settings.dart';
 import '../football_english.dart';
-import '../services/myanmar_time.dart';
 import 'resilient_logo.dart';
 
 /// A whole match is one tap target for adding its live links.
@@ -116,7 +116,7 @@ class MatchStreamCard extends StatelessWidget {
                           child: Text(
                             time == null
                                 ? '--:--'
-                                : DateFormat('dd MMM h:mm a', 'en_US').format(myanmarTime(time)) + ' MMT',
+                                : DateFormat('dd MMM h:mm a', 'en_US').format(AdminSettings.instance.displayTime(time)) + AdminSettings.instance.zoneSuffix,
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               color: colors.onPrimary,

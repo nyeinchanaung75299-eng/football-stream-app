@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../services/tv_schedule_service.dart';
 import '../services/myanmar_time.dart';
+import '../widgets/admin_chip_row.dart';
 import '../widgets/admin_feedback.dart';
 import '../widgets/unsaved_changes_guard.dart';
 
@@ -392,7 +393,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Wrap(spacing: 6, children: [
+                AdminChipRow(children: [
                   for (final f in const [('all','All'),('open','Open'),('resolved','Resolved')])
                     ChoiceChip(
                       label: Text(f.$2),

@@ -204,7 +204,8 @@ class AdminUpdateService {
         progress.dispose();
         _downloading = false;
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('admin update service', error, stack);
       if (!automatic && context.mounted) {
         _notice(context, 'Could not check Admin updates. Try again later.');
       }

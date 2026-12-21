@@ -11,7 +11,7 @@ export async function probeChannelMedia(line,{fetcher=fetch,timeoutMs=12000,incl
   let url=publicSourceUrl(raw);if(!url)throw Error('Invalid media address');
   for(let hop=0;hop<4;hop++){
    const response=await fetcher(url.href,{headers:segment?{...headers,Range:'bytes=0-4095'}:headers,redirect:'manual',signal:controller.signal});
-   if(response.status>=300&&response.status<400){const next=publicSourceUrl(new URL(response.headers.get('location')||'',url).href);await response.body?.cancel();if(!next)throw Error('Invalid media redirect');url=next;continue;}
+   if([301,302,303,307,308].includes(response.status)){const next=publicSourceUrl(new URL(response.headers.get('location')||'',url).href);await response.body?.cancel();if(!next)throw Error('Invalid media redirect');url=next;continue;}
    if(!response.ok){await response.body?.cancel();const error=new Error('HTTP '+response.status);error.http=response.status;throw error;}
    const reader=response.body?.getReader();if(!reader)throw Error('Empty media response');
    const cap=segment?4096:262144;const chunks=[];let bytes=0;try{while(bytes<cap){const item=await reader.read();if(item.done)break;const take=item.value.subarray(0,cap-bytes);chunks.push(take);bytes+=take.length;}}finally{await reader.cancel().catch(()=>{});}
@@ -78,7 +78,7 @@ export async function probeChannelMedia(line,{fetcher=fetch,timeoutMs=12000,incl
   // A server-side timeout, connection refusal, access restriction or
   // temporary upstream/CDN 5xx can happen while the same feed plays on a
   // device/network. Record an inconclusive media check, not a dead video.
-  const transientHttp=[401,403,405,408,425,429,500,502,503,504].includes(error.http);
+  const transientHttp=[304,401,403,405,408,425,429,500,502,503,504].includes(error.http);
   const unsafeAddress=/^(Invalid media address|Invalid media redirect|Too many media redirects)$/.test(String(error?.message||''));
   result.health_status=!unsafeAddress && (controller.signal.aborted || transientHttp ||
     (!error.http && result.manifest_status!=='invalid'))

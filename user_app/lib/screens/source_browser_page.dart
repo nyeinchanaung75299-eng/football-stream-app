@@ -25,6 +25,7 @@ import '../viewer_navigation.dart';
 import '../viewer_tab_cache.dart';
 import '../repository_logo.dart';
 import '../widgets/premium_bottom_nav.dart';
+import '../widgets/hd_metered_guard.dart';
 import '../widgets/premium_match_card.dart';
 import '../widgets/source_match_filters.dart';
 import '../viewer_connectivity.dart';
@@ -817,7 +818,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
         NativePlayer.updateSources(
           sources: _playerSources(operation.rows),
           sessionId: sessionId,
-        ).catchError((Object _) {}),
+        ).catchError((Object e, StackTrace s) { logCaughtError('publish backup lines', e, s); }),
       );
     }
 
@@ -1001,10 +1002,16 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
       }
       if (!current()) return;
       if (picked == null) return;
+      final openSources = _playerSources(operation.rows);
+      if (!await confirmHdOnMetered(context,
+              resolution: openSources[picked]['resolution'] ?? openSources[picked]['label']) ||
+          !current()) {
+        return;
+      }
       publishedCount = operation.rows.length;
       await NativePlayer.open(
         context: context,
-        sources: _playerSources(operation.rows),
+        sources: openSources,
         selectedIndex: picked,
         title: _matchName(m),
         matchId:

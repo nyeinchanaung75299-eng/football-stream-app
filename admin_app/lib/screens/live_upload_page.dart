@@ -1,4 +1,5 @@
 import 'viewer_notifications_page.dart';
+import '../services/error_logging.dart';
 
 import 'dart:async';
 
@@ -297,7 +298,8 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
           ),
         ),
       );
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('live upload page', error, stack);
       unawaited(
         AnalyticsService.capture(
         'manual match create failed',

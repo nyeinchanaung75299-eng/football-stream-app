@@ -18,6 +18,7 @@ import '../telegram_links.dart';
 import '../public_guide_cache.dart';
 import '../channel_match_search.dart';
 import '../widgets/premium_bottom_nav.dart';
+import '../widgets/hd_metered_guard.dart';
 import 'home_page.dart';
 import 'source_browser_page.dart';
 import 'highlight_source_page.dart';
@@ -27,6 +28,7 @@ import '../viewer_tab_cache.dart';
 import '../viewer_language.dart';
 import '../viewer_helpers.dart';
 import '../viewer_preferences.dart';
+import '../viewer_connectivity.dart';
 
 class ChannelsPage extends StatefulWidget {
   const ChannelsPage({super.key, this.active = true, this.onTabSelected});
@@ -684,32 +686,14 @@ class _ChannelsPageState extends State<ChannelsPage>
           .toList();
       // V25/B1#3: rank lines (healthy/HLS first, data-saver aware).
       final ranked = rankLines(lines,
-          preferLowData: ViewerPreferences.instance.dataSaver);
+          preferLowData: ViewerPreferences.instance.dataSaver ||
+              (ViewerPreferences.instance.wifiOnlyHd &&
+                  viewerConnectivityCached().metered));
       lines
         ..clear()
         ..addAll(ranked);
-      lines.sort((a, b) {
-        int health(Map<String, dynamic> row) =>
-            switch ((row['healthStatus'] ?? 'unknown').toString()) {
-              'healthy' => 0,
-              'unknown' => 1,
-              'slow' => 2,
-              _ => 3,
-            };
-        int rank(Map<String, dynamic> row) {
-          final type = (row['streamType'] ?? 'auto').toString().toLowerCase();
-          return switch (type) {
-            'hls' || 'm3u8' => 0,
-            'dash' || 'mpd' => 1,
-            'mp4' => 2,
-            'flv' => 3,
-            _ => 4,
-          };
-        }
-
-        final h = health(a).compareTo(health(b));
-        return h != 0 ? h : rank(a).compareTo(rank(b));
-      });
+      // No second sort: Dart sort is unstable and would discard the
+      // quality/data-saver ranking rankLines just computed.
       if (!mounted || generation != _watchGeneration) return;
       if (lines.isEmpty) {
         // V25: say so when lines exist but none is a protected proxy line,
@@ -775,6 +759,12 @@ class _ChannelsPageState extends State<ChannelsPage>
         }
         selectedIndex = picked;
       }
+      if (!await confirmHdOnMetered(context,
+              resolution: playerLines[selectedIndex]['resolution'] ?? playerLines[selectedIndex]['label']) ||
+          !mounted ||
+          generation != _watchGeneration) {
+        return;
+      }
       // Viewer-38b: record in Recently Watched only after the player
       // opens successfully, not before.
       await NativePlayer.open(
@@ -785,7 +775,7 @@ class _ChannelsPageState extends State<ChannelsPage>
         matchId: id,
         watchTappedAtMs: watchTappedAtMs,
       );
-      unawaited(library.recordRecent(id).catchError((Object _) {}));
+      unawaited(library.recordRecent(id).catchError((Object e, StackTrace s) { logCaughtError('record recent channel', e, s); }));
       unawaited(ViewerPreferences.instance.recordWatched(
           title: channel['name']?.toString() ?? 'Channel', channelId: id));
     } catch (error, stack) {

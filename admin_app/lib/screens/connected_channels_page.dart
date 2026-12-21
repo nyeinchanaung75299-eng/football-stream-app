@@ -1,4 +1,5 @@
 import '../services/line_share_payload.dart';
+import '../services/error_logging.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -44,7 +45,8 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
             row['repository'] as String:
               (row['display_name'] ?? row['repository']).toString(),
       };
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('connected channels page', error, stack);
       _githubSourcesFailed = true;
       return const {};
     }
@@ -165,7 +167,8 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
       );
       sheetSearch.dispose();
       if (selected != null && mounted) await add(row, channelId: selected);
-    } catch (_) { notice('Could not load existing channels.'); }
+    } catch (error, stack) {
+      logCaughtError('connected channels page', error, stack); notice('Could not load existing channels.'); }
   }
   Future<void> addToMatch(Map<String, dynamic> row, Map line) async {
     if (working) return;
@@ -286,7 +289,8 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
           ]),
         )),
       );
-    } catch (_) { notice('Could not load source details.'); } finally { _openingDetails.remove(row['id']); }
+    } catch (error, stack) {
+      logCaughtError('connected channels page', error, stack); notice('Could not load source details.'); } finally { _openingDetails.remove(row['id']); }
   }
   Widget entryTile(Map<String, dynamic> row, Map<String, String> sourceNames) {
     final connection = row['connection'] is Map ? Map<String, dynamic>.from(row['connection'] as Map) : <String, dynamic>{};

@@ -99,7 +99,7 @@ class ViewerNotifications {
           final version = info.version.trim();
           return version.isEmpty ? null : version;
         })
-        .catchError((Object _) => null);
+        .catchError((Object e, StackTrace s) { logCaughtError('app version', e, s); return null; });
     _installationId = _preferences.getString('nca_install_id');
     _installationSecret = _preferences.getString('nca_install_secret');
     if (_installationId == null) {

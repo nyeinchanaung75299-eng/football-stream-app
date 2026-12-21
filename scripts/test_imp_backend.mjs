@@ -219,3 +219,68 @@ test('relay empty IP is bounded, clearkey HEAD closed, reports route', async () 
     {method:'GET'}));
   assert.equal(report.status, 405);
 });
+
+test('source matches ETag revalidates and fresh bypass refills', async () => {
+  let fills = 0;
+  await using(async (target) => {
+    const url = new URL(target);
+    if (url.pathname === '/rest/v1/rpc/get_app_controls')
+      return Response.json(controls());
+    assert.equal(url.pathname, '/functions/v1/soco-links');
+    fills++;
+    return Response.json({ ok:true, source:'yyzb', matches:[{
+      id:'m1', home_team:'Arsenal', away_team:'Everton', fill:fills }],
+      generated_at:new Date().toISOString() });
+  }, async () => {
+    const first = await worker.fetch(
+      new Request('https://worker.example/sources/yyzb/matches'), env, {});
+    assert.equal(first.status, 200);
+    assert.match(first.headers.get('Cache-Control'), /s-maxage=30/);
+    const etag = first.headers.get('ETag');
+    assert.ok(etag);
+    await first.json();
+    const revalidated = await worker.fetch(new Request(
+      'https://worker.example/sources/yyzb/matches',
+      { headers:{ 'If-None-Match':etag } }), env, {});
+    assert.equal(revalidated.status, 304);
+    assert.equal(fills, 1, 'completed cache + ETag, no refill');
+    const fresh = await worker.fetch(new Request(
+      'https://worker.example/sources/yyzb/matches?fresh=1'), env, {});
+    assert.equal(fresh.status, 200);
+    assert.equal(fresh.headers.get('Cache-Control'), 'no-store, max-age=0');
+    assert.equal(fresh.headers.get('ETag'), null);
+    assert.equal(fills, 2, 'fresh bypasses the completed cache');
+    await fresh.json();
+  });
+});
+
+test('highlights catalogue ETag ignores updated_at churn; details no-store', async () => {
+  let fills = 0;
+  await using(async (target) => {
+    const url = new URL(target);
+    if (url.pathname === '/rest/v1/rpc/get_app_controls')
+      return Response.json(controls());
+    assert.equal(url.pathname, '/functions/v1/public-highlights');
+    fills++;
+    return Response.json({ ok:true, entries:[{ id:'e1', title:'T' }],
+      updated_at:new Date(Date.now() + fills * 60000).toISOString() });
+  }, async () => {
+    const first = await worker.fetch(
+      new Request('https://worker.example/highlights'), env, {});
+    assert.equal(first.status, 200);
+    const etag = first.headers.get('ETag');
+    assert.ok(etag);
+    await first.json();
+    const revalidated = await worker.fetch(new Request(
+      'https://worker.example/highlights',
+      { headers:{ 'If-None-Match':etag } }), env, {});
+    assert.equal(revalidated.status, 304);
+  });
+  const fetcher = async () => Response.json({ cards:[{
+    slug:'cache-fixture-highlights', title:'Cache', categoryName:'League' }] });
+  const catalog = await publicHighlightsRequest(
+    new Request('https://api.example.org/highlights?query=cache-fixture'),
+    { fetcher });
+  assert.equal(catalog.status, 200);
+  assert.match(catalog.headers.get('Cache-Control'), /^public, max-age=30/);
+});

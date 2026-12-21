@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'services/error_logging.dart';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -55,7 +56,8 @@ class SourceRoutePolicy {
           (data['ok'] == true ||
               data['status'] == 'ok' ||
               data['service'] is String);
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('source route policy', error, stack);
       return false;
     }
   }
@@ -102,7 +104,7 @@ class SourceRoutePolicy {
       debugPrint('Source read failed (${error.runtimeType})');
       if (base == vercelBackupBase) {
         // Cached verified-CF-failure may be stale; one CF retry, then surface.
-        try { return await load(cloudflarePublicBase); } catch (_) { rethrow; }
+        try { return await load(cloudflarePublicBase); } catch (error, stack) { logCaughtError('source route policy', error, stack); rethrow; }
       }
       failed(base);
       return load(vercelBackupBase);

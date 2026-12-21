@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import '../admin_settings.dart';
 import '../source_match_search.dart';
-import '../services/myanmar_time.dart';
 
 class MatchDestinationSheet extends StatefulWidget {
   const MatchDestinationSheet({super.key, required this.matches});
@@ -93,13 +93,13 @@ class _MatchDestinationSheetState extends State<MatchDestinationSheet> {
                       final instant = DateTime.tryParse(
                           match['kickoff_at']?.toString() ?? '');
                       final time =
-                          instant == null ? null : myanmarTime(instant);
+                          instant == null ? null : AdminSettings.instance.displayTime(instant);
                       return ListTile(
                         leading: const Icon(Icons.sports_soccer),
                         title: Text(
                             '${match['home_team']} vs ${match['away_team']}'),
                         subtitle: Text(
-                            '${match['league'] ?? ''}${time == null ? '' : ' • ${DateFormat('dd MMM, h:mm a').format(time) + ' MMT'}'}'),
+                            '${match['league'] ?? ''}${time == null ? '' : ' • ${DateFormat('dd MMM, h:mm a').format(time) + AdminSettings.instance.zoneSuffix}'}'),
                         onTap: () =>
                             Navigator.pop(context, match['id'].toString()),
                       );

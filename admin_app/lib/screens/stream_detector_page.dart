@@ -1,11 +1,14 @@
 import 'dart:async';
 
+import '../admin_settings.dart';
+import '../widgets/admin_chip_row.dart';
 import '../widgets/admin_feedback.dart';
 
 import 'dart:convert';
 import 'dart:collection';
 
 import 'package:flutter/material.dart';
+import '../services/error_logging.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
@@ -46,7 +49,8 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
   String? _error;
   int _progress = 0;
   bool _showBrowser = false, _needsBrowser = false, _returning = false;
-  String _typeFilter = 'all'; // #79 detector filter
+  // #79 detector filter; starts from the Settings default.
+  String _typeFilter = AdminSettings.instance.detectorFilter.value;
   Timer? _browserFallback, _qualityTimer;
 
   void _scheduleQuality() {
@@ -81,6 +85,24 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
     urlOf: (s) => s.url,
   );
 
+  /// One-tap Copy text in the format chosen in Admin settings.
+  String _copyText(DetectedStream item) {
+    final preset = switch (AdminSettings.instance.copyFormat.value) {
+      'app' => CopyPreset.app,
+      'telegram' => CopyPreset.telegram,
+      'm3u' => CopyPreset.m3u,
+      _ => null,
+    };
+    if (preset == null) return item.url;
+    return formatCopyPreset(
+      preset,
+      label: '${item.type.toUpperCase()} line',
+      url: item.url,
+      referer: item.referer,
+      origin: item.origin,
+    );
+  }
+
   Future<void> _resourceEvent(JavaScriptHandlerFunctionData data) async {
     // Only the top-document broker is allowed to deliver child-frame events.
     if (!mounted ||
@@ -105,8 +127,9 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
         // Actual native Referer/Origin, if already observed, take precedence.
         _detection.observe(stream);
       }
-    } catch (_) {
+    } catch (error, stack) {
       // Navigation/disposal may invalidate the document while a report awaits.
+      logCaughtError('stream detector document', error, stack);
     }
   }
 
@@ -227,7 +250,8 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
       if (result is String) {
         try {
           decoded = jsonDecode(result);
-        } catch (_) {
+        } catch (error, stack) {
+          logCaughtError('stream detector decode', error, stack);
           decoded = null;
         }
       }
@@ -239,8 +263,9 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
           if (item is String) _capture(item);
         }
       }
-    } catch (_) {
+    } catch (error, stack) {
       // The native Android request observer still works when page JS is denied.
+      logCaughtError('stream detector scan', error, stack);
     }
   }
 
@@ -498,8 +523,7 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
             if (_streams.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: Wrap(
-                  spacing: 6,
+                child: AdminChipRow(
                   children: [
                     for (final (value, label) in const [
                       ('all', 'All'),
@@ -571,7 +595,9 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                                 children: [
                                   OutlinedButton.icon(
                                     onPressed: () => Clipboard.setData(
-                                      ClipboardData(text: item.url),
+                                      ClipboardData(
+                                        text: _copyText(item),
+                                      ),
                                     ),
                                     icon: const Icon(Icons.copy, size: 18),
                                     label: const Text('Copy'),

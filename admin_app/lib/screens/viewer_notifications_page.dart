@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/error_logging.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
@@ -7,6 +8,19 @@ import '../widgets/unsaved_changes_guard.dart';
 import '../widgets/admin_feedback.dart';
 import '../services/myanmar_time.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+/// Audience count from the preview response. The gateway may deliver
+/// the count as int, double or string depending on route; accept all
+/// (an int-only check previously showed a false "could not verify").
+int? parseAudienceCount(Object? value) {
+  final parsed = switch (value) {
+    int v => v,
+    num v => v.toInt(),
+    String v => int.tryParse(v.trim()),
+    _ => null,
+  };
+  return parsed != null && parsed >= 0 ? parsed : null;
+}
 
 class ViewerNotificationsPage extends StatefulWidget {
   const ViewerNotificationsPage({
@@ -50,13 +64,13 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
       if (mounted && saved != null && _testCode.text.isEmpty) {
         setState(() => _testCode.text = saved);
       }
-    }).catchError((Object _) {});
+    }).catchError((Object e, StackTrace s) { logCaughtError('test code load', e, s); });
     _testCode.addListener(() {
       final code = _testCode.text.trim();
       if (RegExp(r'^[0-9a-f-]{36}$', caseSensitive: false).hasMatch(code)) {
         SharedPreferences.getInstance()
             .then((p) => p.setString('nca_admin_test_device_code', code))
-            .catchError((Object _) => false);
+            .catchError((Object e, StackTrace s) { logCaughtError('test code save', e, s); return false; });
       }
     });
   }
@@ -155,8 +169,9 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
     final int? count;
     try {
       final preview = await _invoke({'action': 'preview_audience'});
-      count = preview['count'] is int ? preview['count'] as int : null;
-    } catch (_) {
+      count = parseAudienceCount(preview['count']);
+    } catch (error, stack) {
+      logCaughtError('viewer notifications page', error, stack);
       if (mounted) {
         setState(() {
           _previewing = false;
@@ -393,7 +408,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
                   },
                   decoration: const InputDecoration(
                     labelText: 'Test device code *',
-                    helperText: 'Paste once — saved on this Admin device. Use the test code from your own Viewer device (announcements must be enabled there). If the Viewer does not show a code yet, update the Viewer app first.',
+                    helperText: 'Paste once — saved on this Admin device. On your Viewer device open Settings and long-press "What\'s new" to copy its test code (announcements must be enabled there).',
                   ),
                 ),
                 const SizedBox(height: 8),

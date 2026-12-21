@@ -1,8 +1,22 @@
 import 'package:flutter/material.dart';
 
+import '../admin_settings.dart';
+
 /// Search text for the dashboard tool cards (Controls/Tools tabs).
 /// Cards hide themselves while a query is active and does not match.
 final dashboardCardQuery = ValueNotifier<String>('');
+
+/// Tool search (checklist 72): every query word must match somewhere in
+/// title+subtitle, so "live edit" finds "Edit & Delete Live" (an exact
+/// phrase contains() missed it).
+bool dashboardCardMatches(String title, String? subtitle, String query) {
+  final haystack = '$title ${subtitle ?? ''}'.toLowerCase();
+  return query
+      .toLowerCase()
+      .split(RegExp(r'\s+'))
+      .where((word) => word.isNotEmpty)
+      .every(haystack.contains);
+}
 
 class DashboardActionCard extends StatelessWidget {
   const DashboardActionCard({
@@ -25,8 +39,7 @@ class DashboardActionCard extends StatelessWidget {
     return ValueListenableBuilder<String>(
       valueListenable: dashboardCardQuery,
       builder: (context, query, child) {
-        if (query.isNotEmpty &&
-            !'$title ${subtitle ?? ''}'.toLowerCase().contains(query)) {
+        if (query.isNotEmpty && !dashboardCardMatches(title, subtitle, query)) {
           return const SizedBox.shrink();
         }
         return child!;
@@ -39,8 +52,15 @@ class DashboardActionCard extends StatelessWidget {
       ),
       child: InkWell(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        child: ValueListenableBuilder<bool>(
+          valueListenable: AdminSettings.instance.compact,
+          builder: (context, compact, child) => Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: compact ? 7 : 11,
+            ),
+            child: child,
+          ),
           child: Row(
             children: [
               Container(
@@ -84,9 +104,52 @@ class DashboardActionCard extends StatelessWidget {
                 ),
             ],
           ),
-        ),
+          ),
       ),
     ),
     );
   }
+}
+
+
+/// Tool search field with clear button (checklist 72).
+class DashboardCardSearch extends StatefulWidget {
+  const DashboardCardSearch({super.key});
+  @override
+  State<DashboardCardSearch> createState() => _DashboardCardSearchState();
+}
+
+class _DashboardCardSearchState extends State<DashboardCardSearch> {
+  final _controller = TextEditingController();
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => TextField(
+        controller: _controller,
+        decoration: InputDecoration(
+          isDense: true,
+          prefixIcon: const Icon(Icons.search, size: 18),
+          hintText: 'Search tools',
+          border: const OutlineInputBorder(),
+          suffixIcon: _controller.text.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: 'Clear search',
+                  icon: const Icon(Icons.close, size: 18),
+                  onPressed: () {
+                    _controller.clear();
+                    dashboardCardQuery.value = '';
+                    setState(() {});
+                  },
+                ),
+        ),
+        onChanged: (v) {
+          dashboardCardQuery.value = v.trim().toLowerCase();
+          setState(() {}); // show/hide the clear button
+        },
+      );
 }

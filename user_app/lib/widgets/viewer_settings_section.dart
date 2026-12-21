@@ -1,12 +1,15 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../analytics_service.dart';
 import '../network_endpoints.dart';
 import '../viewer_helpers.dart';
 import '../viewer_language.dart';
 import '../viewer_preferences.dart';
+import '../line_report_service.dart';
 
 /// Compact settings section for Viewer improvements (B1/F3/F4).
 /// Local-only; every toggle writes through ViewerPreferences.
@@ -186,6 +189,22 @@ class ViewerSettingsSection extends StatelessWidget {
               ),
               trailing: const Icon(Icons.chevron_right_rounded),
               onTap: () => showWhatsNew(context),
+              // Hidden (no clutter / no Device-code section): long-press
+              // copies this device's notification test code for Admin
+              // test-send. The Admin helper text explains this.
+              onLongPress: () async {
+                final prefs = await SharedPreferences.getInstance();
+                final code = prefs.getString('nca_install_id');
+                if (code == null || code.isEmpty || !context.mounted) return;
+                await Clipboard.setData(ClipboardData(text: code));
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content: Text(viewerText(context,
+                        'Notification test code copied.',
+                        'Notification test code ကူးပြီး။')),
+                  ));
+                }
+              },
             ),
             ListTile(
               contentPadding: EdgeInsets.zero,
@@ -346,6 +365,9 @@ Future<void> showReportBrokenLine(
     if (lineId != null) 'lineId': lineId,
     'at': DateTime.now().toUtc().toIso8601String(),
   });
+  // Deliver to Admin via POST /reports (Cloudflare only); failures
+  // stay queued and retry on the next report.
+  unawaited(flushLineReports());
   await AnalyticsService.capture(
     'broken line reported',
     properties: {

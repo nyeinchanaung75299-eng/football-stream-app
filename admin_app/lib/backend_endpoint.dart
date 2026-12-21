@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'services/error_logging.dart';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -36,7 +37,8 @@ Future<String> resolveSupabaseUrl({
       if (reply.statusCode < 200 || reply.statusCode >= 300) return false;
       final body = jsonDecode(reply.body);
       return body is Map && body['name'] == 'GoTrue';
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('backend endpoint', error, stack);
       return false;
     } finally {
       client.close();

@@ -9,6 +9,7 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
   const requestId = 'dfaeba78-2057-433e-81b4-acfaf64b26d2';
   let handler, auth = false, configured = false, fetches = 0;
   let existing = true, sent;
+  const leases = new Set();
   globalThis.Deno = {
     env: { get: (key) => key !== 'NCA_FCM_SERVICE_ACCOUNT_JSON' ? 'test-env'
         : configured ? JSON.stringify({
@@ -22,11 +23,16 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
         return { abortSignal: async () => ({ data: auth ? actor : null, error: null }) };
       } }
     : {
-      rpc: (action) => {
-        // B2-28 maintenance leases: always grant in the fixture.
-        const result = ['claim_maintenance_lease', 'release_maintenance_lease'].includes(action)
-          ? { data: true, error: null }
-          : (assert.equal(action, 'viewer_push_audience'),
+      rpc: (action, args) => {
+        // Maintenance leases behave like the DB: a held name cannot be
+        // claimed again until released (content-dedupe regression).
+        const leaseResult = action === 'claim_maintenance_lease'
+          ? (leases.has(args.p_name) ? { data: false, error: null }
+             : (leases.add(args.p_name), { data: true, error: null }))
+          : action === 'release_maintenance_lease'
+            ? (leases.delete(args.p_name), { data: true, error: null }) : null;
+        const result = leaseResult ??
+          (assert.equal(action, 'viewer_push_audience'),
              { data: { count: 1, test_token: 'device-token' }, error: null });
         return {
           abortSignal: async () => result,
@@ -40,7 +46,7 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
           select: () => query,
           eq: (key, value) => { filters.push([key, value]); return query; },
           maybeSingle: async () => {
-            assert.deepEqual(filters, [['id', requestId]]);
+            assert.equal(filters[0][0], 'id'); assert.match(filters[0][1], /^[0-9a-f-]{36}$/);
             return { data: existing
               ? { state: 'accepted', actor_id: actor, created_at: new Date().toISOString() }
               : null, error: null };
@@ -115,11 +121,34 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
     assert.deepEqual(sent.notification, { title: 'NCA', body: 'Test', image: imageUrl });
     assert.equal(sent.android.notification.channel_id, 'nca_viewer_announcements');
     assert.equal(sent.android.notification.icon, 'nca_icon');
+    assert.equal(sent.android.notification.tag, requestId);
+    assert.equal(sent.android.ttl, '3600s');
+    assert.equal(sent.android.collapse_key, undefined);
     assert.equal(sent.data.destination, 'home');
+
+    const preview = await handler(request({ action: 'preview_audience' }));
+    assert.equal(preview.status, 200);
+    const previewBody = await preview.json();
+    assert.equal(previewBody.count, 1);
+    assert.match(previewBody.yangon_time, /^\d{2}:\d{2}$/);
+    assert.equal(typeof previewBody.quiet_hours_yangon, 'boolean');
 
     assert.equal((await handler(request())).status, 200);
     assert.equal(sent.topic, 'nca_viewers');
     assert.deepEqual(sent.notification, { title: 'NCA', body: 'Test' });
+    assert.equal(sent.android.ttl, '14400s');
+    assert.equal(sent.android.collapse_key, 'nca_announcements_home');
+
+    // Same announcement under a fresh campaign ID (reinstall/second
+    // admin) is a content duplicate, not a second broadcast.
+    const fetchesBefore = fetches;
+    const duplicate = await handler(request({
+      id: '1a2b3c4d-5e6f-47a8-89ab-cdef01234567',
+      title: '  nca ', body: 'test',
+    }));
+    assert.equal(duplicate.status, 409);
+    assert.equal((await duplicate.json()).content_duplicate, true);
+    assert.equal(fetches, fetchesBefore, 'duplicate must not reach FCM');
   } finally {
     globalThis.Deno = originalDeno;
     globalThis.fetch = originalFetch;

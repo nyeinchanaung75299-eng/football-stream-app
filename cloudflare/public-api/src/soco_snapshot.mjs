@@ -5,9 +5,12 @@ const MAX_AGE=55*60000; // B3-07 unchanged-skip window below
 // soco catalogue. Cache the snapshot in-isolate for 60s (and misses for
 // 30s) so viewer traffic does not translate into a KV get per request.
 // Cron checks the provider every 15 minutes (B3-07, was 10); an
-// unchanged catalogue does not need a KV put every run (B2-32), so the
-// stored snapshot may be up to 45 minutes old while its contents were
-// verified 15 minutes ago. Worst case puts: 96/day changed-every-run
+// unchanged catalogue does not need a KV put every run (B2-32). The
+// unchanged/volatile skip window is 30 minutes so a put always lands
+// by age 45, before the 55-minute read MAX_AGE: with a 45-minute skip
+// the snapshot went unreadable at 55 while the next put only arrived
+// at 60, a 5-minute null window every hour that pushed viewers onto
+// the live fallback. Worst case puts: 96/day changed-every-run
 // (was 144), ~32/day unchanged, plus browser-budget puts only on the
 // browser fallback path.
 // B3-55: module-level bounded cache (env identity is not guaranteed
@@ -111,12 +114,16 @@ async function refreshSocoSnapshotOnce(env,{fetcher=fetch,now=Date.now()}={}){
      (row.anchors||[]).map(a=>a.room_num).join(',')]));
    const volatileOnly=!unchanged&&
      material(previous.matches)===material(data.matches);
-   if((unchanged&&previousAge<=45*60000)||
-      (volatileOnly&&previousAge<=30*60000)){
+   if((unchanged||volatileOnly)&&previousAge<=30*60000){
     return {ok:true,results:data.matches.length,transport,generated_at:previous.generated_at,unchanged:true,kv_puts:transport==='browser'?1:0};
    }
   }
- }catch{/* fall through to the put */}
+ }catch(error){
+  // A KV read failure here costs an extra put; log it (quota-relevant)
+  // instead of silently falling through every cron tick.
+  console.error(JSON.stringify({event:'soco_snapshot_previous_read_failed',
+   category:error?.name||'Error'}));
+ }
  await env.SOURCE_SNAPSHOTS.put(KEY,JSON.stringify(data),{expirationTtl:5400});
  return {ok:true,results:data.matches.length,transport,generated_at:data.generated_at,kv_puts:transport==='browser'?2:1};
 }

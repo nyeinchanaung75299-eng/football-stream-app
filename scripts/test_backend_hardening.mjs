@@ -96,6 +96,29 @@ test('ClearKey value is served only by the protected session license endpoint (B
   assert.equal(license.headers.get('Cache-Control'), 'no-store, max-age=0');
 });
 
+test('ClearKey license honours the playback network bind (item 20)', async () => {
+  const mint = new Request('https://api.example.org/matches/x/streams',
+    { headers: { 'CF-Connecting-IP': '203.0.113.10' } });
+  const rows = await mod.protectedClientLinks([{
+    id: 'line-bind', label: 'HD', stream_type: 'dash',
+    stream_url: 'https://media.example.com/live.mpd', referer: '', origin: '',
+    key_id: 'a'.repeat(32), key_data: 'b'.repeat(32),
+    use_webview: false, is_active: true, priority: 1,
+  }], env, 'https://api.example.org', mint);
+  const licenseUrl = rows[0].clearkey_license_url;
+  const sameNet = await worker.fetch(new Request(licenseUrl,
+    { headers: { 'CF-Connecting-IP': '203.0.113.99' } }),
+    { ...env, PLAYBACK_BIND_IP: '1' }, {});
+  assert.equal(sameNet.status, 200, 'same /24 passes the hard bind');
+  const otherNetHard = await worker.fetch(new Request(licenseUrl,
+    { headers: { 'CF-Connecting-IP': '198.51.100.10' } }),
+    { ...env, PLAYBACK_BIND_IP: '1' }, {});
+  assert.equal(otherNetHard.status, 403, 'license must not bypass the bind');
+  const otherNetSoft = await worker.fetch(new Request(licenseUrl,
+    { headers: { 'CF-Connecting-IP': '198.51.100.10' } }), env, {});
+  assert.equal(otherNetSoft.status, 200, 'soft bind keeps carrier rotation working');
+});
+
 test('/matches is short-TTL cacheable and generic on failure (Backend-25/28)', async () => {
   await withFetch(async (url) => {
     const path = new URL(url).pathname;
@@ -107,7 +130,7 @@ test('/matches is short-TTL cacheable and generic on failure (Backend-25/28)', a
       new Request('https://api.example.org/matches'), env, {});
     assert.equal(response.status, 200);
     assert.match(response.headers.get('Cache-Control'),
-      /public, max-age=12, stale-while-revalidate=30/);
+      /public, max-age=12, s-maxage=12, stale-while-revalidate=30, stale-if-error=120/);
   });
 });
 

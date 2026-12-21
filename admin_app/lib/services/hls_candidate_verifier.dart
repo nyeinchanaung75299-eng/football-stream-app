@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../services/error_logging.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'stream_detector_service.dart';
@@ -49,7 +50,8 @@ class HlsCandidateVerifier {
     _active.add(client);
     try {
       return await _playlist(client, uri, stream, 0).timeout(timeout);
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('hls candidate verifier', error, stack);
       return const HlsCandidateCheck(false, 'Playlist could not be verified');
     } finally {
       _active.remove(client);

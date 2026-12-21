@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/error_logging.dart';
 import '../widgets/admin_feedback.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -32,7 +33,8 @@ class _SourcePlayerPageState extends State<SourcePlayerPage> {
           const SnackBar(content: Text('Could not open source website.')),
         );
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('source player page', error, stack);
       if (mounted) {
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('Could not open source website.')),

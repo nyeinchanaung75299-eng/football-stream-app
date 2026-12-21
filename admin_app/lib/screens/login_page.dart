@@ -1,4 +1,5 @@
 import '../services/admin_identity.dart';
+import '../services/error_logging.dart';
 import '../widgets/admin_feedback.dart';
 import 'dart:async';
 
@@ -310,7 +311,8 @@ class _LoginPageState extends State<LoginPage> {
                                         setState(() => signInError =
                                             'Password reset email sent. Check your inbox.');
                                       }
-                                    } catch (_) {
+                                    } catch (error, stack) {
+                                      logCaughtError('login page', error, stack);
                                       if (mounted) {
                                         setState(() => signInError =
                                             'Could not send reset email. Try again later.');

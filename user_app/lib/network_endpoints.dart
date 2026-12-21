@@ -9,6 +9,7 @@ export 'vpn_route.dart';
 const vercelBackupBase = 'https://nca25-live-relay.vercel.app';
 const vercelBackupHost = 'nca25-live-relay.vercel.app'; // IMP-C7 single literal
 const legacyVercelBase = 'https://nca-network-backup-test.vercel.app';
+const legacyVercelHost = 'nca-network-backup-test.vercel.app';
 const cloudflarePublicBase = 'https://football-api.nyeinchanaung.us.ci';
 const independentPublicBase =
     'https://woggzixprvyjnfjzsglz.supabase.co/functions/v1/viewer-network-api';

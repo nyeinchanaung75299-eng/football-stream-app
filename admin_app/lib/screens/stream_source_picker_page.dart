@@ -3,6 +3,7 @@ import '../services/admin_identity.dart';
 import 'package:flutter/material.dart';
 
 import '../analytics_service.dart';
+import '../widgets/admin_chip_row.dart';
 import 'soco_import_page.dart';
 import 'source_sync_health_page.dart';
 import 'live_links_page.dart';
@@ -76,35 +77,40 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
           key: const PageStorageKey('stream-source-picker'),
           slivers: [
             SliverPadding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
                 sliver: SliverToBoxAdapter(
-                    child: Wrap(
-                        alignment: WrapAlignment.spaceBetween,
-                        crossAxisAlignment: WrapCrossAlignment.center,
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                       Text('Stream Sources',
                           style: Theme.of(context)
                               .textTheme
-                              .headlineSmall
+                              .titleLarge
                               ?.copyWith(fontWeight: FontWeight.w900)),
-                      TextButton.icon(
-                          onPressed: () => Navigator.of(context).push<void>(
-                              MaterialPageRoute(
-                                  settings: const RouteSettings(
-                                      name: '/admin/stream-detector'),
-                                  builder: (_) => const StreamDetectorPage())),
-                          icon: const Icon(Icons.link_rounded),
-                          label: const Text('Detect from web page')),
-                      // #25: one tap to OK/Partial/Down source badges.
-                      TextButton.icon(
-                          onPressed: () => Navigator.of(context).push<void>(
-                              MaterialPageRoute(
-                                  settings: const RouteSettings(
-                                      name: '/admin/source-status'),
-                                  builder: (_) =>
-                                      const SourceSyncHealthPage())),
-                          icon: const Icon(Icons.monitor_heart_outlined),
-                          label: const Text('Source status')),
+                      const SizedBox(height: 6),
+                      AdminChipRow(children: [
+                        ActionChip(
+                            avatar: const Icon(Icons.link_rounded, size: 18),
+                            label: const Text('Detect from web page'),
+                            onPressed: () => Navigator.of(context).push<void>(
+                                MaterialPageRoute(
+                                    settings: const RouteSettings(
+                                        name: '/admin/stream-detector'),
+                                    builder: (_) =>
+                                        const StreamDetectorPage()))),
+                        // #25: one tap to OK/Partial/Down source badges.
+                        ActionChip(
+                            avatar: const Icon(
+                                Icons.monitor_heart_outlined,
+                                size: 18),
+                            label: const Text('Source status'),
+                            onPressed: () => Navigator.of(context).push<void>(
+                                MaterialPageRoute(
+                                    settings: const RouteSettings(
+                                        name: '/admin/source-status'),
+                                    builder: (_) =>
+                                        const SourceSyncHealthPage()))),
+                      ]),
                     ]))),
             if (AdminWebSourceCache.recentSources.isNotEmpty ||
                 AdminWebSourceCache.recentMatchId != null)
@@ -126,7 +132,7 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
                 sliver: SliverGrid(
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                         crossAxisCount: columns,
-                        mainAxisExtent: 72,
+                        mainAxisExtent: 64,
                         crossAxisSpacing: 10,
                         mainAxisSpacing: 10),
                     delegate: SliverChildBuilderDelegate((context, index) {
@@ -148,11 +154,21 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
                                                 .colorScheme
                                                 .primary),
                                         const SizedBox(width: 8),
-                                        Flexible(child: Text(AdminWebSourceCache.recentSources.contains(source.id) ? '${source.label} · Recent' : source.label,
-                                            maxLines: 2,
-                                            textAlign: TextAlign.center,
-                                            style: const TextStyle(
-                                                fontSize: 16, fontWeight: FontWeight.w800))),
+                                        Flexible(child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(AdminWebSourceCache.recentSources.contains(source.id) ? '${source.label} · Recent' : source.label,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                textAlign: TextAlign.center,
+                                                style: const TextStyle(
+                                                    fontSize: 15, fontWeight: FontWeight.w800)),
+                                            if (source.id == 'tflix')
+                                              const Text('HLS (m3u8) only',
+                                                  maxLines: 1,
+                                                  style: TextStyle(fontSize: 11)),
+                                          ],
+                                        )),
                                       ]))));
                     }, childCount: _sources.length))),
           ]);

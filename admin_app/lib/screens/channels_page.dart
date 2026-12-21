@@ -122,7 +122,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
       final positions = await ChannelGroupOrderService(Supabase.instance.client)
           .positions();
       if (mounted) setState(() => groupPositions = positions);
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channels page', error, stack);
       // Fall back to legacy preset ordering if the network is unavailable.
     }
   }
@@ -156,7 +157,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
         builder: (_) => LiveLinksPage(initialChannel: selected),
         ),
       );
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channels page', error, stack);
       if (mounted)
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(

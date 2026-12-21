@@ -2,6 +2,8 @@ import 'stream_detector_service.dart';
 
 /// All frames observe their own loaded media. Only the CURRENT top document
 /// forwards events to Dart; detached frames cannot contribute to a new page.
+/// The JS `catch (_)` below are expected: cross-origin frames throw on
+/// access and must be skipped silently (logging would flood the console).
 /// This is passive: no fetch overrides, cookies, keys, or media downloads.
 const detectorResourceObserver = r'''
 (() => {

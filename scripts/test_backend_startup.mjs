@@ -228,6 +228,26 @@ test('slow first media byte is measured; rejected protected upstream stays unkno
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test('HTML pages, 3xx and no-response probes are unknown, never healthy/failed', async () => {
+  try {
+    globalThis.fetch = async () => new Response('<html>parked</html>',
+      { headers: { 'Content-Type': 'text/html' } });
+    assert.equal((await probeStreamFirstChunk('https://media.example.com/x.m3u8')).status, 'unknown');
+    // Intentional WebView pages opt out with an explicit validator.
+    assert.equal((await probeStreamFirstChunk('https://media.example.com/page',
+      { validateFirstChunk: () => true })).status, 'healthy');
+    globalThis.fetch = async () => new Response(null, { status: 304 });
+    assert.equal((await probeStreamFirstChunk('https://media.example.com/x.m3u8')).status, 'unknown');
+    globalThis.fetch = async () => { throw new TypeError('fetch failed'); };
+    const network = await probeStreamFirstChunk('https://media.example.com/x.m3u8');
+    assert.equal(network.status, 'unknown');
+    assert.equal(network.httpStatus, 0);
+    globalThis.fetch = async () => new Response('#EXTM3U\n#EXTINF:6\nseg.ts',
+      { headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } });
+    assert.equal((await probeStreamFirstChunk('https://media.example.com/x.m3u8')).status, 'healthy');
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test('manual and scheduled checks persist a stalled first byte as failed without disabling a line', async () => {
   const originalDeno = globalThis.Deno;
   const restore = withShortDeadlines();

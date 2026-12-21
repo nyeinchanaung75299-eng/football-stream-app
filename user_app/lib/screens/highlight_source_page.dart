@@ -13,6 +13,7 @@ import '../viewer_language.dart';
 import '../viewer_helpers.dart';
 import '../viewer_preferences.dart';
 import '../widgets/premium_bottom_nav.dart';
+import '../widgets/hd_metered_guard.dart';
 import '../widgets/premium_match_card.dart';
 import '../widgets/source_match_filters.dart';
 import 'channels_page.dart';
@@ -381,6 +382,11 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
         if (resume == true) startPositionSeconds = savedPosition;
       }
       if (!mounted) return;
+      if (!await confirmHdOnMetered(context,
+              resolution: playerLines[selected]['resolution'] ?? playerLines[selected]['label']) ||
+          !mounted) {
+        return;
+      }
       await NativePlayer.open(
         startPositionSeconds: startPositionSeconds,
         context: context,

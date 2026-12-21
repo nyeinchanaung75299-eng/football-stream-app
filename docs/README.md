@@ -16,6 +16,7 @@
 
 - [Backend ops checklist](BACKEND_OPS_CHECKLIST.md)
 - [Backend/API improvements](IMPROVEMENTS_BACKEND_API.md)
+- [Next-batch checklist gap notes](NEXT_BATCH_GAPS.md)
 - [Audit-2 remainders status](AUDIT2_REMAINDERS.md)
 - [Audit2 owner decisions](AUDIT2_OWNER_DECISIONS.md) — LICENSE, backup privacy, ops-secret status, branch protection
 - [Rollback runbook](ROLLBACK.md)
