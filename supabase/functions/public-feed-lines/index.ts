@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { sameSecret, secretAttemptAllowed, noteSecretFailure } from "../_shared/secret_compare.mjs";
+import { verifyFeedSyncOidc } from "../_shared/github_oidc.mjs";
 
 // In-isolate cache + soft limit: the scheduled feed sync runs every few
 // minutes, so repeat calls must not re-query the database or re-publish
@@ -54,18 +55,20 @@ Deno.serve(async (req) => {
       return json({ error: "Method not allowed." }, 405);
     }
 
-    // When FEED_SYNC_SECRET is configured (function secret + the sync
-    // workflow secret), only the scheduled publisher may call this.
+    // Only the scheduled publisher may call this. Primary auth is the
+    // workflow's GitHub OIDC token (no shared secret to pair); a paired
+    // FEED_SYNC_SECRET remains accepted when configured. Fail closed
+    // when neither proof is presented (B3-02).
     const feedSecret = Deno.env.get("FEED_SYNC_SECRET");
-    // B3-02 fail closed. DEPLOY ORDER: set GitHub Actions secret first,
-    // then this Edge secret, then deploy this function.
-    if (!feedSecret) return json({ error: "Feed sync is not configured." }, 503);
-    if (feedSecret) {
-      if (!secretAttemptAllowed("public-feed-lines", req) ||
-          !(await sameSecret(req.headers.get("x-feed-sync-secret"), feedSecret))) {
-        noteSecretFailure("public-feed-lines", req);
-        return json({ error: "Unauthorized." }, 401);
-      }
+    if (!secretAttemptAllowed("public-feed-lines", req)) {
+      return json({ error: "Unauthorized." }, 401);
+    }
+    const oidcOk = await verifyFeedSyncOidc(req.headers.get("x-feed-sync-oidc"));
+    const secretOk = !!feedSecret &&
+      await sameSecret(req.headers.get("x-feed-sync-secret"), feedSecret);
+    if (!oidcOk && !secretOk) {
+      noteSecretFailure("public-feed-lines", req);
+      return json({ error: "Unauthorized." }, 401);
     }
     if (!allowFeed(req)) return json({ error: "Too many requests." }, 429);
     if (cachedFeed && Date.now() - cachedFeed.at < 60000) {

@@ -9,8 +9,9 @@ secret store. Order matters where stated.
 Status 2026-12-21 (see `docs/AUDIT2_OWNER_DECISIONS.md`): relay signing
 (§3), per-function cron secrets + shared `CRON_SECRET` deletion (§4),
 `MONITOR_ENCRYPTION_KEY` (§4) and the FCM Vault key + encryption (§5)
-are DONE live. Still open: `FEED_SYNC_SECRET` (GitHub secret first,
-§4), gateway read/write rotation (§2 — do it only after the
+are DONE live. Feed sync auth uses GitHub OIDC (no shared secret pairing
+needed; `FEED_SYNC_SECRET` remains an optional alternative). Still open:
+gateway read/write rotation (§2 — do it only after the
 `PLAYBACK_SESSION_SECRET` code deploys, B2-11), and private-backup
 activation (GitHub secrets + feed cleanup, T10).
 
