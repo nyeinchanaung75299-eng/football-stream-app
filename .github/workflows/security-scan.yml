@@ -92,8 +92,19 @@ jobs:
       # Q3-4: blocking; scripts/*.sh is ShellCheck-error clean.
       - name: ShellCheck (errors, blocking)
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq shellcheck
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            # The runner image's Microsoft apt repo intermittently returns
+            # 403 and fails the whole apt-get update, even though shellcheck
+            # comes from the Ubuntu archive. Drop that repo and retry.
+            sudo grep -rl 'packages.microsoft.com' /etc/apt/sources.list.d/ 2>/dev/null \
+              | xargs -r sudo rm -f
+            for attempt in 1 2 3; do
+              if sudo apt-get update -qq; then break; fi
+              if [ "$attempt" = 3 ]; then exit 1; fi
+              sleep $((attempt * 10))
+            done
+            sudo apt-get install -y -qq shellcheck
+          fi
           shellcheck --severity=error scripts/*.sh
       # Q3-4/Q3-13: cache the pinned scanner downloads between runs.
       - name: Cache scanner tools
