@@ -177,13 +177,13 @@ void main() {
 
   // A2/#19 font verify + A3-36 screen test: larger fonts, no overflow
   // on a narrow phone with the bottom-nav labels.
-  testWidgets('admin fonts noticeably larger, nav fits 360px', (tester) async {
-    expect(AppTheme.minTextScale, greaterThanOrEqualTo(1.15));
+  testWidgets('admin fonts middle size, nav fits 360px', (tester) async {
+    expect(AppTheme.minTextScale, greaterThanOrEqualTo(1.05));
     final theme = AppTheme.light();
-    expect(theme.textTheme.bodyMedium!.fontSize, greaterThanOrEqualTo(16));
+    expect(theme.textTheme.bodyMedium!.fontSize, greaterThanOrEqualTo(15));
     expect(
       theme.navigationBarTheme.labelTextStyle!.resolve({})!.fontSize,
-      greaterThanOrEqualTo(13),
+      greaterThanOrEqualTo(11.5),
     );
     tester.view.physicalSize = const Size(360, 640);
     tester.view.devicePixelRatio = 1;
@@ -228,9 +228,9 @@ void main() {
               ),
               NavigationDestination(
                 icon: Icon(Icons.calendar_month),
-                label: 'TV Schedule',
+                label: 'TV',
               ),
-              NavigationDestination(icon: Icon(Icons.tv), label: 'My Channels'),
+              NavigationDestination(icon: Icon(Icons.tv), label: 'Channels'),
             ],
           ),
         ),

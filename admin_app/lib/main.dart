@@ -12,6 +12,7 @@ import 'analytics_service.dart';
 import 'backend_endpoint.dart';
 import 'network_endpoints.dart';
 import 'app_theme.dart';
+import 'admin_settings.dart';
 import 'screens/auth_gate.dart';
 import 'services/error_logging.dart';
 import 'screens/startup_gate.dart';
@@ -79,6 +80,7 @@ Future<void> main() async {
   runApp(const FootballAdminApp());
   unawaited(VpnRoute.initialize());
   unawaited(_loadTheme());
+  unawaited(AdminSettings.instance.load().catchError((_) {}));
   unawaited(AnalyticsService.initialize());
 }
 
@@ -184,10 +186,15 @@ class FootballAdminApp extends StatelessWidget {
           darkTheme: AppTheme.dark(),
           themeMode: AppThemeController.instance.mode,
           navigatorObservers: analyticsReady ? [PosthogObserver()] : const [],
-          builder: (context, child) => MediaQuery.withClampedTextScaling(
-            minScaleFactor: AppTheme.minTextScale,
-            maxScaleFactor: AppTheme.maxTextScale,
-            child: child ?? const SizedBox.shrink(),
+          builder: (context, child) =>
+              ValueListenableBuilder<double>(
+            valueListenable: AdminSettings.instance.fontScale,
+            builder: (context, fontScale, _) =>
+                MediaQuery.withClampedTextScaling(
+              minScaleFactor: AppTheme.minTextScale * fontScale,
+              maxScaleFactor: AppTheme.maxTextScale * fontScale,
+              child: child ?? const SizedBox.shrink(),
+            ),
           ),
           home: const StartupGate(
               initialize: _initializeBackend, child: AuthGate()),

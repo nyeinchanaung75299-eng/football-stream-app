@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 
 import '../analytics_service.dart';
+import '../widgets/admin_settings_section.dart';
 import '../services/error_logging.dart';
 import '../widgets/dashboard_action_card.dart';
 import '../admin_update_service.dart';
@@ -347,12 +348,12 @@ class _DashboardPageState extends State<DashboardPage> {
                 NavigationDestination(
                   icon: Icon(Icons.calendar_month_outlined),
                   selectedIcon: Icon(Icons.calendar_month_rounded),
-                  label: 'TV Schedule',
+                  label: 'TV',
                 ),
                 NavigationDestination(
                   icon: Icon(Icons.tv_outlined),
                   selectedIcon: Icon(Icons.tv_rounded),
-                  label: 'My Channels',
+                  label: 'Channels',
                 ),
               ],
             ),
@@ -540,6 +541,18 @@ class _DashboardPageState extends State<DashboardPage> {
                 child: ListView(
                   padding: const EdgeInsets.all(12),
                   children: [
+          AdminSettingsSection(
+            onSystemHealth: () => open(
+              settingsContext,
+              const SystemHealthPage(active: true),
+              'system-health',
+            ),
+            onBackupRestore: () => open(
+              settingsContext,
+              const BackupRestorePage(),
+              'backup-restore',
+            ),
+          ),
           DashboardActionCard(
             icon: Icons.send_rounded,
             title: 'Connect Telegram Bots',
