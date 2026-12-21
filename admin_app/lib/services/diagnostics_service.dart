@@ -90,6 +90,12 @@ class DiagnosticsService {
   static List<DiagnosticResult>? _cached;
   static DateTime? _cachedAt;
   static DateTime? get cachedAt => _cachedAt;
+  /// Settings > Clear cache: drop the 5-minute diagnostics reuse.
+  static void clearCache() {
+    _cached = null;
+    _cachedAt = null;
+  }
+
   static bool get hasFreshCache => _cached != null && _cachedAt != null &&
       DateTime.now().difference(_cachedAt!) < const Duration(minutes: 5);
 

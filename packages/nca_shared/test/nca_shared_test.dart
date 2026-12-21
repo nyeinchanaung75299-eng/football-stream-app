@@ -109,4 +109,117 @@ void main() {
       expect(controller.loadFailed, isFalse);
     });
   });
+
+  group('network_endpoints (#39 shared)', () {
+    test('iOS/Vercel hosts are the single shared literals', () {
+      expect(vercelBackupHost, 'nca25-live-relay.vercel.app');
+      expect(legacyVercelHost, 'nca-network-backup-test.vercel.app');
+      expect(vercelBackupBase.endsWith(vercelBackupHost), isTrue);
+    });
+
+    test('Cola/Fawa display names shared by both apps', () {
+      expect(sourceDisplayName('cola'), 'ColaTV');
+      expect(sourceDisplayName('FAWA'), 'Fawa');
+      expect(sourceDisplayName('repository'), 'Live 2');
+      expect(sourceDisplayName('unknown'), 'Soco');
+    });
+
+    test('publicApiHeaders only keys the independent gateway', () {
+      expect(publicApiHeaders(independentPublicBase)['apikey'],
+          viewerPublicApiKey);
+      expect(publicApiHeaders(cloudflarePublicBase),
+          isNot(contains('apikey')));
+    });
+  });
+
+  group('TabSwipeRegion shared policies', () {
+    Future<int> pumpSwipe(
+      WidgetTester tester, {
+      required TabSwipePolicy policy,
+      required Offset drag,
+    }) async {
+      var index = 1;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) => Scaffold(
+              body: TabSwipeRegion(
+                index: index,
+                count: 3,
+                policy: policy,
+                labels: const ['One', 'Two', 'Three'],
+                onSelected: (i) => setState(() => index = i),
+                child: const SizedBox.expand(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.drag(find.byType(TabSwipeRegion), drag);
+      await tester.pumpAndSettle();
+      return index;
+    }
+
+    testWidgets('body policy: deliberate swipe changes tab', (tester) async {
+      expect(
+        await pumpSwipe(
+          tester,
+          policy: TabSwipePolicy.body,
+          drag: const Offset(-240, 0),
+        ),
+        2,
+      );
+    });
+
+    testWidgets('body policy: vertical drag ignored', (tester) async {
+      expect(
+        await pumpSwipe(
+          tester,
+          policy: TabSwipePolicy.body,
+          drag: const Offset(0, -240),
+        ),
+        1,
+      );
+    });
+
+    testWidgets('edgeOrLong: long centre swipe changes tab', (tester) async {
+      expect(
+        await pumpSwipe(
+          tester,
+          policy: TabSwipePolicy.edgeOrLong,
+          drag: const Offset(-240, 0),
+        ),
+        2,
+      );
+    });
+
+    testWidgets('edgeOrLong: short centre swipe ignored', (tester) async {
+      expect(
+        await pumpSwipe(
+          tester,
+          policy: TabSwipePolicy.edgeOrLong,
+          drag: const Offset(-50, 0),
+        ),
+        1,
+      );
+    });
+  });
+
+  group('ThemeModeButton shared labels', () {
+    testWidgets('defaults are Admin English, list tile uses labels',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await AppThemeController.instance.load();
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(body: ThemeModeButton(asListTile: true)),
+        ),
+      );
+      expect(find.text('Appearance'), findsOneWidget);
+      await tester.tap(find.byType(ThemeModeButton));
+      await tester.pumpAndSettle();
+      expect(find.text('System'), findsWidgets);
+      expect(find.text('Dark'), findsOneWidget);
+    });
+  });
 }

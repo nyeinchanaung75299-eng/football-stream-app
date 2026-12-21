@@ -116,9 +116,14 @@ test("W3-1/W3-16 stamped assets + hashed CanvasKit are immutable", () => {
   assert.ok(read("admin_app/web/flutter_bootstrap.js").includes("canvasKitBaseUrl"));
 });
 
-test("W3-7/C2 one style layer, external deferred player, ClearKey gate", () => {
+test("#10 three-layer CSS, external deferred player/shell, ClearKey gate", () => {
   const html = read("user_app/web/index.html");
-  assert.equal((html.match(/<style/g) || []).length, 1, "CSS must be one layer");
+  assert.equal((html.match(/<style/g) || []).length, 1,
+    "only the critical shell layer stays inline");
+  assert.ok(html.includes('href="player.css"'), "player CSS external");
+  assert.ok(html.includes('<script src="shell.js" defer></script>'),
+    "analytics/PWA deferred");
+  assert.ok(!html.includes("posthog.init"), "no inline analytics");
   assert.ok(html.includes('<script src="player.js" defer></script>'));
   const player = read("user_app/web/player.js");
   assert.ok(player.includes("!licenseUrl&&inlineValid"),
@@ -128,8 +133,12 @@ test("W3-7/C2 one style layer, external deferred player, ClearKey gate", () => {
 
 test("B27/F95/F96/F99/F100 PWA install, lite, OG, banner/kill-switch", () => {
   const html = read("user_app/web/index.html");
-  for (const marker of ["beforeinstallprompt", "og:image", "twitter:card",
-      "ncaDisabledSources", "announcement", "lite.html"]) {
+  const shell = read("user_app/web/shell.js");
+  for (const marker of ["beforeinstallprompt", "ncaDisabledSources",
+      "announcement"]) {
+    assert.ok(shell.includes(marker), marker + " missing from shell.js");
+  }
+  for (const marker of ["og:image", "twitter:card", "lite.html"]) {
     assert.ok(html.includes(marker), marker + " missing from shell");
   }
   const manifest = readJson("user_app/web/manifest.json");

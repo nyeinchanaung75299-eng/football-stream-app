@@ -72,6 +72,8 @@ def main() -> int:
                 app_dir / "flutter_bootstrap.js",
                 app_dir / "main.dart.js",
                 app_dir / "player.js",
+                app_dir / "player.css",
+                app_dir / "shell.js",
             ]
             # W3-16: engine dir is renamed canvaskit-<build>/ at stamp time.
             for engine_dir in sorted(app_dir.glob("canvaskit*")):

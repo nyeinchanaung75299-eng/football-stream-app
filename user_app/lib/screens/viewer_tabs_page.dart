@@ -2,6 +2,7 @@ import 'dart:async';
 import '../viewer_notifications.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../error_logging.dart';
 import '../viewer_navigation.dart';
 import '../widgets/premium_bottom_nav.dart';
 import '../widgets/tab_swipe_region.dart';
@@ -100,7 +101,10 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
     unawaited(
       SharedPreferences.getInstance()
           .then((prefs) => prefs.setInt('viewer_last_tab_v1', index))
-          .catchError((Object _) => false),
+          .catchError((Object e, StackTrace s) {
+        logCaughtError('viewer last tab save', e, s);
+        return false;
+      }),
     );
   }
   Widget _page(int index) {

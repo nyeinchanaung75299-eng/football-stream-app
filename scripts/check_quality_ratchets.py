@@ -111,6 +111,9 @@ def metrics():
     https += sum(
         p.read_text(errors="ignore").count("https://")
         for p in (ROOT / "packages").rglob("*.dart")
+        # #39: the shared endpoint table is an endpoints file, same
+        # exemption as each app's network_endpoints.dart.
+        if p.name != "network_endpoints.dart"
     )
     # C10: dead exports / unexported shared files. Every
     # packages/nca_shared/lib/*.dart (except the barrel) must be
@@ -134,6 +137,22 @@ def metrics():
         "unused_dart_files": unused,
         "silent_catch_admin": count(r"catch \(_\)", dart_files("admin_app")),
         "silent_catch_viewer": count(r"catch \(_\)", dart_files("user_app")),
+        # Remaining-items batch: silent catchError((_)...) was invisible
+        # to the catch (_) metric, and packages/ was not counted at all.
+        # Both are zero in Dart now (JS-string catches in the detector
+        # files are the documented admin remainder above).
+        "silent_catch_error": count(
+            r"catchError\(\((?:Object )?_\)",
+            dart_files("admin_app") + dart_files("user_app")
+            + sorted((ROOT / "packages").rglob("*.dart")),
+        ),
+        # error_logging.dart is the logger itself: its best-effort frame
+        # printing catch cannot log through itself (would recurse/throw).
+        "silent_catch_shared": count(
+            r"catch \(_\)",
+            [p for p in sorted((ROOT / "packages").rglob("*.dart"))
+             if p.name != "error_logging.dart"],
+        ),
         "source_text_asserts": sum(
             source_text_assert_count(p.read_text(errors="ignore"))
             for p in sorted((ROOT / "scripts").glob("test_*.mjs"))

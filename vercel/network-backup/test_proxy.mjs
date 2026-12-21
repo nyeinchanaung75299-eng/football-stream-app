@@ -738,3 +738,41 @@ test('W3-13 empty client IP is bounded, not fail-open', async () => {
       assert.ok(limited > 0, 'no-IP requests must eventually rate-limit');
     });
 });
+
+test('#76 aggregate /p/ byte budget bounds one token+IP per minute', async () => {
+  process.env.RELAY_MEDIA_BYTES_PER_MINUTE = '2048';
+  try {
+    await withFetch(async () => new Response(new Uint8Array(1500),
+      { headers: { 'Content-Type': 'video/mp2t' } }), async () => {
+      const url = origin + '/p/bytebudgettoken123456/segment.ts';
+      const first = await proxy(new Request(url,
+        { headers: { 'x-real-ip': '203.0.113.55' } }));
+      assert.equal(first.status, 200);
+      await first.arrayBuffer();
+      const second = await proxy(new Request(url,
+        { headers: { 'x-real-ip': '203.0.113.55' } }));
+      // Second response starts (budget not yet exhausted) but its
+      // stream errors once the aggregate cap is crossed.
+      await assert.rejects(second.arrayBuffer());
+      const third = await proxy(new Request(url,
+        { headers: { 'x-real-ip': '203.0.113.55' } }));
+      assert.equal(third.status, 429, 'exhausted budget refused pre-fetch');
+      await third.body?.cancel();
+    });
+  } finally { delete process.env.RELAY_MEDIA_BYTES_PER_MINUTE; }
+});
+
+test('#76 empty-IP credentialed bucket uses the small multiplier', async () => {
+  await withFetch(async () => Response.json({ ok: true }), async () => {
+    let limited = 0;
+    // relay-auth cap 48/min; no-IP credentialed multiplier is x2=96,
+    // not the public x8=384.
+    for (let i = 0; i < 110; i++) {
+      const response = await proxy(new Request(origin + '/auth/v1/otp',
+        { method: 'POST', body: '{}' }));
+      if (response.status === 429) limited++;
+      await response.body?.cancel();
+    }
+    assert.ok(limited > 0, 'no-IP auth must limit at the small bucket');
+  });
+});

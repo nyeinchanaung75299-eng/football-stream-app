@@ -1,6 +1,7 @@
 package com.example.football_viewer
 
 import android.Manifest
+import android.app.Activity
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -13,17 +14,23 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.speech.RecognizerIntent
 import android.os.Build
+import android.os.Bundle
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private var viewerNotifications: ViewerSystemNotifications? = null
+    private var pendingMatchId: String? = null
+    private var homeWidgetChannel: MethodChannel? = null
+    private var voiceResult: MethodChannel.Result? = null
     private val channelName = "football_stream/native_player"
 
     companion object {
         private var playerEventChannel: MethodChannel? = null
+        const val VOICE_REQUEST = 913
 
         fun emitPlayerEvent(
             event: String,
@@ -39,9 +46,39 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        captureMatchIntent(intent)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
+        captureMatchIntent(intent)
         viewerNotifications?.onNewIntent(intent)
+    }
+
+    // Home-widget / kickoff-reminder taps carry a matchId extra; forward
+    // it to Dart (HomeWidgetBridge.pendingMatchId) so the match is
+    // pinned instead of landing on a generic Live list.
+    private fun captureMatchIntent(intent: Intent?) {
+        val id = intent?.getStringExtra("matchId")?.trim().orEmpty()
+        if (id.isEmpty()) return
+        pendingMatchId = id
+        homeWidgetChannel?.invokeMethod("openMatch", id)
+    }
+
+    @Deprecated("Deprecated in Android SDK")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != VOICE_REQUEST) return
+        val result = voiceResult
+        voiceResult = null
+        val heard = if (resultCode == Activity.RESULT_OK) {
+            data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()?.trim().orEmpty()
+        } else ""
+        result?.success(heard.ifEmpty { null })
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -55,6 +92,82 @@ class MainActivity : FlutterActivity() {
             channelName
         )
         playerEventChannel = channel
+
+        // Voice search: system RecognizerIntent UI owns the microphone
+        // permission, so the app needs no RECORD_AUDIO permission and
+        // no speech plugin. Devices without a recognizer (or without a
+        // my-MM language pack) report unavailable and Dart says so.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger,
+            "football_stream/voice_search")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "recognize") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                if (voiceResult != null) {
+                    result.success(null)
+                    return@setMethodCallHandler
+                }
+                val localeTag = call.argument<String>("locale").orEmpty()
+                val recognizer = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    if (localeTag.isNotBlank()) {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
+                    }
+                    putExtra(RecognizerIntent.EXTRA_PROMPT,
+                        if (localeTag.startsWith("my")) "အသင်းအမည် ပြောပါ"
+                        else "Say a team or channel name")
+                }
+                if (recognizer.resolveActivity(packageManager) == null) {
+                    result.error("VOICE_UNAVAILABLE",
+                        "No speech recognizer on this device.", null)
+                    return@setMethodCallHandler
+                }
+                voiceResult = result
+                try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(recognizer, VOICE_REQUEST)
+                } catch (_: Exception) {
+                    voiceResult = null
+                    result.error("VOICE_UNAVAILABLE",
+                        "Could not start voice search.", null)
+                }
+            }
+
+        // Home-screen widget: Dart pushes already-loaded match text;
+        // native only persists + re-renders. No network from the widget.
+        val widgetChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "football_stream/home_widget"
+        )
+        homeWidgetChannel = widgetChannel
+        widgetChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "update" -> {
+                    getSharedPreferences(MatchWidgetProvider.PREFS,
+                        Context.MODE_PRIVATE).edit()
+                        .putString("title",
+                            call.argument<String>("title").orEmpty().take(80))
+                        .putString("subtitle",
+                            call.argument<String>("subtitle").orEmpty().take(80))
+                        .putString("matchId",
+                            call.argument<String>("matchId").orEmpty().take(80))
+                        .apply()
+                    MatchWidgetProvider.refreshAll(this)
+                    result.success(null)
+                }
+                "pendingMatchId" -> {
+                    val id = pendingMatchId
+                    pendingMatchId = null
+                    result.success(id)
+                }
+                else -> result.notImplemented()
+            }
+        }
+        pendingMatchId?.let { widgetChannel.invokeMethod("openMatch", it) }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "football_stream/reminders")
             .setMethodCallHandler { call, result ->

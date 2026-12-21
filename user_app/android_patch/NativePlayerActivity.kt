@@ -46,6 +46,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -542,12 +543,7 @@ class NativePlayerActivity : Activity() {
                 background = null
             }
         rewindButton = transportButton("↶5", "Back 5 seconds").apply {
-            setOnClickListener {
-                val exo = player ?: return@setOnClickListener
-                exo.seekTo((exo.currentPosition - 5000L).coerceAtLeast(0L))
-                updateCompactControls()
-                setControlsVisible(true)
-            }
+            setOnClickListener { seekByMs(-5_000L) }
         }
         compactPlay = transportButton("Ⅱ", "Play or pause").apply {
             textSize = 15f
@@ -559,28 +555,12 @@ class NativePlayerActivity : Activity() {
             }
         }
         forwardButton = transportButton("15↷", "Forward 15 seconds").apply {
-            setOnClickListener {
-                val exo = player ?: return@setOnClickListener
-                val max = exo.duration
-                val target = exo.currentPosition + 15000L
-                exo.seekTo(if (max != C.TIME_UNSET && max > 0) target.coerceAtMost(max) else target)
-                updateCompactControls()
-                setControlsVisible(true)
-            }
+            setOnClickListener { seekByMs(15_000L) }
         }
         liveButton = transportButton("LIVE ▸", "Back to live").apply {
             textSize = 11f
             visibility = View.GONE
-            setOnClickListener {
-                val exo = player ?: return@setOnClickListener
-                val duration = exo.duration
-                if (duration != C.TIME_UNSET && duration > 0) {
-                    exo.seekTo(duration)
-                    exo.play()
-                }
-                updateCompactControls()
-                setControlsVisible(true)
-            }
+            setOnClickListener { seekToLiveEdge() }
         }
         compactTime = transportButton("LIVE", "Playback time").apply {
             textSize = 10f
@@ -626,10 +606,13 @@ class NativePlayerActivity : Activity() {
                 override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
                     // Viewer-25: scrub preview; seek happens on release.
                     if (!fromUser) return
-                    val duration = player?.duration ?: C.TIME_UNSET
-                    if (duration != C.TIME_UNSET && duration > 0) {
-                        val target = duration * value / 1000L
-                        compactTime.text = "Seek " + (target / 1000).toString() + "s"
+                    val exo = player ?: return
+                    val state = dvrState(exo)
+                    if (state.seekable) {
+                        val target = state.durationMs * value / 1000L
+                        compactTime.text = if (state.isLive)
+                            "-" + ((state.durationMs - target) / 1000).toString() + "s"
+                        else "Seek " + (target / 1000).toString() + "s"
                         compactSeek.contentDescription =
                             "Seek to " + (target / 1000).toString() + " seconds"
                     }
@@ -639,9 +622,12 @@ class NativePlayerActivity : Activity() {
                 }
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
                     val exo = player
-                    val duration = exo?.duration ?: C.TIME_UNSET
-                    if (exo != null && duration != C.TIME_UNSET && duration > 0) {
-                        exo.seekTo(duration * progress / 1000L)
+                    if (exo != null) {
+                        val state = dvrState(exo)
+                        if (state.seekable) {
+                            exo.seekTo((state.durationMs * progress / 1000L)
+                                .coerceIn(0L, state.durationMs))
+                        }
                     }
                     setControlsVisible(true)
                 }
@@ -741,9 +727,8 @@ class NativePlayerActivity : Activity() {
             // F1#33 double-tap left/right seek 10s (highlights).
             override fun onDoubleTap(event: MotionEvent): Boolean {
                 if (controlsLocked) return true
-                val exo = player ?: return true
                 val delta = if (event.x < playerView.width / 2) -10_000L else 10_000L
-                exo.seekTo((exo.currentPosition + delta).coerceAtLeast(0L))
+                seekByMs(delta)
                 return true
             }
         })
@@ -910,32 +895,157 @@ class NativePlayerActivity : Activity() {
         if (!::compactControls.isInitialized) return
         val exo = player ?: return
         compactPlay.text = if (exo.isPlaying) "Ⅱ" else "▶"
-        val duration = exo.duration
-        val position = exo.currentPosition.coerceAtLeast(0)
         fun time(milliseconds: Long): String {
             val seconds = milliseconds.coerceAtLeast(0) / 1000
             return if (seconds >= 3600) String.format(
                 Locale.US, "%d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60
             ) else String.format(Locale.US, "%d:%02d", seconds / 60, seconds % 60)
         }
-        val seekable = duration != C.TIME_UNSET && duration > 0
-        // Viewer-25: skip is disabled (not fake) on non-seekable live.
-        rewindButton.isEnabled = seekable
-        forwardButton.isEnabled = seekable
-        rewindButton.alpha = if (seekable) 1f else 0.4f
-        forwardButton.alpha = if (seekable) 1f else 0.4f
+        val state = dvrState(exo)
+        // Replay controls disabled (not fake) on non-seekable live.
+        rewindButton.isEnabled = state.seekable
+        forwardButton.isEnabled = state.seekable
+        rewindButton.alpha = if (state.seekable) 1f else 0.4f
+        forwardButton.alpha = if (state.seekable) 1f else 0.4f
+        rewindButton.contentDescription = if (state.seekable)
+            "Back 5 seconds" else "Replay unavailable on this live line"
         liveButton.visibility =
-            if (seekable && duration - position > 30000L) View.VISIBLE else View.GONE
-        if (!seekable) {
-            compactTime.text = "● LIVE"
+            if (state.showBackToLive) View.VISIBLE else View.GONE
+        if (!state.seekable) {
+            compactTime.text = if (state.isLive) "● LIVE"
+                else time(state.positionMs)
             compactSeek.isEnabled = false
             compactSeek.progress = 0
-        } else {
-            val behind = duration - position
-            compactTime.text = "${time(position)} / ${time(duration)}" +
-                if (behind > 30000L) " · -${time(behind)}" else ""
+        } else if (state.isLive) {
+            compactTime.text = if (state.showBackToLive)
+                "-${time(state.behindLiveMs)}" else "● LIVE"
             compactSeek.isEnabled = true
-            compactSeek.progress = ((position * 1000L) / duration).toInt().coerceIn(0, 1000)
+            compactSeek.progress = ((state.positionMs * 1000L) / state.durationMs)
+                .toInt().coerceIn(0, 1000)
+        } else {
+            compactTime.text = "${time(state.positionMs)} / ${time(state.durationMs)}"
+            compactSeek.isEnabled = true
+            compactSeek.progress = ((state.positionMs * 1000L) / state.durationMs)
+                .toInt().coerceIn(0, 1000)
+        }
+    }
+
+    // Live replay / DVR (mirrors lib/dvr_window.dart constants).
+    // Replay exists only when the stream exposes a seekable window
+    // (HLS sliding/DVR playlist, DASH timeShiftBufferDepth). Media3
+    // reports that via Timeline.Window.isSeekable + duration; a plain
+    // live edge has neither, and seeking there only stalls playback,
+    // so controls stay LIVE/disabled instead of faking replay.
+    private data class DvrState(
+        val seekable: Boolean,
+        val isLive: Boolean,
+        val durationMs: Long,
+        val positionMs: Long
+    ) {
+        val behindLiveMs: Long
+            get() = if (isLive && seekable)
+                (durationMs - positionMs).coerceAtLeast(0L) else 0L
+        val showBackToLive: Boolean get() = behindLiveMs > 10_000L
+    }
+
+    private fun dvrState(exo: ExoPlayer): DvrState {
+        val timeline = exo.currentTimeline
+        var windowSeekable = false
+        var windowLive = exo.isCurrentMediaItemLive
+        var windowDuration = exo.duration
+        if (!timeline.isEmpty && exo.currentMediaItemIndex in 0 until timeline.windowCount) {
+            val window = timeline.getWindow(exo.currentMediaItemIndex, Timeline.Window())
+            windowSeekable = window.isSeekable
+            windowLive = window.isLive
+            if (window.durationMs != C.TIME_UNSET) windowDuration = window.durationMs
+        }
+        val duration = if (windowDuration == C.TIME_UNSET) 0L else windowDuration
+        val position = exo.currentPosition.coerceAtLeast(0L)
+        // <20s windows are segment jitter, not replay.
+        val seekable = windowSeekable && duration >= 20_000L
+        return DvrState(seekable, windowLive, duration,
+            if (seekable) position.coerceAtMost(duration) else position)
+    }
+
+    private fun seekByMs(deltaMs: Long) {
+        val exo = player ?: return
+        val state = dvrState(exo)
+        if (!state.seekable) return
+        exo.seekTo((state.positionMs + deltaMs).coerceIn(0L, state.durationMs))
+        updateCompactControls()
+        setControlsVisible(true)
+    }
+
+    private fun seekToLiveEdge() {
+        val exo = player ?: return
+        // Default position is the live edge; seeking to duration can
+        // overshoot into segments that do not exist yet and stall.
+        exo.seekToDefaultPosition()
+        exo.play()
+        updateCompactControls()
+        setControlsVisible(true)
+    }
+
+    private fun streamMimeType(url: String): String {
+        val path = url.substringBefore('?').lowercase(Locale.US)
+        return when {
+            path.endsWith(".m3u8") -> "application/x-mpegURL"
+            path.endsWith(".mpd") -> "application/dash+xml"
+            path.endsWith(".mp4") -> "video/mp4"
+            else -> "video/*"
+        }
+    }
+
+    // Cast fallback: true Chromecast needs the Cast SDK, a registered
+    // receiver and an unprotected stream the receiver can fetch itself.
+    // These lines are tokenized and often ClearKey/header-bound, so a
+    // receiver would fail even with the SDK. The working path is the
+    // system chooser: TV/vendor players, VLC/MX and share targets that
+    // can open the line directly. User-initiated only.
+    private fun openOnTvOrExternal() {
+        val url = routeOverrides[selectedServerIndex]
+            ?: sources.optJSONObject(selectedServerIndex)?.optString("url").orEmpty()
+        if (!url.startsWith("https://")) {
+            showStatus(playerText("This line cannot be opened on a TV app",
+                "ဒီလိုင်းကို TV app တွင် ဖွင့်မရပါ"))
+            return
+        }
+        val view = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(android.net.Uri.parse(url), streamMimeType(url))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivity(Intent.createChooser(view,
+                playerText("Watch on TV / external player",
+                    "TV / အပြင် player တွင် ကြည့်ရန်")))
+            emitPlaybackEvent("external player opened",
+                mapOf("mime" to streamMimeType(url)))
+        } catch (_: Exception) {
+            showStatus(playerText("No TV or external player app found",
+                "TV / အပြင် player app မတွေ့ပါ"))
+        }
+    }
+
+    private fun shareStreamLink() {
+        val url = routeOverrides[selectedServerIndex]
+            ?: sources.optJSONObject(selectedServerIndex)?.optString("url").orEmpty()
+        if (!url.startsWith("https://")) {
+            showStatus(playerText("This line cannot be shared",
+                "ဒီလိုင်းကို မျှဝေမရပါ"))
+            return
+        }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, url)
+            putExtra(Intent.EXTRA_SUBJECT,
+                intent?.getStringExtra("title").orEmpty())
+        }
+        try {
+            startActivity(Intent.createChooser(send,
+                playerText("Share stream link", "Stream link မျှဝေရန်")))
+        } catch (_: Exception) {
+            showStatus(playerText("No app can share this link",
+                "မျှဝေရန် app မတွေ့ပါ"))
         }
     }
 
@@ -1875,13 +1985,14 @@ class NativePlayerActivity : Activity() {
                     emitPlaybackEvent("broken line reported", mapOf("category" to "player_menu"))
                     showStatus(playerText("Thanks — report saved", "ကျေးဇူးတင်ပါတယ်"))
                 }
-                choice(playerText("External player", "အပြင် player"), "F1#39 VLC/MX", false) {
-                    val url = sources.optJSONObject(selectedServerIndex)?.optString("url").orEmpty()
-                    if (url.startsWith("https://")) {
-                        runCatching {
-                            startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
-                        }
-                    }
+                choice(playerText("Watch on TV / external player",
+                    "TV / အပြင် player"), "VLC/MX/TV apps", false) {
+                    openOnTvOrExternal()
+                }
+                choice(playerText("Share stream link", "Stream link မျှဝေရန်"),
+                    playerText("Send this line to another app",
+                        "ဒီလိုင်းကို အခြား app သို့ ပို့ရန်"), false) {
+                    shareStreamLink()
                 }
             }
             "audio" -> {

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'error_logging.dart';
 import 'hls_candidate_verifier.dart';
 import 'stream_detector_service.dart';
 
@@ -85,8 +86,11 @@ class HlsDetectionSession {
     _attempts[stream.url] = (_attempts[stream.url] ?? 0) + 1;
     _pending.add(stream.url);
     unawaited(Future<HlsCandidateCheck>.sync(() => _verify(stream))
-        .catchError((Object _) =>
-            const HlsCandidateCheck(false, 'Playlist could not be verified'))
+        .catchError((Object e, StackTrace s) {
+          logCaughtError('hls detection verify', e, s);
+          return const HlsCandidateCheck(
+              false, 'Playlist could not be verified');
+        })
         .then((result) {
       if (!current(epoch)) return;
       _pending.remove(stream.url);

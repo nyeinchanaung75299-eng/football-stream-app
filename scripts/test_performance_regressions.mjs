@@ -35,9 +35,21 @@ const region = (name) => {
   assert.equal(web.split(end).length, 2, name + ' end marker exactly once');
   return web.slice(web.indexOf(start) + start.length, web.indexOf(end)).trim();
 };
-const style = region('style').split('\n').filter(line =>
-  !line.includes('#nca-app-loading') && !line.includes('nca-loading-spin') &&
-  !line.includes('#nca-install') && !line.includes('#nca-banner')).join('\n');
+const styleRegion = region('style');
+assert.ok(styleRegion.includes('<style id="nca-critical-style">') &&
+  styleRegion.includes('href="player.css"'),
+  '#10: critical layer inline, player CSS external');
+assert.ok(web.includes('<script src="shell.js" defer></script>'),
+  '#10: analytics/PWA deferred, not parser-blocking inline');
+assert.ok(!web.includes('posthog.init') && !web.includes('beforeinstallprompt'),
+  '#10: no parser-blocking analytics/PWA inline script remains');
+const playerCss = read('user_app/web/player.css');
+const style = '<style id="nca-reference-player-style">\n' +
+  '    html,body{margin:0;width:100%;height:100%;background:#f6f8f7}\n' +
+  '    body{overflow:hidden}\n' +
+  playerCss.trim().split('\n').filter(line =>
+    !line.includes('#nca-install') && !line.includes('#nca-banner')).join('\n') +
+  '\n  </style>';
 const body = region('body').replace('<script src="player.js" defer></script>',
   '<script>\n' + playerJs.trim() + '\n</script>');
 assert.ok(style.startsWith('<style id="nca-reference-player-style">'),

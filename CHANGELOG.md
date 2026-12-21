@@ -15,6 +15,13 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Viewer 9.8.43 / Admin 2.5.61
+
+- Viewer: DVR seek-back window with behind-live label, Watch on TV/share fallback, voice search (system recognizer, no mic permission), home-screen match widget (no polling).
+- Web player CSS split (critical inline + deferred player.css/shell.js); legacy inline ClearKey closed; relay aggregate byte budget; playback-token network bind tightened.
+- Admin settings load/save errors surfaced with retry and reset-to-defaults; silent catches logged; duplicate shared widgets/endpoints merged into nca_shared.
+- Native platform audit snapshots for Admin; branch-protection gate checks.
+
 ## Viewer 9.8.42 / Admin 2.5.60
 
 - Player controls truly compact: 36dp flat top buttons, single flat Change-line chip, 40dp bottom row. Premium ink-teal/emerald/gold palette in Viewer and Admin with AA contrast.

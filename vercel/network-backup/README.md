@@ -26,6 +26,9 @@ and an absent client IP falls into a shared bounded bucket instead of
 failing open. Media (`/p/`) and storage bodies are byte-capped
 (128MB/64MB) with a 30s idle bound and an absolute deadline below the
 180s platform ceiling, so a slow trickle cannot hold a function.
+#76: `/p/` also has an aggregate byte budget (192MB/min per
+token+IP, refused pre-fetch once exhausted) and empty-IP
+credentialed buckets use a x2 multiplier instead of the public x8.
 These are per-isolate soft limits only — the hard limit is a Vercel
 Firewall/WAF rate rule on this project (dashboard, owner action):
 rate-limit by IP on `/matches`, `/channels`, `/highlights`,

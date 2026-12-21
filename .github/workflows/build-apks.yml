@@ -86,6 +86,7 @@ jobs:
         working-directory: user_app
         run: |
           python3 ../scripts/configure_ios_viewer.py .
+          python3 ../scripts/verify_generated_platform.py ios-viewer .
           python3 ../scripts/generate_embedded_player.py --check
           node ../scripts/test_web_player.mjs
           flutter pub get
@@ -320,7 +321,21 @@ jobs:
           python3 scripts/configure_viewer_android.py user_app
           python3 scripts/verify_generated_platform.py viewer user_app
 
-      - name: Snapshot generated platform files (V46 auditability)
+      # A3-42: snapshot the generated native trees for audit. Admin
+      # snapshot is unconditional (admin-only publishes skipped it
+      # before); no key.properties/google-services.json/secrets here.
+      - name: Snapshot generated Admin platform files (A3-42)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: generated-admin-platform-snapshot
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            admin_app/android/app/src/main/AndroidManifest.xml
+            admin_app/android/app/build.gradle.kts
+            admin_app/android/settings.gradle.kts
+            admin_app/android/app/src/main/kotlin/com/example/football_admin/MainActivity.kt
+      - name: Snapshot generated Viewer platform files (V46 auditability)
         if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -328,10 +343,10 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
           path: |
-            admin_app/android/app/src/main/AndroidManifest.xml
-            admin_app/android/app/build.gradle.kts
             user_app/android/app/src/main/AndroidManifest.xml
             user_app/android/app/build.gradle.kts
+            user_app/android/settings.gradle.kts
+            user_app/android/app/src/main/kotlin/com/example/football_viewer/MainActivity.kt
 
       - name: Get Viewer dependencies
         if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}

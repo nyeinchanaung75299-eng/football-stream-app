@@ -59,7 +59,10 @@ function allowRelay(key, limit) {
   // make room (that resets limits) - shed new keys instead.
   if (/(^|:)($|:)/.test(key)) {
     key = key.replace(/(^|:)(?=$|:)/, "$1noip");
-    limit *= 8;
+    // #76: credentialed surfaces get a much smaller shared bucket:
+    // an absent platform IP is rare, and auth/admin abuse must not
+    // inherit the generous public multiplier.
+    limit *= /^relay-(auth|admin|backend)/.test(key) ? 2 : 8;
   }
   if (relayLimits.size > 4096) {
     let scanned = 0;
@@ -83,6 +86,42 @@ function allowRelay(key, limit) {
 function allowCheap(request) {
   return allowRelay("relay-cheap:" + clientIp(request), 240);
 }
+// #76 aggregate media byte budget: the per-response 128MB cap alone
+// lets one token+IP pull 128MB per request back-to-back through the
+// free relay. Bound total /p/ bytes per token+IP per minute instead
+// (192MB/min ~= 25Mbps sustained, far above one HD viewer incl. line
+// switches). Per-isolate like every relay limit: a truly shared
+// limiter needs Vercel WAF or an external KV account (owner/paid),
+// while public routes already get the Worker's free per-location
+// Rate Limiting bindings once forwarded. No extra invocations, no KV.
+const relayByteBudgets = new Map();
+function relayMediaByteCap() {
+  // Ops-tunable (also lets tests exercise the budget without pulling
+  // 192MB); clamped so a typo cannot disable or strangle playback.
+  const configured = Number(process.env.RELAY_MEDIA_BYTES_PER_MINUTE);
+  return Number.isFinite(configured) && configured > 0
+    ? Math.min(1024 * 1024 * 1024, Math.max(1024, Math.floor(configured)))
+    : 192 * 1024 * 1024;
+}
+function mediaByteBudget(key) {
+  const now = Date.now();
+  const id = key + ":" + Math.floor(now / 60000);
+  if (relayByteBudgets.size > 4096) {
+    let scanned = 0;
+    for (const [candidate, value] of relayByteBudgets) {
+      if (value.expiresAt <= now) relayByteBudgets.delete(candidate);
+      if (++scanned >= 512) break;
+    }
+    if (relayByteBudgets.size >= 8192 && !relayByteBudgets.has(id))
+      return null; // shed new keys, never evict live budgets
+  }
+  let entry = relayByteBudgets.get(id);
+  if (!entry) {
+    entry = { bytes: 0, expiresAt: now + 120000 };
+    relayByteBudgets.set(id, entry);
+  }
+  return entry;
+}
 let serviceHealthCache = null;
 let cryptoModule = null;
 let serviceHealthPending = null;
@@ -103,7 +142,8 @@ function rateLimited(message, kind, request) {
 // Stream-count a body against a cap (B2-15/W-31): chunked or lying
 // Content-Length bodies cannot bypass relay bounds. onOverflow lets the
 // caller map the abort to a 413 instead of a generic upstream failure.
-function countedBody(body, cap, controller, onOverflow, onProgress, onDone) {
+function countedBody(body, cap, controller, onOverflow, onProgress, onDone,
+    onBytes) {
   const reader = body.getReader();
   let size = 0;
   return new ReadableStream({
@@ -114,6 +154,9 @@ function countedBody(body, cap, controller, onOverflow, onProgress, onDone) {
         if (done) { onDone?.(); stream.close(); return; }
         size += value.byteLength;
         if (size > cap) { onOverflow?.(); throw new Error("Body exceeds relay cap."); }
+        if (onBytes && onBytes(value.byteLength) === false) {
+          throw new Error("Aggregate relay byte budget exceeded.");
+        }
         stream.enqueue(value);
       } catch (error) {
         controller?.abort();
@@ -329,6 +372,16 @@ async function proxy(request) {
       const tokenPrefix = path.split("/")[2]?.slice(0, 22) || "";
       if (!allowRelay("relay-media:" + ip + ":" + tokenPrefix, clearkeyPost ? 60 : 900)) {
         return rateLimited("Too many media requests.", kind, request);
+      }
+      // #76: refuse before spending an upstream fetch when this
+      // token+IP already pulled its minute of media bytes.
+      if (!clearkeyPost) {
+        const budget = mediaByteBudget("relay-bytes:" + (ip || "noip") +
+          ":" + tokenPrefix);
+        if (!budget || budget.bytes >= relayMediaByteCap()) {
+          return rateLimited("Media byte budget reached. Retry shortly.",
+            kind, request);
+        }
       }
     } else if (!allowRelay("relay-public:" + ip, sourcePost ? 60 : 600)) {
       return rateLimited("Too many requests.", kind, request);
@@ -618,6 +671,9 @@ async function proxy(request) {
           armIdleTimer();
           size += chunk.byteLength;
           if (size > 2 * 1024 * 1024) { controller.abort(); stream.error(new Error("Metadata response too large")); return; }
+          const manifestBudget = mediaByteBudget("relay-bytes:" +
+            (ip || "noip") + ":" + (path.split("/")[2]?.slice(0, 22) || ""));
+          if (manifestBudget) manifestBudget.bytes += chunk.byteLength;
           const text = carry + decoder.decode(chunk, { stream: true });
           // W3-15/B3-48: emit complete lines; for a single-line MPD with
           // no newline, emit up to the last tag start at least 512 chars
@@ -706,8 +762,16 @@ async function proxy(request) {
       const deadline = setTimeout(() => controller.abort(),
         path.startsWith('/p/') ? 175000 : 120000);
       deadline.unref?.();
+      const byteBudget = path.startsWith('/p/')
+        ? mediaByteBudget("relay-bytes:" + (ip || "noip") + ":" +
+            (path.split("/")[2]?.slice(0, 22) || ""))
+        : null;
       const boundedMedia = countedBody(response.body, mediaCap, controller,
-        null, armIdleTimer, () => { clearTimeout(timer); clearTimeout(deadline); });
+        null, armIdleTimer, () => { clearTimeout(timer); clearTimeout(deadline); },
+        byteBudget ? (count) => {
+          byteBudget.bytes += count;
+          return byteBudget.bytes <= relayMediaByteCap();
+        } : null);
       return new Response(boundedMedia,
         { status: response.status, headers: outputHeaders });
     }

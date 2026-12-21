@@ -27,7 +27,7 @@ String redactedErrorText(Object error) {
 }
 
 /// Single place to report a caught error instead of silently swallowing it
-/// with `catch (_)`. Best-effort paths that are genuinely expected to fail
+/// with a silent catch. Best-effort paths that are genuinely expected to fail
 /// (probing an unreachable relay, optional cache reads) may keep a silent
 /// catch only with a comment explaining why.
 ///

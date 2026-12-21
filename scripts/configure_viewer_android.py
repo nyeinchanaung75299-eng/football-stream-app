@@ -22,6 +22,58 @@ from platform_versions import (  # noqa: E402
 )
 
 MANIFEST_MARKER = '<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+# Home-screen widget (MatchWidgetProvider): layout + provider info are
+# generated here because the Android tree itself is generated in CI.
+WIDGET_LAYOUT = """<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/nca_widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:gravity="center_vertical"
+    android:padding="12dp"
+    android:background="#12181C">
+    <TextView
+        android:id="@+id/nca_widget_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:maxLines="2"
+        android:ellipsize="end"
+        android:text="NCA Football"
+        android:textColor="#FFFFFF"
+        android:textSize="15sp"
+        android:textStyle="bold" />
+    <TextView
+        android:id="@+id/nca_widget_subtitle"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:text="Tap to open live matches"
+        android:textColor="#47E59E"
+        android:textSize="12sp" />
+</LinearLayout>
+"""
+# updatePeriodMillis=0: the widget never polls; the app pushes new text
+# when it loads matches (no network/Vercel/KV cost from the launcher).
+WIDGET_INFO = """<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="180dp"
+    android:minHeight="56dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="1"
+    android:updatePeriodMillis="0"
+    android:initialLayout="@layout/nca_match_widget"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen"
+    android:description="@string/nca_widget_description" />
+"""
+WIDGET_STRINGS = """<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nca_widget_description">Live and next football match</string>
+</resources>
+"""
+
 PERMISSIONS = (
     "android.permission.INTERNET",
     "android.permission.ACCESS_NETWORK_STATE",
@@ -67,6 +119,18 @@ def configure_manifest(app_dir: Path) -> None:
     )
     if "KickoffBootReceiver" not in source:
         source = source.replace("    </application>", boot + "    </application>")
+    widget = (
+        '        <receiver android:name=".MatchWidgetProvider" '
+        'android:exported="true" android:label="NCA Match">\n'
+        '            <intent-filter>\n'
+        '                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />\n'
+        '            </intent-filter>\n'
+        '            <meta-data android:name="android.appwidget.provider" '
+        'android:resource="@xml/nca_match_widget_info" />\n'
+        '        </receiver>\n'
+    )
+    if "MatchWidgetProvider" not in source:
+        source = source.replace("    </application>", widget + "    </application>")
     notification_meta = (
         '    <meta-data android:name="com.google.firebase.messaging.'
         'default_notification_channel_id" android:value="nca_viewer_announcements" />\n'
@@ -122,6 +186,13 @@ def configure_manifest(app_dir: Path) -> None:
         "</network-security-config>\n",
         encoding="utf-8",
     )
+    res = app_dir / "android/app/src/main/res"
+    (res / "layout").mkdir(parents=True, exist_ok=True)
+    (res / "layout/nca_match_widget.xml").write_text(WIDGET_LAYOUT, encoding="utf-8")
+    (res / "xml").mkdir(parents=True, exist_ok=True)
+    (res / "xml/nca_match_widget_info.xml").write_text(WIDGET_INFO, encoding="utf-8")
+    (res / "values").mkdir(parents=True, exist_ok=True)
+    (res / "values/nca_widget_strings.xml").write_text(WIDGET_STRINGS, encoding="utf-8")
     icon = app_dir / "android/app/src/main/res/drawable/nca_icon.png"
     icon.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(app_dir / "assets/nca_icon.png", icon)
@@ -166,7 +237,7 @@ def copy_native_sources(app_dir: Path) -> None:
     patch_dir = app_dir / "android_patch"
     kotlin_dest = app_dir / "android/app/src/main/kotlin/com/example/football_viewer"
     kotlin_dest.mkdir(parents=True, exist_ok=True)
-    for name in ("MainActivity.kt", "NativePlayerActivity.kt", "ViewerSystemNotifications.kt"):
+    for name in ("MainActivity.kt", "NativePlayerActivity.kt", "ViewerSystemNotifications.kt", "MatchWidgetProvider.kt"):
         source = patch_dir / name
         if not source.is_file():
             raise SystemExit(f"Missing native patch source {source}.")

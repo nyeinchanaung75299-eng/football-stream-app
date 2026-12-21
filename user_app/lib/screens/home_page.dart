@@ -39,6 +39,8 @@ import '../football_english.dart';
 import '../error_logging.dart';
 import '../viewer_helpers.dart';
 import '../viewer_preferences.dart';
+import '../home_widget_bridge.dart';
+import '../voice_search.dart';
 import '../widgets/viewer_settings_section.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -71,6 +73,8 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
+  String? _widgetMatchId;
+  String? get _initialMatchId => _widgetMatchId ?? widget.initialMatchId;
   late final LiveFeedController<List<Map<String, dynamic>>> _feed;
   RealtimeChannel? _channel;
   Timer? _debounce;
@@ -215,6 +219,10 @@ class _HomePageState extends State<HomePage> {
         initialData: widget.sharedMatches)
       ..setActive(widget.active);
     unawaited(_loadReminderIds());
+    if (!widget.combatOnly) {
+      HomeWidgetBridge.pendingMatchId.addListener(_onWidgetMatch);
+      unawaited(HomeWidgetBridge.init());
+    }
     // The saved public match list paints before a slow VPN/DNS connection
     // finishes; the real authoritative response then replaces it, even [].
     unawaited(_restoreSavedLive());
@@ -343,6 +351,12 @@ class _HomePageState extends State<HomePage> {
         unawaited(refresh(silent: true));
       }
     });
+  }
+
+  void _onWidgetMatch() {
+    final id = HomeWidgetBridge.pendingMatchId.value;
+    if (!mounted || id == null || id == _widgetMatchId) return;
+    setState(() => _widgetMatchId = id);
   }
 
   @override
@@ -886,6 +900,9 @@ class _HomePageState extends State<HomePage> {
       if (_reminderIds.length != before) unawaited(_persistReminderIds());
     }
     ViewerTabCache.rememberHomeMatches(rows);
+    if (!widget.combatOnly) {
+      unawaited(HomeWidgetBridge.updateFromMatches(rows));
+    }
     return rows;
   }
 
@@ -1689,7 +1706,16 @@ class _HomePageState extends State<HomePage> {
                   ));
                 },
               ),
-              const ThemeModeButton(asListTile: true),
+              ThemeModeButton(
+                asListTile: true,
+                systemLabel: viewerText(sheetContext, 'System', 'စနစ်'),
+                lightLabel: viewerText(sheetContext, 'Light', 'အလင်း'),
+                darkLabel: viewerText(sheetContext, 'Dark', 'အမှောင်'),
+                appearanceLabel:
+                    viewerText(sheetContext, 'Appearance', 'အသွင်အပြင်'),
+                tooltipPrefix:
+                    viewerText(sheetContext, 'Theme', 'အသွင်အပြင်'),
+              ),
               // Viewer-3: manual language override.
               AnimatedBuilder(
                 animation: ViewerLanguageController.instance,
@@ -1803,6 +1829,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    HomeWidgetBridge.pendingMatchId.removeListener(_onWidgetMatch);
     _feed.dispose();
     _debounce?.cancel();
     _feedRefresh?.cancel();
@@ -1931,7 +1958,7 @@ class _HomePageState extends State<HomePage> {
             matches.sort((a, b) => order(a).compareTo(order(b)));
           }
           final linkedIndex = matches.indexWhere(
-            (m) => m['id']?.toString() == widget.initialMatchId,
+            (m) => m['id']?.toString() == _initialMatchId,
           );
           if (matches.isEmpty) {
             return _StateMessage(
@@ -1974,9 +2001,9 @@ class _HomePageState extends State<HomePage> {
             ];
           }
           // V3-14: linked match pinned above group ordering.
-          if (widget.initialMatchId != null) {
+          if (_initialMatchId != null) {
             final pin = visible.indexWhere(
-                (m) => m['id']?.toString() == widget.initialMatchId);
+                (m) => m['id']?.toString() == _initialMatchId);
             if (pin > 0) visible.insert(0, visible.removeAt(pin));
           }
 
@@ -2046,8 +2073,8 @@ class _HomePageState extends State<HomePage> {
               m['is_finished'] != true &&
               kickoff != null &&
               kickoff.isAfter(now);
-          final linked = widget.initialMatchId != null &&
-              m['id']?.toString() == widget.initialMatchId;
+          final linked = _initialMatchId != null &&
+              m['id']?.toString() == _initialMatchId;
           final highlightedCard = linked
               ? Semantics(
                   label: viewerText(context, 'Shared match', 'မျှဝေထားသော ပွဲ'),
@@ -2155,7 +2182,7 @@ class _HomePageState extends State<HomePage> {
           return Center(child: ConstrainedBox(
             constraints: BoxConstraints(maxWidth: wideHome ? 1120 : 760),
             child: Column(children: [
-            if (widget.initialMatchId != null && linkedIndex < 0)
+            if (_initialMatchId != null && linkedIndex < 0)
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
                 child: Semantics(
@@ -2229,11 +2256,11 @@ class _HomePageState extends State<HomePage> {
               // card heights so 200% text cannot overflow a fixed extent.
               if (constraints.maxWidth >= 720 && visible.isNotEmpty) {
                 final entries = <Object>[];
-                final linkedRow = widget.initialMatchId == null
+                final linkedRow = _initialMatchId == null
                     ? null
                     : visible
                         .where((m) =>
-                            m['id']?.toString() == widget.initialMatchId)
+                            m['id']?.toString() == _initialMatchId)
                         .firstOrNull;
                 if (linkedRow != null) entries.add([linkedRow]);
                 for (final group in groups.entries) {
@@ -2653,6 +2680,27 @@ class _MatchSearchDelegate extends SearchDelegate<Map<String, dynamic>?> {
 
   @override
   List<Widget> buildActions(BuildContext context) => [
+        IconButton(
+          tooltip: viewerText(context, 'Voice search', 'အသံဖြင့် ရှာရန်'),
+          icon: const Icon(Icons.mic_rounded),
+          onPressed: () async {
+            final burmese =
+                Localizations.localeOf(context).languageCode == 'my';
+            final heard = await VoiceSearch.recognize(burmese: burmese);
+            if (!context.mounted) return;
+            if (heard == null) {
+              ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                content: Text(viewerText(
+                    context,
+                    'Voice search is not available on this device.',
+                    'ဒီဖုန်းတွင် အသံဖြင့် ရှာမရပါ။')),
+              ));
+              return;
+            }
+            query = heard;
+            showResults(context);
+          },
+        ),
         if (query.isNotEmpty)
           IconButton(
             icon: const Icon(Icons.clear_rounded),
