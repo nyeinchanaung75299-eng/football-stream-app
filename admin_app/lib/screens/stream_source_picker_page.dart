@@ -114,7 +114,7 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
                 sliver: SliverGrid(
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                         crossAxisCount: columns,
-                        mainAxisExtent: 64,
+                        mainAxisExtent: 72,
                         crossAxisSpacing: 10,
                         mainAxisSpacing: 10),
                     delegate: SliverChildBuilderDelegate((context, index) {
@@ -140,7 +140,7 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
                                             maxLines: 2,
                                             textAlign: TextAlign.center,
                                             style: const TextStyle(
-                                                fontSize: 14.5, fontWeight: FontWeight.w800))),
+                                                fontSize: 16, fontWeight: FontWeight.w800))),
                                       ]))));
                     }, childCount: _sources.length))),
           ]);

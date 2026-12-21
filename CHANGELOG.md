@@ -15,6 +15,12 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Admin 2.5.58
+
+- Noticeably larger Admin fonts throughout (body, titles, subtitles and
+  bottom navigation) after 2.5.57 still looked small; compact single-row
+  layout kept.
+
 ## Viewer 9.8.38 / Admin 2.5.57
 
 - Audit3 fix-all batch (286 findings): Viewer, Admin (including slightly

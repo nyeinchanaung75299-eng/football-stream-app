@@ -636,7 +636,7 @@ class _ActionCard extends StatelessWidget {
                     Text(
                       title,
                       style: const TextStyle(
-                        fontSize: 15,
+                        fontSize: 17,
                         fontWeight: FontWeight.w900,
                         height: 1.3,
                       ),
@@ -646,7 +646,7 @@ class _ActionCard extends StatelessWidget {
                         subtitle!,
                         style: TextStyle(
                           color: colors.onSurfaceVariant,
-                          fontSize: 12,
+                          fontSize: 13.5,
                           height: 1.35,
                         ),
                       ),
