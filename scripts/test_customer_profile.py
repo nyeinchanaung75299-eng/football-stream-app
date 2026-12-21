@@ -42,7 +42,7 @@ class ProfileTests(unittest.TestCase):
    for name,color in (('a','2878D0'),('b','C04080')):
     theme=(Path(tmp)/name/'user_app/lib/app_theme.dart').read_text()
     self.assertIn('Color(0xFF'+color+')',theme)
-    for original in ('0xFF22D67B','0xFF0F9D58','0xFF35E58D','0xFF27C77D','0xFF19BFA2'):
+    for original in ('0xFF22D67B','0xFF0F9D58','0xFF35E58D','0xFF27C77D','0xFF19BFA2','0xFF0B6B45','0xFF2EE59D'):
      self.assertNotIn('Color('+original+')',theme)
  def test_production_alias_and_unknown_field_rejected(self):
   p=json.loads((ROOT/'customer_profiles/demo-a.json').read_text())

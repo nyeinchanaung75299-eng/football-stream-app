@@ -103,7 +103,9 @@ def transform(text,p):
  text=text.replace("title: 'NCA Admin'",'title: '+json.dumps(p['admin_name'])).replace("title: 'NCA'",'title: '+json.dumps(p['viewer_name']))
  # Customer profile applies to both light/dark theme accents and legacy greens.
  for original in ('0xFF16A34A','0xFF22D67B','0xFF0F9D58',
-                  '0xFF35E58D','0xFF27C77D','0xFF19BFA2'):
+                  '0xFF35E58D','0xFF27C77D','0xFF19BFA2',
+                  # Premium palette primaries (light/dark) in app_theme.dart.
+                  '0xFF0B6B45','0xFF2EE59D'):
   text=text.replace('Color('+original+')','Color(0xFF'+p['primary_color'][1:]+')')
  text=text.replace("'NCA Admin'",json.dumps(p['admin_name'])).replace("'NCA'",json.dumps(p['viewer_name']))
  text=re.sub(r'\bNCA\b',p['id'].upper(),text)

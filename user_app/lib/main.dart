@@ -44,7 +44,7 @@ Future<void> _initializeBackend() async {
       directUrl: directUrl,
       publishableKey: anonKey,
     );
-    await Supabase.initialize(url: url, anonKey: anonKey);
+    await Supabase.initialize(url: url, publishableKey: anonKey);
   } catch (error, stack) {
       logCaughtError('main', error, stack);
     // Supabase is optional for Viewer startup. Cloudflare/Vercel fallbacks

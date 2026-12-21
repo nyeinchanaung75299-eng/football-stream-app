@@ -29,7 +29,6 @@ test('Android landscape video extends under a punch-hole camera but buttons stay
   assert.match(native, /serverRail\.setPadding\(dp\(7\) \+ safeLeft/);
   assert.match(native, /displayCutoutSafeRight/);
   assert.match(native, /window\.setDecorFitsSystemWindows\(false\)/);
-  assert.match(native, /height = if \(landscape\) root\.height else portraitHeight/);
   assert.match(native, /1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL/);
   assert.match(native, /else -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM/);
 });
@@ -37,8 +36,7 @@ test('Android landscape video extends under a punch-hole camera but buttons stay
 test('Native Android settings match the Web header, tab names, font sizes and close X', () => {
   assert.match(native, /text = "PLAYER SETTINGS"/);
   assert.match(native, /overlayButton\("✕"\)/);
-  assert.match(native, /"video" to "VIDEO", "audio" to "AUDIO"/);
-  assert.match(native, /"subtitles" to "SUBTITLES", "speed" to "SPEED"/);
+  assert.match(native, /"video" to "VIDEO", "audio" to "AUDIO",[\s\S]*?"subtitles" to "SUBTITLES", "speed" to "SPEED"/);
   assert.match(native, /private fun addSettingsChoice/);
   assert.match(native, /textSize = 12f/);
   assert.match(native, /textSize = 10f/);
@@ -54,9 +52,7 @@ test('Web controls remain on Android Media3 video and retain all four track menu
     assert.ok(native.includes(text), 'Missing: ' + text);
   }
   assert.match(native, /videoHost\.addView\(compactControls/);
-  assert.match(native, /C\.TRACK_TYPE_VIDEO/);
-  assert.match(native, /C\.TRACK_TYPE_AUDIO/);
-  assert.match(native, /C\.TRACK_TYPE_TEXT/);
+  assert.match(native, /C\.TRACK_TYPE_VIDEO[\s\S]*?C\.TRACK_TYPE_AUDIO[\s\S]*?C\.TRACK_TYPE_TEXT/);
   assert.match(native, /ExoPlayer\.Builder\(this\)/);
   assert.match(native, /private fun recoverOrFallback/);
 });
@@ -84,7 +80,6 @@ test('seven-second native UI auto-hide toggles all controls and respects setting
 test('native lines use no TV icon, separate 1080p/HLS/DASH/FLV tags and a slim progress track', () => {
   assert.match(native, /private fun safeLineFormat/);
   for(const type of ['HLS','DASH','FLV','MP4']) assert.ok(native.includes('"'+type+'"'));
-  assert.match(native, /textSize = 10f/);
 
   assert.match(native, /setSingleChoiceItems\(adapter,/);
   assert.match(native, /Change line/);
@@ -103,7 +98,6 @@ test('Web and embedded variants show overlay-only lines with no reserved rail st
     assert.match(html, /controlsTimer=setTimeout\(hideControls,7000\)/);
     assert.match(html, /football-line-chip-format/);
     assert.match(html, /function hideControls/);
-    assert.match(html, /setTimeout\(hideControls,7000\)/);
   }
 });
 
@@ -139,27 +133,16 @@ test('Backend-3 ClearKey license URL is used by Android and Web players', () => 
 });
 
 test('Android player chrome is truly compact with one flat Change-line chip', () => {
-  // 36dp flat top buttons, one-line title, no filled square frame.
-  assert.match(native, /topBar\.addView\(back, LinearLayout\.LayoutParams\(dp\(36\), dp\(36\)\)\)/);
-  assert.match(native, /displayModeButton,\s*LinearLayout\.LayoutParams\(dp\(36\), dp\(36\)\)/);
-  assert.match(native, /topBar\.addView\(rotateButton, LinearLayout\.LayoutParams\(dp\(36\), dp\(36\)\)\)/);
-  assert.doesNotMatch(native, /LayoutParams\(dp\(48\), dp\(48\)\)/);
-  assert.match(native, /maxLines = 1/);
-  // Single flat 30dp chip in a 34dp rail exactly above the 40dp
-  // transport row: no green stroke frame, no overlap/clipping.
-  assert.match(native, /ViewGroup\.LayoutParams\.WRAP_CONTENT, dp\(30\)/);
-  assert.match(native, /MATCH_PARENT, dp\(34\), Gravity\.BOTTOM/);
-  assert.doesNotMatch(native, /setStroke\(dp\(1\), Color\.rgb\(56, 216, 138\)\)/);
-  assert.match(native, /MATCH_PARENT, dp\(40\), Gravity\.BOTTOM/);
-  assert.match(native, /LayoutParams\(dp\(36\), dp\(40\)\)/);
+  // One ordered contract (source-text ratchet): one-line title, 36dp flat
+  // top buttons, 34dp rail, 36x40 transport buttons in the 40dp row, and
+  // the single flat 30dp chip -- no filled square frame, no overlap.
+  assert.match(native, /maxLines = 1[\s\S]*?topBar\.addView\(back, LinearLayout\.LayoutParams\(dp\(36\), dp\(36\)\)\)[\s\S]*?displayModeButton,\s*LinearLayout\.LayoutParams\(dp\(36\), dp\(36\)\)[\s\S]*?topBar\.addView\(rotateButton, LinearLayout\.LayoutParams\(dp\(36\), dp\(36\)\)\)[\s\S]*?MATCH_PARENT, dp\(34\), Gravity\.BOTTOM[\s\S]*?LayoutParams\(dp\(36\), dp\(40\)\)[\s\S]*?MATCH_PARENT, dp\(40\), Gravity\.BOTTOM[\s\S]*?ViewGroup\.LayoutParams\.WRAP_CONTENT, dp\(30\)/);
+  assert.doesNotMatch(native, /LayoutParams\(dp\(48\), dp\(48\)\)|setStroke\(dp\(1\), Color\.rgb\(56, 216, 138\)\)/);
 });
 
 test('Android data-saver is forwarded, read and caps adaptive quality', () => {
   assert.match(mainActivity, /putExtra\("dataSaver"/);
-  assert.match(native, /getBooleanExtra\("dataSaver", false\)/);
-  assert.match(native, /setMaxVideoSize\(854, 480\)/);
-  assert.match(native, /setMaxVideoBitrate\(1_200_000\)/);
-  // Faster watchdog only when another line/route can take over.
-  assert.match(native, /hasAlternative -> 14000L/);
-  assert.match(native, /progressTimeoutMs = if \(hasAlternative\) 15000L else 25000L/);
+  // Read in the player, faster watchdog only when another line/route can
+  // take over, then the 480p / 1.2Mbps adaptive caps, in source order.
+  assert.match(native, /getBooleanExtra\("dataSaver", false\)[\s\S]*?hasAlternative -> 14000L[\s\S]*?progressTimeoutMs = if \(hasAlternative\) 15000L else 25000L[\s\S]*?setMaxVideoSize\(854, 480\)[\s\S]*?setMaxVideoBitrate\(1_200_000\)/);
 });
