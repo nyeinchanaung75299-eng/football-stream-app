@@ -15,6 +15,17 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Admin 2.5.63
+
+- Stream Detector browser: gambling/ad hijack guard strengthened after a
+  TFlix page was hijacked to a 1xBet mirror. Gambling brand mirrors
+  (1xBet and similar) and more ad/app-promo hosts are refused however the
+  jump arrives (script, stolen tap on an invisible overlay, or server
+  redirect); cross-site redirects are only honoured during the typed
+  URL's initial load. Typed URLs, tapped links to ordinary sites,
+  same-site navigation and m3u8/mpd sniffing are unchanged. Detector
+  browser only; no Viewer or Vercel change.
+
 ## Viewer 9.8.44 / Admin 2.5.62
 
 - Partials integration rebased onto 9.8.43: shared-widget tests,
