@@ -111,12 +111,13 @@ class _ResilientLogoState extends State<ResilientLogo> {
     // while loading (no blank pop-in), and keep logos out of semantics;
     // the surrounding card/button carries the accessible label.
     final dpr = MediaQuery.devicePixelRatioOf(context);
-    final cacheW = widget.width == null
-        ? 128
-        : (widget.width! * dpr).ceil().clamp(48, 384);
-    final cacheH = widget.height == null
-        ? cacheW
-        : (widget.height! * dpr).ceil().clamp(48, 384);
+    // Decode by width only: passing cacheWidth AND cacheHeight forces an
+    // exact-size resize that stretches non-square logos (e.g. wide TNT
+    // badges squeezed into a square). Width-only keeps the aspect ratio;
+    // BoxFit.contain then letterboxes inside the display box.
+    final cacheW = widget.width == null || !widget.width!.isFinite
+        ? 384
+        : (widget.width! * dpr).ceil().clamp(48, 512);
     if (_index >= _urls.length) {
       return ExcludeSemantics(child: widget.fallback);
     }
@@ -128,7 +129,6 @@ class _ResilientLogoState extends State<ResilientLogo> {
         height: widget.height,
         fit: widget.fit,
         cacheWidth: cacheW,
-        cacheHeight: cacheH,
         filterQuality: FilterQuality.medium,
         webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
         frameBuilder: (_, child, frame, wasSynchronouslyLoaded) {

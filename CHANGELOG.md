@@ -15,6 +15,12 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Viewer 9.8.40
+
+- Channels logos no longer stretched: decode by width only (aspect
+  preserved), consistent padded contain-fit logo box with rounded
+  corners on every channel card.
+
 ## Viewer 9.8.39 / Admin 2.5.58
 
 - Improvement batch merged together: Viewer, Admin, web/Vercel relay,
