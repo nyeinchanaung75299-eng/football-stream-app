@@ -76,19 +76,17 @@ class _UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
     widget.handle?.addListener(changed);
   }
 
-  Timer? _debounce;
   bool? _lastDirty;
   void changed() {
-    // Debounce keystrokes; rebuild only when dirty state flips (A-64).
-    _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 250), () {
-      if (!mounted) return;
-      final now = dirty || (widget.handle?.value ?? false);
-      if (now != _lastDirty) {
-        _lastDirty = now;
-        setState(() {});
-      }
-    });
+    // Rebuild only when dirty state flips (A-64), but do it synchronously:
+    // PopScope.canPop is read from the last build, so deferring the flip
+    // would let Back pop silently right after an edit.
+    if (!mounted) return;
+    final now = dirty || (widget.handle?.value ?? false);
+    if (now != _lastDirty) {
+      _lastDirty = now;
+      setState(() {});
+    }
   }
 
   @override
@@ -114,7 +112,6 @@ class _UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
       widget.controllers.any((c) => c.text != original[c]);
   @override
   void dispose() {
-    _debounce?.cancel();
     for (final c in widget.controllers) c.removeListener(changed);
     widget.handle?.removeListener(changed);
     super.dispose();
