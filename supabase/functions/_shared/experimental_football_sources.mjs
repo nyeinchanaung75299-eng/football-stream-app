@@ -636,7 +636,8 @@ export async function tflixPublicMedia(html, page, {fetcher = fetch} = {}) {
   const channels = [];
   for (const event of (bootstrap?.events ?? []).slice(0, 20)) {
     for (const channel of (event?.channels ?? []).slice(0, 30)) {
-      if (!channel || channel.enabled !== 1) continue;
+      if (!channel || !(channel.enabled === 1 || channel.enabled === '1' ||
+        channel.enabled === true)) continue;
       if (!/^embed$/i.test(String(channel.playbackType ?? ''))) continue;
       const embed = publicSourceUrl(String(channel.embed_url ?? ''), page);
       if (!embed || new URL(embed).protocol !== 'https:') continue;
@@ -654,16 +655,22 @@ export async function tflixPublicMedia(html, page, {fetcher = fetch} = {}) {
     const read = await readPublicSource(channel.embed, {fetcher,
       allowedHosts: [new URL(channel.embed).hostname],
       referer: page, timeoutMs: Math.min(2500, remaining)});
+    // Plain published manifests only: HLS and DASH/MPD as-is, no keys and
+    // no playback-token/API access. One line per type per channel.
+    const found = [];
     for (const url of publishedMediaUrls(read.text, read.url)) {
-      if (!/\.m3u8$/i.test(new URL(url).pathname)) continue;
-      return {url, stream_type: 'hls',
+      const type = /\.mpd$/i.test(new URL(url).pathname) ? 'dash'
+        : /\.m3u8$/i.test(new URL(url).pathname) ? 'hls' : null;
+      if (!type || found.some(line => line.stream_type === type)) continue;
+      found.push({url, stream_type: type,
         label: 'TFlix' + (channel.name ? ' • ' + channel.name : '') +
           (channel.quality ? ' ' + channel.quality : ''),
-        referer: channel.embed, origin: new URL(channel.embed).origin};
+        referer: channel.embed, origin: new URL(channel.embed).origin});
+      if (found.length >= 2) break;
     }
-    return null;
+    return found;
   }));
-  for (const result of settled) if (result.status === 'fulfilled' && result.value) lines.push(result.value);
+  for (const result of settled) if (result.status === 'fulfilled' && result.value) lines.push(...result.value);
   return lines;
 }
 
