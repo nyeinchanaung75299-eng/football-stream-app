@@ -302,6 +302,9 @@ class _Team extends StatelessWidget {
           child: hasLogo
               ? ResilientLogo(
                   value: logo!,
+                  width: 34,
+                  height: 34,
+                  fit: BoxFit.contain,
                   fallback: Center(
                     child: Text(nameInitials(name),
                         style: TextStyle(

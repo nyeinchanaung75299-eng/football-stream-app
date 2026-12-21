@@ -1452,15 +1452,37 @@ class _ChannelsPageState extends State<ChannelsPage>
                                   child: Stack(
                                     fit: StackFit.expand,
                                     children: [
-                                      Center(
-                                        child: image.startsWith('https://')
-                                            ? ResilientLogo(
-                                                value: image,
-                                                channelId: channel['id']
-                                                    ?.toString(),
-                                                fallback: _initialsAvatar(title),
-                                              )
-                                            : _initialsAvatar(title),
+                                      // Consistent padded logo box on every
+                                      // card; contain fit, never stretched.
+                                      // White-background logos get rounded
+                                      // corners instead of a raw rectangle.
+                                      Padding(
+                                        padding: const EdgeInsets.all(14),
+                                        child: LayoutBuilder(
+                                          builder: (context, constraints) =>
+                                              ClipRRect(
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                            child: image.startsWith('https://')
+                                                ? ResilientLogo(
+                                                    value: image,
+                                                    channelId: channel['id']
+                                                        ?.toString(),
+                                                    width: constraints.maxWidth,
+                                                    height:
+                                                        constraints.maxHeight,
+                                                    fit: BoxFit.contain,
+                                                    fallback: Center(
+                                                      child: _initialsAvatar(
+                                                          title),
+                                                    ),
+                                                  )
+                                                : Center(
+                                                    child:
+                                                        _initialsAvatar(title),
+                                                  ),
+                                          ),
+                                        ),
                                       ),
                                       if (opening)
                                         ColoredBox(
