@@ -18,6 +18,28 @@ void main() {
       expect(isDetectorBlockedHost('roxiestreams.su'), isFalse);
       expect(isDetectorBlockedHost(''), isFalse);
     });
+
+    test('blocks gambling brands and their rotating mirrors', () {
+      expect(isDetectorBlockedHost('1xbet.com'), isTrue);
+      expect(isDetectorBlockedHost('www.1xbet.com.mm'), isTrue);
+      expect(isDetectorBlockedHost('1xbet.mm'), isTrue);
+      expect(isDetectorBlockedHost('1x-bet.example'), isTrue);
+      expect(isDetectorBlockedHost('1xbet123.example'), isTrue);
+      expect(isDetectorBlockedHost('1xbet-mirror.example'), isTrue);
+      expect(isDetectorBlockedHost('promo.melbet.example'), isTrue);
+      expect(isDetectorBlockedHost('mostbet7.example'), isTrue);
+      expect(isDetectorBlockedHost('bet365.com'), isTrue);
+      expect(isDetectorBlockedHost('stake.com'), isTrue);
+      expect(isDetectorBlockedHost('bc.game'), isTrue);
+    });
+
+    test('gambling brand matching keeps lookalikes and media hosts', () {
+      expect(isDetectorBlockedHost('my1xbetting.example'), isFalse);
+      expect(isDetectorBlockedHost('stakeholder.example'), isFalse);
+      expect(isDetectorBlockedHost('betting-news.example'), isFalse);
+      expect(isDetectorBlockedHost('otte.cache.aiv-cdn.net'), isFalse);
+      expect(isDetectorBlockedHost('cdn.example.net'), isFalse);
+    });
   });
 
   group('detectorSiteDomain', () {
@@ -34,19 +56,70 @@ void main() {
       String url, {
       bool main = true,
       String current = 'tflix.su',
+      String intended = 'tflix.su',
       bool? gesture,
       bool? redirect,
+      bool allowRedirect = true,
     }) => shouldBlockDetectorNavigation(
       url: Uri.parse(url),
       isMainFrame: main,
       currentHost: current,
+      intendedHost: intended,
       hasGesture: gesture,
       isRedirect: redirect,
+      allowRedirect: allowRedirect,
     );
 
     test('blocks the Lazada hijack from the screenshot', () {
       expect(block('https://www.lazada.com.mm/'), isTrue);
       expect(block('https://www.lazada.com.mm/', gesture: true), isTrue);
+    });
+
+    test('blocks the 1xBet hijack from the screenshot however it arrives', () {
+      // Script jump, stolen tap on an invisible overlay, and a server
+      // redirect chain all land on the gambling mirror: all refused.
+      expect(block('https://1xbet.com.mm/'), isTrue);
+      expect(block('https://1xbet.com.mm/', gesture: true), isTrue);
+      expect(block('https://1xbet123.example/', redirect: true), isTrue);
+      expect(
+        block('https://1x-bet.example/', gesture: true, redirect: true),
+        isTrue,
+      );
+      // Even before the first page finished loading (no current page yet,
+      // only the typed URL as anchor).
+      expect(block('https://1xbet.com/', current: ''), isTrue);
+      expect(block('https://ads.example.net/landing', current: ''), isTrue);
+    });
+
+    test('typing a blocked brand on purpose still opens it', () {
+      expect(
+        block(
+          'https://1xbet.com.mm/sport',
+          current: '',
+          intended: '1xbet.com.mm',
+        ),
+        isFalse,
+      );
+      expect(
+        block(
+          'https://www.lazada.com.mm/',
+          current: '',
+          intended: 'lazada.com.mm',
+        ),
+        isFalse,
+      );
+    });
+
+    test('redirects are only honoured during the initial load', () {
+      expect(block('https://mirror.example/watch', redirect: true), isFalse);
+      expect(
+        block(
+          'https://tracker.example/hop',
+          redirect: true,
+          allowRedirect: false,
+        ),
+        isTrue,
+      );
     });
 
     test('blocks script-driven main-frame jump to another site', () {
@@ -86,5 +159,28 @@ void main() {
     );
     expect(isDetectorBlockedResource(Uri.parse('data:text/plain,x')), isFalse);
     expect(isDetectorBlockedResource(null), isFalse);
+    // Gambling overlay scripts are starved too, but a site typed on
+    // purpose keeps its own resources, and stream media is untouched.
+    expect(
+      isDetectorBlockedResource(
+        Uri.parse('https://1xbet123.example/overlay.js'),
+        intendedHost: 'tflix.su',
+      ),
+      isTrue,
+    );
+    expect(
+      isDetectorBlockedResource(
+        Uri.parse('https://1xbet.com.mm/app.js'),
+        intendedHost: '1xbet.com.mm',
+      ),
+      isFalse,
+    );
+    expect(
+      isDetectorBlockedResource(
+        Uri.parse('https://cdn.example.net/live/stream.m3u8'),
+        intendedHost: 'tflix.su',
+      ),
+      isFalse,
+    );
   });
 }

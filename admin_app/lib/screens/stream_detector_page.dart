@@ -47,6 +47,15 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
   final _address = TextEditingController();
   InAppWebViewController? _browser;
   String? _currentPage;
+  // Host of the URL the admin typed (or tapped through to on purpose).
+  // The ad guard measures hijacks against this anchor; _currentPage alone
+  // drifts onto whatever page loaded last, including a hijack hop.
+  String _intendedHost = '';
+  // Server redirects are only honoured while the typed URL's first load is
+  // still in flight; after it finishes (or this deadline passes) a
+  // cross-site redirect is treated as an ad hop.
+  bool _initialLoadDone = true;
+  DateTime? _redirectDeadline;
   String? _error;
   int _progress = 0;
   bool _showBrowser = false, _needsBrowser = false, _returning = false;
@@ -203,6 +212,9 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
     FocusScope.of(context).unfocus();
     setState(() {
       _error = null;
+      _intendedHost = uri.host;
+      _initialLoadDone = false;
+      _redirectDeadline = DateTime.now().add(const Duration(seconds: 30));
       _resetDetection(page: uri.toString());
     });
     _browser?.loadUrl(urlRequest: URLRequest(url: WebUri(uri.toString())));
@@ -355,7 +367,13 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                       ),
                       TextButton.icon(
                         onPressed: () {
-                          setState(() => _resetDetection(page: _currentPage));
+                          setState(() {
+                            _initialLoadDone = false;
+                            _redirectDeadline = DateTime.now().add(
+                              const Duration(seconds: 30),
+                            );
+                            _resetDetection(page: _currentPage);
+                          });
                           _browser?.reload();
                         },
                         icon: const Icon(Icons.refresh, size: 18),
@@ -424,20 +442,47 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                         useShouldOverrideUrlLoading: true,
                       ),
                       shouldOverrideUrlLoading: (controller, action) async {
-                        // Block ad/app-promo hosts and script-driven
+                        // Block ad/app-promo/gambling hosts and script-driven
                         // main-frame hijacks to another site (for example a
-                        // Lazada "Open App" landing) so the page being
-                        // detected is not destroyed. Tapped links, typed
-                        // URLs and same-site navigation still work.
+                        // Lazada "Open App" landing or a 1xBet mirror) so
+                        // the page being detected is not destroyed. Tapped
+                        // links to ordinary sites, typed URLs, same-site
+                        // navigation and the typed URL's initial redirect
+                        // chain still work.
                         final currentHost =
                             Uri.tryParse(_currentPage ?? '')?.host ?? '';
-                        return shouldBlockDetectorNavigation(
+                        final deadline = _redirectDeadline;
+                        final allowRedirect =
+                            !_initialLoadDone &&
+                            deadline != null &&
+                            DateTime.now().isBefore(deadline);
+                        final blocked = shouldBlockDetectorNavigation(
                           url: action.request.url,
                           isMainFrame: action.isForMainFrame,
                           currentHost: currentHost,
+                          intendedHost: _intendedHost,
                           hasGesture: action.hasGesture,
                           isRedirect: action.isRedirect,
-                        )
+                          allowRedirect: allowRedirect,
+                        );
+                        if (!blocked &&
+                            action.isForMainFrame &&
+                            action.hasGesture == true) {
+                          // The admin tapped through to a new site on
+                          // purpose: it becomes the anchor, and its own
+                          // initial redirect chain is honoured.
+                          final host = action.request.url?.host ?? '';
+                          if (host.isNotEmpty &&
+                              detectorSiteDomain(host) !=
+                                  detectorSiteDomain(_intendedHost)) {
+                            _intendedHost = host;
+                            _initialLoadDone = false;
+                            _redirectDeadline = DateTime.now().add(
+                              const Duration(seconds: 30),
+                            );
+                          }
+                        }
+                        return blocked
                             ? NavigationActionPolicy.CANCEL
                             : NavigationActionPolicy.ALLOW;
                       },
@@ -487,7 +532,10 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                         _capture(request.url.toString(), request.headers);
                         // Answer known ad/app-promo sub-resources with an
                         // empty response so overlay scripts never load.
-                        if (isDetectorBlockedResource(request.url)) {
+                        if (isDetectorBlockedResource(
+                          request.url,
+                          intendedHost: _intendedHost,
+                        )) {
                           return WebResourceResponse(
                             contentType: 'text/plain',
                             data: Uint8List(0),
@@ -496,6 +544,11 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                         return null;
                       },
                       onLoadStop: (_, url) async {
+                        // First finished load ends the redirect window: a
+                        // cross-site redirect after this is an ad hop.
+                        if (url != null && url.scheme != 'about') {
+                          _initialLoadDone = true;
+                        }
                         if (url?.toString() != _currentPage) return;
                         final generation = _detection.generation;
                         await _scanPage();

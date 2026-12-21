@@ -152,3 +152,90 @@
       } else setTimeout(loadStatus, 500);
     }, { once: true });
   })();
+  // Voice search (web/iOS Safari/PWA): webkitSpeechRecognition with
+  // feature detection. Dart (voice_recognizer_bridge_web.dart) calls
+  // ncaVoiceSearch(locale) and gets a JSON string back:
+  //   {"alternatives":[...]} or {"error":"unsupported"|"insecure"|
+  //   "not-allowed"|"no-speech"|...}
+  // Mic permission is requested by recognition.start() itself; a
+  // denied prompt surfaces as not-allowed and Dart falls back to text
+  // search. No audio leaves the browser except to the browser vendor's
+  // own recognition service, same as any web speech input.
+  (() => {
+    const Recognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+    window.ncaVoiceSearchSupported = () =>
+      Boolean(Recognition) && window.isSecureContext === true;
+    let active = null;
+    window.ncaVoiceSearch = (locale) => new Promise((resolve) => {
+      if (!Recognition) {
+        resolve(JSON.stringify({ error: 'unsupported' }));
+        return;
+      }
+      if (window.isSecureContext !== true) {
+        resolve(JSON.stringify({ error: 'insecure' }));
+        return;
+      }
+      if (active) {
+        try { active.abort(); } catch (_) {}
+        active = null;
+      }
+      let settled = false;
+      const done = (payload) => {
+        if (settled) return;
+        settled = true;
+        active = null;
+        resolve(JSON.stringify(payload));
+      };
+      let recognition;
+      try {
+        recognition = new Recognition();
+      } catch (_) {
+        done({ error: 'unsupported' });
+        return;
+      }
+      active = recognition;
+      recognition.lang = String(locale || 'en-US');
+      recognition.interimResults = false;
+      recognition.continuous = false;
+      // Alternatives matter: the right team/channel name is often not
+      // the top hypothesis, and Dart fuzzy-matches all of them.
+      recognition.maxAlternatives = 5;
+      const timer = setTimeout(() => {
+        try { recognition.abort(); } catch (_) {}
+        done({ error: 'no-speech' });
+      }, 15000);
+      recognition.onresult = (event) => {
+        clearTimeout(timer);
+        const alternatives = [];
+        try {
+          const result = event.results && event.results[0];
+          if (result) {
+            for (let i = 0; i < result.length; i++) {
+              const text = String(result[i]?.transcript || '').trim();
+              if (text && !alternatives.includes(text)) {
+                alternatives.push(text);
+              }
+            }
+          }
+        } catch (_) {}
+        done(alternatives.length
+          ? { alternatives }
+          : { error: 'no-speech' });
+      };
+      recognition.onerror = (event) => {
+        clearTimeout(timer);
+        done({ error: String(event?.error || 'unavailable') });
+      };
+      recognition.onend = () => {
+        clearTimeout(timer);
+        done({ error: 'no-speech' });
+      };
+      try {
+        recognition.start();
+      } catch (_) {
+        clearTimeout(timer);
+        done({ error: 'unavailable' });
+      }
+    });
+  })();
