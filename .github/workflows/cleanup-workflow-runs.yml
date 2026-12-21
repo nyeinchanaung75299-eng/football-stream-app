@@ -5,8 +5,8 @@ name: Cleanup Old Workflow Runs
 # (or manual), keeps successful runs younger than 90 days, keeps the
 # latest run and latest success per workflow and all open-PR head runs,
 # and caps deletions. Failed/cancelled and unneeded (skipped, closed-PR,
-# superseded duplicate) runs are cleaned sooner: 14 days, or 30 days for
-# protected release/security workflows.
+# superseded duplicate) runs are cleaned sooner: 1 day, or 2 days for
+# protected release/security workflows (owner decision 2026-12-22).
 
 on:
   workflow_dispatch:
@@ -43,7 +43,7 @@ jobs:
             const repo = context.repo.repo;
             const dryRun = process.env.DRY_RUN === 'true';
             const RETAIN_DAYS = 90;
-            const FAILED_RETAIN_DAYS = 14;
+            const FAILED_RETAIN_DAYS = 1;
             const MAX_DELETIONS = 200;
             const DAY_MS = 24 * 60 * 60 * 1000;
             const cutoff = Date.now() - FAILED_RETAIN_DAYS * DAY_MS;
