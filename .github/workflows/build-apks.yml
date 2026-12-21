@@ -193,11 +193,43 @@ jobs:
         run: python3 ../scripts/configure_apk_inspector.py com.example.football_admin
 
       - name: Verify Admin source
+        timeout-minutes: 25
         working-directory: admin_app
         run: |
           flutter analyze --no-fatal-infos
           if find test -type f -name '*_test.dart' -print -quit 2>/dev/null | grep -q .; then
-            flutter test
+            # Publish run 50860051462 Verify Admin took 22 min per attempt:
+            # two failing tests each burned a 600s pumpAndSettle timeout
+            # while the rest of the suite ran in ~2 min (passes locally in
+            # seconds). Bound each attempt and retry ONLY a hang (timeout
+            # exit 124/137): a real test failure still fails immediately,
+            # so no test is weakened or masked. --concurrency=2 lowers
+            # tester load on the 4-core runner; --timeout caps any single
+            # test; expanded reporter names the hanging suite in the log.
+            test_status=1
+            for attempt in 1 2; do
+              echo "::group::Admin flutter test attempt $attempt/2"
+              set +e
+              timeout --signal=TERM --kill-after=30s 600s \
+                flutter test --concurrency=2 --timeout=120s --reporter=expanded
+              test_status=$?
+              set -e
+              echo "::endgroup::"
+              if [ "$test_status" -eq 0 ]; then
+                break
+              fi
+              if [ "$test_status" -ne 124 ] && [ "$test_status" -ne 137 ]; then
+                break
+              fi
+              echo "::warning::Admin flutter test hung (exit $test_status) on attempt $attempt/2; killing stray testers and retrying."
+              pkill -TERM -f flutter_tester 2>/dev/null || true
+              sleep 5
+              pkill -KILL -f flutter_tester 2>/dev/null || true
+            done
+            if [ "$test_status" -ne 0 ]; then
+              echo "Admin flutter test failed with exit $test_status." >&2
+              exit "$test_status"
+            fi
           else
             echo "No Admin tests found; analyze gate passed."
           fi
@@ -312,6 +344,7 @@ jobs:
         run: python3 ../scripts/configure_apk_inspector.py com.example.football_viewer
 
       - name: Verify Viewer source
+        timeout-minutes: 25
         if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
         working-directory: user_app
         run: |
@@ -319,7 +352,38 @@ jobs:
           node ../scripts/test_web_player.mjs
           flutter analyze --no-fatal-infos
           if find test -type f -name '*_test.dart' -print -quit 2>/dev/null | grep -q .; then
-            flutter test
+            # Publish run 50860051462 Verify Admin took 22 min per attempt:
+            # two failing tests each burned a 600s pumpAndSettle timeout
+            # while the rest of the suite ran in ~2 min (passes locally in
+            # seconds). Bound each attempt and retry ONLY a hang (timeout
+            # exit 124/137): a real test failure still fails immediately,
+            # so no test is weakened or masked. --concurrency=2 lowers
+            # tester load on the 4-core runner; --timeout caps any single
+            # test; expanded reporter names the hanging suite in the log.
+            test_status=1
+            for attempt in 1 2; do
+              echo "::group::Viewer flutter test attempt $attempt/2"
+              set +e
+              timeout --signal=TERM --kill-after=30s 600s \
+                flutter test --concurrency=2 --timeout=120s --reporter=expanded
+              test_status=$?
+              set -e
+              echo "::endgroup::"
+              if [ "$test_status" -eq 0 ]; then
+                break
+              fi
+              if [ "$test_status" -ne 124 ] && [ "$test_status" -ne 137 ]; then
+                break
+              fi
+              echo "::warning::Viewer flutter test hung (exit $test_status) on attempt $attempt/2; killing stray testers and retrying."
+              pkill -TERM -f flutter_tester 2>/dev/null || true
+              sleep 5
+              pkill -KILL -f flutter_tester 2>/dev/null || true
+            done
+            if [ "$test_status" -ne 0 ]; then
+              echo "Viewer flutter test failed with exit $test_status." >&2
+              exit "$test_status"
+            fi
           else
             echo "No Viewer tests found; analyze gate passed."
           fi
@@ -571,7 +635,7 @@ jobs:
 
           git commit -m "Publish NCA Android update $NCA_BUILD_NUMBER"
 
-          for attempt in 1 2 3; do
+          for attempt in 1 2; do
             git pull --rebase origin feed || true
             if git push origin feed; then
               exit 0
