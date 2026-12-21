@@ -387,21 +387,23 @@ test('TFlix bootstrap yields football only with explicit UTC kickoff',async()=>{
 test('TFlix streams resolve enabled embed HLS and skip disabled DRM channels',async()=>{
   const boot={events:[{sport:'Football',channels:[
     {name:'DRM AQ',enabled:0,playbackType:'drm',embed_url:'/player/event-api-abc',quality:'720p'},
-    {name:'Sky Main',enabled:1,playbackType:'embed',embed_url:'https://kpores.ru/embed/main1',quality:'1080p'},
+    {name:'Sky Main',enabled:'1',playbackType:'embed',embed_url:'https://kpores.ru/embed/main1',quality:'1080p'},
     {name:'Off',enabled:0,playbackType:'embed',embed_url:'https://kpores.ru/embed/off1',quality:'720p'},
   ]}]};
   const watch='<script id="public-bootstrap" type="application/json">'+JSON.stringify(boot)+'</script>';
-  const embed='<script>var src="https://cdn.example.org/tflix/secure/token123/main1.m3u8";</script>';
+  const embed='<script>var src="https://cdn.example.org/tflix/secure/token123/main1.m3u8";'+
+    'var dash="https://cdn.example.org/tflix/main1/cenc.mpd";</script>';
   const r=await experimentalStreams('tflix',
     {page_url:'https://tflix.su/watch/arsenal-vs-chelsea-abc123'},
     {fetcher:pages({
       'https://tflix.su/watch/arsenal-vs-chelsea-abc123':watch,
       'https://kpores.ru/embed/main1':embed,
     })});
-  assert.equal(r.line_count,1);
-  assert.equal(r.lines[0].stream_type,'hls');
+  assert.equal(r.line_count,2);
+  assert.deepEqual(r.lines.map(line=>line.stream_type).sort(),['dash','hls']);
   assert.match(r.lines[0].label,/TFlix • Sky Main 1080p/);
   assert.equal(r.lines[0].referer,'https://kpores.ru/embed/main1');
+  assert.equal(r.lines.find(line=>line.stream_type==='dash').key_id,undefined);
 });
 
 test('Roxie matches sharing a numbered channel slot are all listed',async()=>{

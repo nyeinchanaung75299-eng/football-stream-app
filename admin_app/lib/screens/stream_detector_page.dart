@@ -17,6 +17,7 @@ import '../services/admin_improvements.dart';
 import '../services/hls_detection_session.dart';
 import '../services/hls_candidate_verifier.dart';
 import '../services/detector_resource_observer.dart';
+import '../services/detector_ad_block.dart';
 import 'live_links_page.dart';
 import 'stream_preview_page.dart';
 
@@ -423,11 +424,22 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                         useShouldOverrideUrlLoading: true,
                       ),
                       shouldOverrideUrlLoading: (controller, action) async {
-                        final url = action.request.url;
-                        final scheme = url?.scheme.toLowerCase() ?? '';
-                      return const {'http', 'https', 'about'}.contains(scheme)
-                            ? NavigationActionPolicy.ALLOW
-                            : NavigationActionPolicy.CANCEL;
+                        // Block ad/app-promo hosts and script-driven
+                        // main-frame hijacks to another site (for example a
+                        // Lazada "Open App" landing) so the page being
+                        // detected is not destroyed. Tapped links, typed
+                        // URLs and same-site navigation still work.
+                        final currentHost =
+                            Uri.tryParse(_currentPage ?? '')?.host ?? '';
+                        return shouldBlockDetectorNavigation(
+                          url: action.request.url,
+                          isMainFrame: action.isForMainFrame,
+                          currentHost: currentHost,
+                          hasGesture: action.hasGesture,
+                          isRedirect: action.isRedirect,
+                        )
+                            ? NavigationActionPolicy.CANCEL
+                            : NavigationActionPolicy.ALLOW;
                       },
                       onCreateWindow: (controller, action) async => false,
                       onWebViewCreated: (controller) {
@@ -473,6 +485,14 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                       // loading continues. Other platforms rescan the current document after load.
                       shouldInterceptRequest: (_, request) async {
                         _capture(request.url.toString(), request.headers);
+                        // Answer known ad/app-promo sub-resources with an
+                        // empty response so overlay scripts never load.
+                        if (isDetectorBlockedResource(request.url)) {
+                          return WebResourceResponse(
+                            contentType: 'text/plain',
+                            data: Uint8List(0),
+                          );
+                        }
                         return null;
                       },
                       onLoadStop: (_, url) async {
