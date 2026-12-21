@@ -1,3 +1,4 @@
+import '../services/error_logging.dart';
 import 'bulk_match_lines_page.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -241,7 +242,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
           row['auto_attached'] =
               linkedIds.contains(row['channel_id']?.toString());
         }
-      } catch (_) {}
+      } catch (error) { logCaughtError('live links load', error); }
       return guide;
     } catch (_) {
       return <Map<String, dynamic>>[];

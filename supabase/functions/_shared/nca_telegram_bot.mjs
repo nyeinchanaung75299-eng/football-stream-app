@@ -1,5 +1,5 @@
 import { withTelegramUpdateDedup } from './telegram_update_dedup.mjs';
-import { createViewerFeatures, viewerStrings } from './viewer_bot_features.mjs';
+import { createViewerFeatures, viewerStrings, normalizeTeam } from './viewer_bot_features.mjs';
 import { sendTelegramReleaseApk, ReleaseDeliveryError } from './telegram_apk_delivery.mjs';
 import { readLimitedJson, readLimitedBytes } from './limited_body.mjs';
 import { allowRate } from './rate_limit.mjs';
@@ -15,15 +15,24 @@ export { VIEWER_SITE };
 // metadata. NO stream URLs, key IDs, key data, DRM, service keys or session
 // tokens in replies. Single-mode (T21): the admin bot lives in
 // nca_private_admin_bot.mjs; this handler refuses admin mode.
-export const VIEWER_INLINE_MENU = {
-  inline_keyboard: [
-    [{ text: "⚽ Today", callback_data: "/today" }, { text: "🔴 Live", callback_data: "/live" }],
-    [{ text: "📅 Schedule", callback_data: "/schedule" }, { text: "📺 Channels", callback_data: "/channels" }],
-    [{ text: "🔔 My reminders", callback_data: "/reminders" }, { text: "📦 Viewer APK", callback_data: "/apk" }],
-    [{ text: "🛠️ Build status", callback_data: "/build" }],
-    [{ text: "Open Viewer", url: VIEWER_SITE }],
-  ],
-};
+// NEW-T5/#97: menu labels follow the chat language.
+export function viewerInlineMenu(lang = 'en') {
+  const my = lang === 'my';
+  return {
+    inline_keyboard: [
+      [{ text: my ? "⚽ ယနေ့ပွဲများ" : "⚽ Today", callback_data: "/today" },
+       { text: my ? "🔴 Live ပွဲများ" : "🔴 Live", callback_data: "/live" }],
+      [{ text: my ? "📅 အချိန်ဇယား" : "📅 Schedule", callback_data: "/schedule" },
+       { text: my ? "📺 Channel များ" : "📺 Channels", callback_data: "/channels" }],
+      [{ text: my ? "🔔 သတိပေးချက်များ" : "🔔 My reminders", callback_data: "/reminders" },
+       { text: my ? "⭐ ကြိုက်သောအသင်း" : "⭐ Favorites", callback_data: "/favs" }],
+      [{ text: "📦 Viewer APK", callback_data: "/apk" },
+       { text: my ? "🛠️ Build အခြေအနေ" : "🛠️ Build status", callback_data: "/build" }],
+      [{ text: my ? "Viewer ဖွင့်ရန်" : "Open Viewer", url: VIEWER_SITE }],
+    ],
+  };
+}
+export const VIEWER_INLINE_MENU = viewerInlineMenu('en');
 
 const reply = (body, status = 200) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
@@ -140,14 +149,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
           : m.is_live ? "  🔴 " + String(m.home_score ?? "-") + "-" + String(m.away_score ?? "-") : "") +
         "\n" + text(m.league, 70) + " • " + dateInMyanmar(m.kickoff_at)).join("\n\n") +
       "\n\n" + (my ? "NCA တွင် ကြည့်ရန်: " : "Watch on NCA: ") + VIEWER_SITE;
-    // T3-20: Remind only works in private chat; in groups link to the bot.
-    const buttons=pageItems.filter(m=>/^[a-f0-9-]{36}$/i.test(m.id||'')).map(m=>[
-      {text:(my?'ကြည့်ရန် ':'Watch ')+text(m.home_team,25),url:VIEWER_SITE+'?match='+m.id},
-      ...(m.is_finished ? [] : isPrivate
-        ? [{text:my?'🔔 သတိပေးပါ':'🔔 Remind me',callback_data:'remind:'+m.id}]
-        : [{text:my?'🔔 Private တွင် သတိပေးရန်':'🔔 Remind in private chat',
-            url:'https://t.me/NCAFootballViewer_bot?start=remind_'+m.id}]),
-    ]);
+    const buttons=matchButtons(pageItems,my,isPrivate);
     const nav=[];
     if(page>0)nav.push({text:my?'⬅️ အရင်':'Previous',callback_data:'feed:'+command.slice(1)+':'+(page-1)});
     if(items.length>9 || data.length===25)nav.push({text:my?'နောက် ➡️':'Next',callback_data:'feed:'+command.slice(1)+':'+(page+1)});
@@ -161,6 +163,55 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       "channels?select=id&is_active=eq.true&limit=1");
     channelCountCache = { at: Date.now(), count };
     return count;
+  }
+  function matchButtons(pageItems, my, isPrivate) {
+    // T3-20: Remind only works in private chat; in groups link to the bot.
+    return pageItems.filter(m=>/^[a-f0-9-]{36}$/i.test(m.id||'')).map(m=>[
+      {text:(my?'ကြည့်ရန် ':'Watch ')+text(m.home_team,25),url:VIEWER_SITE+'?match='+m.id},
+      ...(m.is_finished ? [] : isPrivate
+        ? [{text:my?'🔔 သတိပေးပါ':'🔔 Remind me',callback_data:'remind:'+m.id}]
+        : [{text:my?'🔔 Private တွင် သတိပေးရန်':'🔔 Remind in private chat',
+            url:'https://t.me/NCAFootballViewer_bot?start=remind_'+m.id}]),
+    ]);
+  }
+  // #97: one 30s-cached live+upcoming dataset backs /search and
+  // Telegram inline search, so typing in inline mode cannot fan out
+  // into a database query per keystroke.
+  let searchCache = null;
+  async function searchDataset() {
+    if (searchCache && Date.now() - searchCache.at < 30000)
+      return searchCache.value;
+    if (searchCache?.inflight) return searchCache.inflight;
+    const now = clock().valueOf();
+    const base = "matches?select=id,league,home_team,away_team,kickoff_at," +
+      "is_live,is_finished,home_score,away_score" +
+      "&is_active=eq.true&is_featured=eq.true&publish_state=eq.published" +
+      "&deleted_at=is.null&is_finished=eq.false&order=kickoff_at.asc";
+    const inflight = Promise.all([
+      database(base + "&is_live=eq.true&kickoff_at=gte." +
+        new Date(now - 24*3600000).toISOString() + "&limit=50"),
+      database(base + "&and=(kickoff_at.gte." + new Date(now).toISOString() +
+        ",kickoff_at.lte." + new Date(now + 7*86400000).toISOString() +
+        ")&limit=150"),
+    ]).then(([live, upcoming]) => {
+      const byId = new Map();
+      for (const m of [...live, ...upcoming])
+        if (/^[a-f0-9-]{36}$/i.test(m.id || '')) byId.set(m.id, m);
+      const value = [...byId.values()].sort((a, b) =>
+        Number(b.is_live === true) - Number(a.is_live === true) ||
+        Date.parse(a.kickoff_at) - Date.parse(b.kickoff_at));
+      searchCache = { at: Date.now(), value };
+      return value;
+    }).catch(error => { searchCache = null; throw error; });
+    searchCache = { at: 0, inflight };
+    return inflight;
+  }
+  async function searchMatches(query) {
+    const q = normalizeTeam(query);
+    const all = await searchDataset();
+    if (!q) return all;
+    return all.filter(m => [m.home_team, m.away_team, m.league]
+      .some(name => normalizeTeam(name).includes(q)));
   }
   async function handle(req) {
     if (req.method !== "POST") return reply({ error: "Method not allowed" }, 405);
@@ -184,6 +235,53 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     }
     const update = await readLimitedJson(req, { limit: 262144, fallback: null });
     if (!update || typeof update !== "object") return reply({ error: "Bad update" }, 400);
+    // #97 Telegram inline search: "@NCAFootballViewer_bot <team>" in
+    // any chat. Requires BotFather /setinline (operator step, docs);
+    // allowed_updates includes inline_query via Connect/register.
+    if (update.inline_query?.id) {
+      const iq = update.inline_query;
+      const fromId = iq.from?.id;
+      if (!Number.isSafeInteger(fromId)) return reply({ ok: true });
+      if (!allowRate("telegram-viewer-inline", String(fromId), 30) ||
+          !allowRate("telegram-viewer-global", "all", 600))
+        return reply({ ok: true, rate_limited: true });
+      const my = String(iq.from?.language_code || '')
+        .toLowerCase().startsWith('my');
+      try {
+        const found = (await searchMatches(String(iq.query || '').slice(0, 64)))
+          .slice(0, 10);
+        await telegram("answerInlineQuery", token, {
+          inline_query_id: iq.id, cache_time: 30, is_personal: true,
+          switch_pm_text: my ? "Bot menu ဖွင့်ရန်" : "Open bot menu",
+          switch_pm_parameter: "menu",
+          results: found.map(m => ({
+            type: "article", id: m.id,
+            title: text(m.home_team, 50) + " vs " + text(m.away_team, 50) +
+              (m.is_live ? " 🔴" : ""),
+            description: text(m.league, 60) + " • " +
+              dateInMyanmar(m.kickoff_at),
+            input_message_content: {
+              message_text: (m.is_live ? "🔴 " : "⚽ ") +
+                text(m.home_team, 50) + " vs " + text(m.away_team, 50) +
+                "\n" + text(m.league, 70) + " • " +
+                dateInMyanmar(m.kickoff_at) +
+                "\n" + (my ? "NCA တွင် ကြည့်ရန်: " : "Watch on NCA: ") +
+                VIEWER_SITE + "?match=" + m.id,
+              disable_web_page_preview: true,
+            },
+            reply_markup: { inline_keyboard: [[
+              { text: my ? "ကြည့်ရန်" : "Watch",
+                url: VIEWER_SITE + "?match=" + m.id },
+              { text: my ? "🔔 သတိပေးပါ" : "🔔 Remind me",
+                url: "https://t.me/NCAFootballViewer_bot?start=remind_" + m.id },
+            ]] },
+          })),
+        });
+      } catch (_) {
+        console.error(JSON.stringify({event:'viewer_inline_query_failed'}));
+      }
+      return reply({ ok: true });
+    }
     // T25: block/unblock cleanup. Blocked => mark reminders blocked (kept);
     // unblocked => clear the mark.
     if (update.my_chat_member?.chat?.id) {
@@ -233,14 +331,14 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     }
     const knownCommands = new Set([...BOT_COMMANDS.viewer.map(c => '/' + c.command),
       ...BOT_COMMAND_ALIASES.viewer]);
-    const isCallbackAction = /^(?:remind|cancel|report|broken|brokenok|feed|reminders):/.test(raw) ||
+    const isCallbackAction = /^(?:remind|cancel|report|broken|brokenok|feed|reminders|favadd|unfav):/.test(raw) ||
       raw.startsWith('report:');
     // T3-20: non-command text gets a short private hint, group silence.
     if (!callback && !knownCommands.has(cmd) && !raw.startsWith('/start ')) {
       if (chat.type === 'private') {
         await telegram("sendMessage", token, { chat_id: chat.id,
           text: lang === 'my' ? "⚽ /menu ကို နှိပ်ပြီး tool ရွေးပါ။" : "⚽ Send /menu to choose a tool.",
-          reply_markup: VIEWER_INLINE_MENU }).catch(() => {});
+          reply_markup: viewerInlineMenu(lang) }).catch(() => {});
       }
       return reply({ ok: true });
     }
@@ -263,8 +361,8 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       const featureRaw=raw.replace(/^\/start\s+report_/, 'report:')
         .replace(/^\/start\s+remind_([0-9a-f-]{36})$/i, 'remind:$1');
       const feature = chat.type==='private' ? await features.handle(featureRaw,chat.id,lang)
-        : (/^(?:remind|cancel|report|broken|brokenok):/.test(featureRaw) ||
-           ['/reminders','/unsubscribe','/forgetme'].includes(cmd))
+        : (/^(?:remind|cancel|report|broken|brokenok|favadd|unfav):/.test(featureRaw) ||
+           ['/reminders','/unsubscribe','/forgetme','/fav','/favs','/unfav'].includes(cmd))
           ? { text: lang === 'my'
               ? "🔔 ဤ feature ကို private chat တွင် သုံးပါ: https://t.me/NCAFootballViewer_bot"
               : "🔔 Please use this in a private chat: https://t.me/NCAFootballViewer_bot" }
@@ -275,6 +373,31 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       } else if (["/today", "/live", "/schedule"].includes(cmd) || feed) {
         const result=await matches(feed?'/'+feed[1]:cmd,feed?Number(feed[2]):0,lang,chat.type==='private');
         responseText=result.text;keyboard=result.keyboard;
+      } else if (cmd === "/search") {
+        const query = raw.replace(/^\/search(?:@[A-Za-z0-9_]+)?/i, '').trim();
+        if (!query) {
+          responseText = lang === 'my'
+            ? "🔎 ပွဲရှာရန်: /search <အသင်းအမည်> ပို့ပါ၊ ဥပမာ /search Arsenal\nBot ကို inline ဖြင့်လည်း ရှာနိုင်ပါသည်: @NCAFootballViewer_bot Arsenal"
+            : "🔎 Search matches: send /search <team>, e.g. /search Arsenal\nYou can also search inline in any chat: @NCAFootballViewer_bot Arsenal";
+        } else {
+          const found = (await searchMatches(query.slice(0, 64))).slice(0, 9);
+          const my = lang === 'my';
+          if (!found.length) {
+            responseText = my
+              ? "🔎 \"" + text(query, 40) + "\" အတွက် လာမည့် ၇ ရက်အတွင်း ပွဲ မတွေ့ပါ။"
+              : "🔎 No matches in the next 7 days for \"" + text(query, 40) + "\".";
+          } else {
+            responseText = (my ? "🔎 ရှာတွေ့သောပွဲများ" : "🔎 MATCH SEARCH") +
+              "\n" + found.map(m => text(m.home_team, 50) + " vs " +
+                text(m.away_team, 50) +
+                (m.is_live ? "  🔴 " + String(m.home_score ?? "-") + "-" +
+                  String(m.away_score ?? "-") : "") +
+                "\n" + text(m.league, 70) + " • " +
+                dateInMyanmar(m.kickoff_at)).join("\n\n");
+            keyboard = { inline_keyboard:
+              matchButtons(found, my, chat.type === 'private') };
+          }
+        }
       } else if (cmd === "/channels") {
         const count = await channelCount();
         responseText = lang === 'my'
@@ -299,11 +422,11 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
         const commands = BOT_COMMANDS.viewer.map(c => "/" + c.command).join(" ");
         responseText = lang === 'my'
           ? "⚽ NCA FOOTBALL VIEWER\nအောက်က tool တစ်ခုကို ရွေးပါ။\n" + commands +
-            "\nပွဲအတွက် Remind me ကို နှိပ်ရင် kickoff မတိုင်ခင် သတိပေးပါမယ်။"
+            "\n🔔 သတိပေးပါ ကို နှိပ်ရင် ပွဲမစမီ သတိပေးပါမယ်။ /fav <အသင်း> ဖြင့် ကြိုက်သောအသင်း သတိပေးချက် ထားနိုင်ပြီး /search <အသင်း> ဖြင့် ပွဲရှာနိုင်ပါသည်။"
           : "⚽ NCA FOOTBALL VIEWER\nChoose a tool below, or use the Telegram /commands menu.\n" +
             commands +
-            "\nChoose Remind me on a match for an optional kickoff reminder. /menu opens these buttons again.";
-        keyboard = VIEWER_INLINE_MENU;
+            "\nChoose Remind me on a match for an optional kickoff reminder, /fav <team> for favorite-team alerts, or /search <team> to find matches. /menu opens these buttons again.";
+        keyboard = viewerInlineMenu(lang);
       }
     } catch (error) {
       responseText = error instanceof ReleaseDeliveryError && error.code === "cooldown"

@@ -93,7 +93,17 @@ Deno.serve(async (req) => {
     const checkAll = body?.all === true || cronAuthorized;
 
     const rpc = async (name: string, fields: Record<string,unknown> = {}) => {
-      const {data,error} = await admin.rpc(name,fields); if(error)throw new Error('Health operation failed');return data;
+      const {data,error} = await admin.rpc(name,fields);
+      if(error){
+        // Keep the Postgres code/message for server logs (the 2026-12-21
+        // start_job 500 was undiagnosable from "stream-health failed"
+        // alone); the client response stays generic.
+        const failure = new Error('Health operation failed: ' + name);
+        (failure as any).code = error.code || null;
+        (failure as any).detail = String(error.message || '').slice(0, 200);
+        throw failure;
+      }
+      return data;
     };
     const action = String(body.action || '');
     if (healthWorker && action !== 'work') return json({error:'Worker access only'},403);
@@ -141,7 +151,15 @@ Deno.serve(async (req) => {
           .eq('id',String(body.job_id)).in('status',['running','paused']).select('id');
         if(error)throw new Error('Could not change scan state');
         if(!changed?.length)return json({error:'Job not found or already finished'},404); // B3-30 no false success
-        if(status==='running')await rpc('request_channel_health_worker');
+        if(status==='running'){
+          // The job is already durably running; a failed kick is picked
+          // up by the 2-minute recovery cron and must not 500 the Admin.
+          try { await rpc('request_channel_health_worker'); }
+          catch (kickError) {
+            console.error(JSON.stringify({event:'channel_health_kick_failed',
+              code:(kickError as any)?.code || null}));
+          }
+        }
         return json({ok:true,job:await rpc('channel_health_job_status')});
       }
       if(action==='preview' || action==='record_playback'){
@@ -258,8 +276,12 @@ Deno.serve(async (req) => {
       results,
     });
   } catch (error) {
-    console.error("stream-health failed");
-    return json({ ok: false, error: "Stream health check failed." }, 500);
+    console.error(JSON.stringify({event:'stream-health failed',
+      code:(error as any)?.code || null,
+      detail:String((error as any)?.detail || (error as any)?.message || '')
+        .slice(0, 200)}));
+    return json({ ok: false, error: "Stream health check failed.",
+      code: (error as any)?.code || 'health_failed' }, 500);
   }
 });
 

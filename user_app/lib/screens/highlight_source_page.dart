@@ -3,12 +3,15 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../error_logging.dart';
 import '../playback_routes.dart';
 import '../analytics_service.dart';
 import '../highlight_source_service.dart';
 import '../native_player.dart';
 import '../viewer_navigation.dart';
 import '../viewer_language.dart';
+import '../viewer_helpers.dart';
+import '../viewer_preferences.dart';
 import '../widgets/premium_bottom_nav.dart';
 import '../widgets/premium_match_card.dart';
 import '../widgets/source_match_filters.dart';
@@ -129,7 +132,9 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
         _items.addAll(rows);
         _offset = rows.length;
       });
-    } catch (_) {}
+    } catch (error, stack) {
+      logCaughtError('highlight source', error, stack);
+    }
   }
 
   String? _lastSavedEncoded;
@@ -156,7 +161,9 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
           'rows': capped,
         }),
       );
-    } catch (_) {}
+    } catch (error, stack) {
+      logCaughtError('highlight source', error, stack);
+    }
   }
 
   void _scheduleAutoRetry({required bool more}) {
@@ -222,7 +229,8 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
         _offset = offset + rows.length;
         _hasMore = rows.length == PublicHighlightsService.pageSize;
       });
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('highlight_source_page', error, stack);
       if (mounted && epoch == _epoch) {
         setState(() {
           _retryMore = more;
@@ -318,7 +326,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
       );
       NativePlayer.prewarm(sources: playerLines);
       int? selected = 0;
-      if (playerLines.length > 1) {
+      if (playerLines.length > 1 && !ViewerPreferences.instance.autoBestLine) {
         selected = await showModalBottomSheet<int>(
           context: context,
           showDragHandle: true,
@@ -346,7 +354,35 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
         );
       }
       if (!mounted || selected == null) return;
+      // F1#32 resume from the saved position when the user agrees.
+      var startPositionSeconds = 0;
+      final savedPosition = ViewerPreferences
+          .instance.highlightPositions[row['id']?.toString()];
+      if (savedPosition != null && savedPosition > 10 && mounted) {
+        final resume = await showDialog<bool>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+            title: Text(viewerText(dialog, 'Resume highlight?',
+                'အနှစ်ချုပ် ဆက်ကြည့်မလား။')),
+            content: Text(viewerText(
+                dialog,
+                'Continue from ${savedPosition ~/ 60}:${(savedPosition % 60).toString().padLeft(2, '0')}?',
+                '${savedPosition ~/ 60}:${(savedPosition % 60).toString().padLeft(2, '0')} မှ ဆက်ကြည့်မလား။')),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(dialog, false),
+                  child: Text(viewerText(dialog, 'Start over', 'အစမှ'))),
+              FilledButton(
+                  onPressed: () => Navigator.pop(dialog, true),
+                  child: Text(viewerText(dialog, 'Resume', 'ဆက်ကြည့်မယ်'))),
+            ],
+          ),
+        );
+        if (resume == true) startPositionSeconds = savedPosition;
+      }
+      if (!mounted) return;
       await NativePlayer.open(
+        startPositionSeconds: startPositionSeconds,
         context: context,
         title: row['title']?.toString(),
         selectedIndex: selected,
@@ -354,7 +390,8 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
         watchTappedAtMs: watchTappedAtMs,
         sources: playerLines,
       );
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('highlight_source_page', error, stack);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -570,8 +607,20 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
                               ? 'HIGHLIGHTS NOT READY'
                               : 'WATCH HIGHLIGHTS',
                       metaLabel: [
-                        if (score != null) score,
-                        if (row['is_finished'] == true) 'FT',
+                        // F2#49 spoiler-free hides the result.
+                        if (score != null &&
+                            !ViewerPreferences.instance.spoilerFree)
+                          score,
+                        if (row['is_finished'] == true &&
+                            !ViewerPreferences.instance.spoilerFree)
+                          'FT',
+                        // F2#50 duration/quality before opening.
+                        if (durationLabel(row) != null) durationLabel(row)!,
+                        if (ViewerPreferences.instance
+                                .highlightPositions[row['id']?.toString()] !=
+                            null)
+                          viewerText(context, 'Resume available',
+                              'ဆက်ကြည့်နိုင်သည်'),
                       ].join(' • '),
                       timeLabel: date == null ? 'HIGHLIGHTS' : null,
                       onWatch: () => _play(row),

@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart' show debugPrint;
+import 'error_logging.dart';
 import 'package:flutter/services.dart';
 import 'apk_action.dart';
 import 'dart:async';
@@ -157,7 +158,8 @@ Future<void> downloadAndInstallApk(
           throw StateError('APK download was incomplete.');
         }
         break;
-      } catch (_) {
+      } catch (error, stack) {
+      logCaughtError('app_update_installer_io', error, stack);
         if (cancellation?.isCancelled == true) throw const ApkDownloadCancelled();
         // Transient network/idle failure: keep received bytes and retry with
         // a matching Content-Range. A hash mismatch never starts an install.

@@ -229,3 +229,39 @@ Rollback per surface: docs/ROLLBACK.md.
    `cloudflare_playback` row. Confirm `LEGACY_CLEARKEY_INLINE` is unset.
 4. Deploy Worker before Vercel relay (signed-relay v2; Worker accepts
    legacy signatures during rollout, Vercel sends v2 only).
+
+## Improvements backend batch (2026-12-22 migration)
+
+Deploy order: apply `20261222090000_imp_backend_controls_reports_health.sql`
+first (health-scan fix, controls/reports RPCs, highlights gateway verify),
+then Edge Functions (`stream-health`, `public-highlights`, `soco-links`,
+`viewer-network-api`), then the Worker, then the Vercel relay. Before the
+migration, `/app-config` fails open and `/reports` returns 502; highlights
+details stay raw until both function and Worker deploy, so deploy those
+two in the same window.
+
+Verified live 2026-12-21 (names only, no values read):
+`FEED_SYNC_SECRET` and `VIEWER_PUBLIC_API_KEY` were absent from Edge
+secrets, and `private.gateway_secrets` held only the legacy
+`cloudflare_playback` row. `VIEWER_PUBLIC_API_KEY` was then set to the
+current publishable key (B3-26 done; it is a public key, not a secret).
+Still blocked on a coordinated push/deploy window, in this order:
+
+1. B3-02: generate `FEED_SYNC_SECRET`, set the GitHub Actions secret
+   (the sync workflow now forwards it), then the same value as the Edge
+   secret, then verify no-header = 401 and the sync workflow succeeds.
+   Setting the Edge secret before the workflow change is pushed breaks
+   the feed sync, so do not set it early.
+2. B3-03: gateway rotation per §2, then set Worker
+   `PLAYBACK_SESSION_LEGACY_DECRYPT=0` and delete the legacy
+   `cloudflare_playback` row. Optional: `PLAYBACK_BIND_IP=1` after
+   confirming mint/playback networks match (B3-19 soft binding is on by
+   default; hard binding can break carrier-IP rotation mid-match).
+3. B3-52: ClearKey license HEAD is closed; GET remains for iOS/web
+   fetchers. Close GET only after both clients POST the license request.
+
+Rate limiting (B3-18/23) now uses free Workers Rate Limiting bindings
+(`RL_30/60/120/360/3000` in wrangler.toml, per-location) layered over
+the per-isolate limiter; no paid WAF/DO is required. Soco cron is
+`*/15` with volatile-change deferral (B3-07): worst case 96 KV puts/day
+changed-every-run, ~32/day unchanged.

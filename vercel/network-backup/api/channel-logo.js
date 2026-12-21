@@ -38,7 +38,7 @@ function allowLogo(request) {
 const legacyHosts = new Set(['images.fotmob.com', 'thumb.wikimedia.org']);
 const maxImageBytes = 512 * 1024;
 
-export function imageSource(value) {
+function imageSource(value) {
   let url;
   try { url = new URL(value); } catch (_) { return null; }
   if (url.protocol !== 'https:' || url.port || url.username || url.password ||
@@ -126,7 +126,7 @@ async function cachedWorkerImage(request, path, version = '') {
     'Vercel-CDN-Cache-Control': cdnCacheControl}});
 }
 
-export function imageType(data) {
+function imageType(data) {
   if (data.length >= 8 && data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png';
   if (data.length >= 3 && data.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'))) return 'image/jpeg';
   if (data.length >= 12 && data.toString('ascii', 0, 4) === 'RIFF' &&

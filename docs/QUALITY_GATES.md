@@ -8,9 +8,9 @@ into fiction again.
 | Gate | Where | Blocking? |
 |---|---|---|
 | `flutter analyze` with `analysis_options.yaml` (flutter_lints) | Verify Apps, Build Android APKs, Deploy Web | Yes for warnings/errors; `--no-fatal-infos` until the info ratchet reaches zero (below) |
-| Analyzer info ratchet (`scripts/check_analyzer_infos.py`) | Verify Apps | Non-blocking until the first CI run sets ceilings in `scripts/analyzer_info_baseline.json`, then blocking and only shrinking; at zero, drop `--no-fatal-infos` (V45/A-78/Q2-16) |
+| Analyzer info ratchet (`scripts/check_analyzer_infos.py`) | Verify Apps | **Blocking since 2026-12-21 (Q3-4)**; a null ceiling (Admin) prints the measured count and passes until set from that CI output, a set ceiling (Viewer 52) fails on growth; at zero, drop `--no-fatal-infos` (V45/A-78/Q2-16) |
 | `dart format --set-exit-if-changed` | Verify Apps | Non-blocking until the one-time repo-wide `dart format` commit lands, then remove `continue-on-error` |
-| `flutter test --coverage` + coverage floor | Verify Apps | Yes; floors 46% per app (`scripts/coverage_floors.json`), fail-closed on missing lcov including the admin segfault fallback, which re-runs **with** coverage (Q2-08) |
+| `flutter test --coverage` + coverage floor | Verify Apps | Yes; floors 46% per app / 20% nca_shared (`scripts/coverage_floors.json`), committed minimums enforced in `check_coverage_floor.py` so the JSON cannot be lowered quietly (Q3-16); fail-closed on missing lcov including the admin segfault fallback, which re-runs **with** coverage (Q2-08) |
 | Node/Python suites + test-wiring guard | Verify Apps quality-guards job | Yes; every `scripts/test_*.mjs` must be workflow-referenced |
 | Ratchet guard | Verify Apps (`make quality-guards`) | Yes; silent catches, source-text asserts, https literals, >800-line Dart files may only shrink |
 | Docs/fakes-parity/live-network/localisation/workflow meta-guards | Verify Apps (`make quality-guards`) | Yes |
@@ -24,7 +24,7 @@ into fiction again.
 | Deploy workflows on PR | Build Android APKs (workflow/script changes), Deploy Web, Deploy Cloudflare | Build/verify only; publish/deploy steps require `main` + push/dispatch |
 | Aggregator check | Verify Apps `all-checks` job | Required status check #1 (below) |
 | Benchmark | Compare Web startup workflow | `perf` label / manual only (weekly removed Q3-14); interleaved samples, fails on >25% P50 regression (Q2-13) |
-| Drift/staleness | Drift Check workflow (daily) | Fails + opens an issue when feed sync/CI status/Pages go stale (Q2-05/Q2-29); deployed-SHA vs repo comparison via `scripts/check_deployed_drift.py` fails on real surface drift once a surface exposes its build SHA (Q3-8, `--require-sha` per surface as they do) |
+| Drift/staleness | Drift Check workflow (daily) | Fails + opens an issue when feed sync/CI status/Pages go stale (Q2-05/Q2-29); the Worker publishes `BUILD_SHA` in `/health` (stamped by the deploy workflow) and drift runs `--require-sha`, so missing/mismatched deployed SHA fails unless the surface is unchanged since deploy (Q3-8) |
 
 ## CI shape (Q2-06/Q2-14)
 
@@ -41,10 +41,12 @@ into fiction again.
   keep that pairing with Flutter 3.50.3), actions SHA-pinned (meta-guard fails on tag pins, Q3-13), timeouts/retention on every
   job/artifact, `persist-credentials: false` on read-only checkouts.
 - Signing key is decoded only after `pub get`/analyze/test in the
-  build job (Q2-03). Residual: publish steps share that job's write
-  token; splitting publish into its own job and separating Admin/Viewer
-  keys remain follow-ups at key rotation. `publish-viewer-apk` runs in
-  the `production-release` environment — add a required reviewer there.
+  build job (Q2-03). Since 2026-12-21 (Q3-9) publish is its own job:
+  build holds signing secrets with a read-only token, publish holds
+  the write token and downloads the signed APK artifacts, never
+  seeing signing secrets. Separating Admin/Viewer keys remains a
+  follow-up at key rotation. `publish-viewer-apk` runs in the
+  `production-release` environment — add a required reviewer there.
 - Dependabot groups minor/patch per ecosystem (Q2-12). Patch
   auto-merge is prepared but disabled until the owner sets
   `DEPENDABOT_AUTOMERGE=true` **after** required checks exist.
@@ -53,11 +55,12 @@ into fiction again.
 
 - Caret ranges + committed lockfiles are the default. Exact pins are for
   packages whose upstream has broken us or is pre-release.
-- `flutter_inappwebview` is pinned exact at `6.2.0-beta.3`: the admin
-  detector depends on beta APIs (`InAppWebViewSettings`, JS handlers).
-  Move to the first stable 6.x that compiles against Flutter 3.50.3 and
-  passes the detector tests; do not float on `^...-beta`. Review date:
-  re-check at every Flutter pin bump.
+- `flutter_inappwebview` is pinned exact at `6.2.0-beta.3`. Checked
+  pub.dev 2026-12-21 (Q3-19): latest stable is 6.1.5 (older line, no
+  6.2 stable yet); the settings fields/JS handlers used exist in 6.1,
+  so 6.1.5 is a downgrade candidate, but it must pass an on-device
+  detector + Pop-up Restricted Player test before switching — do not
+  float on `^...-beta`. Re-check at every Flutter pin bump.
 - Direct dependencies shared by both apps should declare the same
   constraint in both pubspecs; regenerate both lockfiles in the same PR.
 
@@ -69,30 +72,48 @@ into fiction again.
 - **Mocking standard: hand-written fakes**, byte-identical copies in both apps; `packages/nca_shared` now exists
   (error_logging + vpn_route, own lint/test) and fakes move there next.
 - **Local parity:** `make quality-guards` is what CI runs.
-- **Myanmar rendering:** Noto Sans Myanmar is bundled in the Viewer
-  (OFL, `user_app/assets/fonts/`); `check_localisation.py` guards it and
-  `user_app/test/myanmar_font_test.dart` smoke-tests rendering. Pixel
-  goldens still need a Flutter-generated baseline.
+- **Myanmar rendering:** Noto Sans Myanmar is bundled in Viewer and
+  Admin (OFL, `*/assets/fonts/`, Q3-33); `check_localisation.py`
+  guards it and both apps have `test/myanmar_font_test.dart` (Admin
+  also checks overflow at 1.3x text scale). Pixel goldens still need
+  a Flutter-generated baseline.
 - **Kotlin:** native player compiles in PR verify with the same
   configure script as release; ktlint runs non-blocking in Security
   Scan until triaged.
 
 ## Deferred, with owners' next step
 
-- **Deadline 2027-01-31 (Q3-4):** set analyzer-info ceilings from CI
-  counts, land the format commit, make format/CodeQL/deno/ktlint
-  blocking after triage (gitleaks/ShellCheck/ruff-E9F already block).
+- **Deadline 2027-01-31 (Q3-4):** set the Admin analyzer-info ceiling
+  from the CI count the blocking ratchet now prints, land the format
+  commit, make format/CodeQL/deno/ktlint blocking after triage
+  (gitleaks/ShellCheck/ruff-E9F/analyzer ratchet already block).
   Until then they are non-blocking and must be described so.
-- Required branch-protection checks (Q3-3, owner to enable): Verify
-  Apps `all-checks` + Security Scan `guards` on every PR; plus, when
-  their paths trigger, Check Database, Verify NCA Telegram Bots,
-  Verify Customer Profiles, Verify iOS, Deploy Web build, Deploy
-  Cloudflare. `all-checks` alone does NOT cover those workflows.
+- Required branch-protection checks (Q3-3, owner to enable): run
+  `python3 scripts/apply_branch_protection.py` for the exact payload
+  (required contexts `All checks` + `Repo guards, syntax and
+  hygiene`, no force-push/delete; path-scoped workflows are not
+  required or PRs that never trigger them would block forever).
+  Attempted via API 2026-12-21: the repo-scoped token lacks
+  Administration permission (403), so applying needs an owner token
+  (`GH_TOKEN=... python3 scripts/apply_branch_protection.py --apply`)
+  or Settings -> Branches. Until then `all-checks` does not block
+  merges by itself.
 - Branch protection/rulesets + required `all-checks`, environment
   reviewer, manifest-signing key, LICENSE: owner decisions
   (docs/BACKEND_OPS_CHECKLIST.md).
-- Split build-apks publish into its own job; separate signing keys at
-  rotation; check in platform trees long-term (Q2-11).
+- Separate Admin/Viewer signing keys at rotation; check in platform
+  trees long-term (Q2-11).
 - iOS distribution is **de-scoped** until the owner decides otherwise:
   simulator compile only, no codesign/TestFlight path (Q2-11).
 - Convert source-text tests to behaviour tests opportunistically.
+- Quality batch 2026-12-21: duplicate lib 17->14 (myanmar_time,
+  apk_action, theme_controller in nca_shared), empty Dart catches
+  converted to `logCaughtError` (ceilings lowered), versionCode
+  formula single-sourced in `scripts/version_code.py` (Q3-36),
+  inline workflow Python ratcheted at 8 (Q3-28), job timeout ceiling
+  45m in the meta-guard (Q3-30), debug APKs arm64-only like release
+  (no unused ABI builds), benchmark baseline must be a strict
+  ancestor of HEAD (Q3-14), admin segfault retry is serial with
+  last-test diagnostics (Q3-15), backup still public until the owner
+  sets the private-storage secrets + `PROJECT_BACKUP_PRIVATE_ONLY=1`
+  (Q3-27, workflow summary says so on every run).

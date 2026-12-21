@@ -94,10 +94,60 @@ test("W-26/W-58 credentialed CORS origins cover web entrypoints", () => {
 
 test("W3-31/W3-38 admin noindex, unused viewer icons removed", () => {
   assert.ok(read("admin_app/web/index.html").includes('name="robots" content="noindex'));
-  for (const gone of ["user_app/web/favicon.png", "user_app/web/favicon.svg",
-      "user_app/web/icons/Icon-192.png"]) {
+  for (const gone of ["user_app/web/favicon.png", "user_app/web/favicon.svg"]) {
     assert.ok(!existsSync(new URL("../" + gone, import.meta.url)), gone);
   }
   const manifest = readJson("user_app/web/manifest.json");
   assert.equal(manifest.display, "standalone");
+});
+
+test("W3-1/W3-16 stamped assets + hashed CanvasKit are immutable", () => {
+  const config = readJson("vercel/web-entry/vercel.json");
+  const all = JSON.stringify(config.headers);
+  assert.ok(all.includes("max-age=31536000, s-maxage=31536000, immutable"),
+    "stamped assets must not re-download through Vercel on repeat visits");
+  assert.ok(config.headers.some(h => h.source.includes("canvaskit-:build")),
+    "hashed CanvasKit dir needs immutable headers");
+  assert.ok(config.rewrites.some(r => r.source === "/lite" &&
+    r.destination.endsWith("/lite.html")), "lite schedule rewrite missing");
+  const stamp = read("scripts/stamp_flutter_web_cache.py");
+  assert.ok(stamp.includes('canvaskit-{version}'), "stamp must rename engine dir");
+  assert.ok(read("user_app/web/flutter_bootstrap.js").includes("canvasKitBaseUrl"));
+  assert.ok(read("admin_app/web/flutter_bootstrap.js").includes("canvasKitBaseUrl"));
+});
+
+test("W3-7/C2 one style layer, external deferred player, ClearKey gate", () => {
+  const html = read("user_app/web/index.html");
+  assert.equal((html.match(/<style/g) || []).length, 1, "CSS must be one layer");
+  assert.ok(html.includes('<script src="player.js" defer></script>'));
+  const player = read("user_app/web/player.js");
+  assert.ok(player.includes("!licenseUrl&&inlineValid"),
+    "inline ClearKey must be ignored when a license URL exists");
+  assert.ok(player.includes("football-player-shortcuts"), "B30 ? help missing");
+});
+
+test("B27/F95/F96/F99/F100 PWA install, lite, OG, banner/kill-switch", () => {
+  const html = read("user_app/web/index.html");
+  for (const marker of ["beforeinstallprompt", "og:image", "twitter:card",
+      "ncaDisabledSources", "announcement", "lite.html"]) {
+    assert.ok(html.includes(marker), marker + " missing from shell");
+  }
+  const manifest = readJson("user_app/web/manifest.json");
+  assert.ok(manifest.icons.some(i => i.sizes === "192x192"));
+  assert.ok(manifest.icons.some(i => i.sizes === "512x512"));
+  const lite = read("user_app/web/lite.html");
+  assert.ok(!lite.includes("canvaskit") && !lite.includes("flutter"),
+    "lite page must stay CanvasKit-free");
+  assert.ok(lite.indexOf("football-api.nyeinchanaung.us.ci") <
+    lite.indexOf("nca25-live-relay.vercel.app"),
+    "lite must try Cloudflare before the Vercel relay");
+});
+
+test("W3-17/C4 admin frame: no srcdoc, no embedded key on web", () => {
+  const frame = read("admin_app/lib/widgets/channel_playback_frame_web.dart");
+  assert.ok(!frame.includes(".srcdoc"), "srcdoc must be gone");
+  assert.ok(frame.includes("createObjectURL"));
+  const doc = read("admin_app/lib/services/channel_playback_document.dart");
+  assert.ok(doc.includes("embedConfig"));
+  assert.ok(doc.includes("nca-probe-config"));
 });

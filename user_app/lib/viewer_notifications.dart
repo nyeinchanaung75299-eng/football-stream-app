@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'error_logging.dart';
+import 'viewer_helpers.dart';
+import 'viewer_preferences.dart';
 import 'dart:convert' show utf8;
 import 'dart:typed_data' show BytesBuilder;
 
@@ -159,6 +162,14 @@ class ViewerNotifications {
   Future<void> _show(RemoteMessage message) async {
     final notification = message.notification;
     if (notification == null) return;
+    // F4#73 quiet hours: suppress foreground alerts at night. (System
+    // tray delivery while the app is killed is OS/FCM-controlled.)
+    final prefs = ViewerPreferences.instance;
+    await prefs.load();
+    if (prefs.quietHours &&
+        inQuietHours(DateTime.now(), prefs.quietStartHour, prefs.quietEndHour)) {
+      return;
+    }
     final id = message.data['campaign_id']?.toString() ?? message.messageId;
     try {
       final image = await _loadImage(
@@ -203,7 +214,8 @@ class ViewerNotifications {
         }
         return bytes.takeBytes();
       })().timeout(const Duration(seconds: 4));
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('viewer_notifications', error, stack);
       return null;
     } finally {
       client.close();
@@ -397,7 +409,8 @@ class ViewerNotifications {
         'nca_activity_recency_ms',
         now.millisecondsSinceEpoch,
       );
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('viewer_notifications', error, stack);
       // An analytics failure must never delay the Viewer.
     } finally {
       _recordingActivity = false;
@@ -485,7 +498,8 @@ class ViewerNotifications {
           await _preferences.setString('nca_push_token_version', version);
         }
         await messaging.setDeliveryMetricsExportToBigQuery(true);
-      } catch (_) {
+      } catch (error, stack) {
+      logCaughtError('viewer_notifications', error, stack);
         // Recheck permission and registration again the next time Viewer opens.
       }
     }
@@ -538,7 +552,8 @@ class ViewerNotifications {
           )
           .timeout(const Duration(seconds: 8));
       return true;
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('viewer_notifications', error, stack);
       return false;
     }
   }

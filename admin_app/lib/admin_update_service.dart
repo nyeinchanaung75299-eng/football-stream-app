@@ -1,3 +1,4 @@
+import 'services/error_logging.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -67,7 +68,7 @@ class AdminUpdateService {
             return release;
           }
         }
-      } catch (_) {}
+      } catch (error) { logCaughtError('admin update check', error); }
     }
     return _cachedRelease;
   }

@@ -10,6 +10,9 @@ import { loadYyzbFootballCatalogue } from '../_shared/yyzb_schedule.mjs';
 import {parseFawaCatalog} from '../_shared/fawa_catalog.mjs';
 import { probeStreamFirstChunk } from "../_shared/stream_probe.mjs";
 import { publicSourceUrl } from "../_shared/darkbyte_catalog.mjs";
+// B3-59: shared Cola/Fawa line shaping (was duplicated per source).
+import { detectStreamType as detectType, qualityFromUrl, streamExpiry,
+  sourceMediaUrl, buildSourceLine } from "../_shared/source_lines.mjs";
 import { readLimitedText, readLimitedJson } from "../_shared/limited_body.mjs";
 import { fetchPublicText as fetchText, parseJsonp } from "../_shared/fetch_jsonp.mjs";
 
@@ -464,16 +467,13 @@ async function fawaStreams(body: any) {
   const urls = extractFawaMediaUrls(html, pageUrl);
 
   const lines = [...urls]
-    .map((value, index) => ({
-      label: `Fawa Server ${index + 1} · ${detectType(value).toUpperCase()}`,
-      stream_type: detectType(value),
-      resolution: qualityFromUrl(value),
+    .map((value, index) => buildSourceLine({
       url: value,
+      label: `Fawa Server ${index + 1} · ${detectType(value).toUpperCase()}`,
       referer: pageUrl,
       origin,
-      expires_at: streamExpiry(value),
     }))
-    .filter((line) => line.stream_type !== "auto");
+    .filter((line) => line !== null);
 
   const checkedLines = await probeLines(lines, skipProbeRequested(body));
 
@@ -550,19 +550,15 @@ async function colaStreams(body: any) {
   ) => {
     const url = colaMediaUrl(value);
     if (!url || found.has(url)) return;
-    const type = detectType(url);
-    if (type === "auto") return;
-    found.set(url, {
+    const line = buildSourceLine({
+      url,
       label: anchorName
         ? `ColaTV • ${anchorName} • ${label}`
         : `ColaTV • ${label}`,
-      stream_type: type,
-      resolution: qualityFromUrl(url),
-      url,
       referer: COLA_HOME,
       origin: "https://colatv66.live",
-      expires_at: streamExpiry(url),
     });
+    if (line) found.set(url, line);
   };
 
   add(match?.videoUrl, "Main");
@@ -739,21 +735,7 @@ function colaHasPlayableSource(row: any) {
   return candidates.some((value) => colaMediaUrl(value) != null);
 }
 
-function colaMediaUrl(value: unknown) {
-  const raw = String(value ?? "").trim();
-  if (!/^https?:\/\//i.test(raw)) return null;
-  const lower = raw.toLowerCase();
-  if (
-    !lower.includes(".m3u8") &&
-    !lower.includes(".flv") &&
-    !lower.includes(".mpd") &&
-    !lower.includes(".mp4")
-  ) {
-    return null;
-  }
-  const url = publicSourceUrl(raw); // B3-36 shared validator (host/port/IP)
-  return url ? url.toString() : null;
-}
+const colaMediaUrl = (value: unknown) => sourceMediaUrl(value);
 
 function staleKickoff(value: unknown) {
   const normalized = normalizeMatchTime(value);
@@ -1104,31 +1086,6 @@ async function probeLine(line: any, strictManifest = false) {
   };
 }
 
-function streamExpiry(value: string) {
-  if (!value) return null;
-
-  try {
-    const url = new URL(value);
-
-    const txTime = url.searchParams.get("txTime");
-    if (txTime) {
-      const seconds = Number.parseInt(txTime, 16);
-      if (Number.isFinite(seconds) && seconds > 0) {
-        return new Date(seconds * 1000).toISOString();
-      }
-    }
-
-    const authKey = url.searchParams.get("auth_key");
-    if (authKey) {
-      const seconds = Number.parseInt(authKey.split("-")[0], 10);
-      if (Number.isFinite(seconds) && seconds > 0) {
-        return new Date(seconds * 1000).toISOString();
-      }
-    }
-  } catch (_) {}
-
-  return null;
-}
 
 function compareMatches(a: any, b: any) {
   const at = new Date(a.match_time ?? 0).getTime();
@@ -1137,21 +1094,7 @@ function compareMatches(a: any, b: any) {
   return String(a.home_team ?? "").localeCompare(String(b.home_team ?? ""));
 }
 
-function detectType(url: string) {
-  const lower = url.toLowerCase();
-  if (lower.includes(".m3u8")) return "hls";
-  if (lower.includes(".mpd")) return "dash";
-  if (lower.includes(".flv")) return "flv";
-  if (lower.includes(".mp4")) return "mp4";
-  return "auto";
-}
 
-function qualityFromUrl(url: string) {
-  const lower = url.toLowerCase();
-  if (/(1080|fhd|_hd|lhd)/.test(lower)) return "1080p";
-  if (/(720|_sd|lsd)/.test(lower)) return "720p";
-  return "Auto";
-}
 
 
 function safeFawaPageUrl(value: unknown) {

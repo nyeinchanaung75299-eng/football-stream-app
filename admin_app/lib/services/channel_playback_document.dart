@@ -24,20 +24,34 @@ List<String> channelPreviewRoutes(String url) {
   ];
 }
 
-/// W3-17 note: the inline ClearKey pair comes from the admin-authenticated
-/// channel line (there is no license URL for a manually configured line);
-/// it never leaves this generated document. The frame keeps
-/// allow-same-origin because browser EME requires a real origin.
-String channelPlaybackDocument(Map<String, dynamic> line, String nonce) {
-  final config = jsonEncode({
-    'routes': channelPreviewRoutes(line['stream_url']?.toString() ?? ''),
-    'type': line['stream_type'],
-    'keyId': line['key_id'],
-    'keyData': line['key_data'],
-    'nonce': nonce,
-  }).replaceAll('&', r'\u0026').replaceAll('<', r'\u003c')
-      .replaceAll('>', r'\u003e').replaceAll('\u2028', r'\u2028')
-      .replaceAll('\u2029', r'\u2029');
+/// W3-17/C4: on Admin Web the ClearKey pair is NOT embedded in the
+/// frame document at all - the document is generic, loaded from a Blob
+/// URL, and the config arrives by postMessage after a nonce-checked
+/// ready handshake. Native keeps the embedded config because
+/// InAppWebView initialData has no parent frame to message from; the
+/// pair comes from the admin-authenticated channel line either way
+/// (there is no license URL for a manually configured line). The frame
+/// keeps allow-same-origin because browser EME requires a real origin.
+Map<String, dynamic> channelPlaybackConfig(
+        Map<String, dynamic> line, String nonce) =>
+    {
+      'routes': channelPreviewRoutes(line['stream_url']?.toString() ?? ''),
+      'type': line['stream_type'],
+      'keyId': line['key_id'],
+      'keyData': line['key_data'],
+      'nonce': nonce,
+    };
+
+String channelPlaybackDocument(Map<String, dynamic> line, String nonce,
+    {bool embedConfig = true}) {
+  final config = embedConfig
+      ? jsonEncode(channelPlaybackConfig(line, nonce))
+          .replaceAll('&', r'\u0026')
+          .replaceAll('<', r'\u003c')
+          .replaceAll('>', r'\u003e')
+          .replaceAll('\u2028', r'\u2028')
+          .replaceAll('\u2029', r'\u2029')
+      : 'null';
   return '''<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><style>
   body{margin:0;background:#07100c;color:#e2f6e8;font:15px system-ui}video{width:100%;max-height:70vh;background:#000}button{padding:14px;margin:12px;border:0;border-radius:12px;background:#a5d7a7;font-size:16px}p{padding:0 12px}</style>
   <video id="v" playsinline muted controls></video><button id="start">Start video test</button><p id="state">This test verifies decoded video frames on this device.</p>
@@ -68,7 +82,17 @@ String channelPlaybackDocument(Map<String, dynamic> line, String nonce) {
   })();
   </script>
   <script>
-  const c=$config,v=document.getElementById('v'),s=document.getElementById('state');let done=false,frames=0,startTime=0,player,timer,attempt=0;
+  let c=$config;const v=document.getElementById('v'),s=document.getElementById('state');let done=false,frames=0,startTime=0,player,timer,attempt=0;
+  if(!c){document.getElementById('start').disabled=true;
+   addEventListener('message',event=>{
+     if(event.source!==parent||event.origin!==location.origin)return;
+     const data=event.data;
+     if(data&&data.type==='nca-probe-config'&&data.config&&data.config.nonce){
+       c=data.config;document.getElementById('start').disabled=false;
+     }
+   });
+   parent.postMessage({type:'nca-probe-ready'},location.origin);
+  }
   async function recover(id,status){
     if(done||id!==attempt)return;
     if(status!=='failed'||id>=c.routes.length){finish(status);return;}

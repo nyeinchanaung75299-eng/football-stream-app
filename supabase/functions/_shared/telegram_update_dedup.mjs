@@ -18,17 +18,19 @@ import { allowRate } from './rate_limit.mjs';
 import { telegramApiFetch } from './telegram_api.mjs';
 
 const MUTATIONS = {
-  viewer: new Set(['/apk', '/download', '/unsubscribe', '/forgetme']),
+  viewer: new Set(['/apk', '/download', '/unsubscribe', '/forgetme',
+    '/fav', '/unfav']),
   admin: new Set([
     '/apk_viewer', '/apk_admin', '/backup_source', '/project_backup',
     '/subscribe', '/unsubscribe', '/alerts', '/monitor', '/football',
-    '/confirmmap', '/confirmunmap',
+    '/confirmmap', '/confirmunmap', '/digest',
   ]),
 };
 // T3-14: every command that loads whole tables / many rows is expensive,
 // so a Telegram retry cannot re-run it and the pre-claim bucket applies.
 const EXPENSIVE_READS = {
-  viewer: new Set(['/build', '/channels', '/today', '/live', '/schedule']),
+  viewer: new Set(['/build', '/channels', '/today', '/live', '/schedule',
+    '/search', '/favs']),
   admin: new Set(['/build', '/testbot', '/highlights', '/stats', '/health',
     '/status', '/readiness', '/broadcasts', '/channelmatch', '/diagnostics',
     '/diag', '/logs', '/audit', '/filter', '/matches', '/schedule',
@@ -36,8 +38,8 @@ const EXPENSIVE_READS = {
     '/backup', '/match', '/details']),
 };
 const MUTATION_CALLBACK = {
-  viewer: /^(?:remind|cancel|brokenok):[0-9a-f-]{36}$/i,
-  admin: /^(?:(?:manageon|manageoff):[0-9a-f-]{36}(?::\d{1,12})?|mapok:[A-Za-z0-9_-]{8,64})$/i,
+  viewer: /^(?:(?:remind|cancel|brokenok):[0-9a-f-]{36}|favadd:.{1,60}|unfav:[0-9a-f]{16})$/i,
+  admin: /^(?:(?:manageon|manageoff):[0-9a-f-]{36}(?::\d{1,12})?|mapok:[A-Za-z0-9_-]{8,64}|digest:(?:on|off))$/i,
 };
 const EXPENSIVE_CALLBACK = {
   viewer: /^feed:(?:today|live|schedule):\d{1,4}$/,

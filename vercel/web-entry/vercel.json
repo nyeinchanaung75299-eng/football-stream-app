@@ -26,6 +26,14 @@
   ],
   "rewrites": [
     {
+      "source": "/lite",
+      "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/lite.html"
+    },
+    {
+      "source": "/football-stream-app/lite",
+      "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/lite.html"
+    },
+    {
       "source": "/",
       "destination": "https://nyeinchanaung75299-eng.github.io/football-stream-app/index.html"
     },
@@ -182,13 +190,32 @@
       "has": [
         {
           "type": "query",
-          "key": "v"
+          "key": "v",
+          "value": "[A-Za-z0-9][A-Za-z0-9._-]{2,89}"
         }
       ],
       "headers": [
         {
           "key": "Cache-Control",
-          "value": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800"
+          "value": "public, max-age=31536000, s-maxage=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/football-stream-app/canvaskit-:build/:path*",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, s-maxage=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/(lite|football-stream-app/lite)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, s-maxage=300, stale-while-revalidate=600, stale-if-error=3600"
         }
       ]
     }

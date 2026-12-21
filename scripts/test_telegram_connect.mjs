@@ -30,7 +30,7 @@ function fixture({role="admin", tokenValid=true, botMatch=true, envOverrides={}}
       const isViewer = String(url).includes("viewer-token-fixture");
       return Response.json({ok:true,result:{username:botMatch?(isViewer?"NCAFootballViewer_bot":"NCAPrivate_bot"):"Unrelated_bot"}});
     }
-    if (["setWebhook","setMyCommands","setChatMenuButton"].includes(method))
+    if (["setWebhook","setMyCommands","deleteMyCommands","setChatMenuButton"].includes(method))
       return Response.json({ok:true,result:true});
     if (method === "getWebhookInfo") return Response.json({ok:true,result:{url:
       env.SUPABASE_URL + "/functions/v1/" +
@@ -58,13 +58,25 @@ test("registers both BotFather usernames and webhook endpoints under verified Ad
   const webhooks=f.calls.filter(c=>c.url.endsWith("/setWebhook"));
   assert.equal(webhooks.length,2);
   const commands=f.calls.filter(c=>c.url.endsWith("/setMyCommands"));
-  // T3-18: viewer default + admin clear(all_private_chats,default) + per-chat
-  assert.equal(commands.length,4);
+  // NEW-T6: viewer default + viewer default(my) + admin per-chat;
+  // stale broad/language scopes are deleteMyCommands calls.
+  assert.equal(commands.length,3);
   const parsed=commands.map(c=>JSON.parse(c.body));
-  const viewerCommands=parsed.find(b=>b.scope?.type==="default"&&b.commands.length).commands;
+  const viewerCommands=parsed.find(b=>b.scope?.type==="default"&&!b.language_code).commands;
+  const viewerMy=parsed.find(b=>b.scope?.type==="default"&&b.language_code==="my");
+  assert.ok(viewerMy.commands.some(c=>c.command==="today"&&/ယနေ့/.test(c.description)));
+  assert.ok(viewerMy.commands.some(c=>c.command==="fav"));
   const adminCommands=parsed.find(b=>b.scope?.type==="chat").commands;
   assert.equal(parsed.find(b=>b.scope?.type==="chat").scope.chat_id,4242);
-  assert.ok(parsed.some(b=>b.scope?.type==="all_private_chats"&&b.commands.length===0));
+  const deletes=f.calls.filter(c=>c.url.endsWith("/deleteMyCommands"))
+    .map(c=>JSON.parse(c.body));
+  for (const type of ["default","all_private_chats","all_group_chats",
+                      "all_chat_administrators"])
+    assert.ok(deletes.some(b=>b.scope?.type===type), type);
+  assert.ok(deletes.some(b=>b.scope?.type==="all_private_chats"&&b.language_code==="my"));
+  assert.ok(deletes.some(b=>b.scope?.type==="chat"&&b.scope.chat_id===4242&&b.language_code==="en"));
+  assert.equal(bots[1].admin_command_chats,1);
+  assert.equal(bots[1].admin_command_scope_truncated,false);
   assert.ok(viewerCommands.some(c=>c.command==="apk"));
   assert.ok(viewerCommands.some(c=>c.command==="menu"));
   assert.ok(viewerCommands.some(c=>c.command==="reminders"));
@@ -74,6 +86,9 @@ test("registers both BotFather usernames and webhook endpoints under verified Ad
   const submitted=webhooks.map(c=>JSON.parse(c.body));
   assert.notEqual(submitted[0].secret_token,submitted[1].secret_token);
   assert.ok(webhooks.every(c=>c.method==="POST"));
+  // #97: only the viewer webhook receives inline_query updates.
+  assert.ok(submitted[0].allowed_updates.includes("inline_query"));
+  assert.ok(!submitted[1].allowed_updates.includes("inline_query"));
   assert.equal(f.calls.filter(c=>c.url.endsWith("/rest/v1/rpc/check_source_match_admin_session")).length,1);
 });
 

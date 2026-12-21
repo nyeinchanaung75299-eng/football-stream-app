@@ -1,17 +1,27 @@
 import '../widgets/unsaved_changes_guard.dart';
 import '../widgets/playback_key_field.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
 import '../widgets/resilient_logo.dart';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
+
 import '../services/channel_source_service.dart';
+import '../services/error_logging.dart';
 import '../services/channel_group_order_service.dart';
 import 'channel_group_order_page.dart';
 import '../widgets/channel_search_field.dart';
 import '../widgets/admin_feedback.dart';
 import '../source_line_validation.dart';
 import 'live_links_page.dart';
+
+import 'package:http/http.dart' as http;
+import 'package:uuid/uuid.dart';
+
+import '../services/admin_improvements.dart';
 
 const channelGroupPresets = <String>[
   'beIN Sports',
@@ -76,8 +86,11 @@ class ChannelUploadPage extends StatelessWidget {
 }
 
 class ChannelsPage extends StatefulWidget {
-  const ChannelsPage(
-      {super.key, this.embedded = false, this.initialQuery = ''});
+  const ChannelsPage({
+    super.key,
+    this.embedded = false,
+    this.initialQuery = '',
+  });
   final String initialQuery;
 
   /// Dashboard uses the same catalog in its persistent bottom navigation.
@@ -106,8 +119,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
 
   Future<void> _loadGroupPositions() async {
     try {
-      final positions =
-          await ChannelGroupOrderService(Supabase.instance.client).positions();
+      final positions = await ChannelGroupOrderService(Supabase.instance.client)
+          .positions();
       if (mounted) setState(() => groupPositions = positions);
     } catch (_) {
       // Fall back to legacy preset ordering if the network is unavailable.
@@ -135,17 +148,20 @@ class _ChannelsPageState extends State<ChannelsPage> {
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => addingChannelId = channel['id'].toString());
     try {
-      final selected =
-          await ChannelSourceService(Supabase.instance.client).select(channel);
+      final selected = await ChannelSourceService(Supabase.instance.client)
+          .select(channel);
       if (!mounted) return;
-      await Navigator.of(context).push<void>(MaterialPageRoute(
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
         builder: (_) => LiveLinksPage(initialChannel: selected),
-      ));
+        ),
+      );
     } catch (_) {
       if (mounted)
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(
-              content: Text('Could not load this channel. Please retry.')),
+            content: Text('Could not load this channel. Please retry.'),
+          ),
         );
     } finally {
       if (mounted) setState(() => addingChannelId = null);
@@ -169,7 +185,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
       builder: (dialog) => AlertDialog(
         title: const Text('Delete TV channel?'),
         content: Text(
-            'Delete "$name" and its stream lines? Linked match lines are also removed and cannot be restored by Undo.'),
+          'Delete "$name" and its stream lines? Linked match lines are also removed and cannot be restored by Undo.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialog).pop(false),
@@ -190,7 +207,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
       final channelRows = await db
           .from('channels')
           .select(
-              'id,name,category,image_url,is_active,sort_order,category_locked,image_locked')
+            'id,name,category,image_url,is_active,sort_order,category_locked,image_locked',
+          )
           .eq('id', id)
           .timeout(const Duration(seconds: 12));
       final lineRows = <Map<String, dynamic>>[];
@@ -198,7 +216,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
         final page = await db
             .from('channel_lines')
             .select(
-                'id,channel_id,label,stream_url,stream_type,referer,origin,key_id,key_data,sort_order,is_active,configuration_status')
+              'id,channel_id,label,stream_url,stream_type,referer,origin,key_id,key_data,sort_order,is_active,configuration_status',
+            )
             .eq('channel_id', id)
             .order('id')
             .range(offset, offset + 499)
@@ -217,34 +236,46 @@ class _ChannelsPageState extends State<ChannelsPage> {
       }
       if (mounted) {
         refresh();
-        showAdminMessage(context, 'Channel deleted. Undo restores channel + its lines only; linked match lines are not restored.',
-            actionLabel: 'Undo', onAction: () async {
+        showAdminMessage(
+          context,
+          'Channel deleted. Undo restores channel + its lines only; linked match lines are not restored.',
+          actionLabel: 'Undo',
+          onAction: () async {
           try {
             await db
                 .from('channels')
-                .upsert(List<Map<String, dynamic>>.from(channelRows),
-                    onConflict: 'id', ignoreDuplicates: true)
+                  .upsert(
+                    List<Map<String, dynamic>>.from(channelRows),
+                    onConflict: 'id',
+                    ignoreDuplicates: true,
+                  )
                 .timeout(const Duration(seconds: 12));
             if (lineRows.isNotEmpty) {
               await db
                   .from('channel_lines')
-                  .upsert(lineRows,
-                      onConflict: 'id', ignoreDuplicates: true)
+                    .upsert(lineRows, onConflict: 'id', ignoreDuplicates: true)
                   .timeout(const Duration(seconds: 12));
             }
             if (mounted) refresh();
           } catch (error) {
             if (mounted) {
               showAdminError(
-                  context, 'Could not restore the channel.', error);
+                  context,
+                  'Could not restore the channel.',
+                  error,
+                );
             }
           }
-        });
+          },
+        );
       }
     } catch (error) {
       if (mounted) {
         showAdminError(
-            context, 'Could not delete channel. Please retry.', error);
+          context,
+          'Could not delete channel. Please retry.',
+          error,
+        );
       }
     } finally {
       if (mounted) setState(() => addingChannelId = null);
@@ -254,6 +285,14 @@ class _ChannelsPageState extends State<ChannelsPage> {
   Future<void> edit([Map<String, dynamic>? channel]) async {
     final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => _ChannelEditor(channel: channel)),
+    );
+    if (saved == true && mounted) refresh();
+  }
+
+  // #83 Clone: prefilled copy (new id, lines without ids) for review.
+  Future<void> clone(Map<String, dynamic> channel) async {
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => _ChannelEditor(cloneFrom: channel)),
     );
     if (saved == true && mounted) refresh();
   }
@@ -270,9 +309,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
                 Expanded(
                   child: Text(
                     'My Channels',
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w900,
-                        ),
+                    style: Theme.of(context).textTheme.titleLarge
+                        ?.copyWith(fontWeight: FontWeight.w900),
                   ),
                 ),
                 IconButton(
@@ -303,8 +341,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
               }
               if (snapshot.hasError && !snapshot.hasData) {
                 return AdminErrorPanel(
-                  message:
-                      'Could not load channels. Check your connection and retry.',
+                  message: 'Could not load channels. Check your connection and retry.',
                   onRetry: refresh,
                   retryLabel: 'Retry loading channels',
                 );
@@ -331,26 +368,34 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   ? selectedGroup
                   : 'All';
               final rows = snapshot.data!
-                  .where((r) =>
+                  .where(
+                    (r) =>
                       channelMatchesSearch(r, search.text) &&
-                      (activeGroup == 'All' || catalogGroup(r) == activeGroup))
+                        (activeGroup == 'All' ||
+                            catalogGroup(r) == activeGroup),
+                  )
                   .toList();
-              final groupRanks = {for (var i = 0; i < availableGroups.length; i++) availableGroups[i]: i};
+              final groupRanks = {
+                for (var i = 0; i < availableGroups.length; i++)
+                  availableGroups[i]: i,
+              };
               final filteredCounts = <String, int>{};
               for (final r in rows) {
                 final g = catalogGroup(r);
                 filteredCounts[g] = (filteredCounts[g] ?? 0) + 1;
               }
               rows.sort((a, b) {
-                final byGroup = (groupRanks[catalogGroup(a)] ?? 9999)
-                    .compareTo(groupRanks[catalogGroup(b)] ?? 9999);
+                final byGroup = (groupRanks[catalogGroup(a)] ?? 9999).compareTo(
+                  groupRanks[catalogGroup(b)] ?? 9999,
+                );
                 if (byGroup != 0) return byGroup;
                 final byOrder = ((a['sort_order'] as num?)?.toInt() ?? 0)
                     .compareTo((b['sort_order'] as num?)?.toInt() ?? 0);
                 return byOrder != 0
                     ? byOrder
-                    : (a['name']?.toString() ?? '')
-                        .compareTo(b['name']?.toString() ?? '');
+                    : (a['name']?.toString() ?? '').compareTo(
+                        b['name']?.toString() ?? '',
+                      );
               });
               return Column(
                 children: [
@@ -363,13 +408,18 @@ class _ChannelsPageState extends State<ChannelsPage> {
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       scrollDirection: Axis.horizontal,
                       children: [
-                        for (final group in ['All', ...availableGroups.where((group) => group != 'All')])
+                        for (final group in [
+                          'All',
+                          ...availableGroups.where((group) => group != 'All'),
+                        ])
                             Padding(
                               padding: const EdgeInsets.only(right: 7),
                               child: ChoiceChip(
-                                label: Text(group == 'All'
+                              label: Text(
+                                group == 'All'
                                     ? 'All (${snapshot.data!.length})'
-                                    : '$group (${groupCounts[group]})'),
+                                    : '$group (${groupCounts[group]})',
+                              ),
                                 selected: activeGroup == group,
                                 onSelected: (_) =>
                                     setState(() => selectedGroup = group),
@@ -394,7 +444,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   ),
                   Expanded(
                     child: rows.isEmpty
-                        ? Center(child: Column(
+                        ? Center(
+                            child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               const Text('No matching channels.'),
@@ -406,7 +457,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
                                 child: const Text('Clear filters'),
                               ),
                             ],
-                          ))
+                            ),
+                          )
                         : RefreshIndicator(
                             onRefresh: () async {
                               refresh();
@@ -418,24 +470,32 @@ class _ChannelsPageState extends State<ChannelsPage> {
                             itemCount: rows.length,
                             itemBuilder: (context, index) {
                               final row = rows[index];
-                              final image = row['image_url']?.toString() ?? '';
+                                final image =
+                                    row['image_url']?.toString() ?? '';
                               final group = catalogGroup(row);
-                              final showHeading = index == 0 ||
+                                final showHeading =
+                                    index == 0 ||
                                   catalogGroup(rows[index - 1]) != group;
                               return Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
                                 children: [
                                   if (showHeading)
                                     Padding(
                                       padding: const EdgeInsets.fromLTRB(
-                                          7, 10, 7, 7),
+                                          7,
+                                          10,
+                                          7,
+                                          7,
+                                        ),
                                       child: Text(
                                         '$group (${filteredCounts[group] ?? 0})',
                                         style: Theme.of(context)
                                             .textTheme
                                             .titleMedium
                                             ?.copyWith(
-                                                fontWeight: FontWeight.w800),
+                                                fontWeight: FontWeight.w800,
+                                              ),
                                       ),
                                     ),
                                   Card(
@@ -444,33 +504,44 @@ class _ChannelsPageState extends State<ChannelsPage> {
                                       leading: image.startsWith('https://')
                                           ? ResilientLogo(
                                               value: image,
-                                              channelId: row['id']?.toString(),
+                                                channelId: row['id']
+                                                    ?.toString(),
                                               width: 44,
                                               height: 36,
                                               fit: BoxFit.contain,
                                               fallback: const Icon(Icons.tv),
                                             )
                                           : const Icon(Icons.tv),
-                                      title:
-                                          Text(row['name']?.toString() ?? ''),
+                                        title: Text(
+                                          row['name']?.toString() ?? '',
+                                        ),
                                       subtitle: Text(
-                                        '${row['category']} • ${row['is_active'] == true ? 'Visible' : 'Hidden'}',
+                                          '${row['category']} • ${row['is_active'] == true ? 'Visible' : 'Hidden'}'
+                                          '${logoProblem(image) == null ? '' : ' • ⚠ ${logoProblem(image)}'}',
                                       ),
-                                      trailing: addingChannelId ==
+                                        trailing:
+                                            addingChannelId ==
                                               row['id'].toString()
                                           ? const SizedBox(
                                               width: 22,
                                               height: 22,
-                                              child: CircularProgressIndicator(
-                                                  strokeWidth: 2),
+                                                child:
+                                                    CircularProgressIndicator(
+                                                      strokeWidth: 2,
+                                                    ),
                                             )
                                           : PopupMenuButton<String>(
                                               tooltip: 'Channel actions',
-                                              enabled: addingChannelId == null,
+                                                enabled:
+                                                    addingChannelId == null,
                                               onSelected: (action) {
                                                 if (action == 'match') {
                                                   addToMatch(row);
-                                                } else if (action == 'delete') {
+                                                  } else if (action ==
+                                                      'clone') {
+                                                    clone(row);
+                                                  } else if (action ==
+                                                      'delete') {
                                                   deleteChannel(row);
                                                 } else {
                                                   edit(row);
@@ -485,9 +556,17 @@ class _ChannelsPageState extends State<ChannelsPage> {
                                                   value: 'edit',
                                                   child: Text('Edit channel'),
                                                 ),
+                                                  PopupMenuItem(
+                                                    value: 'clone',
+                                                    child: Text(
+                                                      'Clone channel',
+                                                    ),
+                                                  ),
                                                 PopupMenuItem(
                                                   value: 'delete',
-                                                  child: Text('Delete channel'),
+                                                    child: Text(
+                                                      'Delete channel',
+                                                    ),
                                                 ),
                                               ],
                                             ),
@@ -497,7 +576,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
                                 ],
                               );
                             },
-                          )),
+                            ),
+                          ),
                   ),
                 ],
               );
@@ -546,12 +626,10 @@ class _Line {
           text: row?['label']?.toString() ?? 'Server 1',
         ),
         url = TextEditingController(text: row?['stream_url']?.toString() ?? ''),
-        referer =
-            TextEditingController(text: row?['referer']?.toString() ?? ''),
+      referer = TextEditingController(text: row?['referer']?.toString() ?? ''),
         origin = TextEditingController(text: row?['origin']?.toString() ?? ''),
         keyId = TextEditingController(text: row?['key_id']?.toString() ?? ''),
-        keyData =
-            TextEditingController(text: row?['key_data']?.toString() ?? '');
+      keyData = TextEditingController(text: row?['key_data']?.toString() ?? '');
   final String? id;
   final Map<String, dynamic> original;
   final String originalUrl, configurationStatus;
@@ -564,26 +642,32 @@ class _Line {
 }
 
 class _ChannelEditor extends StatefulWidget {
-  const _ChannelEditor({this.channel});
+  const _ChannelEditor({this.channel, this.cloneFrom});
   final Map<String, dynamic>? channel;
+
+  /// #83: copy fields/lines from this channel into a brand-new one.
+  final Map<String, dynamic>? cloneFrom;
+  Map<String, dynamic>? get source => channel ?? cloneFrom;
   @override
   State<_ChannelEditor> createState() => _ChannelEditorState();
 }
 
 class _ChannelEditorState extends State<_ChannelEditor> {
   late final name = TextEditingController(
-    text: widget.channel?['name']?.toString(),
+    text: widget.cloneFrom != null
+        ? '${widget.cloneFrom?['name'] ?? 'Channel'} copy'
+        : widget.channel?['name']?.toString(),
   );
   late final category = TextEditingController(
-    text: widget.channel?['category']?.toString(),
+    text: widget.source?['category']?.toString(),
   );
   late final image = TextEditingController(
-    text: widget.channel?['image_url']?.toString(),
+    text: widget.source?['image_url']?.toString(),
   );
   late final order = TextEditingController(
-    text: widget.channel?['sort_order']?.toString() ?? '0',
+    text: widget.source?['sort_order']?.toString() ?? '0',
   );
-  late bool active = widget.channel?['is_active'] != false;
+  late bool active = widget.source?['is_active'] != false;
   final _formExit = FormExitHandle();
   String originalState = "";
   String get formState => [
@@ -600,13 +684,15 @@ class _ChannelEditorState extends State<_ChannelEditor> {
             l.referer.text,
             l.origin.text,
             l.keyId.text,
-            l.keyData.text
-          ]
+        l.keyData.text,
+      ],
       ].toString();
   final lines = <_Line>[];
   final removed = <_Line>[];
   bool loading = false, loadFailed = false, saving = false;
   bool _saveAmbiguous = false;
+  // A3-9: stable idempotency key for this create attempt; retries reuse it.
+  final String _requestId = const Uuid().v4();
   String? _adoptedChannelId;
   final _form = GlobalKey<FormState>();
   final _nameFocus = FocusNode();
@@ -624,19 +710,148 @@ class _ChannelEditorState extends State<_ChannelEditor> {
     setState(() => lines.add(_Line({'label': 'Server $number'})));
   }
 
+  // #22 Bulk import: paste many lines (label | url, bare URL, or M3U).
+  Future<void> bulkImport() async {
+    final controller = TextEditingController();
+    final text = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Bulk add lines'),
+        content: TextField(
+          controller: controller,
+          maxLines: 8,
+          decoration: const InputDecoration(
+            hintText: 'Server 1 | …/a.m3u8\n…/b.mpd',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, controller.text),
+            child: const Text('Add lines'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (text == null || !mounted) return;
+    final result = parseBulkLines(
+      text,
+      existingUrls: lines.map((l) => l.url.text.trim()),
+      cap: 100 - lines.length,
+    );
+    if (result.lines.isEmpty) {
+      notice('No new valid lines found in the pasted text.');
+      return;
+    }
+    setState(() {
+      // Drop the untouched placeholder line before adding real ones.
+      if (lines.length == 1 && lines.first.url.text.trim().isEmpty) {
+        lines.first.dispose();
+        lines.clear();
+      }
+      for (final bulk in result.lines) {
+        lines.add(_Line({'label': bulk.label, 'stream_url': bulk.url}));
+      }
+    });
+    notice(
+      'Added ${result.lines.length} line(s)'
+      '${result.skipped > 0 ? ', skipped ${result.skipped} duplicate/invalid' : ''}.',
+    );
+  }
+
+  // #84 Reorder lines: priority order is saved as sort_order.
+  void moveLine(int index, int delta) {
+    final target = index + delta;
+    if (saving || target < 0 || target >= lines.length) return;
+    setState(() {
+      final line = lines.removeAt(index);
+      lines.insert(target, line);
+    });
+  }
+
+  // #20 Line health auto-check before publish: probe new/changed lines
+  // in parallel (capped), warn — never block — if any look unreachable.
+  Future<bool> _confirmLineHealth() async {
+    final targets = lines
+        .where((l) => l.url.text.trim() != l.originalUrl)
+        .take(8)
+        .toList();
+    if (targets.isEmpty) return true;
+    final results = await Future.wait(
+      targets.map((line) async {
+        try {
+          final response = await http
+              .get(
+                Uri.parse(line.url.text.trim()),
+                headers: {
+                  'Range': 'bytes=0-1023',
+                  if (line.referer.text.trim().isNotEmpty)
+                    'Referer': line.referer.text.trim(),
+                  if (line.origin.text.trim().isNotEmpty)
+                    'Origin': line.origin.text.trim(),
+                },
+              )
+              .timeout(const Duration(seconds: 4));
+          return response.statusCode < 400
+              ? null
+              : '${line.label.text.trim()} (HTTP ${response.statusCode})';
+        } catch (error, stack) {
+          logCaughtError('channel line probe', error, stack);
+          return '${line.label.text.trim()} (unreachable)';
+        }
+      }),
+    );
+    final bad = results.whereType<String>().toList();
+    if (bad.isEmpty || !mounted) return true;
+    return await showDialog<bool>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+            title: const Text('Some lines look unreachable'),
+            content: Text(
+              '${bad.join('\n')}\n\nThe check is reachability only; '
+              'some servers block probes but still play. Save anyway?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialog, false),
+                child: const Text('Keep editing'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialog, true),
+                child: const Text('Save anyway'),
+              ),
+            ],
+          ),
+        ) ==
+        true;
+  }
+
   Future<void> removeLine(_Line line) async {
     if (saving || lines.length <= 1) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: Text('Remove ${line.label.text.trim().isEmpty ? 'this line' : line.label.text.trim()}?'),
-        content: const Text('The line will be removed when you save the channel.'),
+        title: Text(
+          'Remove ${line.label.text.trim().isEmpty ? 'this line' : line.label.text.trim()}?',
+        ),
+        content: const Text(
+          'The line will be removed when you save the channel.',
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Cancel'),
+          ),
           FilledButton(
               onPressed: () => Navigator.pop(dialog, true),
               style: destructiveFilledStyle(dialog),
-              child: const Text('Remove line')),
+            child: const Text('Remove line'),
+          ),
         ],
       ),
     );
@@ -646,10 +861,11 @@ class _ChannelEditorState extends State<_ChannelEditor> {
       removed.add(line);
     });
   }
+
   @override
   void initState() {
     super.initState();
-    if (widget.channel == null) {
+    if (widget.source == null) {
       lines.add(_Line());
     } else {
       loading = true;
@@ -665,8 +881,9 @@ class _ChannelEditorState extends State<_ChannelEditor> {
         final page = await Supabase.instance.client
             .from('channel_lines')
             .select(
-                'id,label,stream_url,stream_type,referer,origin,key_id,key_data,sort_order,configuration_status')
-            .eq('channel_id', widget.channel!['id'])
+              'id,label,stream_url,stream_type,referer,origin,key_id,key_data,sort_order,configuration_status',
+            )
+            .eq('channel_id', widget.source!['id'])
             .order('sort_order')
             .range(offset, offset + 499)
             .timeout(const Duration(seconds: 12));
@@ -676,7 +893,16 @@ class _ChannelEditorState extends State<_ChannelEditor> {
       if (!mounted) return;
       setState(() {
         lines.addAll(
-          rows.map((row) => _Line(Map<String, dynamic>.from(row))),
+          rows.map(
+            (row) => _Line(
+              widget.cloneFrom == null
+                    ? Map<String, dynamic>.from(row)
+                    // Clone lines are new rows: strip ids/original snapshot.
+                    : Map<String, dynamic>.from(row)
+                ..remove('id')
+                ..remove('sort_order'),
+            ),
+          ),
         );
         if (lines.isEmpty) lines.add(_Line());
         loading = false;
@@ -717,8 +943,9 @@ class _ChannelEditorState extends State<_ChannelEditor> {
         uri.userInfo.isEmpty;
   }
 
-  void notice(String text) =>
-      (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(SnackBar(content: Text(text)));
+  void notice(String text) => (ScaffoldMessenger.of(
+    context,
+  )..hideCurrentSnackBar()).showSnackBar(SnackBar(content: Text(text)));
   Future<void> save() async {
     if (loading || loadFailed || saving) return;
     if (_form.currentState?.validate() != true) {
@@ -750,8 +977,8 @@ class _ChannelEditorState extends State<_ChannelEditor> {
               !valid(line.referer.text.trim(), optional: true) ||
               !valid(line.origin.text.trim(), optional: true) ||
               manualClearKeyError(
-                    streamType: Uri.parse(line.url.text.trim())
-                            .path
+                    streamType:
+                        Uri.parse(line.url.text.trim()).path
                             .toLowerCase()
                             .endsWith('.mpd')
                         ? 'dash'
@@ -761,9 +988,12 @@ class _ChannelEditorState extends State<_ChannelEditor> {
                   ) !=
                   null,
         )) {
-      notice('Add a name, category and valid stream URL. ClearKey must be a valid DASH pair (32 hex chars each).');
+      notice(
+        'Add a name, category and valid stream URL. ClearKey must be a valid DASH pair (32 hex chars each).',
+      );
       return;
     }
+    if (!await _confirmLineHealth() || !mounted) return;
     setState(() => saving = true);
     final db = Supabase.instance.client;
     try {
@@ -805,12 +1035,8 @@ class _ChannelEditorState extends State<_ChannelEditor> {
           'origin': nullable(line.origin.text),
           'key_id': nullable(line.keyId.text),
           'key_data': nullable(line.keyData.text),
-          'sort_order': line.original['sort_order'] ??
-              (lines
-                      .map((l) => (l.original['sort_order'] as num?)?.toInt() ?? -1)
-                      .fold<int>(-1, (a, b) => a > b ? a : b) +
-                  1 +
-                  index),
+          // #84: list position is the saved priority order.
+          'sort_order': index,
           'stream_type': url == line.originalUrl
               ? (line.original['stream_type'] ?? type)
               : type,
@@ -822,14 +1048,16 @@ class _ChannelEditorState extends State<_ChannelEditor> {
               entry.key: entry.value,
         };
         if (line.id == null ||
-            changed.keys.any((key) => const {
+            changed.keys.any(
+              (key) => const {
                   'stream_url',
                   'stream_type',
                   'referer',
                   'origin',
                   'key_id',
-                  'key_data'
-                }.contains(key))) {
+                'key_data',
+              }.contains(key),
+            )) {
           changed['configuration_status'] = line.keyId.text.trim().isNotEmpty
               ? 'configured'
               : url == line.originalUrl
@@ -840,31 +1068,49 @@ class _ChannelEditorState extends State<_ChannelEditor> {
       }
       // A3-9: after an ambiguous timeout on create, adopt the channel that
       // was actually created instead of creating a duplicate on retry.
-      if (widget.channel == null && _saveAmbiguous && _adoptedChannelId == null) {
+      if (widget.channel == null &&
+          _saveAmbiguous &&
+          _adoptedChannelId == null) {
         try {
-          final existing = await db.from('channels').select('id')
+          final existing = await db
+              .from('channels')
+              .select('id')
               .eq('name', fields['name'] as String)
               .eq('category', fields['category'] as String)
-              .order('created_at', ascending: false).limit(1)
+              .order('created_at', ascending: false)
+              .limit(1)
               .timeout(const Duration(seconds: 8));
-          if (existing.isNotEmpty) _adoptedChannelId = existing.first['id'].toString();
-        } catch (_) {}
+          if (existing.isNotEmpty) {
+            _adoptedChannelId = existing.first['id'].toString();
+          }
+        } catch (error, stack) {
+          logCaughtError('channel save probe', error, stack);
+        }
       }
       await db
-          .rpc('save_channel_editor', params: {
-            'p_channel_id': widget.channel?['id'] ?? _adoptedChannelId,
-            'p_fields': fields,
-            'p_lines': edits,
-            'p_removed_ids':
-                removed.map((line) => line.id).whereType<String>().toList(),
-          })
+          .rpc(
+            'save_channel_editor',
+            params: {
+              'p_channel_id': widget.channel?['id'] ?? _adoptedChannelId,
+              'p_request_id': widget.channel == null ? _requestId : null,
+              'p_fields': fields,
+              'p_lines': edits,
+              'p_removed_ids': removed
+                  .map((line) => line.id)
+                  .whereType<String>()
+                  .toList(),
+            },
+          )
           .timeout(const Duration(seconds: 20));
       if (mounted) _formExit.savedPop(context, true);
     } catch (error) {
       _saveAmbiguous = true;
       if (mounted) {
-        showAdminError(context,
-            'Save was not confirmed. Retrying will reuse the channel if it was created.', error);
+        showAdminError(
+          context,
+          'Save was not confirmed. Retrying will reuse the channel if it was created.',
+          error,
+        );
       }
     } finally {
       if (mounted) setState(() => saving = false);
@@ -885,16 +1131,24 @@ class _ChannelEditorState extends State<_ChannelEditor> {
           l.referer,
           l.origin,
           l.keyId,
-          l.keyData
-        ]
+        l.keyData,
+      ],
       ],
       dirty: () => !loading && originalState != formState,
       busy: saving,
       child: Scaffold(
         appBar: AppBar(
-          title: Text(widget.channel == null ? 'Add Channel' : 'Edit Channel'),
+        title: Text(
+          widget.cloneFrom != null
+              ? 'Clone Channel'
+              : widget.channel == null
+              ? 'Add Channel'
+              : 'Edit Channel',
         ),
-        bottomNavigationBar: loading || loadFailed ? null : SafeArea(
+        ),
+      bottomNavigationBar: loading || loadFailed
+          ? null
+          : SafeArea(
           minimum: const EdgeInsets.fromLTRB(16, 6, 16, 12),
           child: FilledButton(
             onPressed: saving ? null : save,
@@ -905,15 +1159,17 @@ class _ChannelEditorState extends State<_ChannelEditor> {
             ? const Center(child: CircularProgressIndicator())
             : loadFailed
             ? AdminErrorPanel(
-                message:
-                    'Could not load channel lines. Check your connection and retry.',
+              message: 'Could not load channel lines. Check your connection and retry.',
                 onRetry: () {
                   setState(() => loading = true);
                   unawaited(loadLines());
                 },
                 retryLabel: 'Retry loading channel lines',
               )
-            : AdminMaxWidth(child: Form(key: _form, child: ListView(
+          : AdminMaxWidth(
+              child: Form(
+                key: _form,
+                child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
                 children: [
                   AdminTwoColumn(
@@ -924,8 +1180,9 @@ class _ChannelEditorState extends State<_ChannelEditor> {
                     validator: (v) => (v ?? '').trim().isEmpty
                         ? 'Enter the channel name.'
                         : null,
-                    decoration:
-                        const InputDecoration(labelText: 'Channel name *'),
+                        decoration: const InputDecoration(
+                          labelText: 'Channel name *',
+                        ),
                     ),
                     second: TextFormField(
                     controller: category,
@@ -970,7 +1227,9 @@ class _ChannelEditorState extends State<_ChannelEditor> {
                   ),
                   const SizedBox(height: 8),
                   AdminLogoPreview(
-                      controller: image, label: 'Channel logo preview'),
+                      controller: image,
+                      label: 'Channel logo preview',
+                    ),
                   const SizedBox(height: 12),
                   TextFormField(
                     controller: order,
@@ -990,7 +1249,9 @@ class _ChannelEditorState extends State<_ChannelEditor> {
                   SwitchListTile(
                     title: const Text('Visible to viewers'),
                     value: active,
-                    onChanged: saving ? null : (value) => setState(() => active = value),
+                      onChanged: saving
+                          ? null
+                          : (value) => setState(() => active = value),
                   ),
                   for (var i = 0; i < lines.length; i++)
                     Card(
@@ -1074,31 +1335,77 @@ class _ChannelEditorState extends State<_ChannelEditor> {
                     onExpansionChanged: (expanded) => _manageLines = expanded,
                     title: const Text('Manage lines'),
                     children: [
-                      for (final line in lines)
+                        for (var i = 0; i < lines.length; i++)
                         ListTile(
+                            key: ObjectKey(lines[i]),
                           title: TextFormField(
-                            controller: line.label,
+                              controller: lines[i].label,
                             enabled: !saving,
                             validator: (v) => (v ?? '').trim().isEmpty
                                 ? 'Enter a line label.'
                                 : null,
                             decoration: const InputDecoration(
-                                labelText: 'Line label *'),
+                                labelText: 'Line label *',
+                              ),
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  tooltip: 'Move line up',
+                                  onPressed: saving || i == 0
+                                      ? null
+                                      : () => moveLine(i, -1),
+                                  icon: const Icon(
+                                    Icons.arrow_upward,
+                                    size: 18,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Move line down',
+                                  onPressed: saving || i == lines.length - 1
+                                      ? null
+                                      : () => moveLine(i, 1),
+                                  icon: const Icon(
+                                    Icons.arrow_downward,
+                                    size: 18,
+                                  ),
                           ),
-                          trailing: IconButton(
+                                IconButton(
                             tooltip: 'Remove line',
-                            onPressed: saving || lines.length == 1 ? null : () => removeLine(line),
+                                  onPressed: saving || lines.length == 1
+                                      ? null
+                                      : () => removeLine(lines[i]),
                             icon: const Icon(Icons.delete_outline),
                           ),
+                              ],
+                            ),
                         ),
+                        Wrap(
+                          spacing: 8,
+                          children: [
                       TextButton.icon(
-                        onPressed: saving || lines.length >= 100 ? null : addLine,
+                              onPressed: saving || lines.length >= 100
+                                  ? null
+                                  : addLine,
                         icon: const Icon(Icons.add),
                         label: const Text('Add line'),
                       ),
+                            TextButton.icon(
+                              onPressed: saving || lines.length >= 100
+                                  ? null
+                                  : bulkImport,
+                              icon: const Icon(Icons.playlist_add),
+                              label: const Text('Bulk add lines'),
+                            ),
                     ],
                   ),
                 ],
-              ))),
-      ));
+                    ),
+                  ],
+                ),
+              ),
+            ),
+    ),
+  );
 }

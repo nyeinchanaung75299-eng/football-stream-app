@@ -1,9 +1,15 @@
 import 'dart:async';
+import '../error_logging.dart';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../viewer_language.dart';
+import '../network_endpoints.dart';
+import '../viewer_helpers.dart';
+import '../viewer_preferences.dart';
+import '../widgets/viewer_settings_section.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -52,6 +58,8 @@ class IOSPlayerPage extends StatefulWidget {
     required this.title,
     required this.matchId,
     this.watchTappedAtMs,
+    this.startPositionSeconds = 0,
+    this.scoreLabel,
     this.sourceUpdates,
     this.onClosed,
   });
@@ -61,6 +69,8 @@ class IOSPlayerPage extends StatefulWidget {
   final String title;
   final String matchId;
   final int? watchTappedAtMs;
+  final int startPositionSeconds;
+  final String? scoreLabel;
   final ValueListenable<int>? sourceUpdates;
   final VoidCallback? onClosed;
 
@@ -89,7 +99,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
           'football-api.nyeinchanaung.us.ci',
           'football-api.nyeinchanaung.ccwu.cc',
           'football-public-api.nyeinchanaung75299-eng.workers.dev',
-          'nca25-live-relay.vercel.app',
+          vercelBackupHost,
           'nca-network-backup-test.vercel.app',
         }.contains(uri.host);
   }
@@ -120,6 +130,12 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
   String? _switchMessage;
   Timer? _switchTimer;
   bool _showResumePrompt = false;
+  bool _controlsLocked = false; // F1#34
+  bool _audioOnly = false; // F1#36
+  Timer? _sleepTimer; // B1#15
+  Timer? _positionSaveTimer; // F1#32
+  bool _seekedToStart = false;
+  double _dimAlpha = 0; // F1#33 brightness swipe overlay
 
   void _announce(String message) {
     if (!mounted) return;
@@ -196,6 +212,34 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     }
 
 
+    // F1#35 remembered aspect for this match/channel.
+    final savedAspect =
+        ViewerPreferences.instance.channelAspect[widget.matchId];
+    if (savedAspect == 'fill') _fitMode = BoxFit.fill;
+    // B1#15 sleep timer from settings.
+    final sleepMinutes = ViewerPreferences.instance.sleepTimerMinutes;
+    if (sleepMinutes > 0) {
+      _sleepTimer = Timer(Duration(minutes: sleepMinutes), () {
+        if (!_disposed) {
+          _userPaused = true;
+          unawaited(_player.pause());
+          _announce('Sleep timer: playback paused.');
+        }
+      });
+    }
+    // F1#32 save highlight position periodically (local only).
+    _positionSaveTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      final seconds = _player.state.position.inSeconds;
+      if (seconds > 10 && widget.matchId.isNotEmpty) {
+        unawaited(ViewerPreferences.instance
+            .saveHighlightPosition(widget.matchId, seconds));
+      }
+      // F3#59 session data estimate while playing.
+      if (_playing) {
+        ViewerPreferences.instance.addSessionDataMb(estimateDataMb(
+            seconds: 10, height: _player.state.height ?? 0));
+      }
+    });
     _listenToPlayer();
     if (widget.sources.isEmpty) {
       // V20: terminal error instead of an opening overlay forever.
@@ -225,6 +269,11 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
         }
         if (value) {
           unawaited(_player.setRate(_userPlaybackRate));
+          if (!_seekedToStart && widget.startPositionSeconds > 0) {
+            _seekedToStart = true;
+            unawaited(_player
+                .seek(Duration(seconds: widget.startPositionSeconds)));
+          }
         }
         if (mounted) {
           setState(() => _playing = value);
@@ -500,7 +549,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
           'football-api.nyeinchanaung.us.ci',
           'football-api.nyeinchanaung.ccwu.cc',
           'football-public-api.nyeinchanaung75299-eng.workers.dev',
-          'nca25-live-relay.vercel.app',
+          vercelBackupHost,
           'nca-network-backup-test.vercel.app',
         }.contains(uri.host) ||
         uri.pathSegments.length != 3 ||
@@ -564,7 +613,8 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       await _player.handle;
       final platform = _player.platform;
       return platform is mk.NativePlayer ? platform : null;
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('ios_player_page', error, stack);
       return null;
     }
   }
@@ -709,7 +759,8 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       _acceptProgress = true;
       await _player.open(media, play: true);
       if (_disposed || token != _playbackToken) return;
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('ios_player_page', error, stack);
       if (!_disposed && token == _playbackToken) {
         await _recoverOrFallback('playback_error');
       }
@@ -748,7 +799,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
           'playback route fallback',
           properties: {
             'route': Uri.tryParse(_routeOverrides[_selectedIndex] ?? '')?.host ==
-                    'nca25-live-relay.vercel.app'
+                    vercelBackupHost
                 ? 'vercel'
                 : 'cloudflare',
           },
@@ -932,10 +983,70 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     await _openLine(picked, userSelected: true);
   }
 
+  Future<void> _playerMenuAction(String action) async {
+    if (action == 'external') {
+      // F1#39 external player (user explicitly chooses to leave NCA).
+      if (widget.sources.isEmpty) return;
+      final url =
+          (widget.sources[_selectedIndex]['url'] ?? '').toString().trim();
+      final uri = Uri.tryParse(url);
+      if (uri == null || uri.scheme != 'https') return;
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+      return;
+    }
+    // F1#42 audio/subtitle track picker from the stream itself.
+    final tracks = _player.state.tracks;
+    if (!mounted) return;
+    if (action == 'audio') {
+      final picked = await showModalBottomSheet<mk.AudioTrack>(
+        context: context,
+        showDragHandle: true,
+        builder: (sheet) => ListView(shrinkWrap: true, children: [
+          for (final track in tracks.audio)
+            ListTile(
+              minTileHeight: 48,
+              title: Text(track.title ?? track.language ?? track.id),
+              onTap: () => Navigator.pop(sheet, track),
+            ),
+          if (tracks.audio.isEmpty)
+            ListTile(
+                title: Text(viewerText(
+                    sheet, 'No audio tracks', 'အသံ track မရှိပါ'))),
+        ]),
+      );
+      if (picked != null) await _player.setAudioTrack(picked);
+    } else if (action == 'subtitle') {
+      final picked = await showModalBottomSheet<mk.SubtitleTrack>(
+        context: context,
+        showDragHandle: true,
+        builder: (sheet) => ListView(shrinkWrap: true, children: [
+          for (final track in tracks.subtitle)
+            ListTile(
+              minTileHeight: 48,
+              title: Text(track.title ?? track.language ?? track.id),
+              onTap: () => Navigator.pop(sheet, track),
+            ),
+          if (tracks.subtitle.isEmpty)
+            ListTile(
+                title: Text(viewerText(
+                    sheet, 'No subtitles', 'စာတန်းထိုး မရှိပါ'))),
+        ]),
+      );
+      if (picked != null) await _player.setSubtitleTrack(picked);
+    }
+  }
+
   @override
   void dispose() {
     _controlsTimer?.cancel();
     _switchTimer?.cancel();
+    _sleepTimer?.cancel();
+    _positionSaveTimer?.cancel();
+    final endSeconds = _player.state.position.inSeconds;
+    if (endSeconds > 10 && widget.matchId.isNotEmpty) {
+      unawaited(ViewerPreferences.instance
+          .saveHighlightPosition(widget.matchId, endSeconds));
+    }
     // Restore the pre-player policy (the app itself has no orientation
     // lock, including after a portrait-only channel).
     unawaited(
@@ -998,17 +1109,66 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
         ),
         actions: [
           TextButton(
-            onPressed: () => setState(() {
-              _fitMode = _fitMode == BoxFit.contain
-                  ? BoxFit.fill
-                  : _fitMode == BoxFit.fill
-                  ? BoxFit.cover
-                  : BoxFit.contain;
-            }),
+            onPressed: () {
+              setState(() {
+                _fitMode = _fitMode == BoxFit.contain
+                    ? BoxFit.fill
+                    : _fitMode == BoxFit.fill
+                    ? BoxFit.cover
+                    : BoxFit.contain;
+              });
+              unawaited(ViewerPreferences.instance.saveChannelAspect(
+                  widget.matchId,
+                  _fitMode == BoxFit.contain ? 'fit' : 'fill'));
+            },
             child: Text(
               _fitLabel,
               style: const TextStyle(color: Colors.white, fontSize: 12),
             ),
+          ),
+          IconButton(
+            tooltip: viewerText(context, 'Lock controls', 'Controls lock'),
+            icon: Icon(_controlsLocked
+                ? Icons.lock_rounded
+                : Icons.lock_open_rounded),
+            onPressed: () =>
+                setState(() => _controlsLocked = !_controlsLocked),
+          ),
+          IconButton(
+            tooltip: viewerText(context, 'Audio only', 'အသံသာ'),
+            icon: Icon(_audioOnly
+                ? Icons.headphones_rounded
+                : Icons.headphones_outlined),
+            onPressed: () => setState(() => _audioOnly = !_audioOnly),
+          ),
+          IconButton(
+            tooltip: viewerText(context, 'Report line', 'Line တိုင်ကြားရန်'),
+            icon: const Icon(Icons.flag_outlined),
+            onPressed: () => showReportBrokenLine(context,
+                matchId: widget.matchId,
+                lineId: widget.sources.isEmpty
+                    ? null
+                    : widget.sources[_selectedIndex]['id']?.toString()),
+          ),
+          PopupMenuButton<String>(
+            tooltip: viewerText(context, 'Audio / subtitles / external',
+                'အသံ / စာတန်း / အပြင် player'),
+            icon: const Icon(Icons.more_vert_rounded),
+            onSelected: _playerMenuAction,
+            itemBuilder: (menuContext) => [
+              PopupMenuItem(
+                  value: 'audio',
+                  child: Text(viewerText(
+                      menuContext, 'Audio track', 'အသံ track'))),
+              PopupMenuItem(
+                  value: 'subtitle',
+                  child: Text(viewerText(
+                      menuContext, 'Subtitles', 'စာတန်းထိုး'))),
+              PopupMenuItem(
+                  value: 'external',
+                  child: Text(viewerText(menuContext,
+                      'Open in external player', 'အပြင် player ဖွင့်ရန်'))),
+            ],
           ),
           IconButton(
             tooltip: _portraitChannel
@@ -1068,19 +1228,117 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                           fill: Colors.black,
                           controls: NoVideoControls,
                           wakelock: true,
-                          pauseUponEnteringBackgroundMode: true,
+                          pauseUponEnteringBackgroundMode: !ViewerPreferences.instance.backgroundPlay,
                           resumeUponEnteringForegroundMode: false,
+                        ),
+                      if (_dimAlpha > 0)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: ColoredBox(
+                                color: Colors.black.withValues(alpha: _dimAlpha)),
+                          ),
+                        ),
+                      if (_audioOnly)
+                        const Positioned.fill(
+                          child: ColoredBox(
+                            color: Colors.black,
+                            child: Center(
+                              child: Icon(Icons.headphones_rounded,
+                                  color: Colors.white54, size: 64),
+                            ),
+                          ),
+                        ),
+                      if (widget.scoreLabel != null &&
+                          !ViewerPreferences.instance.spoilerFree)
+                        Positioned(
+                          top: 12,
+                          left: 12,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: .7),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(widget.scoreLabel!,
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w900)),
+                          ),
+                        ),
+                      if (ViewerPreferences.instance.statsForNerds)
+                        Positioned(
+                          top: 12,
+                          right: 12,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: .7),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              '${_player.state.width ?? '-'}x${_player.state.height ?? '-'} · '
+                              'line ${_selectedIndex + 1}/${widget.sources.length} · '
+                              '${lastVerifiedPublicApiBase == vercelBackupBase ? 'backup route' : 'direct route'}',
+                              style: const TextStyle(
+                                  color: Colors.white, fontSize: 11),
+                            ),
+                          ),
                         ),
                       Positioned.fill(
                         child: GestureDetector(
                           behavior: HitTestBehavior.translucent,
                           onTap: () {
+                            if (_controlsLocked) return;
                             setState(
                                 () => _controlsVisible = !_controlsVisible);
                             if (_controlsVisible) _armControlsAutoHide();
                           },
+                          // F1#33 vertical swipe: right = volume,
+                          // left = brightness (dim overlay).
+                          onVerticalDragUpdate: (details) {
+                            if (_controlsLocked) return;
+                            final width = MediaQuery.sizeOf(context).width;
+                            if (details.globalPosition.dx > width / 2) {
+                              final volume = (_player.state.volume -
+                                      details.delta.dy)
+                                  .clamp(0.0, 100.0);
+                              unawaited(_player.setVolume(volume));
+                            } else {
+                              setState(() => _dimAlpha =
+                                  (_dimAlpha + details.delta.dy / 400)
+                                      .clamp(0.0, 0.85));
+                            }
+                          },
+                          // F1#33 double-tap left/right seek (highlights).
+                          onDoubleTapDown: (details) {
+                            if (_controlsLocked) return;
+                            final width =
+                                MediaQuery.sizeOf(context).width;
+                            final delta =
+                                details.globalPosition.dx < width / 2
+                                    ? const Duration(seconds: -10)
+                                    : const Duration(seconds: 10);
+                            final target =
+                                _player.state.position + delta;
+                            unawaited(_player.seek(
+                                target.isNegative ? Duration.zero : target));
+                          },
                         ),
                       ),
+                      if (_controlsLocked)
+                        Positioned(
+                          bottom: 16,
+                          right: 16,
+                          child: IconButton.filled(
+                            tooltip: viewerText(
+                                context, 'Unlock controls', 'Lock ဖွင့်ရန်'),
+                            icon: const Icon(Icons.lock_rounded),
+                            onPressed: () =>
+                                setState(() => _controlsLocked = false),
+                          ),
+                        ),
                       if (_switchMessage != null)
                         Positioned(
                           top: 12,
@@ -1151,7 +1409,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                             ),
                           ),
                         ),
-                      if (_controlsVisible)
+                      if (_controlsVisible && !_controlsLocked)
                         Positioned(
                           left: 0,
                           right: 0,
@@ -1195,7 +1453,11 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                                   const SizedBox(width: 10),
                                   Text(
                                     _progress?.started == true
-                                        ? viewerText(context, 'Buffering…', 'ဗီဒီယို ခဏစောင့်ပါ…')
+                                        ? (lastVerifiedPublicApiBase == vercelBackupBase
+                                            ? viewerText(context,
+                                                'Buffering on backup connection…',
+                                                'အရန် ချိတ်ဆက်မှုဖြင့် စောင့်နေသည်…')
+                                            : viewerText(context, 'Buffering…', 'ဗီဒီယို ခဏစောင့်ပါ…'))
                                         : viewerText(context, 'Starting stream…', 'ဗီဒီယို ဖွင့်နေပါတယ်…'),
                                     style: const TextStyle(
                                       color: Colors.white,

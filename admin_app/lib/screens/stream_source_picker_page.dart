@@ -1,8 +1,10 @@
+import '../services/error_logging.dart';
 import '../services/admin_identity.dart';
 import 'package:flutter/material.dart';
 
 import '../analytics_service.dart';
 import 'soco_import_page.dart';
+import 'source_sync_health_page.dart';
 import 'live_links_page.dart';
 import '../services/admin_web_source_cache.dart';
 import 'highlights_page.dart';
@@ -31,7 +33,7 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
     try {
       AdminWebSourceCache.bindUser(
           AdminIdentity.userId);
-    } catch (_) {}
+    } catch (error) { logCaughtError('source cache bind', error); }
   }
 
   static const _sources = <_SourceOption>[
@@ -93,6 +95,16 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
                                   builder: (_) => const StreamDetectorPage())),
                           icon: const Icon(Icons.link_rounded),
                           label: const Text('Detect from web page')),
+                      // #25: one tap to OK/Partial/Down source badges.
+                      TextButton.icon(
+                          onPressed: () => Navigator.of(context).push<void>(
+                              MaterialPageRoute(
+                                  settings: const RouteSettings(
+                                      name: '/admin/source-status'),
+                                  builder: (_) =>
+                                      const SourceSyncHealthPage())),
+                          icon: const Icon(Icons.monitor_heart_outlined),
+                          label: const Text('Source status')),
                     ]))),
             if (AdminWebSourceCache.recentSources.isNotEmpty ||
                 AdminWebSourceCache.recentMatchId != null)
@@ -114,7 +126,7 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
                 sliver: SliverGrid(
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                         crossAxisCount: columns,
-                        mainAxisExtent: 64,
+                        mainAxisExtent: 72,
                         crossAxisSpacing: 10,
                         mainAxisSpacing: 10),
                     delegate: SliverChildBuilderDelegate((context, index) {
@@ -140,7 +152,7 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
                                             maxLines: 2,
                                             textAlign: TextAlign.center,
                                             style: const TextStyle(
-                                                fontSize: 14.5, fontWeight: FontWeight.w800))),
+                                                fontSize: 16, fontWeight: FontWeight.w800))),
                                       ]))));
                     }, childCount: _sources.length))),
           ]);

@@ -45,12 +45,12 @@ jobs:
           curl --fail --silent --show-error --max-time 20 \
             https://football-api.nyeinchanaung.us.ci/health
           echo
-          # Fails on a real mismatch once the surface exposes its build
-          # SHA; warns until then. Add --require-sha per surface as each
-          # one starts publishing sha/commit in its health JSON.
+          # Q3-8: the Worker now publishes BUILD_SHA in /health and the
+          # deploy workflow stamps it, so a missing/mismatched SHA is
+          # real drift and fails (surface-unchanged still passes).
           python3 scripts/check_deployed_drift.py \
             https://football-api.nyeinchanaung.us.ci/health \
-            --expected "$EXPECTED_SHA" \
+            --expected "$EXPECTED_SHA" --require-sha \
             --surface-path cloudflare/public-api
       - name: Open or update alert issue on failure
         if: failure()

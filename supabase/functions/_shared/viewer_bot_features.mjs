@@ -7,8 +7,8 @@ const clean = value => safeText(value, 90);
 // T30: viewer strings in English/Myanmar, chosen from Telegram language_code.
 const STRINGS = {
   en: {
-    unsubscribed: 'All your match reminders are cancelled.',
-    forgotten: 'Your reminders and line reports stored by this bot have been deleted.',
+    unsubscribed: 'All your match reminders are cancelled. Favorite-team alerts stay on; manage them in /favs.',
+    forgotten: 'Your reminders, favorite teams and line reports stored by this bot have been deleted.',
     cap: 'You have 50 reminders. Cancel an old reminder in /reminders first.',
     globalCap: 'Reminders are temporarily full. Please try again later.',
     blocked: 'This chat cannot use reminders or reports right now.',
@@ -31,10 +31,28 @@ const STRINGS = {
     lineGone: 'This line is no longer available.',
     moreLines: 'More lines ➡️', prevLines: '⬅️ Previous',
     showingLines: (a, b) => 'Showing lines ' + a + ' of ' + b + '.',
+    reminderSet: (home, away, soon) => '🔔 Reminder set for ' + home + ' vs ' + away +
+      (soon ? '. Kickoff is near, so it will arrive on the next pulse (within ~5 minutes).'
+            : '. We will send it about 10 minutes before kickoff.') +
+      '\n/reminders to manage; /unsubscribe to stop all.',
+    openMatch: 'Open match', cancelReminder: 'Cancel reminder',
+    watchMatch: 'Watch match',
+    kickoffSoon: (home, away) => home + ' vs ' + away + ' is about to kick off!',
+    favUsage: '⭐ Favorite team alert (opt-in): send /fav <team name>, e.g. /fav Arsenal.\nWe alert you before that team\'s published matches. /favs lists yours (max 10).',
+    favAdded: (name) => '⭐ Favorite added: ' + name + '. We will alert you before their published matches. /favs to manage.',
+    favSavedTyped: (name) => '⭐ Favorite saved: ' + name + '. No upcoming published match has this exact team name yet, so check the spelling matches the fixture list.',
+    favExists: (name) => '⭐ ' + name + ' is already in your favorites. /favs to manage.',
+    favCap: 'You have 10 favorite teams. Remove one in /favs first.',
+    favPick: 'Which team did you mean? Tap one:',
+    favNone: 'No favorite teams yet. Add one with /fav <team name>, e.g. /fav Arsenal.',
+    favListTitle: (n) => '⭐ Your favorite teams (' + n + '/10). Tap ❌ to remove:',
+    favRemoved: (name) => '⭐ Removed favorite: ' + name + '.',
+    favNotFound: 'That favorite team was not found. /favs lists yours.',
+    unfavUsage: 'Send /unfav <team name>, or remove from /favs.',
   },
   my: {
-    unsubscribed: 'သင်၏ ပွဲသတိပေးချက်အားလုံး ပယ်ဖျက်ပြီးပါပြီ။',
-    forgotten: 'ဤ bot တွင် သိမ်းထားသော သင်၏ သတိပေးချက်နှင့် report များ ဖျက်ပြီးပါပြီ။',
+    unsubscribed: 'သင်၏ ပွဲသတိပေးချက်အားလုံး ပယ်ဖျက်ပြီးပါပြီ။ ကြိုက်သောအသင်း သတိပေးချက်များ ဆက်ရှိနေပါမည်၊ /favs တွင် စီမံနိုင်ပါသည်။',
+    forgotten: 'ဤ bot တွင် သိမ်းထားသော သင်၏ သတိပေးချက်၊ ကြိုက်သောအသင်းနှင့် report များ ဖျက်ပြီးပါပြီ။',
     cap: 'သတိပေးချက် ၅၀ ခု ပြည့်နေပါပြီ။ /reminders တွင် အဟောင်းတစ်ခု အရင် ပယ်ဖျက်ပါ။',
     globalCap: 'သတိပေးချက်များ ခေတ္တပြည့်နေပါပြီ။ နောက်မှ ထပ်ကြိုးစားပါ။',
     blocked: 'ဤ chat သည် ယခု သတိပေးချက်/report သုံး၍မရပါ။',
@@ -42,7 +60,7 @@ const STRINGS = {
     reportGlobalCap: 'Report များ ခေတ္တပြည့်နေပါပြီ။ နောက်မှ ထပ်ကြိုးစားပါ။',
     tryLater: 'ခေတ္တ မရနိုင်ပါ။ နောက်မှ ထပ်ကြိုးစားပါ။',
     remindersTitle: (n) => 'သတိပေးချက် ' + n + ' ခု ရှိပါသည်။ /today သို့မဟုတ် /schedule တွင် ပွဲရွေးပြီး ထပ်ထည့်နိုင်ပါသည်။\n/unsubscribe ဖြင့် အားလုံး ပယ်ဖျက်နိုင်ပါသည်။',
-    noReminders: 'သတိပေးချက် မရှိသေးပါ။ /today သို့မဟုတ် /schedule တွင် ပွဲရွေးပြီး Remind me ကို နှိပ်ပါ။',
+    noReminders: 'သတိပေးချက် မရှိသေးပါ။ /today သို့မဟုတ် /schedule တွင် ပွဲရွေးပြီး 🔔 သတိပေးပါ ကို နှိပ်ပါ။',
     cancelBtn: 'ပယ်ဖျက်ရန်',
     cancelled: 'သတိပေးချက် ပယ်ဖျက်ပြီးပါပြီ။',
     alreadyGone: 'ထိုသတိပေးချက် မရှိတော့ပါ။',
@@ -57,9 +75,32 @@ const STRINGS = {
     lineGone: 'ဤ line မရနိုင်တော့ပါ။',
     moreLines: 'Line များ ထပ်ကြည့်ရန် ➡️', prevLines: '⬅️ အရင်',
     showingLines: (a, b) => 'Line ' + a + ' / ' + b + ' ပြထားပါသည်။',
+    reminderSet: (home, away, soon) => '🔔 ' + home + ' vs ' + away + ' အတွက် သတိပေးချက် ထားပြီးပါပြီ။' +
+      (soon ? ' ပွဲစရန် နီးနေသဖြင့် နောက် pulse (၅ မိနစ်အတွင်း) တွင် ပို့ပါမည်။'
+            : ' ပွဲမစမီ ၁၀ မိနစ်ခန့်အလိုတွင် ပို့ပါမည်။') +
+      '\n/reminders တွင် စီမံနိုင်ပြီး /unsubscribe ဖြင့် အားလုံး ရပ်နိုင်ပါသည်။',
+    openMatch: 'ပွဲကြည့်ရန်', cancelReminder: 'သတိပေးချက် ပယ်ဖျက်ရန်',
+    watchMatch: 'ပွဲကြည့်ရန်',
+    kickoffSoon: (home, away) => home + ' vs ' + away + ' ပွဲ စတော့မည်!',
+    favUsage: '⭐ ကြိုက်သောအသင်း သတိပေးချက် (opt-in): /fav <အသင်းအမည်> ပို့ပါ၊ ဥပမာ /fav Arsenal။\nထိုအသင်း၏ publish လုပ်ထားသော ပွဲများမစမီ သတိပေးပါမည်။ /favs တွင် စာရင်းကြည့်နိုင်ပါသည် (အများဆုံး ၁၀ သင်း)။',
+    favAdded: (name) => '⭐ ကြိုက်သောအသင်း ထည့်ပြီးပါပြီ: ' + name + '။ ၎င်းတို့၏ publish လုပ်ထားသော ပွဲများမစမီ သတိပေးပါမည်။ /favs တွင် စီမံနိုင်ပါသည်။',
+    favSavedTyped: (name) => '⭐ သိမ်းပြီးပါပြီ: ' + name + '။ လာမည့် publish ပွဲများတွင် ဤအသင်းအမည် အတိအကျ မတွေ့သေးပါ၊ ပွဲစာရင်းထဲက အမည်နှင့် ကိုက်မကိုက် စစ်ပါ။',
+    favExists: (name) => '⭐ ' + name + ' သည် ကြိုက်သောအသင်းစာရင်းတွင် ရှိပြီးသားဖြစ်သည်။ /favs တွင် စီမံနိုင်ပါသည်။',
+    favCap: 'ကြိုက်သောအသင်း ၁၀ သင်း ပြည့်နေပါပြီ။ /favs တွင် တစ်ခုအရင် ဖယ်ပါ။',
+    favPick: 'ဘယ်အသင်းကို ဆိုလိုတာလဲ? တစ်ခုကို နှိပ်ပါ:',
+    favNone: 'ကြိုက်သောအသင်း မရှိသေးပါ။ /fav <အသင်းအမည်> ဖြင့် ထည့်ပါ၊ ဥပမာ /fav Arsenal။',
+    favListTitle: (n) => '⭐ ကြိုက်သောအသင်းများ (' + n + '/10)။ ဖယ်ရန် ❌ ကို နှိပ်ပါ:',
+    favRemoved: (name) => '⭐ ကြိုက်သောအသင်း ဖယ်ပြီးပါပြီ: ' + name + '။',
+    favNotFound: 'ထိုကြိုက်သောအသင်း မတွေ့ပါ။ /favs တွင် စာရင်းကြည့်ပါ။',
+    unfavUsage: '/unfav <အသင်းအမည်> ပို့ပါ၊ သို့မဟုတ် /favs မှ ဖယ်ပါ။',
   },
 };
 export const viewerStrings = lang => STRINGS[lang === 'my' ? 'my' : 'en'];
+// #29: favorite-team matching key. Letters/numbers/spaces only, so the
+// key is safe inside PostgREST in.() lists and callback-free storage.
+export const normalizeTeam = value => String(value || '')
+  .toLowerCase().replace(/[^\p{L}\p{N} ]/gu, ' ')
+  .replace(/\s+/g, ' ').trim().slice(0, 60);
 // T14: only a missing RPC (pre-migration) may use the racy fallback; any
 // other RPC failure is a real DB problem and must surface as try-later.
 export const isMissingRpc = error =>
@@ -121,6 +162,87 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
     return {text:t.remindersTitle(rows.length)+'\n'+(current+1)+'/'+pages,
       keyboard:{inline_keyboard:keyboard}};
   }
+  // #29 favorite-team alerts (opt-in, max 10/chat). Storage is the
+  // nca_viewer_favorites table; every path tolerates it being absent
+  // (pre-migration) by surfacing try-later instead of crashing.
+  async function favorites(chatId) {
+    return db('nca_viewer_favorites?select=team_key,team_name,language_code' +
+      '&chat_id=eq.' + chatId + '&order=created_at.asc&limit=10');
+  }
+  async function addFavorite(chatId, name, lang, t, typedOnly = false) {
+    const display = clean(name).slice(0, 60);
+    const key = normalizeTeam(display);
+    if (key.length < 2) return {text: t.favUsage};
+    const existing = await favorites(chatId);
+    if (existing.some(f => f.team_key === key))
+      return {text: t.favExists(display)};
+    if (existing.length >= 10) return {text: t.favCap};
+    const inserted = await db(
+      'nca_viewer_favorites?on_conflict=chat_id,team_key', 'POST',
+      {chat_id: chatId, team_key: key, team_name: display,
+       language_code: lang === 'my' ? 'my' : 'en'},
+      'resolution=ignore-duplicates,return=representation');
+    if (Array.isArray(inserted) && !inserted.length)
+      return {text: t.favExists(display)};
+    return {text: typedOnly ? t.favSavedTyped(display) : t.favAdded(display)};
+  }
+  async function favCommand(chatId, query, lang, t) {
+    const wanted = normalizeTeam(query);
+    if (wanted.length < 2) return {text: t.favUsage};
+    // Resolve against upcoming published fixtures so /fav arsenal saves
+    // the canonical "Arsenal"; ambiguous partials offer tap choices.
+    let teams = [];
+    try {
+      const nowMs = clock().valueOf();
+      const rows = await db('matches?select=home_team,away_team' +
+        '&is_active=eq.true&is_featured=eq.true&publish_state=eq.published' +
+        '&deleted_at=is.null&is_finished=eq.false' +
+        '&and=(kickoff_at.gte.' + new Date(nowMs - 86400000).toISOString() +
+        ',kickoff_at.lte.' + new Date(nowMs + 14 * 86400000).toISOString() + ')' +
+        '&order=kickoff_at.asc&limit=200');
+      teams = [...new Set(rows.flatMap(m => [m.home_team, m.away_team])
+        .map(name => clean(name)).filter(Boolean))];
+    } catch (_) { teams = []; }
+    const exact = teams.find(name => normalizeTeam(name) === wanted);
+    if (exact) return addFavorite(chatId, exact, lang, t);
+    const partial = teams.filter(name => {
+      const key = normalizeTeam(name);
+      return key.length >= 3 && (key.includes(wanted) || wanted.includes(key));
+    });
+    if (partial.length === 1) return addFavorite(chatId, partial[0], lang, t);
+    if (partial.length > 1) {
+      const buttons = partial.slice(0, 8)
+        .filter(name => new TextEncoder().encode('favadd:' + name).length <= 64)
+        .map(name => [{text: '⭐ ' + name.slice(0, 50),
+                       callback_data: 'favadd:' + name}]);
+      if (buttons.length)
+        return {text: t.favPick, keyboard: {inline_keyboard: buttons}};
+    }
+    return addFavorite(chatId, query, lang, t, true);
+  }
+  async function favsList(chatId, t) {
+    const rows = await favorites(chatId);
+    if (!rows.length) return {text: t.favNone};
+    const keyboard = [];
+    for (const row of rows) {
+      const digest = await crypto.subtle.digest('SHA-256',
+        new TextEncoder().encode(row.team_key));
+      const hash = [...new Uint8Array(digest)]
+        .map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
+      keyboard.push([{text: '❌ ' + clean(row.team_name).slice(0, 50),
+                      callback_data: 'unfav:' + hash}]);
+    }
+    return {text: t.favListTitle(rows.length),
+      keyboard: {inline_keyboard: keyboard}};
+  }
+  async function removeFavorite(chatId, key, t) {
+    const rows = await favorites(chatId);
+    const row = rows.find(f => f.team_key === key);
+    if (!row) return {text: t.favNotFound};
+    await db('nca_viewer_favorites?chat_id=eq.' + chatId +
+      '&team_key=eq.' + encodeURIComponent(key), 'DELETE');
+    return {text: t.favRemoved(clean(row.team_name))};
+  }
   async function handle(rawInput, chatId, lang = 'en') {
     const t = viewerStrings(lang);
     // T3-21: Telegram autocomplete appends @BotName; strip it.
@@ -129,7 +251,41 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
       // T26: delete-my-data for everything this bot stores per chat.
       await db('nca_viewer_reminders?chat_id=eq.'+chatId,'DELETE');
       await db('nca_viewer_reports?chat_id=eq.'+chatId,'DELETE');
+      await db('nca_viewer_favorites?chat_id=eq.'+chatId,'DELETE')
+        .catch(() => {}); // pre-migration table absent
       return {text:t.forgotten};
+    }
+    // #29 favorite teams. Pre-migration (table absent) => try-later.
+    try {
+      if (raw === '/favs') return await favsList(chatId, t);
+      if (raw.startsWith('favadd:'))
+        return await addFavorite(chatId, raw.slice(7), lang, t);
+      if (raw.startsWith('unfav:')) {
+        const rows = await favorites(chatId);
+        for (const row of rows) {
+          const digest = await crypto.subtle.digest('SHA-256',
+            new TextEncoder().encode(row.team_key));
+          const hash = [...new Uint8Array(digest)]
+            .map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
+          if (hash === raw.slice(6))
+            return await removeFavorite(chatId, row.team_key, t);
+        }
+        return {text: t.favNotFound};
+      }
+      const favTyped = raw.match(/^\/(fav|unfav)(?:\s+([\s\S]+))?$/);
+      if (favTyped) {
+        const query = (favTyped[2] || '').trim();
+        if (favTyped[1] === 'fav')
+          return query ? await favCommand(chatId, query, lang, t)
+                       : {text: t.favUsage};
+        return query ? await removeFavorite(chatId, normalizeTeam(query), t)
+                     : {text: t.unfavUsage};
+      }
+    } catch (_) {
+      if (/^\/(fav|favs|unfav)(\s|$)/.test(raw) ||
+          raw.startsWith('favadd:') || raw.startsWith('unfav:'))
+        return {text: t.tryLater};
+      throw _;
     }
     if (raw==='/reminders' || raw==='/unsubscribe') {
       if (raw==='/unsubscribe') {
@@ -145,7 +301,12 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
     const [,kind,id]=action;
     if (kind==='remind' || kind==='cancel') {
       if (kind==='cancel') {
-        const deleted=await db('nca_viewer_reminders?chat_id=eq.'+chatId+'&match_id=eq.'+id,'DELETE');
+        // #29: tombstone (delivered_at) instead of DELETE, so the
+        // favorite-team scan cannot recreate a reminder the user just
+        // cancelled for the same match. Re-reminding resets it via RPC.
+        const deleted=await db('nca_viewer_reminders?chat_id=eq.'+chatId+
+          '&match_id=eq.'+id+'&delivered_at=is.null','PATCH',
+          {delivered_at:clock().toISOString(),retry_after:null});
         return {text:Array.isArray(deleted)&&deleted.length?t.cancelled:t.alreadyGone};
       }
       const fixture=await match(id);
@@ -177,12 +338,15 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
           chat_id:chatId,match_id:id,due_at:dueAt,
         },'resolution=ignore-duplicates,return=representation');
       }
+      // NEW-T5: remember the chat language so the pulse message/button
+      // are localized too. Pre-migration column absent => ignored.
+      await db('nca_viewer_reminders?chat_id=eq.'+chatId+'&match_id=eq.'+id,
+        'PATCH',{language_code:lang==='my'?'my':'en'}).catch(()=>{});
       const soon = kickoff - clock().valueOf() <= 10*60000;
-      return {text:'🔔 Reminder set for '+clean(fixture.home_team)+' vs '+clean(fixture.away_team)+
-        (soon ? '. Kickoff is near, so it will arrive on the next pulse (within ~2 minutes).'
-              : '. We will send it about 10 minutes before kickoff.')+
-        '\n/reminders to manage; /unsubscribe to stop all.',
-        keyboard:{inline_keyboard:[[{text:'Open match',url:site+'?match='+id},{text:'Cancel reminder',callback_data:'cancel:'+id}]]}};
+      return {text:t.reminderSet(clean(fixture.home_team),
+          clean(fixture.away_team), soon),
+        keyboard:{inline_keyboard:[[{text:t.openMatch,url:site+'?match='+id},
+          {text:t.cancelReminder,callback_data:'cancel:'+id}]]}};
     }
     if (kind==='report') {
       const channels=await db('channels?select=id,name&id=eq.'+id+'&is_active=eq.true&limit=1');
@@ -259,18 +423,87 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
     }
     if (!env.TG_VIEWER_BOT_TOKEN) return Response.json({error:'Bot not configured'}, {status:503});
     const now=clock();
-    const dueQuery='nca_viewer_reminders?select=chat_id,match_id&delivered_at=is.null&due_at=lte.'+
-      now.toISOString()+'&or=(retry_after.is.null,retry_after.lt.'+now.toISOString()+')&order=due_at.asc&limit=20';
-    let rows;
-    try { rows=await db(dueQuery+'&blocked_at=is.null'); }
-    catch (_) { rows=await db(dueQuery); } // pre-migration column absent
-    let delivered=0;
+    // #29: favorite-team scan first. Matches kicking off within
+    // [-4m,+15m] get a due-now reminder row per opted-in chat
+    // (ignore-duplicates: an existing manual reminder, a delivered
+    // one, or a cancelled tombstone all suppress a second alert).
+    // The delivery loop below then sends it in this same pulse.
+    // Pre-migration (favorites table absent) this is a silent no-op.
+    let favoriteQueued=0;
+    try {
+      const from=new Date(now.valueOf()-4*60000).toISOString();
+      const to=new Date(now.valueOf()+15*60000).toISOString();
+      const soon=await db('matches?select=id,home_team,away_team,kickoff_at'+
+        '&is_active=eq.true&is_featured=eq.true&publish_state=eq.published'+
+        '&deleted_at=is.null&is_finished=eq.false'+
+        '&and=(kickoff_at.gte.'+from+',kickoff_at.lte.'+to+')'+
+        '&order=kickoff_at.asc&limit=50');
+      if (soon.length) {
+        const keys=[...new Set(soon.flatMap(m=>
+          [normalizeTeam(m.home_team),normalizeTeam(m.away_team)]))]
+          .filter(k=>k.length>=2);
+        const favs=keys.length ? await db(
+          'nca_viewer_favorites?select=chat_id,team_key,language_code'+
+          '&team_key=in.('+keys.map(k=>encodeURIComponent('"'+k+'"')).join(',')+
+          ')&limit=1000') : [];
+        const inserts=[];
+        for (const m of soon) {
+          const matchKeys=new Set([normalizeTeam(m.home_team),
+            normalizeTeam(m.away_team)]);
+          for (const f of favs) {
+            if (!matchKeys.has(f.team_key)) continue;
+            inserts.push({chat_id:f.chat_id,match_id:m.id,
+              due_at:now.toISOString(),
+              language_code:f.language_code==='en'?'en':'my'});
+            if (inserts.length>=1000) break;
+          }
+          if (inserts.length>=1000) break;
+        }
+        // One bulk insert; conflicts (manual/delivered/cancelled rows)
+        // are ignored per-row by PostgREST resolution.
+        if (inserts.length) {
+          const inserted=await db(
+            'nca_viewer_reminders?on_conflict=chat_id,match_id',
+            'POST',inserts,'resolution=ignore-duplicates,return=representation');
+          favoriteQueued=Array.isArray(inserted)?inserted.length:0;
+        }
+      }
+    } catch (_) {
+      console.error(JSON.stringify({event:'viewer_favorite_scan_failed'}));
+    }
+    // NEW-T2: drain the backlog inside one pulse instead of 20/pulse
+    // (5-minute cadence meant >100 due reminders for one popular match
+    // arrived after kickoff). Batches of 100 until the time budget or
+    // an empty/short batch; claimed rows set retry_after=+2m so the
+    // next batch query cannot re-fetch rows already handled here.
+    let delivered=0, processed=0;
     const started=performance.now();
+    const fixtureCache=new Map();
+    const fixtureFor=async id=>{
+      if (!fixtureCache.has(id)) fixtureCache.set(id,match(id));
+      try { return await fixtureCache.get(id); }
+      catch (error) { fixtureCache.delete(id); throw error; }
+    };
+    for (let batch=0; batch<20 && performance.now()-started<38000; batch++) {
+    const dueBase='nca_viewer_reminders?delivered_at=is.null&due_at=lte.'+
+      now.toISOString()+'&or=(retry_after.is.null,retry_after.lt.'+
+      now.toISOString()+')&order=due_at.asc&limit=100';
+    let rows;
+    try { rows=await db('nca_viewer_reminders?select=chat_id,match_id,language_code&'+
+      dueBase.split('?')[1]+'&blocked_at=is.null'); }
+    catch (_) {
+      try { rows=await db('nca_viewer_reminders?select=chat_id,match_id&'+
+        dueBase.split('?')[1]+'&blocked_at=is.null'); }
+      catch (_) { rows=await db('nca_viewer_reminders?select=chat_id,match_id&'+
+        dueBase.split('?')[1]); } // pre-migration columns absent
+    }
+    if (!rows.length) break;
+    processed+=rows.length;
     const queue=[...rows];
     const workers=Array.from({length:Math.min(8,queue.length)},async()=>{
     while(queue.length){
       const r=queue.shift();
-      if (performance.now()-started>35000) return;
+      if (performance.now()-started>38000) return;
       const path='nca_viewer_reminders?chat_id=eq.'+r.chat_id+'&match_id=eq.'+r.match_id;
       try {
       // Claim a short delivery lease so overlapping scheduler calls cannot send twice.
@@ -278,7 +511,7 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
       const claim=await db(path+'&delivered_at=is.null&or=(retry_after.is.null,retry_after.lt.'+now.toISOString()+')','PATCH',
         {retry_after:new Date(now.valueOf()+2*60000).toISOString()});
       if (!claim.length) continue;
-        const fixture=await match(r.match_id);
+        const fixture=await fixtureFor(r.match_id);
         if (!fixture) {
           // T3-24: unfeatured/unpublished is not "gone" -- keep the
           // reminder until kickoff in case it is re-featured.
@@ -299,11 +532,15 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
           await db(path,'PATCH',{due_at:new Date(new Date(fixture.kickoff_at).valueOf()-10*60000).toISOString(),retry_after:null});
           continue;
         }
+        // NEW-T5: localized message/button; legacy rows without a
+        // stored language default to Myanmar (primary audience).
+        const rt=viewerStrings(r.language_code==='en'?'en':'my');
         const result=await telegramApiFetch(fetcher,env.TG_VIEWER_BOT_TOKEN,'sendMessage',{
           method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(8000),
-          body:JSON.stringify({chat_id:r.chat_id,text:'🔔 '+clean(fixture.home_team)+' vs '+clean(fixture.away_team)+
+          body:JSON.stringify({chat_id:r.chat_id,text:'🔔 '+
+            rt.kickoffSoon(clean(fixture.home_team),clean(fixture.away_team))+
             '\n'+new Date(fixture.kickoff_at).toLocaleString('en-GB',{timeZone:'Asia/Yangon'})+' MMT',
-            reply_markup:{inline_keyboard:[[{text:'Watch match',url:site+'?match='+r.match_id}]]}}),
+            reply_markup:{inline_keyboard:[[{text:rt.watchMatch,url:site+'?match='+r.match_id}]]}}),
         });
         const json=await readLimitedJson(result,{limit:262144,fallback:null});
         if (result.status===403) {
@@ -332,7 +569,10 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
     }
     });
     await Promise.allSettled(workers);
-    console.log(JSON.stringify({event:'viewer_reminder_pulse',due:rows.length,delivered}));
+    if (rows.length<100) break;
+    }
+    console.log(JSON.stringify({event:'viewer_reminder_pulse',
+      due:processed,delivered,favorite_queued:favoriteQueued}));
     return Response.json({ok:true,delivered});
   }
   return {handle,pulse};

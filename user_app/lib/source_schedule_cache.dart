@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'error_logging.dart';
 import 'football_english.dart';
 
 class SourceScheduleCache {
@@ -71,7 +72,9 @@ class SourceScheduleCache {
       final written = await prefs.setString(_cacheKey(source), encoded);
       // V3-41: only remember the snapshot after a successful write.
       if (written) _lastEncoded[source] = contentKey;
-    } catch (_) {}
+    } catch (error, stack) {
+      logCaughtError('schedule cache write', error, stack);
+    }
   }
 
   static Future<List<Map<String, dynamic>>?> load(String requested) async {
@@ -108,7 +111,8 @@ class SourceScheduleCache {
             return kickoff == null || kickoff.isAfter(cutoff);
           })
           .toList();
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('source_schedule_cache', error, stack);
       return null;
     }
   }

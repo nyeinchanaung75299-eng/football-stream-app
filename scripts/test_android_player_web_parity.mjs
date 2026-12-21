@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
 
 const native = readFileSync('user_app/android_patch/NativePlayerActivity.kt','utf8');
-const web = readFileSync('user_app/web/index.html','utf8');
+const web = readFileSync('user_app/web/index.html','utf8') + readFileSync('user_app/web/player.js','utf8');
 const embedded = readFileSync('scripts/fixtures/embedded_player.html','utf8');
 
 test('Android portrait player is top-aligned and landscape header overlays picture', () => {
@@ -107,9 +108,13 @@ test('Web and embedded variants show overlay-only lines with no reserved rail st
 
 const workflow=readFileSync('.github/workflows/build-apks.yml','utf8');
 test('Viewer and Admin release version codes are above older installed build 32748', () => {
-  const matches=[...workflow.matchAll(/BUILD_NUMBER=\$\(\(42000 \+ GITHUB_RUN_NUMBER\)\)/g)];
+  // Q3-36: formula lives in scripts/version_code.py (single source);
+  // both app builds must call it with the run number.
+  const matches=[...workflow.matchAll(/BUILD_NUMBER=\$\(python3 \.\.\/scripts\/version_code\.py "\$GITHUB_RUN_NUMBER"\)/g)];
   assert.equal(matches.length,2);
-  assert.ok(42000+1>32748); // Q3-10 arm64-only base
+  const firstBuild=Number(execFileSync('python3',['scripts/version_code.py','1'],{encoding:'utf8'}));
+  assert.equal(firstBuild,42001); // Q3-10 arm64-only base 42000
+  assert.ok(firstBuild>32748);
   assert.match(workflow,/verify_android_update_signing\.py/);
 });
 

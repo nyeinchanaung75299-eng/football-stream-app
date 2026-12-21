@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'error_logging.dart';
 import 'dart:convert';
 import 'package:flutter/foundation.dart' show debugPrint;
 
@@ -73,7 +74,8 @@ Future<String?> _restorePersistedSelection(String direct) async {
     _selectedForDirect = direct;
     _selectedVpn = currentVpn;
     return base;
-  } catch (_) {
+  } catch (error, stack) {
+      logCaughtError('backend_endpoint', error, stack);
     return null;
   }
 }
@@ -169,7 +171,8 @@ Future<String> resolveSupabaseUrl({
           _rememberSelection(candidate.base, normalizedDirect);
           completer.complete(candidate.base);
         }
-      } catch (_) {
+      } catch (error, stack) {
+      logCaughtError('backend_endpoint', error, stack);
         // Another relay/direct candidate may still work.
       } finally {
         client.close();

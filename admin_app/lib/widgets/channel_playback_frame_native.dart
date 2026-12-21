@@ -2,8 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 class ChannelPlaybackFrame extends StatelessWidget {
-  const ChannelPlaybackFrame({super.key,required this.html,required this.nonce,required this.onResult});
+  const ChannelPlaybackFrame({super.key,required this.html,required this.nonce,required this.onResult,this.config});
   final String html,nonce;
+  final Map<String,dynamic>? config; // web-only postMessage config (W3-17)
   final ValueChanged<Map<String,dynamic>> onResult;
   @override
   Widget build(BuildContext context)=>InAppWebView(

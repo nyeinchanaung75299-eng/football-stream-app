@@ -548,6 +548,55 @@ do $$ begin
  exception when insufficient_privilege then null;end;
 end $$;
 reset role;
+
+-- Improvements backend: app controls, line reports, health kick (20261222).
+set local role authenticated;
+select set_config('request.jwt.claim.sub','20000000-0000-0000-0000-000000000001',true);
+do $$ declare payload jsonb; begin
+ if not public.is_admin() then raise exception 'Admin fixture lost'; end if;
+ payload:=public.set_source_kill_switch('cola',true,'ခဏပိတ်ထားသည်','Paused',now()+interval '1 hour');
+ if payload->'kill_switches'->'cola'->>'disabled'<>'true' then raise exception 'Kill switch not applied'; end if;
+ payload:=public.set_announcement_banner('ကြေညာချက်','Notice','info',null,null,true);
+ if payload->'banner'->>'message_en'<>'Notice' then raise exception 'Banner not applied'; end if;
+end $$;
+reset role;
+set local role anon;
+do $$ declare payload jsonb; begin
+ payload:=public.get_app_controls();
+ if payload->'kill_switches'->'cola'->>'reason_en'<>'Paused' then raise exception 'Anon controls missing kill reason'; end if;
+ if has_function_privilege('anon','public.set_source_kill_switch(text,boolean,text,text,timestamptz)','execute')
+  or has_function_privilege('anon','public.verify_gateway_secret(text,text)','execute')
+  or has_function_privilege('anon','public.submit_line_report(text,text,text,uuid,uuid,uuid,uuid,text,text,text)','execute')
+ then raise exception 'Improvements mutation exposed to anon'; end if;
+end $$;
+reset role;
+set local role service_role;
+do $$ declare result text; begin
+ if not public.verify_gateway_secret('local-test-gateway','read') then raise exception 'Gateway verify rejected fixture secret'; end if;
+ if public.verify_gateway_secret('wrong-secret','read') then raise exception 'Gateway verify accepted wrong secret'; end if;
+ result:=public.submit_line_report('local-test-gateway',repeat('a',64),'cola:fixture-1','buffering','cola',null,null,null,null,'9.8.38','cloudflare');
+ if result<>'ok' then raise exception 'Line report rejected: %',result; end if;
+ result:=public.submit_line_report('local-test-gateway',repeat('a',64),'cola:fixture-1','buffering','cola',null,null,null,null,'9.8.38','cloudflare');
+ if result<>'duplicate' then raise exception 'Line report dedup failed: %',result; end if;
+ if not (select prosecdef from pg_proc where pronamespace='public'::regnamespace and proname='request_channel_health_worker')
+  then raise exception 'Health worker kick is not security definer'; end if;
+ if not has_function_privilege('service_role','public.request_channel_health_worker()','execute')
+  then raise exception 'service_role cannot kick health worker'; end if;
+end $$;
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claim.sub','20000000-0000-0000-0000-000000000001',true);
+do $$ declare inbox jsonb; resolved integer; begin
+ inbox:=public.admin_line_report_inbox(50,false);
+ if not exists(select from jsonb_array_elements(inbox) r where r->>'target_key'='cola:fixture-1' and (r->>'reports')::int=1)
+  then raise exception 'Report inbox missing fixture group'; end if;
+ if inbox::text like '%'||repeat('a',64)||'%' then raise exception 'Report inbox leaked reporter hash'; end if;
+ resolved:=public.resolve_line_reports('cola:fixture-1','fixture resolved');
+ if resolved<>1 then raise exception 'Resolve count wrong: %',resolved; end if;
+ perform public.set_source_kill_switch('cola',false,null,null,null);
+ perform public.clear_announcement_banner();
+end $$;
+reset role;
 update auth.users set banned_until = now() + interval '1 hour'
   where id = '20000000-0000-0000-0000-000000000001';
 set local role authenticated;

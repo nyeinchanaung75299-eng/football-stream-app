@@ -46,8 +46,8 @@ void main() {
   });
 
   test('Admin fonts never shrink below design size', () {
-    expect(AppTheme.minTextScale, greaterThanOrEqualTo(1.0));
-    expect(AppTheme.maxTextScale, lessThanOrEqualTo(1.4));
+    expect(AppTheme.minTextScale, greaterThanOrEqualTo(1.15));
+    expect(AppTheme.maxTextScale, lessThanOrEqualTo(1.45));
     final theme = AppTheme.light();
     expect(theme.textTheme.bodyMedium!.fontSize, greaterThanOrEqualTo(15));
     expect(theme.textTheme.bodySmall!.fontSize, greaterThanOrEqualTo(13));

@@ -25,7 +25,7 @@ jobs:
     name: Compare cold/warm first Flutter frames, P50/P95 and bytes
     if: github.event_name != 'pull_request' || github.event.label.name == 'perf'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     env:
       BASELINE_SHA_INPUT: ${{ inputs.baseline_sha }}
       NCA_BENCHMARK_SAMPLES: '10'
@@ -65,6 +65,9 @@ jobs:
           fi
           echo "Baseline SHA: $BASELINE_SHA"
           git cat-file -e "${BASELINE_SHA}^{commit}"
+          # Q3-14: a baseline equal to HEAD measures noise, not a change.
+          test "$BASELINE_SHA" != "$(git rev-parse HEAD)"
+          git merge-base --is-ancestor "$BASELINE_SHA" HEAD
           git worktree add --detach /tmp/nca-web-before "$BASELINE_SHA"
           echo "Baseline: $(git -C /tmp/nca-web-before rev-parse HEAD)"
           echo "Candidate: $(git rev-parse HEAD)"

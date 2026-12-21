@@ -113,7 +113,8 @@ jobs:
             exit 1
           fi
           npm ci
-          npm run deploy
+          # Q3-8: stamp the deployed SHA for drift-check /health.
+          npx wrangler deploy --keep-vars --var "BUILD_SHA:$GITHUB_SHA"
 
       - name: Post-deploy health smoke (Q2-28)
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

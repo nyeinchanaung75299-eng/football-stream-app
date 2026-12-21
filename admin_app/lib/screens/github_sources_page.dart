@@ -1,3 +1,4 @@
+import '../services/error_logging.dart';
 import 'dart:convert';
 import '../widgets/admin_feedback.dart';
 
@@ -149,7 +150,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
         {'url': 'https://github.com/$repository'},
       );
       mapping = source['mapping'] as Map?;
-    } catch (_) {}
+    } catch (error) { logCaughtError('github mapping load', error); }
     if (!mounted) return;
     await _change(
       'github_remove',

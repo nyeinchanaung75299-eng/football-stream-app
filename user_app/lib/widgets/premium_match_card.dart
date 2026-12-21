@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../app_theme.dart';
 import '../myanmar_time.dart';
 import '../viewer_language.dart';
+import '../viewer_helpers.dart';
 import 'resilient_logo.dart';
 import 'package:intl/intl.dart';
 
@@ -297,19 +298,22 @@ class _Team extends StatelessWidget {
               color: colors.outlineVariant.withValues(alpha: .28),
             ),
           ),
+          // F2#53 initials placeholder when no logo loads.
           child: hasLogo
               ? ResilientLogo(
                   value: logo!,
-                  fallback: Icon(
-                    Icons.shield_outlined,
-                    color: colors.onSurfaceVariant,
-                    size: 23,
+                  fallback: Center(
+                    child: Text(nameInitials(name),
+                        style: TextStyle(
+                            fontWeight: FontWeight.w900,
+                            color: colors.onSurfaceVariant)),
                   ),
                 )
-              : Icon(
-                  Icons.shield_outlined,
-                  color: colors.onSurfaceVariant,
-                  size: 28,
+              : Center(
+                  child: Text(nameInitials(name),
+                      style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          color: colors.onSurfaceVariant)),
                 ),
         ),
         const SizedBox(height: 8),
@@ -422,14 +426,15 @@ class _PremiumAction extends StatelessWidget {
       enabled: enabled,
       label: '$label. $matchName',
       // Viewer-11: explain why disabled and when to retry.
+      // F4#70 screen-reader hint in the UI language.
       hint: enabled
           ? null
-          : kickoff == null
-              ? 'Stream not ready yet. Check again closer to kickoff.'
-              : 'Stream not ready yet. Kickoff '
-                  '${_timeFormat.format(kickoff!)}'
-                  '${timeZoneLabel.isEmpty ? '' : ' $timeZoneLabel'}. '
-                  'Check again closer to kickoff.',
+          : viewerText(
+              context,
+              kickoff == null
+                  ? 'Stream not ready yet. Check again closer to kickoff.'
+                  : 'Stream not ready yet. Kickoff ${_timeFormat.format(kickoff!)}${timeZoneLabel.isEmpty ? '' : ' $timeZoneLabel'}. Check again closer to kickoff.',
+              'လိုင်း မရသေးပါ။ ပွဲစခါနီး ပြန်စစ်ပါ။'),
       onTap: enabled ? onTap : null,
       excludeSemantics: true,
       child: Opacity(

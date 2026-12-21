@@ -29,6 +29,9 @@ import '../widgets/premium_match_card.dart';
 import '../widgets/source_match_filters.dart';
 import '../viewer_connectivity.dart';
 import '../viewer_language.dart';
+import '../viewer_helpers.dart';
+import '../viewer_preferences.dart';
+import '../error_logging.dart';
 
 class SourceBrowserPage extends StatefulWidget {
   const SourceBrowserPage({super.key, required this.source, this.active = true, this.onTabSelected});
@@ -47,16 +50,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   );
   static const _supabaseFunction = '$supabaseDirectBase/functions/v1/soco-links';
   static const _sourceMirrorBase = '$githubPagesBase/sources';
-  static const _rawSourceMirrorBase = '$rawFeedBase/sources';
 
-  // Vercel is a live API route. The old mirror/cache fallback remains opt-in
-  // for a special build with ENABLE_NO_VPN_FALLBACK=1.
-  static final bool _enableNoVpnFallback =
-      const String.fromEnvironment(
-        'ENABLE_NO_VPN_FALLBACK',
-        defaultValue: '0',
-      ).trim() ==
-      '1';
 
   late LiveFeedController<List<Map<String, dynamic>>> _feed;
   late ScrollController _listScroll;
@@ -152,7 +146,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
           lastPoll: _lastSourcePoll,
           live: live,
           offline: connectivity.offline,
-          metered: connectivity.metered,
+          metered: connectivity.metered || ViewerPreferences.instance.dataSaver,
         )) {
           return;
         }
@@ -241,78 +235,6 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     super.dispose();
   }
 
-  Future<List<Map<String, dynamic>>> _hedged(
-    List<Future<List<Map<String, dynamic>>> Function()> jobs,
-  ) {
-    final c = Completer<List<Map<String, dynamic>>>();
-    var next = 0;
-    var running = 0;
-    List<Map<String, dynamic>>? emptyFallback;
-    Object? error;
-    StackTrace? stack;
-    Timer? timer;
-
-    void finishIfDone() {
-      if (c.isCompleted || next < jobs.length || running > 0) return;
-      timer?.cancel();
-      if (emptyFallback != null) {
-        c.complete(emptyFallback!);
-      } else if (error != null) {
-        c.completeError(error!, stack);
-      } else {
-        c.complete(const <Map<String, dynamic>>[]);
-      }
-    }
-
-    void start() {
-      if (c.isCompleted || next >= jobs.length) {
-        finishIfDone();
-        return;
-      }
-      final job = jobs[next++];
-      running++;
-      job()
-          .then((value) {
-            running--;
-            if (c.isCompleted) return;
-            if (value.isNotEmpty) {
-              timer?.cancel();
-              c.complete(value);
-              return;
-            }
-
-            // An empty source is still a valid last-resort result, but do not let
-            // it win the hedge while another VPN-off/live fallback may have rows.
-            emptyFallback ??= value;
-            if (next < jobs.length) start();
-            finishIfDone();
-          })
-          .catchError((Object e, StackTrace s) {
-            running--;
-            error = e;
-            stack = s;
-            if (!c.isCompleted && next < jobs.length) start();
-            finishIfDone();
-          });
-    }
-
-    start();
-    timer = Timer.periodic(const Duration(milliseconds: 1800), (t) { // V3-3
-      if (c.isCompleted) {
-        t.cancel();
-        return;
-      }
-      if (next < jobs.length) start();
-      if (next >= jobs.length) {
-        t.cancel();
-        finishIfDone();
-      }
-    });
-    return c.future;
-  }
-
-  // Keep the established Soco/YYZB recent-match cutoff. All dates means
-  // all currently available dates, never an archive of completed fixtures.
   static const _staleAfter = Duration(hours: 4);
 
   DateTime? _kickoff(Map<String, dynamic> m) {
@@ -616,10 +538,10 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
 
   Future<List<Map<String, dynamic>>> _loadMatches() async {
     final requestedSource = source;
-    if (!_enableNoVpnFallback) {
-      if (bases.isEmpty) {
-        throw StateError('No live source API is configured.');
-      }
+    if (bases.isEmpty) {
+      throw StateError('No live source API is configured.');
+    }
+    try {
       // V6: repository pagination is long, so its hedge delay is longer
       // (2.5s) to avoid duplicating pages across bases on a merely slow
       // link, while a hung Cloudflare still falls through to the
@@ -630,49 +552,24 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
             ? const Duration(milliseconds: 4000)
             : const Duration(milliseconds: 1800),
       );
-      // Previously this early return never saved a public last-good snapshot
-      // in normal builds, causing a blank reload after Safari evicted memory.
-      unawaited(SourceScheduleCache.save(requestedSource, rows));
-      return rows;
-    }
-
-    Object? authoritativeError;
-    StackTrace? authoritativeStack;
-
-    final workerJobs = bases
-        .map<Future<List<Map<String, dynamic>>> Function()>(
-          (base) =>
-              () => _loadFrom(base),
-        )
-        .toList();
-
-    try {
-      // Live source endpoints are authoritative. A successful empty response
-      // means the provider currently has no matches, so return [] rather than
-      // reviving rows from an older GitHub mirror.
-      final rows = await _authoritativeHedged([
-        ...workerJobs,
-        () => _loadFromSupabase(),
-      ]);
       unawaited(SourceScheduleCache.save(requestedSource, rows));
       return rows;
     } catch (error, stack) {
-      authoritativeError = error;
-      authoritativeStack = stack;
-    }
-
-    try {
-      // Mirrors are connectivity fallbacks only (VPN/DNS/backend outage).
-      final rows = await _hedged([
-        () => _loadFromMirror(),
-        () => _loadFromMirror(_rawSourceMirrorBase),
-      ]);
-      unawaited(SourceScheduleCache.save(requestedSource, rows));
-      return rows;
-    } catch (_) {
+      // IMP-A7: non-Vercel fallbacks only after every gated live route
+      // failed (direct Supabase, then the GitHub mirror, then last-good).
+      for (final fallback in [_loadFromSupabase, _loadFromMirror]) {
+        try {
+          final rows = await fallback();
+          unawaited(SourceScheduleCache.save(requestedSource, rows));
+          return rows;
+        } catch (fallbackError, fallbackStack) {
+          logCaughtError(
+              'source fallback $requestedSource', fallbackError, fallbackStack);
+        }
+      }
       final cached = await SourceScheduleCache.load(requestedSource);
       if (cached != null) return cached;
-      Error.throwWithStackTrace(authoritativeError, authoritativeStack);
+      Error.throwWithStackTrace(error, stack);
     }
   }
 
@@ -1380,7 +1277,29 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                             timeLabel: scheduleLabel,
                             metaLabel: source == 'repository' && scheduleLabel != null
                                 ? viewerText(context, 'Source time · Timezone unverified', 'Source အချိန် · timezone မသေချာပါ')
-                                : null,
+                                : [
+                                    if (scoreLabel(m) != null &&
+                                        !ViewerPreferences.instance.spoilerFree)
+                                      scoreLabel(m)!,
+                                    if (instant != null && !live &&
+                                        kickoffCountdown(instant, DateTime.now()) != null)
+                                      viewerText(
+                                          context,
+                                          'in ${kickoffCountdown(instant, DateTime.now())}',
+                                          '${kickoffCountdown(instant, DateTime.now())} ကျန်'),
+                                  ].join(' · ').isEmpty
+                                    ? null
+                                    : [
+                                        if (scoreLabel(m) != null &&
+                                            !ViewerPreferences.instance.spoilerFree)
+                                          scoreLabel(m)!,
+                                        if (instant != null && !live &&
+                                            kickoffCountdown(instant, DateTime.now()) != null)
+                                          viewerText(
+                                              context,
+                                              'in ${kickoffCountdown(instant, DateTime.now())}',
+                                              '${kickoffCountdown(instant, DateTime.now())} ကျန်'),
+                                      ].join(' · '),
                             timeZoneLabel: time == null ? '' : 'MMT',
                             isLive: live,
                             canWatch: ready || hasLineNotes,

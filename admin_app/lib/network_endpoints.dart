@@ -21,6 +21,9 @@ const posthogHost = 'https://us.i.posthog.com';
 const enableNoVpnFallback =
     String.fromEnvironment('ENABLE_NO_VPN_FALLBACK', defaultValue: '0') == '1';
 const vpnFreeViewerOrigin = 'https://nca.nyeinchanaung.us.ci';
+/// Placeholder line for a restored channel with no stream URL yet;
+/// the channel stays hidden until a real line is added and published.
+const restorePlaceholderStreamUrl = 'https://example.invalid/restore.m3u8';
 const rawFeedBase =
     'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public';
 

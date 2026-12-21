@@ -52,6 +52,8 @@ class NativePlayer {
     String? matchId,
     String? sessionId,
     int? watchTappedAtMs,
+    int startPositionSeconds = 0,
+    String? scoreLabel,
   }) async {
     if (sources.isNotEmpty &&
         selectedIndex >= 0 &&

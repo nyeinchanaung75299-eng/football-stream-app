@@ -51,7 +51,15 @@ class GatewayRequest {
     final action = body is Map ? body['action'] : null;
     return switch (functionName) {
       'football-fixtures' => true,
-      'stream-health' => const {'job_status', 'preview'}.contains(action),
+      // start_job/pause_job/resume_job are idempotent server-side, so
+      // route failover is safe (cancel_job is not: a replay 404s).
+      'stream-health' => const {
+          'job_status',
+          'preview',
+          'start_job',
+          'pause_job',
+          'resume_job',
+        }.contains(action),
       'soco-links' || 'source-match-list' =>
         action == null || const {'catalog', 'details'}.contains(action),
       'channel-source-sync' => const {

@@ -3,7 +3,7 @@ import { readLimitedJson } from "./limited_body.mjs";
 import { telegramApiFetch } from "./telegram_api.mjs";
 import { allowRate, clientIp } from "./rate_limit.mjs";
 // Telegram webhook registration. Only a verified NCA Supabase Admin can trigger it.
-import { BOT_COMMANDS } from "./telegram_bot_commands.mjs";
+import { BOT_COMMANDS, BOT_COMMANDS_MY } from "./telegram_bot_commands.mjs";
 // Secrets are read from the Edge Function's private environment, never from the client.
 const DEFAULT_WEB_ORIGIN = "https://nyeinchanaung75299-eng.github.io";
 const targets = [
@@ -109,28 +109,60 @@ export function createTelegramConnect(env, fetcher = fetch) {
       try {
         await telegram(env[target.token], "setWebhook", {
           url, secret_token: env[target.secret],
-          allowed_updates: ["message", "callback_query", "my_chat_member"],
+          // #97: viewer also receives inline_query for inline search.
+          allowed_updates: target.label === "Viewer"
+            ? ["message", "callback_query", "my_chat_member", "inline_query"]
+            : ["message", "callback_query", "my_chat_member"],
           drop_pending_updates: false, max_connections: 4,
         });
         stage = "setMyCommands";
+        // NEW-T6: delete every enumerable stale scope (broad scopes and
+        // language variants shadow narrower ones in Telegram's
+        // precedence), not just all_private_chats/default. A removed
+        // admin's per-chat scope cannot be enumerated via the Bot API;
+        // the handler allowlist remains the security boundary (docs).
+        const deleteScopes = async (scopes) => {
+          await Promise.all(scopes.flatMap(scope =>
+            [undefined, "my", "en"].map(language_code =>
+              telegram(env[target.token], "deleteMyCommands", {
+                scope, ...(language_code ? { language_code } : {}),
+              }).catch(() => {}))));
+        };
         if (target.label === "Admin") {
-          // T3-18: clear the old all-private-chats advertisement, then
-          // scope commands to each allowlisted chat only.
-          await telegram(env[target.token], "setMyCommands", {
-            commands: [], scope: { type: "all_private_chats" },
-          }).catch(() => {});
-          await telegram(env[target.token], "setMyCommands", {
-            commands: [], scope: { type: "default" },
-          }).catch(() => {});
+          await deleteScopes([
+            { type: "default" }, { type: "all_private_chats" },
+            { type: "all_group_chats" },
+            { type: "all_chat_administrators" },
+          ]);
           for (const id of adminIds.filter(x => /^\d+$/.test(x)).slice(0, 20)) {
+            await deleteScopes([
+              { type: "chat_administrators", chat_id: Number(id) },
+            ]);
+            for (const language_code of ["my", "en"])
+              await telegram(env[target.token], "deleteMyCommands", {
+                scope: { type: "chat", chat_id: Number(id) },
+                language_code,
+              }).catch(() => {});
             await telegram(env[target.token], "setMyCommands", {
               commands: BOT_COMMANDS.admin,
               scope: { type: "chat", chat_id: Number(id) },
             });
           }
         } else {
+          await deleteScopes([
+            { type: "all_private_chats" }, { type: "all_group_chats" },
+            { type: "all_chat_administrators" },
+          ]);
+          await telegram(env[target.token], "deleteMyCommands", {
+            scope: { type: "default" }, language_code: "en",
+          }).catch(() => {});
           await telegram(env[target.token], "setMyCommands", {
             commands: BOT_COMMANDS.viewer, scope: { type: "default" },
+          });
+          // NEW-T5/#97: Myanmar native-menu descriptions.
+          await telegram(env[target.token], "setMyCommands", {
+            commands: BOT_COMMANDS_MY.viewer, scope: { type: "default" },
+            language_code: "my",
           });
         }
         stage = "setChatMenuButton";
@@ -151,7 +183,11 @@ export function createTelegramConnect(env, fetcher = fetch) {
           pending_update_count: Number(status?.pending_update_count || 0),
           last_error: lastError, stage: "done",
           ...(target.label === "Admin"
-            ? { admin_allowlist_configured: adminAllowlistConfigured } : {}),
+            ? { admin_allowlist_configured: adminAllowlistConfigured,
+                admin_command_chats:
+                  Math.min(20, adminIds.filter(x => /^\d+$/.test(x)).length),
+                admin_command_scope_truncated:
+                  adminIds.filter(x => /^\d+$/.test(x)).length > 20 } : {}),
         };
       } catch {
         return { bot: target.label, username, connected: false,

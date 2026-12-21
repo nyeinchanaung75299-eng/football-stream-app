@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart' as launcher;
 import 'analytics_service.dart';
 import 'screens/ios_player_page.dart';
 import 'viewer_language.dart';
+import 'viewer_preferences.dart';
 
 class NativePlayer {
   static void openExternalPage(String url) {
@@ -74,6 +75,8 @@ class NativePlayer {
     String? matchId,
     String? sessionId,
     int? watchTappedAtMs,
+    int startPositionSeconds = 0,
+    String? scoreLabel,
   }) async {
     if (Platform.isIOS) {
       if (context == null || !context.mounted) {
@@ -104,6 +107,8 @@ class NativePlayer {
               title: title ?? 'Football Live',
               matchId: matchId ?? '',
               watchTappedAtMs: watchTappedAtMs,
+              startPositionSeconds: startPositionSeconds,
+              scoreLabel: scoreLabel,
             ),
           ),
         ),
@@ -123,6 +128,12 @@ class NativePlayer {
       'matchId': matchId ?? '',
       'sessionId': sessionId ?? '',
       'watchTappedAtMs': watchTappedAtMs,
+      'startPositionSeconds': startPositionSeconds,
+      'scoreLabel': scoreLabel ?? '',
+      'sleepTimerMinutes': ViewerPreferences.instance.sleepTimerMinutes,
+      'backgroundPlay': ViewerPreferences.instance.backgroundPlay,
+      'statsForNerds': ViewerPreferences.instance.statsForNerds,
+      'dataSaver': ViewerPreferences.instance.dataSaver,
     });
   }
 

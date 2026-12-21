@@ -24,14 +24,24 @@ def _region(source: str, name: str) -> str:
     return source[start:end].strip()
 
 
-def generate(source: str) -> str:
+def generate(source: str, player_js: str = "") -> str:
+    # W3-7/C2: one merged style layer; player code lives in player.js
+    # (external + deferred on web) and is inlined here for the fixture.
     style = _region(source, "style")
-    player_style = _region(source, "player-style")
     body = _region(source, "body")
-    if not style.startswith("<style>") or not style.endswith("</style>"):
-        raise ValueError("Embedded style region must contain one <style> block.")
-    if 'id="nca-reference-player-style"' not in player_style:
-        raise ValueError("Embedded player-style region lost its style id.")
+    if not style.startswith('<style id="nca-reference-player-style">') or not style.endswith("</style>"):
+        raise ValueError("Embedded style region must contain the one merged <style> block.")
+    # The merged style layer also carries the web loading-shell rules;
+    # they are not part of the shared player fixture.
+    style = "\n".join(
+        line for line in style.splitlines()
+        if "#nca-app-loading" not in line and "nca-loading-spin" not in line
+        and "#nca-install" not in line and "#nca-banner" not in line
+    )
+    tag = '<script src="player.js" defer></script>'
+    if body.count(tag) != 1 or not player_js.strip():
+        raise ValueError("Embedded body must reference player.js exactly once.")
+    body = body.replace(tag, "<script>\n" + player_js.strip() + "\n</script>")
     # Strip the web-only startup shell between its markers.
     shell_start = "<!-- Web shell start -->"
     shell_end = "<!-- Web shell end -->"
@@ -47,7 +57,6 @@ def generate(source: str) -> str:
         '<meta name="referrer" content="no-referrer">\n'
         '<title>NCA Player</title>\n'
         + style
-        + '\n' + player_style
         + '\n</head>\n<body>\n'
         + player_body
         + '\n</body>\n</html>\n'
@@ -66,7 +75,10 @@ def main() -> None:
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
-    generated = generate((root / "user_app/web/index.html").read_text(encoding="utf-8"))
+    generated = generate(
+        (root / "user_app/web/index.html").read_text(encoding="utf-8"),
+        (root / "user_app/web/player.js").read_text(encoding="utf-8"),
+    )
     destination = root / "scripts/fixtures/embedded_player.html"
     if args.check:
         if not destination.exists() or destination.read_text(encoding="utf-8") != generated:

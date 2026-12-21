@@ -92,9 +92,10 @@ test('W-43 altare serves catalogue with zero KV and HEAD/OPTIONS', async () => {
 test('W-37/W-38/W-39 web-entry caches stamped assets, deep-links, secures admin', () => {
   const cfg = JSON.parse(readFileSync(new URL('../vercel/web-entry/vercel.json', import.meta.url)));
   const headerText = JSON.stringify(cfg.headers);
-  // B3: unverified ?v= gets a bounded cache, never immutable.
-  assert.doesNotMatch(headerText, /immutable/);
-  assert.match(headerText, /stale-while-revalidate=604800/);
+  // W3-1: build-stamped ?v= assets are immutable for a year so repeat
+  // visits cost zero Vercel bandwidth. A junk ?v= only ever caches under
+  // its own key; the shell always references the real build stamp.
+  assert.match(headerText, /max-age=31536000, s-maxage=31536000, immutable/);
   assert.match(headerText, /frame-ancestors 'none'/);
   assert.match(headerText, /X-Content-Type-Options/);
   // W3-1: admin redirects to the Cloudflare mirror instead of consuming
@@ -107,11 +108,13 @@ test('W-37/W-38/W-39 web-entry caches stamped assets, deep-links, secures admin'
   assert.ok(cfg.rewrites.some(r => r.source === '/:path([^.]*)'));
   // W3-6/B3: long ?v= cache only on asset extensions, never HTML/JSON.
   const immutable = cfg.headers.filter(h =>
-    h.headers.some(x => x.value.includes('stale-while-revalidate=604800')));
+    h.headers.some(x => x.value.includes('immutable')));
   assert.ok(immutable.length >= 1);
   for (const rule of immutable) {
     assert.ok(!/html|json/.test(rule.source), rule.source);
-    assert.ok(rule.has?.some(h => h.type === 'query' && h.key === 'v'));
+    // ?v=-stamped assets, or the path-addressed canvaskit-<build>/ dir.
+    assert.ok(rule.has?.some(h => h.type === 'query' && h.key === 'v') ||
+      rule.source.includes('canvaskit-:build'), rule.source);
   }
   // W3-5: exact admin paths deny framing too.
   for (const source of ['/admin', '/football-stream-app/admin']) {

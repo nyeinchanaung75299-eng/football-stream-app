@@ -52,9 +52,15 @@ function allowRelay(key, limit) {
   const now = Date.now();
   const bucket = Math.floor(now / 60000);
   const id = key + ":" + bucket;
-  // B3-18/23/48: no shared empty-IP bucket; never evict unexpired
-  // buckets to make room (that resets limits) - shed new keys instead.
-  if (/(^|:)($|:)/.test(key)) return true;
+  // W3-13/A7: an empty client IP (platform header absent) used to fail
+  // open with no limit at all. Route it to one shared, generously scaled
+  // bucket instead: bounded abuse without punishing a carrier NAT that
+  // legitimately shares an address. Never evict unexpired buckets to
+  // make room (that resets limits) - shed new keys instead.
+  if (/(^|:)($|:)/.test(key)) {
+    key = key.replace(/(^|:)(?=$|:)/, "$1noip");
+    limit *= 8;
+  }
   if (relayLimits.size > 4096) {
     let scanned = 0;
     for (const [candidate, value] of relayLimits) {
@@ -97,7 +103,7 @@ function rateLimited(message, kind, request) {
 // Stream-count a body against a cap (B2-15/W-31): chunked or lying
 // Content-Length bodies cannot bypass relay bounds. onOverflow lets the
 // caller map the abort to a 413 instead of a generic upstream failure.
-function countedBody(body, cap, controller, onOverflow, onProgress) {
+function countedBody(body, cap, controller, onOverflow, onProgress, onDone) {
   const reader = body.getReader();
   let size = 0;
   return new ReadableStream({
@@ -105,7 +111,7 @@ function countedBody(body, cap, controller, onOverflow, onProgress) {
       try {
         const { done, value } = await reader.read();
         if (!done) onProgress?.(); // B3-48 idle-progress rearm
-        if (done) { stream.close(); return; }
+        if (done) { onDone?.(); stream.close(); return; }
         size += value.byteLength;
         if (size > cap) { onOverflow?.(); throw new Error("Body exceeds relay cap."); }
         stream.enqueue(value);
@@ -116,6 +122,7 @@ function countedBody(body, cap, controller, onOverflow, onProgress) {
       }
     },
     cancel(reason) {
+      onDone?.();
       controller?.abort();
       return reader.cancel(reason).catch(() => {});
     },
@@ -123,7 +130,7 @@ function countedBody(body, cap, controller, onOverflow, onProgress) {
 }
 
 function routeKind(path) {
-  if (["/health", "/matches", "/channels", "/tv-schedule", "/highlights", "/backend-health"].includes(path) ||
+  if (["/health", "/matches", "/channels", "/tv-schedule", "/highlights", "/backend-health", "/app-config", "/reports"].includes(path) ||
       /^\/matches\/[A-Za-z0-9_-]+\/streams$/.test(path) ||
       /^\/channels\/[A-Za-z0-9_-]+\/streams$/.test(path) ||
       /^\/team-logos\/\d{1,12}$/.test(path) ||
@@ -240,9 +247,16 @@ async function proxy(request) {
   // fails. Allow POST only for the exact license path; the Worker
   // still validates the session token and rate-limits per token.
   const clearkeyPost = /^\/p\/[A-Za-z0-9_-]+\/clearkey$/.test(path);
+  // B3-52: license HEAD is closed at the Worker; mirror it here so the
+  // relay does not spend an invocation forwarding it.
+  if (clearkeyPost && request.method === "HEAD") {
+    if (!allowCheap(request)) return rateLimited("Too many requests.", kind, request);
+    return failure("Method not allowed.", 405, kind, request, { Allow: "GET, POST" });
+  }
+  const reportPost = path === "/reports";
   const methods = kind === "backend" ? ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] :
-    kind === "admin" || sourcePost ? ["POST"] :
-    clearkeyPost ? ["GET", "HEAD", "POST"] : ["GET", "HEAD"];
+    kind === "admin" || sourcePost || reportPost ? ["POST"] :
+    clearkeyPost ? ["GET", "POST"] : ["GET", "HEAD"];
   if (request.method === "OPTIONS") {
     // W3-3 cheap cap + B3 scoped preflight: only advertise methods this
     // route actually allows (Access-Control-Request-Method check).
@@ -342,13 +356,19 @@ async function proxy(request) {
   // public routes (incl. highlights/logos); arbitrary values must not
   // bust the CDN cache into Vercel+Worker+Supabase invocations.
   if (kind === "public" && ["GET", "HEAD"].includes(request.method) &&
-      (["/health", "/matches", "/channels", "/tv-schedule", "/backend-health", "/highlights"].includes(path) ||
+      (["/health", "/matches", "/channels", "/tv-schedule", "/backend-health", "/highlights", "/app-config"].includes(path) ||
        /^\/sources\/[a-z]+\/matches$/.test(path) ||
        /^\/(team-logos|channel-logos)\//.test(path))) {
+    // B3-06 per-route allowlist (mirrors middleware.js): params a route
+    // ignores must not fork its CDN cache key.
     const keep = path === "/highlights"
-      ? new Set(["action", "offset", "query", "entry_id", "refresh", "metadata_only"])
+      ? new Set(["action", "offset", "query", "entry_id", "refresh"])
       : /^\/(team-logos|channel-logos)\//.test(path) ? new Set(["v"])
-      : new Set(["fresh", "date", "days", "metadata_only", "limit", "offset"]);
+      : path === "/app-config" ? new Set()
+      : path === "/tv-schedule" ? new Set(["fresh", "date", "days"])
+      : path === "/sources/repository/matches"
+        ? new Set(["fresh", "date", "limit", "offset"])
+      : new Set(["fresh"]);
     for (const name of [...incoming.searchParams.keys()]) {
       if (!keep.has(name)) incoming.searchParams.delete(name);
     }
@@ -357,7 +377,7 @@ async function proxy(request) {
       const parsed = new Date(value + "T00:00:00Z");
       if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) return false;
       const ageDays = (Date.now() - parsed) / 86400000;
-      return ageDays >= -14 && ageDays <= 2;
+      return ageDays >= -2 && ageDays <= 7; // Worker window (W3-2)
     };
     if (incoming.searchParams.has("date") && !validDate(incoming.searchParams.get("date"))) incoming.searchParams.delete("date");
     if (incoming.searchParams.has("days")) {
@@ -366,15 +386,26 @@ async function proxy(request) {
     }
     if (incoming.searchParams.has("fresh") && incoming.searchParams.get("fresh") !== "1") incoming.searchParams.delete("fresh");
     if (incoming.searchParams.has("refresh") && incoming.searchParams.get("refresh") !== "1") incoming.searchParams.delete("refresh");
-    if (incoming.searchParams.has("metadata_only") && !["0", "1"].includes(incoming.searchParams.get("metadata_only"))) incoming.searchParams.delete("metadata_only");
     if (incoming.searchParams.has("v") && !/^[a-f0-9]{24,64}$/.test(incoming.searchParams.get("v"))) incoming.searchParams.delete("v");
     for (const name of ["limit", "offset"]) {
       const value = incoming.searchParams.get(name);
-      if (value !== null && (!/^\d{1,5}$/.test(value) || Number(value) > 15000)) incoming.searchParams.delete(name);
+      const max = name === "limit" ? 500 : 5000;
+      if (value !== null && (!/^\d{1,5}$/.test(value) || Number(value) > max)) incoming.searchParams.delete(name);
     }
     if ((incoming.searchParams.get("query") || "").length > 80) incoming.searchParams.delete("query");
+    else if (incoming.searchParams.has("query")) {
+      const canonicalQuery = incoming.searchParams.get("query")
+        .trim().replace(/\s+/g, " ").toLowerCase();
+      if (canonicalQuery) incoming.searchParams.set("query", canonicalQuery);
+      else incoming.searchParams.delete("query");
+    }
+    for (const name of ["limit", "offset", "days"]) {
+      if (incoming.searchParams.has(name))
+        incoming.searchParams.set(name,
+          String(Number(incoming.searchParams.get(name))));
+    }
     if ((incoming.searchParams.get("entry_id") || "").length > 128) incoming.searchParams.delete("entry_id");
-    if (incoming.searchParams.has("action") && !/^[a-z_]{1,32}$/.test(incoming.searchParams.get("action"))) incoming.searchParams.delete("action");
+    if (incoming.searchParams.has("action") && !["catalog", "details"].includes(incoming.searchParams.get("action"))) incoming.searchParams.delete("action");
   }
   const backend = kind === "backend" || path === "/backend-health";
   // Probe the *real* Auth endpoint, not a generic Worker /health success.
@@ -517,7 +548,10 @@ async function proxy(request) {
     // manifests/segments, Admin functions, auth, user data or stream URLs.
     const fresh = incoming.searchParams.get('fresh') === '1' ||
       /(?:^|,)\\s*no-cache\\b/i.test(request.headers.get('Cache-Control') || '');
-    const cacheablePath = ["/health", "/backend-health", "/matches", "/channels", "/tv-schedule", "/highlights"].includes(path) ||
+    // B3-25: highlights details carry per-client protected tokens now;
+    // only the catalogue is CDN-cacheable.
+    const cacheablePath = ["/health", "/backend-health", "/matches", "/channels", "/tv-schedule", "/app-config"].includes(path) ||
+      (path === "/highlights" && incoming.searchParams.get("action") !== "details") ||
       path.startsWith('/team-logos/') || path.startsWith('/channel-logos/') ||
       /^\/sources\/[a-z]+\/matches$/.test(path);
     if (kind === "public" && method === "GET" && response.ok && cacheablePath &&
@@ -537,7 +571,7 @@ async function proxy(request) {
       } else {
         outputHeaders.set('Cache-Control', 'public, max-age=15, stale-while-revalidate=60, stale-if-error=300');
       }
-      const ttl = path === '/channels' ? 30 : path === '/tv-schedule' || path === '/highlights' ? 60 :
+      const ttl = path === '/channels' ? 30 : path === '/tv-schedule' || path === '/highlights' || path === '/app-config' ? 60 :
         path.startsWith('/team-logos/') || path.startsWith('/channel-logos/') ? 86400 : 15;
       outputHeaders.set('Vercel-CDN-Cache-Control',
         `public, s-maxage=${ttl}, stale-while-revalidate=60, stale-if-error=300`);
@@ -659,8 +693,24 @@ async function proxy(request) {
       });
       return new Response(bounded, { status: response.status, headers: outputHeaders });
     }
-    // A media response can remain open after its headers arrive. A header
-    // timeout must not terminate an otherwise healthy continuous FLV stream.
+    // W3-14: media/storage bodies are byte-capped and idle-bounded while
+    // streaming instead of holding a function for the full 180s on a
+    // slow trickle. Caps sit far above a real HLS/DASH segment or a
+    // 165s FLV reconnect window (~5Mbps = ~103MB); the absolute deadline
+    // ends any single media response before the platform ceiling.
+    if (response.body) {
+      const mediaCap = path.startsWith('/p/') ? 128 * 1024 * 1024
+        : 64 * 1024 * 1024;
+      bodyOwnsTimer = true;
+      armIdleTimer();
+      const deadline = setTimeout(() => controller.abort(),
+        path.startsWith('/p/') ? 175000 : 120000);
+      deadline.unref?.();
+      const boundedMedia = countedBody(response.body, mediaCap, controller,
+        null, armIdleTimer, () => { clearTimeout(timer); clearTimeout(deadline); });
+      return new Response(boundedMedia,
+        { status: response.status, headers: outputHeaders });
+    }
     clearTimeout(timer);
     return new Response(response.body, { status: response.status, headers: outputHeaders });
   } catch (error) {

@@ -45,7 +45,7 @@ jobs:
               "$SUPABASE_SERVICE_ROLE_KEY" "$SUPABASE_SERVICE_ROLE_KEY" > /tmp/curl-auth.conf
             trap 'rm -f /tmp/curl-auth.conf' EXIT
             # T3-30: versioned zip first, manifest pointer last.
-            ZIP=$(python3 -c "import json;print(json.load(open('/tmp/project-backup/source-latest.json'))['filename'])")
+            ZIP=$(python3 scripts/backup_manifest_filename.py /tmp/project-backup/source-latest.json)
             for file in "$ZIP" source-latest.json; do
               curl --fail --silent --show-error --config /tmp/curl-auth.conf \
                 -X POST "$SUPABASE_URL/storage/v1/object/$PROJECT_BACKUP_BUCKET/$file" \
@@ -65,11 +65,13 @@ jobs:
             exit 1
           fi
           echo "::warning::Private backup storage secrets not configured; publishing legacy public feed copy (T10 migration pending)."
+          echo "### Backup is still PUBLIC (Q3-27)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Set SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY + private bucket, verify one private publish, then set repo variable PROJECT_BACKUP_PRIVATE_ONLY=1 to fail closed." >> "$GITHUB_STEP_SUMMARY"
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git fetch origin feed
           git worktree add --detach /tmp/source-feed FETCH_HEAD
           mkdir -p /tmp/source-feed/public/project-backup
-          ZIP=$(python3 -c "import json;print(json.load(open('/tmp/project-backup/source-latest.json'))['filename'])")
+          ZIP=$(python3 scripts/backup_manifest_filename.py /tmp/project-backup/source-latest.json)
           cp "/tmp/project-backup/$ZIP" /tmp/project-backup/source-latest.json /tmp/source-feed/public/project-backup/
           cd /tmp/source-feed
           git config user.name 'github-actions[bot]'

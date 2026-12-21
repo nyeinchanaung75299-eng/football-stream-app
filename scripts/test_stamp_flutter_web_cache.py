@@ -100,5 +100,31 @@ class StampFlutterWebTests(unittest.TestCase):
             )
 
 
+    def test_renames_canvaskit_and_stamps_player_js(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            (base / "index.html").write_text(
+                '<script src="player.js" defer></script>'
+                '<script src="flutter_bootstrap.js" async></script>',
+                encoding="utf-8",
+            )
+            (base / "flutter_bootstrap.js").write_text(
+                '_flutter.buildConfig={"builds":[{"mainJsPath":"main.dart.js"}]};',
+                encoding="utf-8",
+            )
+            (base / "main.dart.js").write_text("bundle-v1", encoding="utf-8")
+            (base / "canvaskit").mkdir()
+            (base / "canvaskit/canvaskit.wasm").write_bytes(b"wasm")
+            stamp_flutter_web(base, "abc123-5")
+            self.assertRegex(
+                (base / "index.html").read_text(),
+                r'player\.js\?v=abc123-5-[0-9a-f]{8}',
+            )
+            renamed = list(base.glob("canvaskit-abc123-5-*"))
+            self.assertEqual(len(renamed), 1)
+            self.assertTrue((renamed[0] / "canvaskit.wasm").is_file())
+            self.assertFalse((base / "canvaskit").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
