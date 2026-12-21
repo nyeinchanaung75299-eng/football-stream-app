@@ -27,11 +27,11 @@ RAW = 'https://raw.githubusercontent.com/'
 # feeds are parsed two at a time, so concurrent decompression stays
 # bounded; retained programmes are capped per channel and in total
 # instead of keeping every programme dict until the end of the feed.
-MAX_XML_BYTES = 96 * 1024 * 1024
+MAX_XML_BYTES = 64 * 1024 * 1024
 MAX_XML_PROGRAMMES = 1_000_000
 MAX_XML_CHANNELS = 20_000
 MAX_RETAINED_PER_CHANNEL = 240
-MAX_RETAINED_PROGRAMMES = 250_000
+MAX_RETAINED_PROGRAMMES = 120_000
 EPG_FEED_WORKERS = 2
 ALLOWED_EPG_HOSTS = {'raw.githubusercontent.com', 'epgshare01.online'}
 CACHE_TTL_SECONDS = 6 * 60 * 60
@@ -383,8 +383,16 @@ def main():
             rows=read_feed(spec,cache,now)
             return rows,{'name':spec[0],'ok':bool(rows),'channels':len(rows)}
         except Exception:return [],{'name':spec[0],'ok':False,'channels':0}
+    # B3-44: normal refresh loads only feeds needed for saved bindings;
+    # full set only for --propose operator audits.
+    if options.propose:
+        feeds_to_load = FEEDS
+    else:
+        needed = {saved_feed(c.get('epg_source') or '') for c in channels}
+        needed.discard(None)
+        feeds_to_load = [spec for spec in FEEDS if spec[0] in needed] or FEEDS
     with concurrent.futures.ThreadPoolExecutor(max_workers=EPG_FEED_WORKERS) as pool:
-        for rows,status in pool.map(load,FEEDS):all_rows.extend(rows);statuses.append(status)
+        for rows,status in pool.map(load,feeds_to_load):all_rows.extend(rows);statuses.append(status)
     index=candidate_index(all_rows,official,aliases)
     by_id={(r['feed'],r['id']):r for r in all_rows};output=[];audit=[]
     for channel in channels:
@@ -397,7 +405,7 @@ def main():
         else:continue
         audit.append({'id':channel['id'],'name':channel['name'],'epg_source':source or 'GH:'+selected['feed'] if selected else None,
                       'epg_id':selected['id'] if selected else None,'reason':reason})
-        if selected:output.append({'id':channel['id'],'name':channel['name'],'epg_name':selected['names'][0],'category':channel.get('category',''),
+        if selected:output.append({'id':channel['id'],'name':channel['name'],'epg_name':(selected['names'] or [channel['name']])[0],'category':channel.get('category',''),
                                   'matchedEPG':True,'region':selected['country'].lower(),'programmes':selected['programmes'],
                                   'epg_id':selected['id'],'epg_source':source or 'GH:'+selected['feed'],'verified_at':now.isoformat()})
     # Retain a still-fresh saved binding during a temporary provider outage.

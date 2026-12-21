@@ -1,13 +1,32 @@
 # Quality-7 gitleaks config. Extends the default rules; only public,
 # publishable client keys are allowlisted. Service-role keys, signing
 # material and tokens must always fail this scan.
+# Q3-4: triaged 2026-12-21 with gitleaks 8.24.3 (9 findings, all false
+# positives below); the scan is blocking in Security Scan from now on.
 title = "football-stream-app gitleaks"
 
 [extend]
 useDefault = true
 
 [allowlist]
-description = "Supabase publishable (anon) keys are public client keys, not secrets"
+description = "Public client keys, cache keys and test fixtures only"
 regexes = [
     '''sb_publishable_[A-Za-z0-9_-]+''',
+    # Firebase web/Android apiKey values are public client identifiers
+    # (also shipped in google-services.json); access is gated by
+    # Firebase rules/App Check, not by hiding this key.
+    '''AIza[0-9A-Za-z_-]{35}''',
+    # actions/cache key in deploy-web.yml, not a credential.
+    '''vendor-shaka-[0-9.]+(-[0-9a-f]+)?-mpegts-[0-9.]+(-[0-9a-f]+)?''',
+]
+paths = [
+    # Test fixtures: ClearKey key_id/key_data samples and redaction
+    # test strings. Real stream keys must never be committed, even in
+    # tests; keep this list to named files, never a glob.
+    '''admin_app/test/source_quality_sheet_test\.dart''',
+    '''scripts/test_experimental_football_sources\.mjs''',
+    '''scripts/test_telegram_audit2\.mjs''',
+    '''scripts/test_telegram_audit3\.mjs''',
+    # Comment mentioning the SQL helper name trips generic-api-key.
+    '''supabase/functions/_shared/admin_session\.mjs''',
 ]

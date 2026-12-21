@@ -6,7 +6,12 @@ class AppTheme {
   static Color liveStatusText(Brightness brightness) =>
       brightness == Brightness.dark ? Colors.redAccent : const Color(0xFF941B1B);
 
-  static ThemeData light() {
+  static ThemeData? _light;
+  static ThemeData? _dark;
+
+  static ThemeData light() => _light ??= _buildLight();
+
+  static ThemeData _buildLight() {
     final scheme = ColorScheme.fromSeed(
       seedColor: _green,
       brightness: Brightness.light,
@@ -27,7 +32,9 @@ class AppTheme {
     );
   }
 
-  static ThemeData dark() {
+  static ThemeData dark() => _dark ??= _buildDark();
+
+  static ThemeData _buildDark() {
     final scheme = ColorScheme.fromSeed(
       seedColor: _green,
       brightness: Brightness.dark,
@@ -111,7 +118,7 @@ class AppTheme {
       ),
       iconButtonTheme: IconButtonThemeData(
         style: IconButton.styleFrom(
-          minimumSize: const Size(44, 44),
+          minimumSize: const Size(48, 48), // V3-60: 48dp hit area
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
           ),

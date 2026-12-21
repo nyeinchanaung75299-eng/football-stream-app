@@ -23,13 +23,15 @@ local `flutter build`:
   [CHANGELOG.md](CHANGELOG.md) for the versioning policy and
   [GITHUB_BUILD.md](GITHUB_BUILD.md) for operator steps.
 
-Local `flutter build apk --release --split-per-abi` is only for personal
+Local `flutter build apk --release --target-platform android-arm64` is only for personal
 testing with your own signing key; never distribute such a build as an
 update, because its signature will not match the published app.
 
 If the build workflow is ever recreated and `GITHUB_RUN_NUMBER` resets,
 versionCodes would go backwards and the signing gate will block
-publishing: bump the `40000` base in `build-apks.yml` above the last
+publishing: bump the `42000` base in `build-apks.yml` (40000 + 2000 arm64
+split-ABI offset compensation, Q3-10/Q3-36; pubspec `+build` numbers
+are ignored by CI, versionCode = 42000 + GITHUB_RUN_NUMBER) above the last
 published versionCode before the next publish, and record the change
 here. Published versions are tagged `viewer-v<version>` /
 `admin-v<version>`; release manifests carry `source_commit` and

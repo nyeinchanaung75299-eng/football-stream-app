@@ -3,6 +3,7 @@ import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { importPKCS8, SignJWT } from "npm:jose@6.1.3";
 import { readLimitedJson } from "../_shared/limited_body.mjs";
 import { verifyAdminSession } from "../_shared/admin_session.mjs";
+import { allowRate } from "../_shared/rate_limit.mjs";
 
 const project = "nca-admin";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -115,6 +116,7 @@ async function refreshDelivery(admin: SupabaseClient, account: Account) {
       p_name: "viewer-notify-delivery-refresh", p_owner: leaseOwner,
     }).then(() => {}, () => {});
   };
+  try {
   const token = await accessToken(account, "https://www.googleapis.com/auth/bigquery");
   const response = await fetch("https://bigquery.googleapis.com/bigquery/v2/projects/nca-admin/queries", {
     method: "POST",
@@ -156,6 +158,10 @@ async function refreshDelivery(admin: SupabaseClient, account: Account) {
     refreshed++;
   }
   return json({ refreshed });
+  } catch (error) {
+    await releaseLease(); // B3-34 known failure must not block 15 min
+    throw error;
+  }
 }
 
 Deno.serve(async (req) => {
@@ -217,7 +223,9 @@ Deno.serve(async (req) => {
     try {
       const url = new URL(image);
       if (image.length > 1024 || /\s/.test(image) || url.protocol !== "https:" ||
-          !url.hostname || url.username || url.password) {
+          !url.hostname || url.username || url.password || url.port ||
+          /^\d+(\.\d+){3}$/.test(url.hostname) ||
+          /(?:^|\.)(?:localhost|local|internal|test|invalid|example)$/.test(url.hostname)) {
         throw new Error("Invalid notification image");
       }
     } catch {
@@ -258,11 +266,26 @@ Deno.serve(async (req) => {
   }
 
   const isTestRequest = typeof testInstallation === "string";
+  if (isTestRequest) {
+    // B3-34: per-admin+installation test-send cooldown.
+    if (!allowRate("viewer-notify-test", actor + ":" + testInstallation, 6)) {
+      return json({ error: "Too many test sends. Wait a minute." }, 429);
+    }
+  }
+  let broadcastCooldownOwner: string | null = null;
+  const releaseBroadcastCooldown = async () => {
+    if (!broadcastCooldownOwner) return;
+    await admin.rpc("release_maintenance_lease", {
+      p_name: "viewer-notify-broadcast-" + actor, p_owner: broadcastCooldownOwner,
+    }).then(() => {}, () => {});
+    broadcastCooldownOwner = null;
+  };
   if (!isTestRequest) {
     // B2-28: one broadcast per admin per minute (DB lease, cross-isolate).
+    broadcastCooldownOwner = crypto.randomUUID();
     const cooldown = await admin.rpc("claim_maintenance_lease", {
       p_name: "viewer-notify-broadcast-" + actor,
-      p_owner: crypto.randomUUID(), p_ttl_seconds: 60,
+      p_owner: broadcastCooldownOwner, p_ttl_seconds: 60,
     }).abortSignal(AbortSignal.timeout(8000));
     if (cooldown.error) return json({ error: "Could not verify broadcast cooldown." }, 503);
     if (cooldown.data !== true) {
@@ -272,17 +295,19 @@ Deno.serve(async (req) => {
   const audience = await admin.rpc("viewer_push_audience", {
     p_test_installation: testInstallation ?? null,
   }).abortSignal(AbortSignal.timeout(8000));
-  if (audience.error) return json({ error: "Could not read notification audience." }, 502);
+  if (audience.error) { await releaseBroadcastCooldown(); return json({ error: "Could not read notification audience." }, 502); }
   const targeted = Number(audience.data?.count);
   const isTest = typeof testInstallation === "string";
   if (!Number.isSafeInteger(targeted) || targeted < 1 ||
       (isTest && typeof audience.data?.test_token !== "string")) {
+    await releaseBroadcastCooldown();
     return json({ error: isTest ? "Enable announcements on the test device first." : "No devices opted in yet." }, 400);
   }
   let token: string;
   try {
     token = await accessToken(account, "https://www.googleapis.com/auth/firebase.messaging");
   } catch {
+    await releaseBroadcastCooldown();
     return json({ error: "Firebase credentials could not be verified." }, 502);
   }
   let saved = await admin.from("viewer_notification_campaigns").insert({
@@ -299,7 +324,7 @@ Deno.serve(async (req) => {
     });
   }
   if (saved.error?.code === "23505") return json({ state: "sending", duplicate: true });
-  if (saved.error) return json({ error: "Could not record the notification." }, 502);
+  if (saved.error) { await releaseBroadcastCooldown(); return json({ error: "Could not record the notification." }, 502); }
   const recipient = isTest ? { token: audience.data.test_token } : { topic: "nca_viewers" };
   try {
     const result = await fetch("https://fcm.googleapis.com/v1/projects/nca-admin/messages:send", {

@@ -131,4 +131,42 @@ void main() {
     expect(calls, 2);
     feed.dispose();
   });
+
+  test('V3-19 forced refresh queue is capped at one', () async {
+    var calls = 0;
+    var gate = Completer<List<int>>();
+    final feed = LiveFeedController<List<int>>(() async {
+      calls++;
+      await gate.future;
+      return [calls];
+    });
+    unawaited(feed.refresh());
+    final queued1 = feed.refresh(force: true);
+    final queued2 = feed.refresh(force: true);
+    expect(identical(queued1, queued2), isTrue);
+    gate.complete([1]);
+    await queued1;
+    expect(calls, 2);
+    expect(feed.data, [2]);
+    feed.dispose();
+  });
+
+  test('V3-7 firstSuccessOrNull: early error does not beat pending success',
+      () async {
+    final slow = Completer<int?>();
+    final result = firstSuccessOrNull<int>([
+      Future<int?>.error(StateError('edge failed')),
+      slow.future,
+    ]);
+    slow.complete(42);
+    expect(await result, 42);
+    expect(
+      await firstSuccessOrNull<int>([Future<int?>.value(null)]),
+      isNull,
+    );
+    await expectLater(
+      firstSuccessOrNull<int>([Future<int?>.error(StateError('x'))]),
+      throwsStateError,
+    );
+  });
 }

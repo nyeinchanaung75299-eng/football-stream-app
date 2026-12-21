@@ -67,13 +67,14 @@ class _PersistedMatchCache {
 }
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, this.backendReady, this.initialMatchId, this.active = true, this.onTabSelected, this.combatOnly = false});
+  const HomePage({super.key, this.backendReady, this.initialMatchId, this.active = true, this.onTabSelected, this.combatOnly = false, this.sharedMatches});
 
   final Future<void>? backendReady;
   final String? initialMatchId;
   final bool active;
   final ValueChanged<int>? onTabSelected;
   final bool combatOnly;
+  final List<Map<String, dynamic>>? sharedMatches; // V3-17
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -96,10 +97,13 @@ class _HomePageState extends State<HomePage> {
   late final Future<String> _versionLabel = _loadVersionLabel();
   late final Future<String> _updateVersionLabel = AppUpdateService.versionSummary();
   final Map<String, _StreamCacheEntry> _streamLinkCache = {};
+  final Expando<({int count, int fallback})> _displayCountCache =
+      Expando(); // V3-15
   final Map<String, Future<List<Map<String, dynamic>>>> _streamLinkInflight =
       {};
   // V33: scheduled kickoff reminders (persisted ids) for state/cancel.
   final Set<String> _reminderIds = {};
+  bool _remindersLoaded = false;
 
   static const _publicApiBase = String.fromEnvironment(
     'PUBLIC_API_BASE',
@@ -109,17 +113,12 @@ class _HomePageState extends State<HomePage> {
     final bases = publicApiBases(
       primary: _publicApiBase,
       // Prefer Cloudflare and keep the operator backup for blocked networks.
-      preferVercel: false,
     );
     return bases;
   }
 
-  static const _mirrorBase =
-      'https://raw.githubusercontent.com/nyeinchanaung75299-eng/'
-      'football-stream-app/feed/public/matches.json';
-  static const _mirrorStatusBase =
-      'https://raw.githubusercontent.com/nyeinchanaung75299-eng/'
-      'football-stream-app/feed/public/status.json';
+  static const _mirrorBase = '$rawFeedBase/matches.json'; // V3-53
+  static const _mirrorStatusBase = '$rawFeedBase/status.json';
   static const _authoritativeCacheKey = 'viewer_authoritative_matches_v1';
   static const _authoritativeCacheFetchedAtKey =
       'viewer_authoritative_matches_fetched_at_v1';
@@ -150,7 +149,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<T> _hedged<T>(
     List<Future<T> Function()> attempts, {
-    Duration delay = const Duration(milliseconds: 1000),
+    Duration delay = const Duration(milliseconds: 1800), // V3-3
   }) {
     if (attempts.isEmpty) {
       return Future<T>.error(StateError('No fallback source is configured.'));
@@ -227,13 +226,22 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    _feed = LiveFeedController(_loadAndRememberMatches)
+    _feed = LiveFeedController(_loadAndRememberMatches,
+        initialData: widget.sharedMatches)
       ..setActive(widget.active);
     unawaited(_loadReminderIds());
     // The saved public match list paints before a slow VPN/DNS connection
     // finishes; the real authoritative response then replaces it, even [].
     unawaited(_restoreSavedLive());
-    unawaited(_feed.refresh());
+    // V3-17: combat reuses the already-loaded Home feed when it already
+    // contains combat rows; only fetch when it does not.
+    final sharedHasCombat =
+        widget.sharedMatches?.any(_combatMatch) ?? false;
+    if (!(widget.combatOnly && sharedHasCombat)) {
+      unawaited(_feed.refresh());
+    } else {
+      _lastLiveSuccess = DateTime.now();
+    }
     // S5: cached feed renders first; defer the update check past startup.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _updateCheckTimer = Timer(const Duration(seconds: 3), () {
@@ -242,7 +250,9 @@ class _HomePageState extends State<HomePage> {
       // Viewer-34: pre-permission rationale at a calm moment, never cold.
       _rationaleTimer = Timer(const Duration(seconds: 6), () async {
         if (!mounted ||
-            !ViewerNotifications.instance.rationalePending.value) return;
+            !ViewerNotifications.instance.rationalePending.value) {
+          return;
+        }
         final allow = await showModalBottomSheet<bool>(
           context: context,
           showDragHandle: true,
@@ -381,8 +391,11 @@ class _HomePageState extends State<HomePage> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final ids = prefs.getStringList('nca_kickoff_reminders_v1') ?? const [];
-      if (mounted && ids.isNotEmpty) {
-        setState(() => _reminderIds.addAll(ids));
+      if (mounted) {
+        setState(() {
+          _reminderIds.addAll(ids);
+          _remindersLoaded = true; // V3-18: toggle only after load
+        });
       }
     } catch (error, stack) {
       logCaughtError('reminder ids load', error, stack);
@@ -467,8 +480,10 @@ class _HomePageState extends State<HomePage> {
     return primary;
   }
 
-  List<Map<String, dynamic>> _decodeMatches(String body) {
-    final decoded = jsonDecode(body);
+  List<Map<String, dynamic>> _decodeMatches(String body) =>
+      _decodeMatchesDecoded(jsonDecode(body));
+
+  List<Map<String, dynamic>> _decodeMatchesDecoded(Object? decoded) {
     final raw = decoded is Map<String, dynamic> ? decoded['matches'] : decoded;
 
     if (raw is! List) {
@@ -503,16 +518,19 @@ class _HomePageState extends State<HomePage> {
       throw const FormatException('Public API is using the backup mirror.');
     }
 
-    return _decodeMatches(response.body);
+    return _decodeMatchesDecoded(decoded); // V3-60: no double jsonDecode
   }
 
   Future<List<Map<String, dynamic>>> _loadPublicApi() {
     // These are aliases of the live API. DNS failures should not strand the
     // Viewer on one hostname, even when mirror fallbacks are disabled.
     // V4: hedge only after a realistic Myanmar-link delay, not 400ms.
+    // V3-3: verified route -> single-flight feel (late hedge); otherwise
+    // hedge after 1.8s so slow Myanmar links do not duplicate requests.
     return _hedged(
       _apiJobs(_loadPublicApiFrom),
-      delay: const Duration(milliseconds: 1000),
+      delay: Duration(
+          milliseconds: lastVerifiedPublicApiBase != null ? 3000 : 1800),
     );
   }
 
@@ -585,7 +603,12 @@ class _HomePageState extends State<HomePage> {
     // V33: cache by match with a TTL regardless of advertised-count delta.
     // Blocked-stream counts may never match the playable count, and the old
     // equality check refetched streams on every tap (extra Vercel/API load).
-    if (cacheIsFresh && cachedRows.isNotEmpty) {
+    // V3-16: negative-cache empty results briefly so repeated taps on a
+    // line-less match do not refetch (and spend Vercel) every time.
+    if (cacheIsFresh &&
+        (cachedRows.isNotEmpty ||
+            DateTime.now().difference(cached.fetchedAt) <
+                const Duration(seconds: 20))) {
       return cachedRows;
     }
 
@@ -596,11 +619,7 @@ class _HomePageState extends State<HomePage> {
       if (!_enableNoVpnFallback) {
         try {
           final rows = playableLinks(await _loadPublicApiStreams(matchId));
-          if (rows.isNotEmpty) {
-            _streamLinkCache[matchId] = _StreamCacheEntry(rows, DateTime.now());
-          } else {
-            _streamLinkCache.remove(matchId);
-          }
+          _streamLinkCache[matchId] = _StreamCacheEntry(rows, DateTime.now());
           return rows;
         } finally {
           _streamLinkInflight.remove(matchId);
@@ -615,7 +634,9 @@ class _HomePageState extends State<HomePage> {
             // flags deleted/inactive.
             if (row['is_active'] == false ||
                 row['deleted'] == true ||
-                row['is_deleted'] == true) return false;
+                row['is_deleted'] == true) {
+              return false;
+            }
             return true;
           }).toList();
 
@@ -664,7 +685,8 @@ class _HomePageState extends State<HomePage> {
             protectedFuture.then((protected) {
               if (!protected.ok) return;
               if (protected.rows.isEmpty) {
-                _streamLinkCache.remove(matchId);
+                _streamLinkCache[matchId] =
+                    _StreamCacheEntry(const [], DateTime.now());
                 return;
               }
               _streamLinkCache[matchId] = _StreamCacheEntry(
@@ -680,11 +702,7 @@ class _HomePageState extends State<HomePage> {
       }
 
       try {
-        if (rows.isNotEmpty) {
-          _streamLinkCache[matchId] = _StreamCacheEntry(rows, DateTime.now());
-        } else {
-          _streamLinkCache.remove(matchId);
-        }
+        _streamLinkCache[matchId] = _StreamCacheEntry(rows, DateTime.now());
         return rows;
       } finally {
         _streamLinkInflight.remove(matchId);
@@ -817,24 +835,41 @@ class _HomePageState extends State<HomePage> {
     // Complete this fallback only when its safe availability counts are ready.
     // If either query fails, another hedged source can still return a full feed.
     // The count view exposes no upstream URLs, headers, or playback keys.
-    final data = await Future.wait<List<Map<String, dynamic>>>([
-      client
-          .from('matches')
-          .select('''
+    // V3-11: bounded window + limit; counts filtered to those match ids.
+    final nowUtc = DateTime.now().toUtc();
+    final matchRows = await client
+        .from('matches')
+        .select('''
             id,league,home_team,away_team,home_logo_url,away_logo_url,
             kickoff_at,is_live,is_finished,status_short,source,sort_order,
             is_featured,publish_state,updated_at
           ''')
-          .eq('is_active', true)
-          .eq('publish_state', 'published')
-          .eq('is_featured', true)
-          .order('kickoff_at')
-          .order('sort_order')
-          .timeout(const Duration(seconds: 5)),
-      client
-          .from('match_stream_counts')
-          .select('match_id,stream_count')
-          .timeout(const Duration(seconds: 5)),
+        .eq('is_active', true)
+        .eq('publish_state', 'published')
+        .eq('is_featured', true)
+        .gte('kickoff_at',
+            nowUtc.subtract(const Duration(days: 1)).toIso8601String())
+        .lte('kickoff_at',
+            nowUtc.add(const Duration(days: 7)).toIso8601String())
+        .order('kickoff_at')
+        .order('sort_order')
+        .limit(200)
+        .timeout(const Duration(seconds: 5));
+    final ids = [
+      for (final row in matchRows)
+        if (row['id'] != null) row['id'],
+    ];
+    final data = await Future.wait<List<Map<String, dynamic>>>([
+      Future.value(List<Map<String, dynamic>>.from(matchRows)),
+      if (ids.isEmpty)
+        Future.value(const <Map<String, dynamic>>[])
+      else
+        client
+            .from('match_stream_counts')
+            .select('match_id,stream_count')
+            .inFilter('match_id', ids)
+            .limit(200)
+            .timeout(const Duration(seconds: 5)),
       if (widget.combatOnly)
         client.rpc('get_viewer_combat_schedule').then((value) =>
             List<Map<String, dynamic>>.from(value as List))
@@ -915,6 +950,18 @@ class _HomePageState extends State<HomePage> {
   Future<List<Map<String, dynamic>>> _loadAndRememberMatches() async {
     final rows = await loadMatches();
     _lastLiveSuccess = DateTime.now();
+    // V3-18: prune reminders whose match is gone or already kicked off.
+    if (_remindersLoaded && _reminderIds.isNotEmpty) {
+      final now = DateTime.now();
+      final keep = <String>{
+        for (final row in rows)
+          if ((_matchKickoff(row)?.isAfter(now) ?? false))
+            row['id']?.toString() ?? '',
+      };
+      final before = _reminderIds.length;
+      _reminderIds.retainAll(keep);
+      if (_reminderIds.length != before) unawaited(_persistReminderIds());
+    }
     ViewerTabCache.rememberHomeMatches(rows);
     return rows;
   }
@@ -1011,7 +1058,7 @@ class _HomePageState extends State<HomePage> {
     try {
       result = await _hedged(
         authoritative,
-        delay: const Duration(milliseconds: 1000),
+        delay: const Duration(milliseconds: 1800),
       );
 
       // Save the latest authoritative match list before any mirror enrichment.
@@ -1288,9 +1335,13 @@ class _HomePageState extends State<HomePage> {
         SnackBar(
           content: Text(
             advertised > 0
-                ? 'Could not load the $advertised configured line(s). '
-                      'Please tap WATCH again in a moment.'
-                : 'Stream is not available yet.',
+                ? viewerText(
+                    context,
+                    'Could not load the $advertised configured line(s). '
+                        'Please tap WATCH again in a moment.',
+                    'လိုင်း $advertised ခု ဖွင့်မရပါ။ ခဏနေပြီး WATCH ကို ပြန်နှိပ်ပါ။')
+                : viewerText(context, 'Stream is not available yet.',
+                    'လိုင်း မရသေးပါ။'),
           ),
         ),
       );
@@ -1332,7 +1383,7 @@ class _HomePageState extends State<HomePage> {
       viewerTab: widget.combatOnly ? 'combat' : 'live',
     );
 
-    final visibleIndices = visiblePlaybackIndices(nativeSources);
+    final visibleIndices = List<int>.generate(nativeSources.length, (i) => i);
     if (nativeSources.isEmpty) {
       await AnalyticsService.capture(
         'stream unavailable',
@@ -1435,7 +1486,7 @@ class _HomePageState extends State<HomePage> {
                             borderRadius: BorderRadius.circular(999),
                           ),
                           child: Text(
-                            '${visibleIndices.length} lines',
+                            viewerText(sheetContext, '${visibleIndices.length} lines', 'လိုင်း ${visibleIndices.length} ခု'),
                             style: TextStyle(
                               color: colors.onPrimaryContainer,
                               fontWeight: FontWeight.w800,
@@ -1678,7 +1729,7 @@ class _HomePageState extends State<HomePage> {
                 onTap: () {
                   Navigator.of(sheetContext).pop();
                   Navigator.of(context).push(MaterialPageRoute<void>(
-                    builder: (_) => const HomePage(combatOnly: true),
+                    builder: (_) => HomePage(combatOnly: true, sharedMatches: _feed.data),
                   ));
                 },
               ),
@@ -1917,9 +1968,8 @@ class _HomePageState extends State<HomePage> {
             matches.sort((a, b) => order(a).compareTo(order(b)));
           }
           final linkedIndex = matches.indexWhere(
-            (m) => m['id'] == widget.initialMatchId,
+            (m) => m['id']?.toString() == widget.initialMatchId,
           );
-          if (linkedIndex > 0) matches.insert(0, matches.removeAt(linkedIndex));
           if (matches.isEmpty) {
             return _StateMessage(
               icon: Icons.sports_soccer_outlined,
@@ -1950,20 +2000,35 @@ class _HomePageState extends State<HomePage> {
             groups[_matchGroup(match, now)]!.add(match);
           }
           final visible = groups.values.expand((group) => group).toList();
+          // V3-14: linked match pinned above group ordering.
+          if (widget.initialMatchId != null) {
+            final pin = visible.indexWhere(
+                (m) => m['id']?.toString() == widget.initialMatchId);
+            if (pin > 0) visible.insert(0, visible.removeAt(pin));
+          }
 
           // Viewer-18: one card builder shared by the phone list and the
           // wide two-column layout (natural heights, no fixed extent).
           Widget matchCardFor(Map<String, dynamic> match) {
           final m = match;
-          final links = playableLinks(m['stream_links']);
-          final nativeLinkCount = links.where((x) {
-            if (x['use_webview'] == true) return false;
-            return (x['stream_url']?.toString() ?? '').trim().isNotEmpty;
-          }).length;
+          // V3-15: compute once per row object, not per card build.
           final fallbackCount = (m['stream_count'] as num?)?.toInt() ?? 0;
-          final displayCount = nativeLinkCount > fallbackCount
-              ? nativeLinkCount
-              : fallbackCount;
+          final cachedCount = _displayCountCache[m];
+          final int displayCount;
+          if (cachedCount != null && cachedCount.fallback == fallbackCount) {
+            displayCount = cachedCount.count;
+          } else {
+            final links = playableLinks(m['stream_links']);
+            final nativeLinkCount = links.where((x) {
+              if (x['use_webview'] == true) return false;
+              return (x['stream_url']?.toString() ?? '').trim().isNotEmpty;
+            }).length;
+            displayCount = nativeLinkCount > fallbackCount
+                ? nativeLinkCount
+                : fallbackCount;
+            _displayCountCache[m] =
+                (count: displayCount, fallback: fallbackCount);
+          }
           final kickoff = DateTime.tryParse(
             m['kickoff_at']?.toString() ?? '',
           )?.toLocal();
@@ -2008,7 +2073,7 @@ class _HomePageState extends State<HomePage> {
               kickoff != null &&
               kickoff.isAfter(now);
           final linked = widget.initialMatchId != null &&
-              m['id'] == widget.initialMatchId;
+              m['id']?.toString() == widget.initialMatchId;
           final highlightedCard = linked
               ? Semantics(
                   label: viewerText(context, 'Shared match', 'မျှဝေထားသော ပွဲ'),
@@ -2035,7 +2100,9 @@ class _HomePageState extends State<HomePage> {
                         visualDensity: VisualDensity.compact,
                         padding: const EdgeInsets.symmetric(horizontal: 8),
                       ),
-                      onPressed: () async {
+                      onPressed: !_remindersLoaded
+                          ? null
+                          : () async {
                         final id = m['id'].toString();
                         final done = reminderSet
                             ? await _cancelKickoffReminder(context, id)
@@ -2103,11 +2170,20 @@ class _HomePageState extends State<HomePage> {
               // card heights so 200% text cannot overflow a fixed extent.
               if (constraints.maxWidth >= 720 && visible.isNotEmpty) {
                 final entries = <Object>[];
+                final linkedRow = widget.initialMatchId == null
+                    ? null
+                    : visible
+                        .where((m) =>
+                            m['id']?.toString() == widget.initialMatchId)
+                        .firstOrNull;
+                if (linkedRow != null) entries.add([linkedRow]);
                 for (final group in groups.entries) {
-                  if (group.value.isEmpty) continue;
-                  for (var i = 0; i < group.value.length; i += 2) {
-                    entries.add(group.value.sublist(
-                        i, (i + 2).clamp(0, group.value.length)));
+                  final rows = group.value
+                      .where((m) => !identical(m, linkedRow))
+                      .toList();
+                  for (var i = 0; i < rows.length; i += 2) {
+                    entries.add(
+                        rows.sublist(i, (i + 2).clamp(0, rows.length)));
                   }
                 }
                 return RefreshIndicator(
@@ -2458,6 +2534,7 @@ Future<bool> _scheduleKickoffReminder(
           'id': id,
           'title': title,
           'kickoff': kickoff.millisecondsSinceEpoch,
+          'language': ViewerLanguageController.instance.choice,
         });
   } on PlatformException {
     status = null;

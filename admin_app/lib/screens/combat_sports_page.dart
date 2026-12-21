@@ -59,7 +59,7 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
       final response =
           await service.request('combat_details', {'entry_id': row['id']});
       if (!mounted) return;
-      final entry = response['entry'] as Map;
+      final entry = response['entry'] is Map ? response['entry'] as Map : const {};
       final lines = (entry['lines'] as List? ?? []).whereType<Map>().toList();
       await showModalBottomSheet<void>(
           context: context,
@@ -104,6 +104,7 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
                                     Wrap(children: [
                                       TextButton.icon(
                                           onPressed: () async {
+                                            if (lineHasSecret(line) && !await confirmSecretCopy(sheet)) return;
                                             await Clipboard.setData(ClipboardData(
                                                 text: line['stream_url']?.toString() ?? ''));
                                             if (sheet.mounted) {
@@ -115,7 +116,7 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
                                           label: const Text('Copy URL')),
                                       TextButton.icon(
                                           onPressed: () async {
-                                            if ((line['key_data']?.toString() ?? '').isNotEmpty &&
+                                            if (lineHasSecret(line) &&
                                                 !await confirmSecretCopy(sheet)) {
                                               return;
                                             }
@@ -261,7 +262,7 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
                     if (!snapshot.hasData)
                       return const Center(child: CircularProgressIndicator());
                     final data = snapshot.data!,
-                        allRows = (data['entries'] as List)
+                        allRows = (data['entries'] is List ? data['entries'] as List : const [])
                             .whereType<Map>()
                             .map((x) => Map<String, dynamic>.from(x))
                             .toList(),

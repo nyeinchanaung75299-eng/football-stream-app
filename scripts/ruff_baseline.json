@@ -1,0 +1,1 @@
+{"_comment":"Q3-4 ratchet: total `ruff check scripts` findings (ruff 0.8.4, pyproject rule set). E9/F are blocking separately and must stay 0. Only shrink this ceiling; at 0 make the full check blocking. Measured 2026-12-21 after fixing the 4 F401/F841 findings.","ruff_findings":229}

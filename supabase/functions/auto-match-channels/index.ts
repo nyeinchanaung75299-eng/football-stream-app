@@ -3,15 +3,13 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import {createClient} from "jsr:@supabase/supabase-js@2";
 import {findVerifiedGuideMatches,isAuthorizedKeylessLine} from "../_shared/nca_epg_auto_match.mjs";
 import {readLimitedJson} from "../_shared/limited_body.mjs";
+import {secretAttemptAllowed,noteSecretFailure} from "../_shared/secret_compare.mjs";
 
 // Server-side guide reconciliation. Cron and verified NCA administrators only.
 // Never return playback credentials, DRM keys or channel stream URLs.
 // B2-25: never spend Vercel free-plan invocations on guide enrichment;
 // Cloudflare routes only.
-const SOURCES=[
- "https://football-api.nyeinchanaung.us.ci",
- "https://football-public-api.nyeinchanaung75299-eng.workers.dev",
-];
+const SOURCES=["https://football-api.nyeinchanaung.us.ci"]; // B3-28 dead workers.dev fallback removed
 const json=(data:any,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
 const hex=(bytes:any)=>Array.from(bytes,(x:any)=>x.toString(16).padStart(2,"0")).join("");
 async function hash(value:any){return hex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))));}
@@ -23,9 +21,11 @@ async function authorize(req:any,admin:any){
  const auth=req.headers.get("authorization")||"";
  const pulse=req.headers.get("x-nca-auto-map-key");
  if(pulse){
-  if(!/^[0-9a-f]{64}$/i.test(pulse))return false;
+  if(!/^[0-9a-f]{64}$/i.test(pulse)||!secretAttemptAllowed("auto-match-pulse",req))return false;
   const {data,error}=await admin.from("nca_epg_auto_sync_auth").select("secret_sha256").eq("id",1).maybeSingle();
-  return !error && !!data?.secret_sha256 && equal(await hash(pulse),data.secret_sha256);
+  const ok=!error && !!data?.secret_sha256 && equal(await hash(pulse),data.secret_sha256);
+  if(!ok)noteSecretFailure("auto-match-pulse",req);
+  return ok;
  }
  const verified=await verifyAdminSession({authorization:auth,
   base:Deno.env.get("SUPABASE_URL"),
@@ -56,7 +56,7 @@ async function guideFromNCA(now:any){
  for(const base of SOURCES){
   try{
    const response=await fetch(base+"/tv-schedule?date="+date+"&days=8",{
-    method:"GET",headers:{Accept:"application/json"},signal:AbortSignal.timeout(19000),
+    method:"GET",headers:{Accept:"application/json"},signal:AbortSignal.timeout(12000),
    });
    if(!response.ok){await response.body?.cancel().catch(()=>{});continue;}
    const guide=await readLimitedJson(response,{limit:4*1024*1024,fallback:null});
@@ -113,9 +113,10 @@ async function reconcile(req:any,admin:any,body:any){
  const guideUpdatedAt=Number.isFinite(Date.parse(guide.updated_at))?
   new Date(guide.updated_at).toISOString():now.toISOString();
  const mappingRows:any[]=[];
+ const pendingLinks:any[]=[];
  for(const item of candidates){
   const possible=directByChannel.get(item.channel_id)||[];
-  if(!possible.length)summary.skippedProtected++;
+  if(!possible.length){summary.skippedProtected++;continue;} // B3-28 mapped only with lines
   summary.mapped++;
   if(!dryRun)mappingRows.push({
     match_id:item.match_id,channel_id:item.channel_id,
@@ -129,7 +130,8 @@ async function reconcile(req:any,admin:any,body:any){
    summary.eligibleDirectLines++;
    if(dryRun)continue;
    const n=(latestSort.get(item.match_id)||0)+1;
-   const {data,error}=await admin.from("stream_links").insert({
+   latestSort.set(item.match_id,n);existing.add(key);
+   pendingLinks.push({
     match_id:item.match_id,channel_id:item.channel_id,channel_line_id:line.id,
     label:(c?.name||"TV Channel").slice(0,85)+(line.label?" • "+String(line.label).slice(0,32):""),
     resolution:String(line.label||"Auto EPG").slice(0,90),
@@ -137,17 +139,28 @@ async function reconcile(req:any,admin:any,body:any){
     stream_url:line.stream_url,referer:line.referer||null,origin:line.origin||null,
     key_id:null,key_data:null,use_webview:false,send_notification:false,
     is_active:true,sort_order:n,
-   }).select("id").single();
-   if(error){
-    if(error.code==="23505"){existing.add(key);continue;}
-    throw new Error("Safe direct TV match attachment failed");
-   }
-   const {error:provenanceError}=await admin.from("nca_epg_auto_stream_links").insert({
-    stream_link_id:data.id,match_id:item.match_id,channel_line_id:line.id,
    });
-   if(provenanceError)throw new Error("Automatic link provenance failed");
-   latestSort.set(item.match_id,n);existing.add(key);summary.addedLines++;
   }
+ }
+ // B3-28: batched inserts (100/chunk) instead of up to ~1,750 sequential
+ // ops; provenance inserted for the returned ids in the same chunk, and
+ // any chunk failure deletes its links so no orphan auto-link remains.
+ for(let i=0;i<pendingLinks.length;i+=100){
+  const chunk=pendingLinks.slice(i,i+100);
+  const {data,error}=await admin.from("stream_links").insert(chunk).select("id,match_id,channel_line_id");
+  if(error){
+   if(error.code!=="23505")throw new Error("Safe direct TV match attachment failed");
+   continue; // concurrent run already added some; lease prevents most
+  }
+  const provenance=(data||[]).map((row:any)=>({stream_link_id:row.id,match_id:row.match_id,channel_line_id:row.channel_line_id}));
+  if(provenance.length){
+   const {error:provenanceError}=await admin.from("nca_epg_auto_stream_links").insert(provenance);
+   if(provenanceError){
+    await admin.from("stream_links").delete().in("id",provenance.map((r:any)=>r.stream_link_id));
+    throw new Error("Automatic link provenance failed");
+   }
+  }
+  summary.addedLines+=(data||[]).length;
  }
  for(let i=0;i<mappingRows.length;i+=100){
   const {error}=await admin.from("nca_epg_auto_match_channels")
@@ -170,11 +183,12 @@ Deno.serve(async req=>{
  // Overlap lease (B2-25): DB lease when the migration is applied, plus an
  // in-isolate guard. A busy lease is a clean no-op, not duplicate work.
  if(autoMatchRunning)return json({ok:true,skipped:true,reason:"already_running"});
+ autoMatchRunning=true; // B3-28 flag before any await
  const leaseOwner=crypto.randomUUID();
  const lease=await admin.rpc("claim_maintenance_lease",{p_name:"auto-match-channels",p_owner:leaseOwner,p_ttl_seconds:180})
   .then((r:any)=>r.error?null:r.data,()=>null);
- if(lease===false)return json({ok:true,skipped:true,reason:"already_running"});
- autoMatchRunning=true;
+ if(lease!==true){autoMatchRunning=false; // fail closed on lease error
+  return json({ok:true,skipped:true,reason:"lease_unavailable"});}
  try{return await reconcile(req,admin,body);}
  catch{
   await recordRun(admin,"error",{}).catch(()=>{});

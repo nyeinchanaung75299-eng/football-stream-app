@@ -205,6 +205,7 @@ class NativePlayerActivity : Activity() {
     private var progressCheck: Runnable? = null
     private var playbackGeneration = 0
     private var activityResumed = false
+    private var tickerRunnable: Runnable? = null
     private var progressWatchdog = PlaybackProgressWatchdog()
     private var sameLineRecoveryUsed = false
     private var openingStartedAt = 0L
@@ -326,7 +327,10 @@ class NativePlayerActivity : Activity() {
         matchId = intent.getStringExtra("matchId").orEmpty()
         watchTappedAtMs = intent.getLongExtra("watchTappedAtMs", 0L)
         sessionId = intent.getStringExtra("sessionId").orEmpty()
-        val json = intent.getStringExtra("sourcesJson").orEmpty()
+        // V3-35: sources arrive via a session file, not an Intent extra.
+        val json = intent.getStringExtra("sourcesFile")
+            ?.let { path -> runCatching { java.io.File(path).readText() }.getOrNull() }
+            ?: intent.getStringExtra("sourcesJson").orEmpty()
         if (json.isBlank()) {
             showFatalError("No stream source")
             return
@@ -357,8 +361,12 @@ class NativePlayerActivity : Activity() {
         val portraitStart = sources.optJSONObject(selectedServerIndex)?.optBoolean("portraitStart", false) == true
         // Start with the compact top-aligned portrait player; Rotate enters
         // full landscape playback. Preserve a manual turn across recreation.
-        requestedOrientation = if (intent.getBooleanExtra("nca_landscape", false))
-            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        requestedOrientation = when {
+            intent.getBooleanExtra("nca_landscape", false) ->
+                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            portraitStart -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
 
         // Put a content view on screen first. Some Android 12 / OEM builds can
         // be fragile if immersive-window calls happen before a decor view exists.
@@ -447,16 +455,16 @@ class NativePlayerActivity : Activity() {
         // Desired layout (owner screenshot 2026-12-19): top bar is only
         // back, title, Fit, rotate. Lines via Change-line pill, quality
         // via settings gear. (V18: dead server/quality buttons removed.)
-        topBar.addView(back, LinearLayout.LayoutParams(dp(44), dp(44)))
+        topBar.addView(back, LinearLayout.LayoutParams(dp(48), dp(48)))
         topBar.addView(
             titleText,
-            LinearLayout.LayoutParams(0, dp(44), 1f)
+            LinearLayout.LayoutParams(0, dp(48), 1f)
         )
         topBar.addView(
             displayModeButton,
-            LinearLayout.LayoutParams(dp(44), dp(44))
+            LinearLayout.LayoutParams(dp(48), dp(48))
         )
-        topBar.addView(rotateButton, LinearLayout.LayoutParams(dp(44), dp(44)))
+        topBar.addView(rotateButton, LinearLayout.LayoutParams(dp(48), dp(48)))
 
         root.addView(
             topBar,
@@ -624,35 +632,34 @@ class NativePlayerActivity : Activity() {
             setOnClickListener { showPlaybackSettings(); setControlsVisible(true) }
         }
         for (view in listOf(rewindButton, compactPlay, forwardButton)) {
-            compactControls.addView(view, LinearLayout.LayoutParams(dp(44), dp(44)))
+            compactControls.addView(view, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
         // V18: Back-to-live is actually attached (was created but never
         // added, while status text told users to tap LIVE).
         compactControls.addView(liveButton, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)))
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
         compactControls.addView(compactTime, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)))
-        compactControls.addView(compactSeek, LinearLayout.LayoutParams(0, dp(44), 1f))
-        compactControls.addView(settingsButton, LinearLayout.LayoutParams(dp(44), dp(44)))
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
+        compactControls.addView(compactSeek, LinearLayout.LayoutParams(0, dp(48), 1f))
+        compactControls.addView(settingsButton, LinearLayout.LayoutParams(dp(48), dp(48)))
         videoHost.addView(compactControls, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(44), Gravity.BOTTOM
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(48), Gravity.BOTTOM
         ))
-        val ticker = object : Runnable {
+        tickerRunnable = object : Runnable {
             override fun run() {
                 if (isFinishing || isDestroyed) return
-                // V36: no UI ticker work while controls are hidden,
-                // backgrounded, or in PiP.
+                // V3-34: ticker stops entirely while controls are hidden,
+                // backgrounded, or in PiP; setControlsVisible/onResume
+                // restart it.
                 val pip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
                     isInPictureInPictureMode
                 if (controlsVisible && activityResumed && !pip) {
                     updateCompactControls()
                     playerView.postDelayed(this, 450L)
-                } else {
-                    playerView.postDelayed(this, 1000L)
                 }
             }
         }
-        playerView.post(ticker)
+        playerView.post(tickerRunnable!!)
         fun layoutPlayer() {
             if (root.width <= 0 || root.height <= 0) return
             val layoutKey = "${root.width}x${root.height}|$controlsVisible|" +
@@ -826,6 +833,10 @@ class NativePlayerActivity : Activity() {
                 if (visible && visibleServerIndices().size > 1) View.VISIBLE else View.GONE
         clearControlsHideTimer()
         if (visible && ::playerView.isInitialized) {
+            tickerRunnable?.let {
+                playerView.removeCallbacks(it)
+                playerView.post(it)
+            }
             val task = Runnable {
                 if (!isFinishing && !isDestroyed &&
                     (!::settingsPanel.isInitialized ||
@@ -907,10 +918,11 @@ class NativePlayerActivity : Activity() {
         statusText.isClickable = false
         showStatus(playerText("Opening ${serverLabel(index)}…", "${serverLabel(index)} ဖွင့်နေပါတယ်…"))
 
+        // V3-33: reuse the ExoPlayer across line/route switches instead
+        // of recreating it (and its buffers) every recovery.
         playerView.player = null
-        player?.release()
-        player = null
-        trackSelector = null
+        player?.stop()
+        player?.clearMediaItems()
 
         try {
             val headers = mutableMapOf<String, String>()
@@ -925,7 +937,10 @@ class NativePlayerActivity : Activity() {
                 !userAgent.contains('\r') && !userAgent.contains('\n')) headers["User-Agent"] = userAgent
 
             val httpFactory = DefaultHttpDataSource.Factory()
-                .setAllowCrossProtocolRedirects(true)
+                // V3-33: HTTPS lines must never downgrade to HTTP via a
+                // redirect; HTTP lines may still upgrade to HTTPS.
+                .setAllowCrossProtocolRedirects(
+                    !url.startsWith("https://", ignoreCase = true))
                 .setConnectTimeoutMs(12000)
                 .setReadTimeoutMs(15000)
                 .setDefaultRequestProperties(headers)
@@ -997,20 +1012,27 @@ class NativePlayerActivity : Activity() {
                 )
             }
 
-            val selector = DefaultTrackSelector(this)
+            val selector = trackSelector ?: DefaultTrackSelector(this)
             trackSelector = selector
-            val exo = ExoPlayer.Builder(this)
+            val metered = runCatching {
+                val manager = getSystemService(
+                    android.net.ConnectivityManager::class.java)
+                val caps = manager?.getNetworkCapabilities(manager.activeNetwork)
+                caps != null && !caps.hasCapability(
+                    android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            }.getOrDefault(false)
+            val exo = player ?: ExoPlayer.Builder(this)
                 .setTrackSelector(selector)
                 .setBandwidthMeter(bandwidthMeter)
-                // Start after one second of media, then build a bounded live
-                // buffer. Rebuffering still waits longer to absorb mobile jitter.
                 .setLoadControl(DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(10000, 20000, 1000, 2500)
+                    .setBufferDurationsMs(
+                        if (metered) 6000 else 10000,
+                        if (metered) 12000 else 20000, 1000, 2500)
                     .build())
-                .setMediaSourceFactory(mediaSourceFactory)
                 .setAudioAttributes(AudioAttributes.DEFAULT, true)
                 .setHandleAudioBecomingNoisy(true)
                 .build()
+            player = exo
 
             val generation = playbackGeneration
             fun currentPlayback() = generation == playbackGeneration && player === exo && pendingFallback == null &&
@@ -1099,10 +1121,14 @@ class NativePlayerActivity : Activity() {
             // supported restore-position route on the pinned version.
             val restorePositionMs = pendingRestorePositionMs
             pendingRestorePositionMs = 0L
+            // Per-line media source (headers/DRM factory) on the reused
+            // player instance.
+            val mediaSource =
+                mediaSourceFactory.createMediaSource(itemBuilder.build())
             if (restorePositionMs > 0L) {
-                exo.setMediaItem(itemBuilder.build(), restorePositionMs)
+                exo.setMediaSource(mediaSource, restorePositionMs)
             } else {
-                exo.setMediaItem(itemBuilder.build())
+                exo.setMediaSource(mediaSource)
             }
             exo.prepare()
             exo.playWhenReady = true
@@ -1475,7 +1501,7 @@ class NativePlayerActivity : Activity() {
             setOnClickListener { showServerMenu() }
         }
         serverRail.addView(current, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)
         ))
     }
 
@@ -1876,8 +1902,16 @@ class NativePlayerActivity : Activity() {
         }
     }
 
-    private fun playerText(english: String, burmese: String): String =
-        if (resources.configuration.locales[0].language == "my") burmese else english
+    private fun playerText(english: String, burmese: String): String {
+        // V3-34: honour the in-app manual language, not only device locale.
+        val appLanguage = intent?.getStringExtra("language")
+        val burmeseUi = when (appLanguage) {
+            "my" -> true
+            "en" -> false
+            else -> resources.configuration.locales[0].language == "my"
+        }
+        return if (burmeseUi) burmese else english
+    }
 
     private fun showStatus(text: String) {
         runOnUiThread {

@@ -29,6 +29,7 @@ class _LoginPageState extends State<LoginPage> {
   String? passwordError;
   bool _slowSignIn = false;
   int _generation = 0;
+  int _cancelledGeneration = -1;
 
   @override
   void dispose() {
@@ -62,14 +63,16 @@ class _LoginPageState extends State<LoginPage> {
     final route = Uri.tryParse(selectedBackend ?? '')?.host;
     unawaited(AnalyticsService.capture('admin login attempted'));
     try {
-      await AdminIdentity.signIn(address, secret)
-          // Allow the Auth relay to finish waiting on Supabase.
-          .timeout(const Duration(seconds: 45));
-      if (generation != _generation) {
-        // Cancelled while signing in: do not suddenly enter Dashboard.
-        await AdminIdentity.signOut();
-        return;
-      }
+      final signInFuture = AdminIdentity.signIn(address, secret);
+      // A3-5: late success after cancel/timeout signs out ONLY if no newer
+      // attempt has started (never kill a newer session).
+      unawaited(signInFuture.then((_) async {
+        if (_cancelledGeneration == generation && _generation == generation + 1) {
+          await AdminIdentity.signOut();
+        }
+      }, onError: (_) {}));
+      await signInFuture.timeout(const Duration(seconds: 45));
+      if (generation != _generation) return;
       password.clear();
       unawaited(
         AnalyticsService.capture(
@@ -82,7 +85,16 @@ class _LoginPageState extends State<LoginPage> {
         ),
       );
     } catch (error) {
-      if (generation != _generation) return;
+      if (error is TimeoutException && generation == _generation) {
+        // Deterministic: timed-out attempt is cancelled; late success is
+        // signed out by the handler above unless a newer attempt started.
+        _cancelledGeneration = generation;
+        _generation++;
+      }
+      if (generation != _generation) {
+        if (mounted) setState(() { loading = false; signInError = 'Sign-in timed out. Try again.'; });
+        return;
+      }
       password.clear();
       final issue = classifySignInError(error);
       final status = adminAuthHttpStatus(error);
@@ -261,7 +273,7 @@ class _LoginPageState extends State<LoginPage> {
                                 widget.connecting
                                     ? 'Please wait…'
                                     : loading
-                                    ? 'SIGNING IN...'
+                                    ? 'Signing in…'
                                     : signInError == null
                                     ? 'Sign in'
                                     : 'Try again',
@@ -271,6 +283,7 @@ class _LoginPageState extends State<LoginPage> {
                           if (loading)
                             TextButton(
                               onPressed: () => setState(() {
+                                _cancelledGeneration = _generation;
                                 _generation++;
                                 loading = false;
                                 _slowSignIn = false;

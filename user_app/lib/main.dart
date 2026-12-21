@@ -10,18 +10,23 @@ import 'error_logging.dart';
 import 'app_theme.dart';
 import 'screens/viewer_tabs_page.dart';
 import 'theme_controller.dart';
+import 'viewer_connectivity.dart';
 import 'viewer_language.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await VpnRoute.initialize();
+  // V3-9: VPN detection must not block the first frame.
+  unawaited(VpnRoute.initialize().catchError((Object _) {}));
+  // V3-9/V3-59: preload local prefs (theme/language/route) before the
+  // first frame, bounded so a slow store cannot stall startup.
+  await Future.wait([
+    _loadTheme(),
+    ViewerLanguageController.instance.load(),
+    restorePersistedPublicApiBase(),
+    viewerConnectivityState(),
+  ]).timeout(const Duration(milliseconds: 400), onTimeout: () => []);
   final backendReady = _initializeBackend();
   runApp(FootballViewerApp(backendReady: backendReady));
-
-  // Render the app before optional network/storage setup finishes.
-  unawaited(_loadTheme());
-  unawaited(restorePersistedPublicApiBase());
-  unawaited(ViewerLanguageController.instance.load());
   WidgetsBinding.instance.addPostFrameCallback((_) {
     unawaited(ViewerNotifications.instance.initialize(backendReady).catchError((Object _) {}));
     unawaited(AnalyticsService.initialize());

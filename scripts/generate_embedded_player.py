@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Keep the native iOS WKWebView player identical to the Safari player.
+"""Keep the player parity fixture identical to the Safari player.
+
+W3-29: the generated file is a test fixture only (scripts/fixtures/);
+no Dart/native code loads it and it is not bundled in any app.
 
 W-25: extraction uses explicit begin/end markers in user_app/web/index.html
 and asserts each region occurs exactly once, so renaming/reordering fails
@@ -64,14 +67,14 @@ def main() -> None:
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
     generated = generate((root / "user_app/web/index.html").read_text(encoding="utf-8"))
-    destination = root / "user_app/assets/embedded_player.html"
+    destination = root / "scripts/fixtures/embedded_player.html"
     if args.check:
         if not destination.exists() or destination.read_text(encoding="utf-8") != generated:
             raise SystemExit("Embedded player is stale; run scripts/generate_embedded_player.py.")
-        print("Shared Safari/WKWebView player asset is current.")
+        print("Player parity fixture is current.")
     else:
         destination.write_text(generated, encoding="utf-8", newline="\n")
-        print("Generated shared Safari/WKWebView player asset.")
+        print("Generated player parity fixture.")
 
 
 if __name__ == "__main__":

@@ -39,6 +39,8 @@ export default {
     }
     // W-47: deep links boot the correct shell (admin routes must not get
     // the viewer shell); real files (with an extension) pass through.
+    // B3-17: bare /admin (and /football-stream-app/admin) is the admin shell.
+    if (path === viewerBasePath + "admin") path = viewerBasePath + "admin/";
     const isAdmin = path.startsWith(viewerBasePath + "admin/");
     const lastSegment = path.split("/").pop() || "";
     let shellPath = null;
@@ -58,9 +60,10 @@ export default {
 
     const isHtml = Boolean(shellPath);
     const isJson = path.endsWith(".json");
-    const ttl = isHtml || isJson ? 60 : stamped ? 2592000 : 86400;
+    const isServiceWorker = path.endsWith("service_worker.js");
+    const ttl = isServiceWorker ? 0 : isHtml || isJson ? 60 : stamped ? 2592000 : 86400;
 
-    const forwardHeaders = { Accept: request.headers.get("Accept") || "*/*" };
+    const forwardHeaders = { Accept: (request.headers.get("Accept") || "*/*").slice(0, 256) };
     for (const name of ["Range", "If-None-Match", "If-Modified-Since", "If-Range"]) {
       if (request.headers.has(name)) forwardHeaders[name] = request.headers.get(name);
     }
@@ -71,6 +74,7 @@ export default {
       let upstream;
       for (let hop = 0; ; hop++) {
         upstream = await fetch(target, {
+          signal: AbortSignal.timeout(10000), // B3-17 origin deadline
           method: request.method,
           headers: forwardHeaders,
           redirect: "manual",

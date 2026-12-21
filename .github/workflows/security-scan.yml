@@ -2,10 +2,10 @@ name: Security Scan
 
 # Q2-01/Q2-07/Q2-25: this workflow was documented in
 # docs/QUALITY_GATES.md long before it existed. Blocking gates are the
-# repo's own guards (offline, deterministic); external scanners start
-# non-blocking for first-findings triage, then lose continue-on-error
-# one at a time (see QUALITY_GATES.md). New actions are version-tagged
-# per repo policy and SHA-pinned by Dependabot.
+# repo's own guards (offline, deterministic) plus, since Q3-4 triage
+# (2026-12-21), gitleaks and ShellCheck. CodeQL/deno/ktlint and the
+# full ruff backlog stay non-blocking/ratcheted until the 2027-01-31
+# deadline in docs/QUALITY_GATES.md. All actions are SHA-pinned.
 
 on:
   pull_request:
@@ -63,7 +63,7 @@ jobs:
         run: python3 -m compileall -q scripts
 
   scanners:
-    name: External scanners (triage, non-blocking)
+    name: External scanners (gitleaks/ShellCheck blocking, rest triage)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -74,35 +74,52 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Gitleaks secret scan
-        continue-on-error: true
-        uses: gitleaks/gitleaks-action@v2
+      # Q3-4: blocking since triage; .gitleaks.toml allowlists only
+      # public client keys, cache keys and named test fixtures.
+      - name: Gitleaks secret scan (blocking)
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
       - name: CodeQL init
         continue-on-error: true
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
         with:
           languages: javascript-typescript, python, actions
       - name: CodeQL analyze
         continue-on-error: true
-        uses: github/codeql-action/analyze@v3
-      - name: ShellCheck (errors)
-        continue-on-error: true
+        uses: github/codeql-action/analyze@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
+      # Q3-4: blocking; scripts/*.sh is ShellCheck-error clean.
+      - name: ShellCheck (errors, blocking)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
           shellcheck --severity=error scripts/*.sh
-      - name: Ruff lint and format check
-        continue-on-error: true
+      # Q3-4/Q3-13: cache the pinned scanner downloads between runs.
+      - name: Cache scanner tools
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cache/pip
+            /tmp/ktlint
+            ~/.cache/deno
+          key: scanners-ruff0.8.4-ktlint1.3.1-deno2.1.4
+      # Q3-4: serious ruff rules (syntax/pyflakes) block now; the full
+      # backlog is ratcheted, format stays triage until it lands.
+      - name: Ruff serious rules (blocking) and backlog ratchet
         run: |
           python3 -m pip install --quiet "ruff==0.8.4"
+          ruff check scripts --select E9,F
+          python3 scripts/check_ruff_ratchet.py
+      - name: Ruff full lint and format check (triage)
+        continue-on-error: true
+        run: |
           ruff check scripts
           ruff format --check scripts
       - name: Deno typecheck for Edge Functions
         continue-on-error: true
         run: |
+          export DENO_DIR="$HOME/.cache/deno"
           npm install --global --silent "deno@2.1.4"
           for fn in supabase/functions/*/index.ts; do
             echo "deno check $fn"
@@ -111,7 +128,10 @@ jobs:
       - name: Kotlin lint for native player sources
         continue-on-error: true
         run: |
-          curl --fail --location --max-time 120 -o /tmp/ktlint \
-            "https://github.com/pinterest/ktlint/releases/download/1.3.1/ktlint"
+          if [ ! -f /tmp/ktlint ]; then
+            curl --fail --location --max-time 120 -o /tmp/ktlint \
+              "https://github.com/pinterest/ktlint/releases/download/1.3.1/ktlint"
+          fi
+          echo "a9f923be58fbd32670a17f0b729b1df804af882fa57402165741cb26e5440ca1  /tmp/ktlint" | sha256sum --check
           chmod +x /tmp/ktlint
           /tmp/ktlint "user_app/android_patch/*.kt"

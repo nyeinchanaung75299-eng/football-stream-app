@@ -81,58 +81,83 @@ export function createTelegramConnect(env, fetcher = fetch) {
       return output({ error: "Viewer and Admin webhook secrets must be different." }, 409);
     }
 
-    const verifiedTargets = [];
-    try {
-      for (const target of targets) {
-        const who = await telegram(env[target.token], "getMe");
-        if (who?.username?.toLowerCase() !== target.name.toLowerCase()) {
-          return output({ error: target.label + " token belongs to a different Telegram bot." }, 409);
-        }
-        verifiedTargets.push(target);
-      }
-    } catch {
-      return output({ error: "Could not verify BotFather tokens with Telegram." }, 502);
-    }
-
+    // T3-17: verify + register both bots in parallel; sequential calls
+    // could exceed the Admin gateway deadline on slow networks.
+    const adminIds = (env.TG_ADMIN_USER_IDS || "").split(",")
+      .map(x => x.trim()).filter(Boolean);
+    // T3-18: allowlist entries must be numeric Telegram user IDs.
     const adminAllowlistConfigured =
-      (env.TG_ADMIN_USER_IDS || "").split(",").map(x => x.trim()).filter(Boolean).length > 0;
-    const results = [];
-    for (const target of verifiedTargets) {
+      adminIds.length > 0 && adminIds.every(id => /^\d+$/.test(id));
+    const verifiedBots = await Promise.allSettled(targets.map(async (target) => {
+      const who = await telegram(env[target.token], "getMe");
+      if (who?.username?.toLowerCase() !== target.name.toLowerCase())
+        throw new Error("wrong_bot");
+      return { target, username: who.username };
+    }));
+    const wrongBot = verifiedBots.findIndex(r =>
+      r.status === "rejected" && r.reason?.message === "wrong_bot");
+    if (wrongBot >= 0)
+      return output({ error: targets[wrongBot].label +
+        " token belongs to a different Telegram bot." }, 409);
+    if (verifiedBots.some(r => r.status === "rejected"))
+      return output({ error: "Could not verify BotFather tokens with Telegram." }, 502);
+
+    const results = await Promise.all(verifiedBots.map(async ({ value }) => {
+      const { target, username } = value;
       const url = backend + "/functions/v1/" + target.slug;
+      let stage = "setWebhook";
       try {
         await telegram(env[target.token], "setWebhook", {
           url, secret_token: env[target.secret],
           allowed_updates: ["message", "callback_query", "my_chat_member"],
           drop_pending_updates: false, max_connections: 4,
         });
-        await telegram(env[target.token], "setMyCommands", {
-          commands: BOT_COMMANDS[target.label.toLowerCase()],
-          // T12: admin commands are not advertised to every Telegram user.
-          scope: target.label === "Admin"
-            ? { type: "all_private_chats" } : { type: "default" },
-        });
-        // Ensure Telegram exposes its native commands button at the input bar.
+        stage = "setMyCommands";
+        if (target.label === "Admin") {
+          // T3-18: clear the old all-private-chats advertisement, then
+          // scope commands to each allowlisted chat only.
+          await telegram(env[target.token], "setMyCommands", {
+            commands: [], scope: { type: "all_private_chats" },
+          }).catch(() => {});
+          await telegram(env[target.token], "setMyCommands", {
+            commands: [], scope: { type: "default" },
+          }).catch(() => {});
+          for (const id of adminIds.filter(x => /^\d+$/.test(x)).slice(0, 20)) {
+            await telegram(env[target.token], "setMyCommands", {
+              commands: BOT_COMMANDS.admin,
+              scope: { type: "chat", chat_id: Number(id) },
+            });
+          }
+        } else {
+          await telegram(env[target.token], "setMyCommands", {
+            commands: BOT_COMMANDS.viewer, scope: { type: "default" },
+          });
+        }
+        stage = "setChatMenuButton";
         await telegram(env[target.token], "setChatMenuButton", {
           menu_button: { type: "commands" },
         });
+        stage = "getWebhookInfo";
         const status = await telegram(env[target.token], "getWebhookInfo");
         const webhookOk = status?.url === url;
         const lastError = typeof status?.last_error_message === "string" &&
           status.last_error_message ? "present" : null;
         const allowlistOk = target.label !== "Admin" || adminAllowlistConfigured;
-        results.push({
-          bot: target.label,
-          connected: webhookOk && allowlistOk,
+        return {
+          bot: target.label, username,
+          // T3-18: a present last_error means not actually connected.
+          connected: webhookOk && allowlistOk && !lastError,
           webhook_url_ok: webhookOk,
           pending_update_count: Number(status?.pending_update_count || 0),
-          last_error: lastError,
+          last_error: lastError, stage: "done",
           ...(target.label === "Admin"
             ? { admin_allowlist_configured: adminAllowlistConfigured } : {}),
-        });
+        };
       } catch {
-        results.push({ bot: target.label, connected: false, webhook_url_ok: false });
+        return { bot: target.label, username, connected: false,
+          webhook_url_ok: false, stage };
       }
-    }
+    }));
     // T12/T32: audit trail without secrets (bot labels + outcomes only).
     console.log(JSON.stringify({ event: "telegram_connect",
       bots: results.map(r => ({ bot: r.bot, connected: r.connected })) }));

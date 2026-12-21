@@ -28,6 +28,33 @@ class IOSCompactPlayerControls extends StatefulWidget {
 
 class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
   double? _scrubMs;
+  Duration _position = Duration.zero;
+  StreamSubscription<Duration>? _positionSub;
+  DateTime? _lastPositionPaint;
+
+  @override
+  void initState() {
+    super.initState();
+    _position = widget.player.state.position;
+    // V3-32: one shared position subscription (throttled), duration is
+    // read fresh on each paint instead of three StreamBuilders.
+    _positionSub = widget.player.stream.position.listen((position) {
+      final now = DateTime.now();
+      if (_lastPositionPaint != null &&
+          now.difference(_lastPositionPaint!) <
+              const Duration(milliseconds: 500)) {
+        return;
+      }
+      _lastPositionPaint = now;
+      if (mounted) setState(() => _position = position);
+    });
+  }
+
+  @override
+  void dispose() {
+    _positionSub?.cancel();
+    super.dispose();
+  }
   mk.Player get player => widget.player;
   bool get playing => widget.playing;
   double get rate => widget.rate;
@@ -166,7 +193,7 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
         ListTile(title: Text(viewerText(context, 'Playback speed', 'ဖွင့်နှုန်း')), enabled: false),
         for (final value in const [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
           ListTile(
-            title: Text(value == 1.0 ? viewerText(context, 'Normal • 1×', 'ပုံမှန် • 1×') : '${value}×'),
+            title: Text(value == 1.0 ? viewerText(context, 'Normal • 1×', 'ပုံမှန် • 1×') : '$value×'),
             trailing: rate == value ? const Icon(Icons.check_rounded) : null,
             onTap: () {
               Navigator.pop(sheet);
@@ -259,29 +286,24 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
             child: const Text('15s', style: TextStyle(
                 fontSize: 11.5, fontWeight: FontWeight.w600)),
           )),
-          StreamBuilder<Duration>(
-            stream: player.stream.position,
-            initialData: player.state.position,
-            builder: (context, snapshot) {
-              final position = _scrubMs != null
-                  ? Duration(milliseconds: _scrubMs!.round())
-                  : snapshot.data ?? Duration.zero;
-              final behind = seekable ? duration - position : Duration.zero;
-              return Text(
-                  seekable
-                      ? '${_time(position)} / ${_time(duration)}'
-                          '${behind > const Duration(seconds: 30) ? ' · -${_time(behind)}' : ''}'
-                      : '● LIVE',
-                  style: const TextStyle(
-                      color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w600));
-            },
-          ),
-          Expanded(child: StreamBuilder<Duration>(
-            stream: player.stream.position,
-            initialData: player.state.position,
-            builder: (context, snapshot) {
+          Builder(builder: (context) {
+            final position = _scrubMs != null
+                ? Duration(milliseconds: _scrubMs!.round())
+                : _position;
+            final behind = seekable ? duration - position : Duration.zero;
+            return Text(
+                seekable
+                    ? '${_time(position)} / ${_time(duration)}'
+                        '${behind > const Duration(seconds: 30) ? ' · -${_time(behind)}' : ''}'
+                    : '● LIVE',
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600));
+          }),
+          Expanded(child: Builder(builder: (context) {
               final end = duration.inMilliseconds;
-              final pos = (snapshot.data ?? Duration.zero).inMilliseconds;
+              final pos = _position.inMilliseconds;
               return SliderTheme(
                 data: SliderTheme.of(context).copyWith(
                   trackHeight: 3,
@@ -310,11 +332,8 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
               );
             },
           )),
-          StreamBuilder<Duration>(
-            stream: player.stream.position,
-            initialData: player.state.position,
-            builder: (context, snapshot) {
-              final position = snapshot.data ?? Duration.zero;
+          Builder(builder: (context) {
+              final position = _position;
               final behindLive =
                   seekable && duration - position > const Duration(seconds: 30);
               if (!behindLive) return const SizedBox.shrink();

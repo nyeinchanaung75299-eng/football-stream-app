@@ -41,7 +41,7 @@ void main() {
           await tester.pumpWidget(const SizedBox.shrink());
         },
         () => MockClient((r) async {
-          if (r.url.path.endsWith('/channels'))
+          if (r.url.path.endsWith('/channels')) {
             return http.Response(
               jsonEncode({
                 'ok': true,
@@ -56,6 +56,7 @@ void main() {
               }),
               200,
             );
+          }
           if (r.url.path.endsWith('/tv-schedule')) {
             epgReads++;
             final now = DateTime.now().toUtc();

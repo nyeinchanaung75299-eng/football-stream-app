@@ -89,6 +89,34 @@ def main(argv: list[str]) -> int:
         print(f"FAIL: {error}")
         return 1
     print(f"{label} line coverage: {pct:.2f}% (floor {floor:.2f}%)")
+    # Q3-16: optional per-file floors for critical files, scoped per
+    # app ({"admin_app": {"lib/x.dart": pct}}) so an Admin floor never
+    # fails the Viewer run (both apps have same-basename lib files).
+    per_file_all = json.loads(FLOORS.read_text()).get("per_file", {})
+    if per_file_all and all(isinstance(v, dict) for v in per_file_all.values()):
+        per_file = per_file_all.get(label, {})
+    else:
+        per_file = per_file_all
+    if per_file:
+        per = {}
+        source = None
+        for line in lcov.read_text(errors="ignore").splitlines():
+            if line.startswith("SF:"):
+                source = line[3:]
+                per[source] = [0, 0]
+            elif source and line.startswith("LF:"):
+                per[source][0] += int(line[3:])
+            elif source and line.startswith("LH:"):
+                per[source][1] += int(line[3:])
+        for name, file_floor in per_file.items():
+            match = [v for k, v in per.items() if k.endswith(name)]
+            if not match or match[0][0] == 0:
+                print(f"FAIL: per-file floor target {name} not in lcov")
+                return 1
+            file_pct = 100.0 * match[0][1] / match[0][0]
+            print(f"{name} line coverage: {file_pct:.2f}% (floor {file_floor:.2f}%)")
+            if file_pct < float(file_floor):
+                return 1
     if pct < floor:
         print("Below floor. Add tests; do not lower the floor (ratchet).")
         return 1

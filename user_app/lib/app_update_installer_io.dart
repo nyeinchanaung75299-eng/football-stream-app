@@ -1,7 +1,6 @@
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'apk_action.dart';
-import 'dart:ui' show Rect;
 import 'dart:async';
 import 'dart:io';
 
@@ -178,8 +177,14 @@ Future<void> downloadAndInstallApk(
       // V14: one full retry on hash mismatch (a resumed partial can be
       // corrupt in a way Range cannot repair); then fail closed.
       if (hashAttempt == 0) {
-        if (await file.exists()) await file.delete();
-        received = 0;
+        // V3-45: keep the first half and range-resume the rest instead
+        // of a full re-download; final SHA-256 still gates install.
+        final length = await file.length();
+        final keep = length ~/ 2;
+        final raf = await file.open(mode: FileMode.append);
+        await raf.truncate(keep);
+        await raf.close();
+        received = keep;
         total = null;
         continue;
       }
@@ -239,15 +244,16 @@ Future<void> _deliver(
         sharePositionOrigin: sharePositionOrigin,
       ),
     );
-    if (result.status == ShareResultStatus.unavailable)
+    if (result.status == ShareResultStatus.unavailable) {
       throw StateError('APK sharing unavailable.');
+    }
     if (await file.exists()) await file.delete();
     return;
   }
   final compatibility = await const MethodChannel('nca/apk_inspector')
       .invokeMethod<String>('validate', {'path': file.path});
   if (compatibility != 'ready') {
-    throw StateError('APK compatibility: ' + (compatibility ?? 'invalid_apk'));
+    throw StateError('APK compatibility: ${compatibility ?? 'invalid_apk'}');
   }
   if (cancellation?.isCancelled == true) throw const ApkDownloadCancelled();
   final openResult = await OpenFilex.open(

@@ -20,7 +20,10 @@ Apply in filename order, before or with the function/Worker deploys
 (code has pre-migration fallbacks where relevant):
 
 1. `20261219040000_backend_hardening.sql` (if not already applied)
-2. `20261219050000_partial_backend_followup.sql`
+2. All later migrations in filename order, including
+   `20261221110000_audit3_backend.sql` (installation bucket/global cap,
+   cron config-error log, reminder cadence */5, bucket cleanup cron).
+3. `20261219050000_partial_backend_followup.sql`
    (Backend-14 read RPCs, Backend-30 maintenance lease, Backend-22 FCM
    token hash/encryption, Backend-2 open/token-clear secret checks)
 
@@ -210,3 +213,19 @@ both stores, and publishing a fresh release so new `.sig` files land.
 Weekly: check Cloudflare KV write usage against the 1,000/day free
 limit and Vercel usage; record both in the ops issue if trending up.
 Rollback per surface: docs/ROLLBACK.md.
+
+## Audit3 deploy order (B3-02/B3-03/B3-26)
+
+1. Set GitHub Actions secret `FEED_SYNC_SECRET`, then the same value as
+   the `public-feed-lines` Edge secret. Verify a no-header request gets
+   401 and the sync workflow still succeeds. Only then deploy the
+   fail-closed `public-feed-lines` (B3-02).
+2. Set Edge secret `VIEWER_PUBLIC_API_KEY` (current publishable key)
+   before deploying `viewer-network-api` (hardcoded fallback removed).
+3. Gateway rotation (B3-03): set `PLAYBACK_SESSION_SECRET`, deploy
+   Worker, verify playback/ClearKey, seed read/write hashes, set
+   `PLAYBACK_BACKEND_WRITE_SECRET`, replace `PLAYBACK_BACKEND_SECRET`
+   with the read secret, verify lists/refresh, delete the legacy
+   `cloudflare_playback` row. Confirm `LEGACY_CLEARKEY_INLINE` is unset.
+4. Deploy Worker before Vercel relay (signed-relay v2; Worker accepts
+   legacy signatures during rollout, Vercel sends v2 only).

@@ -59,6 +59,4 @@ class Live2LineStatus {
     if (http.endsWith('REACHABLE')) return 'HTTP reachable';
     return null;
   }
-
-  String get summary => 'Link: $link  •  HTTP: $http  •  Video: $video';
 }

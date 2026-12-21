@@ -42,6 +42,7 @@ class DashboardPage extends StatefulWidget {
 
 class _DashboardPageState extends State<DashboardPage> {
   int _tab = 0;
+  static final _cardQuery = ValueNotifier<String>('');
   // Tabs are mounted only when first visited, then retained for instant
   // re-entry. This dashboard is keyed to the verified Admin user/session.
   final Set<int> _visitedTabs = {0};
@@ -309,6 +310,16 @@ class _DashboardPageState extends State<DashboardPage> {
     );
   }
 
+  Widget _cardSearch() => TextField(
+        decoration: const InputDecoration(
+          isDense: true,
+          prefixIcon: Icon(Icons.search, size: 18),
+          hintText: 'Search tools',
+          border: OutlineInputBorder(),
+        ),
+        onChanged: (v) => _cardQuery.value = v.trim().toLowerCase(),
+      );
+
   Widget _controls(BuildContext context, ColorScheme colors) => AdminMaxWidth(
       child: ListView(
         key: const PageStorageKey('admin-controls'),
@@ -321,7 +332,9 @@ class _DashboardPageState extends State<DashboardPage> {
                 .headlineSmall
                 ?.copyWith(fontWeight: FontWeight.w900, letterSpacing: -.4),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
+          _cardSearch(),
+          const SizedBox(height: 8),
           _ActionCard(
             icon: Icons.star_rounded,
             title: 'Pick Big Matches',
@@ -362,7 +375,7 @@ class _DashboardPageState extends State<DashboardPage> {
           _ActionCard(
             icon: Icons.video_library_outlined,
             title: 'Highlights edit & delete',
-            subtitle: 'Highlights: edit or remove highlight matches and lines',
+            subtitle: 'Edit or remove highlight matches and lines',
             iconColor: colors.primary,
             onTap: () => open(context, const HighlightMatchesPage(), 'highlight-matches'),
           ),
@@ -413,6 +426,9 @@ class _DashboardPageState extends State<DashboardPage> {
       ));
 
   void _openAdminSettings(BuildContext context) {
+    if (_pushing) return; // A3-22 double-tap guard
+    _cardQuery.value = '';
+    _pushing = true;
     Navigator.of(context).push<void>(MaterialPageRoute(
       settings: const RouteSettings(name: '/admin/settings'),
       builder: (settingsContext) => Scaffold(
@@ -448,9 +464,19 @@ class _DashboardPageState extends State<DashboardPage> {
             iconColor: Theme.of(settingsContext).colorScheme.primary,
             onTap: () => showAdminVersionDialog(settingsContext),
           ),
+          ValueListenableBuilder<bool>(
+            valueListenable: AnalyticsService.optedOutListenable,
+            builder: (_, optedOut, __) => Card(child: SwitchListTile(
+              dense: true,
+              title: const Text('Analytics'),
+              subtitle: const Text('Share anonymous usage analytics'),
+              value: !optedOut,
+              onChanged: (v) => AnalyticsService.setOptedOut(!v),
+            )),
+          ),
         ])),
       ),
-    ));
+    )).whenComplete(() => _pushing = false);
   }
 
   Widget _tools(BuildContext context, ColorScheme colors) => AdminMaxWidth(
@@ -465,7 +491,9 @@ class _DashboardPageState extends State<DashboardPage> {
                 .headlineSmall
                 ?.copyWith(fontWeight: FontWeight.w900, letterSpacing: -.4),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
+          _cardSearch(),
+          const SizedBox(height: 8),
           _ActionCard(
             icon: Icons.sports_soccer_rounded,
             title: 'Source repository matches',
@@ -570,7 +598,16 @@ class _ActionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return Card(
+    return ValueListenableBuilder<String>(
+      valueListenable: _DashboardPageState._cardQuery,
+      builder: (context, query, child) {
+        if (query.isNotEmpty &&
+            !'$title ${subtitle ?? ''}'.toLowerCase().contains(query)) {
+          return const SizedBox.shrink();
+        }
+        return child!;
+      },
+      child: Card(
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
@@ -622,6 +659,7 @@ class _ActionCard extends StatelessWidget {
           ),
         ),
       ),
+    ),
     );
   }
 }

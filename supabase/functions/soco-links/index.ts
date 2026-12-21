@@ -11,6 +11,7 @@ import {parseFawaCatalog} from '../_shared/fawa_catalog.mjs';
 import { probeStreamFirstChunk } from "../_shared/stream_probe.mjs";
 import { publicSourceUrl } from "../_shared/darkbyte_catalog.mjs";
 import { readLimitedText, readLimitedJson } from "../_shared/limited_body.mjs";
+import { fetchPublicText as fetchText, parseJsonp } from "../_shared/fetch_jsonp.mjs";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -109,15 +110,23 @@ Deno.serve(async (req) => {
       return json({ error: "Invalid source request." }, error instanceof RangeError ? 413 : 400);
     }
     let trustedRefresh=false;
+    if(req.method==="GET"&&(body.refresh_link_id||body.action==="streams"||body.refresh_secret)){
+      return json({error:"POST required."},405); // B3-36 secrets never in query/logs
+    }
     if(body.refresh_link_id){
       const backend=createClient(Deno.env.get('SUPABASE_URL')!,Deno.env.get('SUPABASE_ANON_KEY')!);
       const {data:metadata,error}=await backend.rpc('get_stream_metadata_for_gateway',{
         p_match_id:body.refresh_match_id,p_secret:body.refresh_secret,
       }).abortSignal(AbortSignal.timeout(3000));
       const reference=metadata?.imported_sources?.find((r:any)=>r.link_id===body.refresh_link_id&&r.refresh_lease===body.refresh_lease&&r.source===body.source);
-      if(error||!metadata?.match_valid||!reference||Date.now()-Date.parse(reference.last_attempt_at)>120000)return json({error:'Invalid refresh context'},403);
-      for(const key of ['room_num','schedule_id','page_url','watch_url','source_id'])delete body[key];
-      Object.assign(body,reference.room);
+      const attemptAge=Date.now()-Date.parse(reference?.last_attempt_at||'');
+      if(error||!metadata?.match_valid||!reference||!Number.isFinite(attemptAge)||attemptAge<0||attemptAge>120000)return json({error:'Invalid refresh context'},403);
+      for(const key of ['room_num','schedule_id','page_url','watch_url','source_id','anchor_name'])delete body[key];
+      // B3-36: allowlist stored room fields; config cannot override action/source/flags.
+      const room=reference.room&&typeof reference.room==='object'?reference.room:{};
+      for(const key of ['room_num','schedule_id','page_url','watch_url','source_id','anchor_name']){
+        if(room[key]!=null)body[key]=room[key];
+      }
       trustedRefresh=true;
     }
     const viewerPublic = !trustedRefresh && (
@@ -306,7 +315,7 @@ async function jsonpMatches(args: {
   url: string;
   viewerPublic?: boolean;
 }) {
-  const payload = args.source==='yyzb'?await loadYyzbFootballCatalogue(fetchText):parseJsonp(await fetchText(`${args.url}?v=${Math.floor(Date.now()/60000)}`));
+  const payload = args.source==='yyzb'?await loadYyzbFootballCatalogue(fetchText):parseJsonp(await fetchText(args.url));
   const matches = sourceMatchRows(payload?.data ?? payload,
     (row: any) => isFootballSourceRow(row, { allowUnclassified: args.source === "soco" }))
     .map((row: any) => {
@@ -742,13 +751,8 @@ function colaMediaUrl(value: unknown) {
   ) {
     return null;
   }
-  try {
-    const url = new URL(raw);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    return url.toString();
-  } catch (_) {
-    return null;
-  }
+  const url = publicSourceUrl(raw); // B3-36 shared validator (host/port/IP)
+  return url ? url.toString() : null;
 }
 
 function staleKickoff(value: unknown) {
@@ -807,8 +811,9 @@ function extractStreamLines(value: any, referer: string) {
     if (line.url) found.set(line.url, line);
   }
 
+  let nodes = 0;
   const walk = (node: any, path: string[] = [], depth = 0) => {
-    if (depth > 7 || node == null) return;
+    if (depth > 7 || node == null || ++nodes > 5000 || found.size >= 60) return; // B3-36 breadth cap
 
     if (typeof node === "string") {
       const url = normalizeMediaUrl(node, referer);
@@ -837,12 +842,12 @@ function extractStreamLines(value: any, referer: string) {
     }
 
     if (Array.isArray(node)) {
-      node.forEach((item, index) => walk(item, [...path, String(index)], depth + 1));
+      node.slice(0, 500).forEach((item, index) => walk(item, [...path, String(index)], depth + 1));
       return;
     }
 
     if (typeof node === "object") {
-      for (const [key, child] of Object.entries(node)) {
+      for (const [key, child] of Object.entries(node).slice(0, 500)) {
         walk(child, [...path, key], depth + 1);
       }
     }
@@ -1042,6 +1047,7 @@ function skipProbeRequested(body: any) {
 
 async function probeLines(lines: any[], skipProbe = false, strictManifest = false) {
   const candidates = lines.slice(0, 30);
+  const probeDeadline = Date.now() + 12000; // B3-36 overall probe deadline
   if (skipProbe) {
     return candidates.map((line) => ({
       ...line, health_status: "unknown", health_http: null, checked_at: null,
@@ -1052,7 +1058,9 @@ async function probeLines(lines: any[], skipProbe = false, strictManifest = fals
   await Promise.all(Array.from({length: Math.min(5, candidates.length)}, async () => {
     while (next < candidates.length) {
       const index = next++;
-      results[index] = await probeLine(candidates[index], strictManifest);
+      results[index] = Date.now() > probeDeadline
+        ? { ...candidates[index], health_status: "unknown", health_http: null, checked_at: null }
+        : await probeLine(candidates[index], strictManifest);
     }
   }));
   return results;
@@ -1145,13 +1153,6 @@ function qualityFromUrl(url: string) {
   return "Auto";
 }
 
-function absoluteFawaUrl(href: string) {
-  try {
-    return new URL(href, FAWA_HOME).toString();
-  } catch (_) {
-    return "";
-  }
-}
 
 function safeFawaPageUrl(value: unknown) {
   const raw = String(value ?? "").trim();
@@ -1168,10 +1169,6 @@ function safeFawaPageUrl(value: unknown) {
   }
 }
 
-function channelLabel(name: string) {
-  const channel = name.match(/---\s*(CH\s*\d+)\s*$/i);
-  return channel?.[1]?.toUpperCase() ?? "Main";
-}
 
 function pageTitle(html: string) {
   const match = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
@@ -1233,74 +1230,6 @@ async function fetchFawaText(url: string) {
     : new Error("Fawa source is unreachable.");
 }
 
-async function fetchText(url: string, timeoutMs = 10000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    // Manual redirects, re-validated per hop: a provider feed must not be
-    // able to bounce this function to private/internal targets.
-    let target = publicSourceUrl(url);
-    if (!target) throw new Error("Source address is unavailable.");
-    for (let hop = 0; hop <= 4; hop++) {
-      const response: Response = await fetch(target.href, {
-        headers: {
-          Accept: "application/javascript,application/json,text/html,text/plain,*/*",
-          "User-Agent":
-            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36 NCA-Admin/9.8",
-          "Accept-Language": "en-US,en;q=0.9",
-          "Cache-Control": "no-cache",
-          Pragma: "no-cache",
-        },
-        redirect: "manual",
-        signal: controller.signal,
-      });
-      if ([301, 302, 303, 307, 308].includes(response.status)) {
-        const location: string | null = response.headers.get("Location");
-        await response.body?.cancel();
-        target = location ? publicSourceUrl(new URL(location, target).href) : null;
-        if (!target || hop === 4) throw new Error("Source redirect is unavailable.");
-        continue;
-      }
-      if (!response.ok) {
-        throw new Error(`Source returned HTTP ${response.status}.`);
-      }
-      return await readLimitedText(response, { limit: 6 * 1024 * 1024, signal: controller.signal });
-    }
-    throw new Error("Source redirect is unavailable.");
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function parseJsonp(text: string): any {
-  const trimmed = text.replace(/^\uFEFF/, "").trim().replace(/;\s*$/, "");
-
-  const candidates = [trimmed];
-
-  const firstParen = trimmed.indexOf("(");
-  const lastParen = trimmed.lastIndexOf(")");
-  if (firstParen >= 0 && lastParen > firstParen) {
-    candidates.push(trimmed.slice(firstParen + 1, lastParen).trim());
-  }
-
-  const assignment = trimmed.match(/^[\w.$]+\s*=\s*([\s\S]+)$/);
-  if (assignment?.[1]) candidates.push(assignment[1].trim());
-
-  const firstBrace = trimmed.indexOf("{");
-  const lastBrace = trimmed.lastIndexOf("}");
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
-  }
-
-  for (const candidate of candidates) {
-    try {
-      return JSON.parse(candidate.replace(/;\s*$/, ""));
-    } catch (_) {}
-  }
-
-  throw new Error("Source returned an invalid JSON/JSONP payload.");
-}
 
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {

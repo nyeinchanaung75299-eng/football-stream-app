@@ -57,8 +57,9 @@ void main() {
               200,
             );
           }
-          if (request.url.host == Uri.parse(vercelBackupBase).host)
+          if (request.url.host == Uri.parse(vercelBackupBase).host) {
             return http.Response('DEPLOYMENT_DISABLED', 402);
+          }
           final pending = Completer<http.Response>();
           hung.add(pending);
           return pending.future;
@@ -112,8 +113,9 @@ void main() {
                 200,
               );
             }
-            if (request.url.host == Uri.parse(vercelBackupBase).host)
+            if (request.url.host == Uri.parse(vercelBackupBase).host) {
               return http.Response('DEPLOYMENT_DISABLED', 402);
+            }
             final pending = Completer<http.Response>();
             hung.add(pending);
             return pending.future;

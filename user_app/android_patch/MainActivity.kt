@@ -68,6 +68,8 @@ class MainActivity : FlutterActivity() {
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                     getSystemService(AlarmManager::class.java).cancel(pending)
                     pending.cancel()
+                    getSharedPreferences("kickoff_reminders", Context.MODE_PRIVATE)
+                        .edit().remove(cancelId).apply()
                     result.success("cancelled")
                     return@setMethodCallHandler
                 }
@@ -90,6 +92,7 @@ class MainActivity : FlutterActivity() {
 
                 val id = call.argument<String>("id").orEmpty()
                 val title = call.argument<String>("title").orEmpty().take(120)
+                val language = call.argument<String>("language").orEmpty()
                 val kickoff = call.argument<Number>("kickoff")?.toLong() ?: 0L
                 val now = System.currentTimeMillis()
                 if (id.isBlank() || kickoff <= now || kickoff - now > 90L * 24 * 60 * 60 * 1000) {
@@ -100,7 +103,14 @@ class MainActivity : FlutterActivity() {
                     data = Uri.Builder().scheme("nca-reminder").authority("match").appendPath(id).build()
                     putExtra("title", title)
                     putExtra("kickoff", kickoff)
+                    putExtra("matchId", id)
+                    putExtra("language", language)
                 }
+                // V3-18: persist for boot reschedule.
+                getSharedPreferences("kickoff_reminders", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(id, "$kickoff\n$language\n$title")
+                    .apply()
                 val pending = PendingIntent.getBroadcast(this, 0, alarm,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                 getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
@@ -139,7 +149,11 @@ class MainActivity : FlutterActivity() {
         channel.setMethodCallHandler { call, result ->
             if (call.method == "updatePlayerSources") {
                 val sessionId = call.argument<String>("sessionId").orEmpty()
-                val sourcesJson = call.argument<String>("sourcesJson").orEmpty()
+                val sourcesJson = call.argument<String>("sourcesFile")
+                    ?.let { path ->
+                        runCatching { java.io.File(path).readText() }.getOrNull()
+                    }
+                    ?: call.argument<String>("sourcesJson").orEmpty()
                 result.success(NativePlayerActivity.appendSources(sessionId, sourcesJson))
                 return@setMethodCallHandler
             }
@@ -148,8 +162,9 @@ class MainActivity : FlutterActivity() {
                 return@setMethodCallHandler
             }
 
-            val sourcesJson = call.argument<String>("sourcesJson").orEmpty()
-            if (sourcesJson.isBlank()) {
+            val sourcesFile = call.argument<String>("sourcesFile").orEmpty()
+            if (sourcesFile.isBlank() &&
+                call.argument<String>("sourcesJson").isNullOrBlank()) {
                 result.error("EMPTY_SOURCES", "No player sources.", null)
                 return@setMethodCallHandler
             }
@@ -158,7 +173,9 @@ class MainActivity : FlutterActivity() {
             NativePlayerActivity.prepareOpeningSession(sessionId)
             try {
                 startActivity(Intent(this, NativePlayerActivity::class.java).apply {
-                    putExtra("sourcesJson", sourcesJson)
+                    putExtra("sourcesFile", sourcesFile)
+                    putExtra("language",
+                        call.argument<String>("language").orEmpty())
                     putExtra(
                         "selectedIndex",
                         call.argument<Int>("selectedIndex") ?: 0
@@ -189,7 +206,15 @@ class KickoffReminderReceiver : BroadcastReceiver() {
             notifications.createNotificationChannel(
                 NotificationChannel(channel, "Kickoff reminders", NotificationManager.IMPORTANCE_DEFAULT))
         }
-        val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java),
+        val matchId = intent.getStringExtra("matchId").orEmpty()
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            if (matchId.isNotBlank()) {
+                data = Uri.Builder().scheme("nca").authority("match")
+                    .appendPath(matchId).build()
+                putExtra("matchId", matchId)
+            }
+        }
+        val open = PendingIntent.getActivity(context, matchId.hashCode(), openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         @Suppress("DEPRECATION")
         val notification = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, channel)
@@ -197,9 +222,44 @@ class KickoffReminderReceiver : BroadcastReceiver() {
         notifications.notify(intent.dataString, 0, notification
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(intent.getStringExtra("title") ?: "Match kickoff")
-            .setContentText("Kickoff is coming up.")
+            .setContentText(
+                if (intent.getStringExtra("language") == "my")
+                    "ပွဲစတော့မည်။" else "Kickoff is coming up.")
             .setContentIntent(open)
             .setAutoCancel(true)
             .build())
+    }
+}
+
+
+/** V3-18: reschedule kickoff reminders after reboot. */
+class KickoffBootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        val prefs = context.getSharedPreferences(
+            "kickoff_reminders", Context.MODE_PRIVATE)
+        val alarmManager = context.getSystemService(AlarmManager::class.java)
+        val now = System.currentTimeMillis()
+        for ((id, raw) in prefs.all) {
+            val parts = (raw as? String)?.split("\n", limit = 3) ?: continue
+            val kickoff = parts.getOrNull(0)?.toLongOrNull() ?: continue
+            if (kickoff <= now) {
+                prefs.edit().remove(id).apply()
+                continue
+            }
+            val alarm = Intent(context, KickoffReminderReceiver::class.java).apply {
+                data = Uri.Builder().scheme("nca-reminder").authority("match")
+                    .appendPath(id).build()
+                putExtra("title", parts.getOrNull(2).orEmpty())
+                putExtra("kickoff", kickoff)
+                putExtra("matchId", id)
+                putExtra("language", parts.getOrNull(1).orEmpty())
+            }
+            val pending = PendingIntent.getBroadcast(context, 0, alarm,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            alarmManager.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                maxOf(now, kickoff - 10 * 60 * 1000), pending)
+        }
     }
 }

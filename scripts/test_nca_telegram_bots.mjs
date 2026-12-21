@@ -76,8 +76,13 @@ function fixture(mode) {
         [{ health_status: "healthy" }, { health_status: "failed" }],
     );
     if (url.pathname.endsWith("/channels")) {
+      if (options.headers.Prefer === "count=exact")
+        return new Response("[]", { headers: { "content-range": "0-0/1" } });
       return Response.json(url.searchParams.has("id") ? [channel] : [channel]);
     }
+    if (url.pathname.endsWith("/channel_lines") &&
+        options.headers.Prefer === "count=exact")
+      return new Response("[]", { headers: { "content-range": "0-0/1" } });
     throw new Error("Unexpected endpoint " + url.href);
   };
   // T21: admin tests exercise the production private-admin handler.
@@ -127,10 +132,11 @@ test("Admin health counts active channels and line statuses without private deta
   const f = fixture("admin");
   const response = await f.handler(mkRequest("admin", "/health"));
   assert.equal(response.status, 200);
-  assert.match(f.sent[0].body.text, /Active channels: 1/);
-  assert.match(f.sent[0].body.text, /Healthy lines: 1/);
-  assert.match(f.sent[0].body.text, /Media probe FAILED: 1/);
-  assert.doesNotMatch(f.sent[0].body.text, /server-secret|key_data/i);
+  const healthText = f.sent.find(x => x.method === "sendMessage").body.text;
+  assert.match(healthText, /Active channels: 1/);
+  assert.match(healthText, /Healthy lines: 1/);
+  assert.match(healthText, /Media probe FAILED: 1/);
+  assert.doesNotMatch(healthText, /server-secret|key_data/i);
 });
 
 test("Admin beIN buttons fetch channel metadata, without sending DRM data or raw stream URL", async () => {
@@ -150,8 +156,9 @@ test("Admin /build presents current GitHub build summary", async () => {
   const f = fixture("admin");
   const response = await f.handler(mkRequest("admin", "/build"));
   assert.equal(response.status, 200);
-  assert.match(f.sent[0].body.text, /Build and Deploy Web Viewer/);
-  assert.match(f.sent[0].body.text, /success/);
+  const buildText = f.sent.find(x => x.method === "sendMessage").body.text;
+  assert.match(buildText, /Build and Deploy Web Viewer/);
+  assert.match(buildText, /success/);
 });
 
 test("Admin /whoami securely returns only the requester's own ID before allowlisting", async () => {
@@ -193,7 +200,7 @@ test("Viewer /apk sends verified ARM64 file to the private chat, not just an APK
   assert.equal(response.status, 200);
   assert.equal(f.sent.filter(x => x.method === "sendDocument").length, 1);
   assert.equal(f.sent.filter(x => x.method === "sendMessage").length, 0);
-  const form = f.sent[0].body;
+  const form = f.sent.find(x => x.method === "sendDocument").body;
   assert.ok(form instanceof FormData);
   assert.equal(form.get("chat_id"), "4242");
   assert.equal(form.get("document").name, "NCA-Viewer-arm64.apk");
@@ -204,7 +211,7 @@ test("Viewer /apk inline callback acknowledges button and sends verified documen
   const f = fixture("viewer");
   const response = await f.handler(mkRequest("viewer", "/apk", 4243, true, true));
   assert.equal(response.status, 200);
-  assert.deepEqual(f.sent.map(x => x.method), ["answerCallbackQuery", "sendDocument"]);
+  assert.deepEqual(f.sent.map(x => x.method), ["answerCallbackQuery", "sendChatAction", "sendDocument"]);
 });
 
 // --- B2-39 operator script tests ---

@@ -25,9 +25,11 @@ void main() {
       sink.success(vpn);
       // Shared VpnRoute debounces flapping for 500ms (Viewer V2).
       await Future<void>.delayed(const Duration(milliseconds: 550));
-      final first = vpn ? cloudflarePublicBase : vercelBackupBase;
-      final next = vpn ? vercelBackupBase : cloudflarePublicBase;
+      // A3-1: CF first regardless of VPN; Vercel gated fallback.
+      final first = cloudflarePublicBase;
+      final next = vercelBackupBase;
       expect(publicApiBases().first, first);
+      policy.invalidate();
       final calls = <String>[];
       expect(
         await policy.read((base) async {

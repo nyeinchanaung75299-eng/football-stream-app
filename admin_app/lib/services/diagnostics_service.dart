@@ -87,6 +87,9 @@ class DiagnosticsService {
 
   static List<DiagnosticResult>? _cached;
   static DateTime? _cachedAt;
+  static DateTime? get cachedAt => _cachedAt;
+  static bool get hasFreshCache => _cached != null && _cachedAt != null &&
+      DateTime.now().difference(_cachedAt!) < const Duration(minutes: 5);
 
   Future<List<DiagnosticResult>> run({
     required void Function(DiagnosticResult) onResult,
@@ -109,7 +112,9 @@ class DiagnosticsService {
       for (final base in publicDataApiBases()) {
         try {
           return await _getJson('$base/service-health');
-        } catch (_) {}
+        } catch (error) {
+          debugPrint('[diagnostics] service-health base failed (${error.runtimeType})');
+        }
       }
       throw StateError('service-health unavailable');
     }();
@@ -135,6 +140,17 @@ class DiagnosticsService {
         return 'Admin role and database read OK${host == null || host.isEmpty ? '' : ' via $host'}. Writes are not performed.';
       }),
       _check('vercel', 'Vercel · Backup API', () async {
+        // A3-11: only spend Vercel when CF/independent are unreachable.
+        for (final base in [cloudflarePublicBase, cloudflarePublicBaseAlt, independentPublicBase]) {
+          try {
+            final h = await _getJson('$base/health');
+            if (h is Map && (h['ok'] == true || h['status'] == 'ok')) {
+              return 'Not probed: Cloudflare/independent reachable, Vercel backup kept in reserve.';
+            }
+          } catch (error) {
+            debugPrint('[diagnostics] health base failed (${error.runtimeType})');
+          }
+        }
         final health = await _getJson('$vercelBackupBase/health');
         if (health is! Map || health['ok'] != true) {
           throw const FormatException('Invalid health response');
@@ -149,7 +165,9 @@ class DiagnosticsService {
             feed = await _getJson('$base/matches');
             feedBase = base;
             break;
-          } catch (_) {}
+          } catch (error) {
+            debugPrint('[diagnostics] matches base failed (${error.runtimeType})');
+          }
         }
         if (feedBase == null) throw StateError('matches unavailable');
         final rows =

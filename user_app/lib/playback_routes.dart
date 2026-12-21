@@ -73,7 +73,7 @@ List<Map<String, dynamic>> playbackSources(
   final output = <Map<String, dynamic>>[];
   final seen = <String>{};
   final originals = sources.where(isVisiblePlaybackLine).toList();
-  for (final source in originals.isEmpty ? sources.take(1) : originals) {
+  for (final source in originals.isEmpty ? sources : originals) {
     final row = Map<String, dynamic>.from(source);
     final raw = _sourceUrl(row);
     final uri = Uri.tryParse(raw);
@@ -90,22 +90,46 @@ List<Map<String, dynamic>> playbackSources(
     // Cloudflare leads and Vercel is the gated recovery route (which is
     // what keeps no-VPN DASH ClearKey working via POST /p/<token>/clearkey
     // after a verified Cloudflare failure).
+    // V3-1: preserve the verified Cloudflare alias (ccwu.cc) instead of
+    // rewriting playback to the possibly-blocked primary (us.ci). Order:
+    // verified/response Cloudflare alias -> primary -> gated Vercel.
+    final verified = lastVerifiedPublicApiBase;
+    final responseBase = uri == null
+        ? null
+        : uri.host == Uri.parse(cloudflarePublicBaseAlt).host
+        ? cloudflarePublicBaseAlt
+        : uri.host == Uri.parse(cloudflarePublicBase).host
+        ? cloudflarePublicBase
+        : null;
+    final cloudflareLead =
+        (verified == cloudflarePublicBaseAlt ||
+            verified == cloudflarePublicBase)
+        ? verified!
+        : (preferResponseRoute && responseBase != null)
+        ? responseBase
+        : cloudflarePublicBase;
     final relay = useVercel ??
         ((preferResponseRoute &&
                 uri?.host == Uri.parse(vercelBackupBase).host) ||
-            lastVerifiedPublicApiBase == vercelBackupBase ||
+            verified == vercelBackupBase ||
             (routeKnownUnavailable(cloudflarePublicBase) &&
+                routeKnownUnavailable(cloudflarePublicBaseAlt) &&
                 !routeKnownUnavailable(vercelBackupBase)));
+    final leadBase = relay ? vercelBackupBase : cloudflareLead;
     final url = protected
-        ? uri
-              .replace(
-                host: Uri.parse(
-                  relay ? vercelBackupBase : cloudflarePublicBase,
-                ).host,
-              )
-              .toString()
+        ? uri.replace(host: Uri.parse(leadBase).host).toString()
         : raw;
-    final identity = protected ? uri.replace(host: Uri.parse(cloudflarePublicBase).host).toString() : url;
+    // V3-30: identity includes headers/key/resolution so lines that only
+    // differ by Referer/Origin/ClearKey are not collapsed into one.
+    final headers = row['headers'];
+    String headerValue(String name) => headers is Map
+        ? (headers[name] ?? headers[name.toLowerCase()] ?? '').toString()
+        : '';
+    final identity =
+        '${protected ? uri.replace(host: Uri.parse(cloudflarePublicBase).host).toString() : url}'
+        '|${headerValue('Referer')}${row['referer'] ?? ''}|${headerValue('Origin')}${row['origin'] ?? ''}'
+        '|${row['keyId'] ?? row['key_id'] ?? ''}'
+        '|${row['resolution'] ?? row['quality'] ?? ''}';
     if (!seen.add(identity)) continue;
     if (row.containsKey('url')) row['url'] = url;
     if (row.containsKey('stream_url')) row['stream_url'] = url;
@@ -167,7 +191,14 @@ List<Map<String, dynamic>> playbackSources(
                   : licenseUri)
               .toString();
 
-    final fallbackBase = relay ? cloudflarePublicBase : vercelBackupBase;
+    // V3-1: alt leads -> primary is the recovery route (Vercel only when
+    // primary is already known-unavailable); primary leads -> gated Vercel.
+    final fallbackBase = relay
+        ? cloudflareLead
+        : (leadBase == cloudflarePublicBaseAlt &&
+                  !routeKnownUnavailable(cloudflarePublicBase)
+              ? cloudflarePublicBase
+              : vercelBackupBase);
     if (protected &&
         useVercel == null &&
         // V8: never attach a fallback route already known to be blocked
@@ -195,7 +226,3 @@ String _sourceUrl(Map<String, dynamic> source) =>
 bool isVisiblePlaybackLine(Map<String, dynamic> source) =>
     !_relayTransports.contains(source['transport']);
 
-List<int> visiblePlaybackIndices(List<Map<String, dynamic>> sources) => [
-  for (var index = 0; index < sources.length; index++)
-    if (isVisiblePlaybackLine(sources[index])) index,
-];

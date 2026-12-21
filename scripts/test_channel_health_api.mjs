@@ -35,7 +35,8 @@ test('Admin playback verification needs the current version and decoded frames',
  const base={action:'record_playback',channel_line_id:id,status:'verified',version:'current-version',frames:0,width:640,height:360,advanced:1};
  assert.equal((await handler(request(base))).status,400);
  assert.equal((await handler(request({...base,frames:4,version:'old-version'}))).status,409);
- assert.equal((await handler(request({...base,frames:4}))).status,200);
+ assert.equal((await handler(request({...base,frames:4}))).status,400); // backend requires >=10 decoded frames
+ assert.equal((await handler(request({...base,frames:12}))).status,200);
  assert.equal(writes.at(-1).playback_status,'verified');
  const preview=await handler(request({action:'preview',channel_line_id:id}));assert.equal(preview.status,200);
  assert.equal((await preview.json()).version,'current-version');

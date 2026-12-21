@@ -4,7 +4,9 @@ import {
   experimentalFootballSites, isExperimentalFootballSource,
   experimentalMatches, experimentalStreams, explicitKickoff,
   configuredRoxiePublicMedia, crichdUtcKickoff, crichdPublishedWatchLinks,
+  _resetExperimentalCache,
 } from '../supabase/functions/_shared/experimental_football_sources.mjs';
+test.beforeEach(()=>_resetExperimentalCache());
 
 const home = 'https://roxiestreams.su/soccer';
 const pages = (records) => async url => new Response(
@@ -92,6 +94,7 @@ test('Roxie HLS uses listed domains, never the parked fallback root',async()=>{
 });
 test('Roxie table clock follows published Pacific timezone including daylight saving',async()=>{
  for(const [date,utc] of [['November 13, 2026 9:00 AM','2026-11-13T17:00:00.000Z'],['July 13, 2026 9:00 AM','2026-07-13T16:00:00.000Z']]) {
+  _resetExperimentalCache(); // each date is a fresh fixture scenario
   const html='<tr><td>Moldova vs Kazakhstan</td><td class="event-start-time">'+date+'</td><td><a href="/soccer/moldova-vs-kazakhstan">Moldova vs Kazakhstan</a></td></tr>';
   const r=await experimentalMatches('roxie',{fetcher:async()=>new Response(html,{headers:{'content-type':'text/html'}})});assert.equal(r.matches[0].match_time,utc);
  }

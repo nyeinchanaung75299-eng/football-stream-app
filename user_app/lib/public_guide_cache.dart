@@ -6,7 +6,8 @@ import 'dart:async';
 /// same day's guide when switching between Home and Channels. Protected media
 /// URLs, auth sessions and private stream metadata must never use this cache.
 class PublicGuideCache<T> {
-  PublicGuideCache({this.ttl = const Duration(minutes: 2)});
+  // V3-27: 10-minute TTL.
+  PublicGuideCache({this.ttl = const Duration(minutes: 10)});
 
   final Duration ttl;
   Future<T>? _cached;

@@ -35,14 +35,18 @@ class ResilientLogo extends StatelessWidget {
             webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
             frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
               if (frame != null) {
-                if (_remembered.length > 200) _remembered.clear();
-                _remembered[value] = index;
+                final key = '${channelId ?? ''}::$value';
+                _remembered.remove(key);
+                _remembered[key] = index;
+                while (_remembered.length > 200) {
+                  _remembered.remove(_remembered.keys.first);
+                }
               }
               return child;
             },
             errorBuilder: (_, __, ___) => imageAt(index + 1),
           );
-    final start = (_remembered[value] ?? 0).clamp(0, urls.length);
+    final start = (_remembered['${channelId ?? ''}::$value'] ?? 0).clamp(0, urls.length);
     return imageAt(start);
   }
 }

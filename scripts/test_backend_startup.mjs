@@ -184,11 +184,14 @@ test('continuous media survives past header deadline, preserves Range, and cance
     const response = await worker.fetch(new Request(await protectedUrl('flv'), {
       headers: { Range: 'bytes=0-1023' }, signal: client.signal,
     }), env);
-    await pause(60);
+    // B3-20 idle timeout exists; continuous chunks keep it alive past
+    // the (shortened) header deadline.
+    for (let i = 0; i < 6; i++) { await pause(10); streamController.enqueue(new Uint8Array([9])); }
     assert.equal(upstreamSignal.aborted, false, 'healthy media body must have no fixed lifetime timer');
     streamController.enqueue(new Uint8Array([1, 2, 3]));
     const reader = response.body.getReader();
-    assert.deepEqual((await reader.read()).value, new Uint8Array([1, 2, 3]));
+    let chunk; do { chunk = (await reader.read()).value; } while (chunk?.length === 1);
+    assert.deepEqual(chunk, new Uint8Array([1, 2, 3]));
     assert.equal(response.headers.get('Content-Range'), 'bytes 0-1023/*');
     client.abort();
     assert.equal(upstreamSignal.aborted, true);

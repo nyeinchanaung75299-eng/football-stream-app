@@ -12,6 +12,7 @@ on:
     paths:
       - "user_app/**"
       - "admin_app/**"
+      - "packages/**"
       - "vercel/**"
       - "cloudflare/viewer-proxy/**"
       - "cloudflare/network-backup/**"
@@ -30,10 +31,11 @@ on:
       - ".github/workflows/deploy-web.yml"
       - ".github/workflows/build-apks.yml"
   push:
-    branches: ["main", "master"]
+    branches: ["main"]
     paths:
       - "user_app/**"
       - "admin_app/**"
+      - "packages/**"
       - "vercel/**"
       - "cloudflare/viewer-proxy/**"
       - "cloudflare/network-backup/**"
@@ -56,7 +58,7 @@ permissions:
   contents: read
 
 concurrency:
-  # A PR/master build must never cancel a main Pages deploy (W-44).
+  # A PR build must never cancel a main Pages deploy (W-44).
   group: ${{ github.event_name == 'pull_request' && format('deploy-web-pr-{0}', github.event.pull_request.number) || 'pages' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -64,7 +66,66 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  changes:
+    # W3-24: a vercel/**-only change must not rebuild both Flutter apps.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      vercel_only: ${{ steps.scope.outputs.vercel_only }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Detect vercel-only change
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          vercel_only=false
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            range="$PR_BASE...HEAD"
+          elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            range="$PUSH_BEFORE..HEAD"
+          else
+            range=""
+          fi
+          if [ -n "$range" ]; then
+            files="$(git diff --name-only "$range")"
+            echo "Changed files:"; echo "$files"
+            if [ -n "$files" ] && ! echo "$files" | grep -qv '^vercel/'; then
+              vercel_only=true
+            fi
+          fi
+          echo "vercel_only=$vercel_only" >> "$GITHUB_OUTPUT"
+
+  relay:
+    # W3-21: the relay's own test suite gates every run, including
+    # vercel-only changes that skip the Flutter build.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Node 24
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24.22.3"
+      - name: Verify Vercel relay and web-entry config
+        run: |
+          node --test vercel/network-backup/test_proxy.mjs
+          python3 -m json.tool vercel/network-backup/vercel.json > /dev/null
+          python3 -m json.tool vercel/web-entry/vercel.json > /dev/null
+          node --check vercel/network-backup/middleware.js
+
   build:
+    needs: changes
+    if: needs.changes.outputs.vercel_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -87,7 +148,10 @@ jobs:
         run: node --test scripts/test_system_monitor.mjs
 
       - name: Verify web surfaces and workers (W-58)
-        run: node --test scripts/test_web_surfaces.mjs scripts/test_web_workers.mjs
+        # Q3-6: on PRs Verify Apps quality-guards already runs these
+        # (incl. test_proxy.mjs); main/dispatch deploys verify here.
+        if: github.event_name != 'pull_request'
+        run: node --test scripts/test_web_surfaces.mjs scripts/test_web_workers.mjs vercel/network-backup/test_proxy.mjs
 
       - name: Verify Flutter web cache stamps
         run: python3 -m unittest discover -s scripts -p 'test_stamp_flutter_web_cache.py'
@@ -109,19 +173,21 @@ jobs:
           python3 ../scripts/generate_embedded_player.py --check
           node ../scripts/test_web_player.mjs
           node ../scripts/test_performance_regressions.mjs
-          flutter analyze --no-fatal-infos
-          if find test -type f -name '*_test.dart' -print -quit 2>/dev/null | grep -q .; then
+          # Q3-6: PR analyze/test is Verify Apps' job; main/dispatch
+          # deploys still verify here (no Verify run on push).
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            flutter analyze --no-fatal-infos
             flutter test
-          else
-            echo "No Viewer tests found; analyze gate passed."
           fi
 
       - name: Cache vendored Web player engines
         id: vendor-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: user_app/web/vendor
-          key: vendor-shaka-5.2.12-mpegts-1.8.2
+          # W3-36: key carries the pinned checksums, so a poisoned/stale
+          # cache entry can never loop the checksum gate.
+          key: vendor-shaka-5.2.12-b22dfdba-mpegts-1.8.2-bda31748
 
       - name: Vendor pinned Web player engines
         working-directory: user_app
@@ -166,12 +232,11 @@ jobs:
         run: flutter pub get
 
       - name: Verify Admin Web source
+        if: github.event_name != 'pull_request'
         working-directory: admin_app
         run: |
           flutter analyze --no-fatal-infos
-          if find test -type f -name '*_test.dart' -print -quit 2>/dev/null | grep -q .; then
-            flutter test
-          fi
+          flutter test
 
       - name: Build Admin Web under /admin/
         working-directory: admin_app
@@ -227,19 +292,47 @@ jobs:
       - name: Web bundle size budget (W-49/Q2-13)
         run: python3 scripts/check_size_budgets.py --web-dir user_app/build/web
 
-      - name: Headless browser boot smoke (W-57, non-blocking triage)
-        continue-on-error: true
+      - name: Headless browser boot smoke (W3-22, blocking first frame)
         run: |
           CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
           test -n "$CHROME_BIN"
-          python3 -m http.server 8931 --directory user_app/build/web >/tmp/web-smoke.log 2>&1 &
+          # Build uses base-href /football-stream-app/ (Pages path), so
+          # serve it under that subpath or every asset 404s in the smoke.
+          mkdir -p /tmp/web-smoke-root
+          ln -sfn "$PWD/user_app/build/web" /tmp/web-smoke-root/football-stream-app
+          python3 -m http.server 8931 --directory /tmp/web-smoke-root >/tmp/web-smoke.log 2>&1 &
           server_pid=$!
           trap 'kill $server_pid' EXIT
-          sleep 2
-          "$CHROME_BIN" --headless=new --disable-gpu --no-sandbox \
-            --virtual-time-budget=20000 --dump-dom http://127.0.0.1:8931/ \
-            > /tmp/web-dom.html
-          grep -qiE 'flutter|NCA' /tmp/web-dom.html
+          for _ in $(seq 1 30); do
+            curl -fsS -o /dev/null http://127.0.0.1:8931/football-stream-app/ && break
+            sleep 0.5
+          done
+          curl -fsS -o /dev/null http://127.0.0.1:8931/football-stream-app/
+          # W3-22: a real first frame removes the loading shell and mounts
+          # flutter-view; the shell alone contains "NCA" and must not pass.
+          # CanvasKit needs WebGL: newer Chrome deprecated the SwiftShader
+          # software-WebGL fallback, so opt back in explicitly or the app
+          # never mounts flutter-view headlessly. Retry once for flakes.
+          boot_ok=0
+          for attempt in 1 2; do
+            "$CHROME_BIN" --headless=new --disable-gpu --no-sandbox \
+              --disable-dev-shm-usage --enable-unsafe-swiftshader \
+              --virtual-time-budget=30000 --dump-dom http://127.0.0.1:8931/football-stream-app/ \
+              > /tmp/web-dom.html 2>/tmp/web-chrome.log || true
+            if grep -q 'flutter-view' /tmp/web-dom.html && \
+               ! grep -q 'id="nca-app-loading"' /tmp/web-dom.html; then
+              boot_ok=1
+              break
+            fi
+            echo "boot smoke attempt $attempt: no flutter-view yet" >&2
+          done
+          if [ "$boot_ok" != 1 ]; then
+            echo "Boot smoke failed: flutter-view missing or loading shell present" >&2
+            echo "DOM bytes: $(wc -c < /tmp/web-dom.html)" >&2
+            tail -n 50 /tmp/web-chrome.log >&2 || true
+            tail -n 20 /tmp/web-smoke.log >&2 || true
+            exit 1
+          fi
           echo "boot smoke DOM bytes: $(wc -c < /tmp/web-dom.html)"
 
       - name: Upload Web build artifact
@@ -256,6 +349,9 @@ jobs:
           path: user_app/build/web
 
   publish-bundle:
+    # W3-30: the bundle's consumer is manual rollback (docs/ROLLBACK.md)
+    # plus the drift check; it is not auto-deployed to Vercel. Keep it
+    # only while that rollback path is wanted.
     name: Publish verified Vercel web bundle to feed
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
@@ -285,6 +381,7 @@ jobs:
           tar --exclude='./releases' --exclude='./admin/releases' -czf /tmp/nca-web-build.tar.gz -C bundle .
           python3 - <<'PYTHON'
           import hashlib, json, os, tarfile
+          from datetime import datetime, timezone
           from pathlib import Path
           archive = Path("/tmp/nca-web-build.tar.gz")
           with tarfile.open(archive) as bundle:
@@ -294,15 +391,17 @@ jobs:
               "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
               "size_bytes": archive.stat().st_size,
               "files": files,
+              "built_at": datetime.now(timezone.utc).isoformat(),
           }
           Path("/tmp/nca-web-build.json").write_text(json.dumps(metadata) + "\n")
           # Verify the recorded hash against the archive before publishing.
           assert metadata["sha256"] == hashlib.sha256(archive.read_bytes()).hexdigest()
           PYTHON
 
-      - name: Attest web bundle provenance (Q2-15)
-        continue-on-error: true
-        uses: actions/attest-build-provenance@v2
+      # W3-36/W3-37: attestation failure is loud (no continue-on-error,
+      # which main had); Q3 SHA pin retained.
+      - name: Attest web bundle provenance (Q2-15/W3-36/W3-37)
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: /tmp/nca-web-build.tar.gz
 
@@ -311,7 +410,14 @@ jobs:
           NCA_MANIFEST_SIGNING_KEY: ${{ secrets.NCA_MANIFEST_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          python3 scripts/sign_release_manifest.py /tmp/nca-web-build.json || true
+          # W3-37: signing failure is never silent. With a key configured
+          # it must succeed; without one, say so in the log and metadata.
+          if [ -n "${NCA_MANIFEST_SIGNING_KEY:-}" ]; then
+            python3 scripts/sign_release_manifest.py /tmp/nca-web-build.json
+            test -f /tmp/nca-web-build.json.sig
+          else
+            echo "::warning::NCA_MANIFEST_SIGNING_KEY not configured; bundle published unsigned"
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin feed
@@ -370,10 +476,27 @@ jobs:
               exit 1
             fi
           done
+          # W3-22: Vercel surfaces too — web entry, admin redirect, relay
+          # health and a CORS preflight.
+          entry_code="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 20 https://nca25-web.vercel.app/ || echo 000)"
+          echo "web-entry / -> $entry_code"
+          [ "$entry_code" = "200" ] || { echo "web-entry smoke failed" >&2; exit 1; }
+          admin_code="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 20 https://nca25-web.vercel.app/admin || echo 000)"
+          echo "web-entry /admin -> $admin_code"
+          case "$admin_code" in 200|301|302|307|308) ;; *) echo "admin entry smoke failed" >&2; exit 1;; esac
+          relay_code="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 20 https://nca25-live-relay.vercel.app/health || echo 000)"
+          echo "relay /health -> $relay_code"
+          [ "$relay_code" = "200" ] || { echo "relay health smoke failed" >&2; exit 1; }
+          preflight_code="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 20 -X OPTIONS -H 'Origin: https://nca25-web.vercel.app' -H 'Access-Control-Request-Method: POST' https://nca25-live-relay.vercel.app/auth/v1/token || echo 000)"
+          echo "relay preflight -> $preflight_code"
+          [ "$preflight_code" = "204" ] || { echo "relay preflight smoke failed" >&2; exit 1; }          # Q3-26: content check -- served bootstrap must carry this
+          # build's stamp, not merely return 200 from a stale deploy.
+          curl --fail --silent --max-time 20 "$base/flutter_bootstrap.js" \
+            | grep -q "${GITHUB_SHA::12}" || { echo "Served bundle is not $GITHUB_SHA" >&2; exit 1; }
 
   report:
     name: Record current-main web deploy status
-    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: always() && needs.build.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [build, publish-bundle, deploy]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -410,7 +533,7 @@ jobs:
               "build": build,
               "bundle": bundle,
               "deploy": deploy,
-              "overall": "success" if build == "success" and deploy == "success" else "failure",
+              "overall": "success" if build == "success" and deploy == "success" and bundle == "success" else "failure", # Q3-26
               "artifact": "NCA-Web",
               "viewer_url": "https://nyeinchanaung75299-eng.github.io/football-stream-app/",
               "admin_url": "https://nyeinchanaung75299-eng.github.io/football-stream-app/admin/",
@@ -444,7 +567,7 @@ jobs:
           exit 1
 
       - name: Alert on deploy failure (Q2-28)
-        if: needs.build.result != 'success' || needs.deploy.result != 'success'
+        if: needs.build.result != 'success' || needs.deploy.result != 'success' || needs.publish-bundle.result != 'success'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

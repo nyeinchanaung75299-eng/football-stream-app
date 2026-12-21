@@ -307,8 +307,10 @@ export function createMonitor(env, { fetcher = fetch } = {}) {
              body:JSON.stringify({encrypted_secret:migrated})}).catch(() => {});
         }
         const summary = await readers[id](config,key);
+        // B3-35: cache-write failure must not discard a good summary.
         await db("system_monitor_cache?on_conflict=provider",{method:"POST",headers:{Prefer:"resolution=merge-duplicates,return=minimal"},
-          body:JSON.stringify({provider:id,summary,collected_at:summary.collectedAt})});
+          body:JSON.stringify({provider:id,summary,collected_at:summary.collectedAt})})
+          .catch(() => console.error("System monitor cache write failed", id));
         return summary;
       } catch (error) {
         return {...failed(id,error), ...(prior ? {lastKnown:{collectedAt:prior.collected_at,metrics:prior.summary.metrics,events:prior.summary.events}} : {})};
@@ -330,7 +332,8 @@ export function createMonitor(env, { fetcher = fetch } = {}) {
         : runs.every(r => r.state === "success") ? "ok" : "no_data";
       const summary = card("github",state,"Latest main-branch Web/APK workflow runs; queued or running jobs have not succeeded yet.",{runs});
       await db("system_monitor_cache?on_conflict=provider",{method:"POST",headers:{Prefer:"resolution=merge-duplicates,return=minimal"},
-        body:JSON.stringify({provider:"github",summary,collected_at:summary.collectedAt})});
+        body:JSON.stringify({provider:"github",summary,collected_at:summary.collectedAt})})
+        .catch(() => console.error("System monitor cache write failed", "github"));
       return summary;
     } catch (error) { return failed("github",error); }
   }
@@ -392,7 +395,7 @@ export function createMonitor(env, { fetcher = fetch } = {}) {
       catch (error) { return output({error:"Invalid request."},error instanceof RangeError ? 413 : 400); }
       let body; try { body = raw ? JSON.parse(raw) : {}; } catch { return output({error:"Invalid request."},400); }
       if (!body || typeof body !== "object" || Array.isArray(body)) return output({error:"Invalid request."},400);
-      const actionName = body.action || "summary";
+      const actionName = ["summary","connect","disconnect"].includes(body.action) ? body.action : "summary"; // B3-35 allowlist
       if (!allowRate("system-monitor:" + actionName, actor, actionName === "summary" ? 20 : 10)) {
         return output({error:"Too many monitoring requests. Try again later."},429);
       }
@@ -409,15 +412,19 @@ export function createMonitor(env, { fetcher = fetch } = {}) {
         await db("rpc/save_monitor_connection",{method:"POST",
           body:JSON.stringify({p_provider:body.provider,p_config:config,p_encrypted_secret:encrypted,p_summary:summary})});
         snapshotCache = null;
+        console.log(JSON.stringify({event:"system_monitor_connect",provider:body.provider,actor}));
         return output({ok:true,service:summary});
       }
       if (body.action === "disconnect") {
         if (!providers.includes(body.provider)) return output({error:"Unsupported provider."},400);
-        await db("system_monitor_connections?provider=eq." + body.provider,
-          {method:"DELETE",headers:{Prefer:"return=minimal"}});
+        const existing = await db("system_monitor_connections?provider=eq." + body.provider + "&select=provider");
+        if (!existing.data?.length) return output({error:"Provider is not connected."},404);
         await db("system_monitor_cache?provider=eq." + body.provider,
           {method:"DELETE",headers:{Prefer:"return=minimal"}});
+        await db("system_monitor_connections?provider=eq." + body.provider,
+          {method:"DELETE",headers:{Prefer:"return=minimal"}});
         snapshotCache = null;
+        console.log(JSON.stringify({event:"system_monitor_disconnect",provider:body.provider,actor}));
         return output({ok:true,disconnected:body.provider});
       }
       if (body.action && body.action !== "summary") return output({error:"Unsupported action."},400);

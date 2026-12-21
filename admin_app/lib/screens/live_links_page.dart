@@ -17,6 +17,7 @@ import '../services/channel_source_service.dart';
 import '../services/match_line_label.dart';
 import '../widgets/match_stream_card.dart';
 import '../widgets/admin_feedback.dart';
+import '../widgets/secret_text.dart';
 import 'channel_source_picker_page.dart';
 
 class LiveLinksPage extends StatefulWidget {
@@ -1328,7 +1329,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
               if (url.trim().isNotEmpty) ...[
                 const SizedBox(height: 9),
                 Text(
-                  url,
+                  maskedUrlLabel(url),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -1381,6 +1382,11 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
   }
 
   Widget _input(String label, TextEditingController controller,
+          {bool enabled = true, String? errorText}) =>
+      // A3-10: save uses a snapshot taken on submit, so editing during a
+      // save starts the next draft instead of mutating the in-flight one.
+      _inputField(label, controller, enabled: enabled, errorText: errorText);
+  Widget _inputField(String label, TextEditingController controller,
           {bool enabled = true, String? errorText}) =>
       Padding(
         padding: const EdgeInsets.only(bottom: 14),
@@ -1766,7 +1772,10 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                       },
                                     ),
                                   ),
-                                for (final entry in rows.asMap().entries)
+                                if (rows.length > 100)
+                                  Text('Showing first 100 of ${rows.length} lines. Use Manage lines for the rest.',
+                                      style: const TextStyle(fontSize: 12)),
+                                for (final entry in rows.asMap().entries.take(100))
                                   _serverCard(entry.value, colors, match, displayIndex: entry.key),
                               ],
                             );

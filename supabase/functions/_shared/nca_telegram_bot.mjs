@@ -6,13 +6,15 @@ import { allowRate } from './rate_limit.mjs';
 import { sameSecret, secretAttemptAllowed, noteSecretFailure } from './secret_compare.mjs';
 import { telegramApiFetch } from './telegram_api.mjs';
 import { safeText } from './telegram_text.mjs';
-import { BOT_COMMANDS } from './telegram_bot_commands.mjs';
+import { BOT_COMMANDS, BOT_COMMAND_ALIASES } from './telegram_bot_commands.mjs';
+import { VIEWER_SITE } from './telegram_constants.mjs';
+import { telegramBuildsText } from './telegram_builds.mjs';
+import { createUsernameResolver } from './telegram_username.mjs';
+export { VIEWER_SITE };
 // NCA Viewer Telegram bot: private webhook commands backed by safe Supabase
 // metadata. NO stream URLs, key IDs, key data, DRM, service keys or session
 // tokens in replies. Single-mode (T21): the admin bot lives in
 // nca_private_admin_bot.mjs; this handler refuses admin mode.
-export const VIEWER_SITE = "https://nyeinchanaung75299-eng.github.io/football-stream-app/";
-export const ADMIN_SITE = VIEWER_SITE + "admin/";
 export const VIEWER_INLINE_MENU = {
   inline_keyboard: [
     [{ text: "⚽ Today", callback_data: "/today" }, { text: "🔴 Live", callback_data: "/live" }],
@@ -39,7 +41,10 @@ const myanmarDay = (date) => new Date(date.getTime() + 390 * 60000).toISOString(
 export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () => new Date() }) {
   if (mode !== "viewer") throw new Error("Viewer handler only supports viewer mode");
   const features = createViewerFeatures({env, fetcher, clock, site:VIEWER_SITE});
-  const botUsername = (env.TG_VIEWER_BOT_USERNAME || "NCAFootballViewer_bot").toLowerCase();
+  const botUsername = createUsernameResolver({
+    envValue: env.TG_VIEWER_BOT_USERNAME, fallback: "NCAFootballViewer_bot",
+    token: env.TG_VIEWER_BOT_TOKEN, fetcher,
+  });
 
   async function telegram(method, token, body) {
     const response = await telegramApiFetch(fetcher, token, method, {
@@ -67,15 +72,31 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     if (!Array.isArray(rows)) throw new Error("Invalid database metadata");
     return rows;
   }
-  let channelCache = null, channelInflight = null;
-  let buildsCache = null, buildsInflight = null;
+  // T3-8: exact count without loading rows.
+  async function databaseCount(path) {
+    const url = (env.SUPABASE_URL || "").replace(/\/+$/, "") + "/rest/v1/" + path;
+    const response = await fetcher(url, {
+      headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+        Authorization: "Bearer " + env.SUPABASE_SERVICE_ROLE_KEY,
+        Accept: "application/json", Prefer: "count=exact" },
+      signal: AbortSignal.timeout(10000),
+    });
+    await response.body?.cancel().catch(() => {});
+    if (!response.ok) throw new Error("Database metadata unavailable");
+    const total = Number(String(response.headers.get("content-range") || "")
+      .split("/")[1]);
+    if (!Number.isSafeInteger(total) || total < 0)
+      throw new Error("Invalid database metadata");
+    return total;
+  }
+  let channelCountCache = null;
   const matchesCache = new Map(); // T4: 30s cache + single-flight per query
-  async function matches(command, page=0) {
-    const key = command + ":" + page;
+  async function matches(command, page=0, lang='en', isPrivate=true) {
+    const key = command + ":" + page + ":" + lang + ":" + (isPrivate ? 'p' : 'g');
     const cached = matchesCache.get(key);
     if (cached && Date.now() - cached.at < 30000) return cached.value;
     if (cached?.inflight) return cached.inflight;
-    const inflight = matchesOnce(command, page).then(value => {
+    const inflight = matchesOnce(command, page, lang, isPrivate).then(value => {
       matchesCache.set(key, { at: Date.now(), value });
       return value;
     }).catch(error => { matchesCache.delete(key); throw error; });
@@ -83,83 +104,63 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     if (matchesCache.size > 64) matchesCache.delete(matchesCache.keys().next().value);
     return inflight;
   }
-  async function matchesOnce(command, page=0) {
+  async function matchesOnce(command, page=0, lang='en', isPrivate=true) {
     const today = myanmarDay(clock()), now = clock().valueOf();
     const start = command === '/today' ? new Date(today+'T00:00:00+06:30').toISOString()
-      : new Date(command === '/live' ? now-8*3600000 : now).toISOString();
+      : new Date(command === '/live' ? now-24*3600000 : now).toISOString();
     const end = command === '/today' ? new Date(new Date(start).valueOf()+86400000).toISOString()
       : new Date(now+7*86400000).toISOString();
-    const data = await database("matches?select=id,league,home_team,away_team,kickoff_at,is_live" +
+    // T3-25: /today includes finished matches (with score); /live is
+    // status-based with a 24h stale cap, not an 8h kickoff window.
+    const data = await database("matches?select=id,league,home_team,away_team,kickoff_at,is_live,is_finished,home_score,away_score,status_short" +
       "&is_active=eq.true&is_featured=eq.true&publish_state=eq.published&deleted_at=is.null" +
-      '&is_finished=eq.false&and=(kickoff_at.gte.'+start+',kickoff_at.lt.'+end+')'+
+      (command === '/today' ? '' : '&is_finished=eq.false') +
+      '&and=(kickoff_at.gte.'+start+',kickoff_at.lt.'+end+')'+
       (command === '/live' ? '&is_live=eq.true' : '') +
-      '&order=kickoff_at.asc&limit=10&offset='+(page*9));
+      '&order=kickoff_at.asc&limit=25&offset='+(page*9));
     const items = data.filter(m => {
       const t = new Date(m.kickoff_at).valueOf();
       if (!Number.isFinite(t)) return false;
       if (command === "/live") return m.is_live === true;
       if (command === "/today") return myanmarDay(new Date(t)) === today;
       return t >= now && t <= now + 7 * 86400000;
-    }).slice(0, 9);
-    if (!items.length) return {text:command === "/live" ?
-      "No verified live football matches right now." : "No published football matches for this selection."};
-    const message = (command === "/live" ? "🔴 LIVE FOOTBALL" : command === "/today" ? "⚽ TODAY'S FOOTBALL" : "📅 UPCOMING FOOTBALL") +
-      "\n" + items.map(m => text(m.home_team, 50) + " vs " + text(m.away_team, 50) +
+    });
+    const pageItems = items.slice(0, 9);
+    const my = lang === 'my';
+    if (!pageItems.length) return {text:command === "/live" ?
+      (my ? "ယခု live ပွဲ မရှိသေးပါ။" : "No verified live football matches right now.")
+      : (my ? "ဤရွေးချယ်မှုအတွက် ပွဲ မရှိသေးပါ။" : "No published football matches for this selection.")};
+    const heading = command === "/live" ? (my ? "🔴 LIVE ပွဲများ" : "🔴 LIVE FOOTBALL")
+      : command === "/today" ? (my ? "⚽ ယနေ့ပွဲများ" : "⚽ TODAY'S FOOTBALL")
+      : (my ? "📅 လာမည့်ပွဲများ" : "📅 UPCOMING FOOTBALL");
+    const message = heading +
+      "\n" + pageItems.map(m => text(m.home_team, 50) + " vs " + text(m.away_team, 50) +
+        (m.is_finished ? "  " + String(m.home_score ?? "-") + "-" + String(m.away_score ?? "-") +
+          " (" + (my ? "ပြီးဆုံး" : "FT") + ")"
+          : m.is_live ? "  🔴 " + String(m.home_score ?? "-") + "-" + String(m.away_score ?? "-") : "") +
         "\n" + text(m.league, 70) + " • " + dateInMyanmar(m.kickoff_at)).join("\n\n") +
-      "\n\nWatch on NCA: " + VIEWER_SITE;
-    const buttons=items.filter(m=>/^[a-f0-9-]{36}$/i.test(m.id||'')).map(m=>[
-      {text:'Watch '+text(m.home_team,25),url:VIEWER_SITE+'?match='+m.id},
-      {text:'🔔 Remind me',callback_data:'remind:'+m.id},
+      "\n\n" + (my ? "NCA တွင် ကြည့်ရန်: " : "Watch on NCA: ") + VIEWER_SITE;
+    // T3-20: Remind only works in private chat; in groups link to the bot.
+    const buttons=pageItems.filter(m=>/^[a-f0-9-]{36}$/i.test(m.id||'')).map(m=>[
+      {text:(my?'ကြည့်ရန် ':'Watch ')+text(m.home_team,25),url:VIEWER_SITE+'?match='+m.id},
+      ...(m.is_finished ? [] : isPrivate
+        ? [{text:my?'🔔 သတိပေးပါ':'🔔 Remind me',callback_data:'remind:'+m.id}]
+        : [{text:my?'🔔 Private တွင် သတိပေးရန်':'🔔 Remind in private chat',
+            url:'https://t.me/NCAFootballViewer_bot?start=remind_'+m.id}]),
     ]);
     const nav=[];
-    if(page>0)nav.push({text:'Previous',callback_data:'feed:'+command.slice(1)+':'+(page-1)});
-    if(data.length>9)nav.push({text:'Next',callback_data:'feed:'+command.slice(1)+':'+(page+1)});
+    if(page>0)nav.push({text:my?'⬅️ အရင်':'Previous',callback_data:'feed:'+command.slice(1)+':'+(page-1)});
+    if(items.length>9 || data.length===25)nav.push({text:my?'နောက် ➡️':'Next',callback_data:'feed:'+command.slice(1)+':'+(page+1)});
     if(nav.length)buttons.push(nav);
     return {text:message,keyboard:{inline_keyboard:buttons}};
   }
-  async function channelList() {
-    // 60s cache + single-flight, paginated to exhaustion (B2-27).
-    if (!channelCache || Date.now() - channelCache.at >= 60000) {
-      if (!channelInflight) {
-        channelInflight = (async () => {
-          const rows = [];
-          for (let offset = 0; offset < 5000; offset += 500) {
-            const page = await database("channels?select=id,name,category,epg_id,epg_source" +
-              "&is_active=eq.true&order=name.asc,id.asc&limit=500&offset=" + offset);
-            rows.push(...page);
-            if (page.length < 500) break;
-          }
-          channelCache = { at: Date.now(), rows };
-          return rows;
-        })().finally(() => { channelInflight = null; });
-      }
-      await channelInflight;
-    }
-    return channelCache.rows;
-  }
-  async function builds() {
-    if (buildsCache && Date.now() - buildsCache.at < 120000) return buildsCache.text;
-    if (buildsInflight) return buildsInflight;
-    buildsInflight = buildsOnce().then(value => {
-      buildsCache = { at: Date.now(), text: value }; return value;
-    }).finally(() => { buildsInflight = null; });
-    return buildsInflight;
-  }
-  async function buildsOnce() {
-    const response = await fetcher("https://api.github.com/repos/nyeinchanaung75299-eng/football-stream-app/actions/runs?branch=main&per_page=20", {
-      headers: { Accept: "application/vnd.github+json", "User-Agent": "NCA-Telegram-Viewer" },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!response.ok) { await response.body?.cancel().catch(() => {}); throw new Error("GitHub build status unavailable"); }
-    const json = await readLimitedJson(response, { limit: 1024 * 1024, fallback: null });
-    if (!json) throw new Error("GitHub build status unavailable");
-    const recent = (json.workflow_runs || []).filter(r =>
-      ["Build and Deploy Web Viewer", "Build Android V9.8 APKs"].includes(r.name)).slice(0, 2);
-    if (!recent.length) return "No recent tracked Web/APK runs.";
-    // Build run URL is a known GitHub link, not free-text DB data (T33).
-    return "🛠️ NCA BUILDS\n" + recent.map(r => text(r.name, 55) + ": " +
-      text(r.conclusion || r.status, 25) + "\n" +
-      String(r.html_url || "").replace(/[^\x21-\x7e]/g, "").slice(0, 190)).join("\n\n");
+  async function channelCount() {
+    if (channelCountCache && Date.now() - channelCountCache.at < 60000)
+      return channelCountCache.count;
+    const count = await databaseCount(
+      "channels?select=id&is_active=eq.true&limit=1");
+    channelCountCache = { at: Date.now(), count };
+    return count;
   }
   async function handle(req) {
     if (req.method !== "POST") return reply({ error: "Method not allowed" }, 405);
@@ -187,10 +188,12 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     // unblocked => clear the mark.
     if (update.my_chat_member?.chat?.id) {
       const chatId = update.my_chat_member.chat.id;
+      const chatType = update.my_chat_member.chat.type;
       const status = update.my_chat_member.new_chat_member?.status;
-      if (Number.isSafeInteger(chatId) && (status === 'kicked' || status === 'left' ||
-          status === 'member')) {
-        const patch = status === 'member'
+      // T3-33: reminder rows are per private chat; never patch group ids.
+      if (chatType === 'private' && Number.isSafeInteger(chatId) &&
+          ['kicked','left','member','administrator'].includes(status)) {
+        const patch = (status === 'member' || status === 'administrator')
           ? { blocked_at: null } : { blocked_at: clock().toISOString() };
         await databasePatch('nca_viewer_reminders?chat_id=eq.' + chatId +
           '&delivered_at=is.null', patch).catch(() => {});
@@ -207,7 +210,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     const cmd = commandToken.split("@")[0].toLowerCase();
     // T25: /today@OtherBot must not trigger this bot.
     const addressedTo = commandToken.split("@")[1]?.toLowerCase();
-    if (addressedTo && addressedTo !== botUsername) return reply({ ok: true });
+    if (addressedTo && addressedTo !== await botUsername()) return reply({ ok: true });
     const lang = String(from.language_code || '').toLowerCase().startsWith('my') ? 'my' : 'en';
     const t = viewerStrings(lang);
     // T4: per-chat bucket, stricter group bucket, global bucket, and a
@@ -228,27 +231,62 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       }
       return reply({ ok: true, rate_limited: true });
     }
-    // T25: an expired callback must not kill the command.
+    const knownCommands = new Set([...BOT_COMMANDS.viewer.map(c => '/' + c.command),
+      ...BOT_COMMAND_ALIASES.viewer]);
+    const isCallbackAction = /^(?:remind|cancel|report|broken|brokenok|feed|reminders):/.test(raw) ||
+      raw.startsWith('report:');
+    // T3-20: non-command text gets a short private hint, group silence.
+    if (!callback && !knownCommands.has(cmd) && !raw.startsWith('/start ')) {
+      if (chat.type === 'private') {
+        await telegram("sendMessage", token, { chat_id: chat.id,
+          text: lang === 'my' ? "⚽ /menu ကို နှိပ်ပြီး tool ရွေးပါ။" : "⚽ Send /menu to choose a tool.",
+          reply_markup: VIEWER_INLINE_MENU }).catch(() => {});
+      }
+      return reply({ ok: true });
+    }
+    // T25/T3-37: expired callback must not kill the command; long ops
+    // get a Working toast + chat action.
+    const longOp = ['/apk','/download','/build','/channels'].includes(cmd) || isCallbackAction;
     if (callback && callback.id) {
       await telegram("answerCallbackQuery", token,
-        { callback_query_id: callback.id }).catch(() => {});
+        { callback_query_id: callback.id,
+          ...(longOp ? { text: lang === 'my' ? "လုပ်ဆောင်နေပါသည်…" : "Working…" } : {}) }
+      ).catch(() => {});
+    }
+    if (longOp) {
+      await telegram("sendChatAction", token, { chat_id: chat.id,
+        action: (cmd === '/apk' || cmd === '/download') ? 'upload_document' : 'typing',
+      }).catch(() => {});
     }
     let responseText, keyboard, documentSent = false;
     try {
-      const featureRaw=raw.replace(/^\/start\s+report_/, 'report:');
-      const feature = chat.type==='private' ? await features.handle(featureRaw,chat.id,lang) : null;
+      const featureRaw=raw.replace(/^\/start\s+report_/, 'report:')
+        .replace(/^\/start\s+remind_([0-9a-f-]{36})$/i, 'remind:$1');
+      const feature = chat.type==='private' ? await features.handle(featureRaw,chat.id,lang)
+        : (/^(?:remind|cancel|report|broken|brokenok):/.test(featureRaw) ||
+           ['/reminders','/unsubscribe','/forgetme'].includes(cmd))
+          ? { text: lang === 'my'
+              ? "🔔 ဤ feature ကို private chat တွင် သုံးပါ: https://t.me/NCAFootballViewer_bot"
+              : "🔔 Please use this in a private chat: https://t.me/NCAFootballViewer_bot" }
+          : null;
       const feed=raw.match(/^feed:(today|live|schedule):(\d{1,4})$/);
       if(feature) {
         responseText=feature.text;keyboard=feature.keyboard;
       } else if (["/today", "/live", "/schedule"].includes(cmd) || feed) {
-        const result=await matches(feed?'/'+feed[1]:cmd,feed?Number(feed[2]):0);
+        const result=await matches(feed?'/'+feed[1]:cmd,feed?Number(feed[2]):0,lang,chat.type==='private');
         responseText=result.text;keyboard=result.keyboard;
       } else if (cmd === "/channels") {
-        const rows = await channelList();
-        responseText = "📺 NCA active channels: " + rows.length +
-          "\nView EPG and authorized playback in the NCA website:\n" + VIEWER_SITE;
+        const count = await channelCount();
+        responseText = lang === 'my'
+          ? "📺 NCA active channel: " + count + " ခု\nEPG နှင့် ကြည့်ရှုရန် NCA website:\n" + VIEWER_SITE
+          : "📺 NCA active channels: " + count +
+            "\nView EPG and authorized playback in the NCA website:\n" + VIEWER_SITE;
+        keyboard = { inline_keyboard: [[
+          { text: lang === 'my' ? "📺 Channel များ ကြည့်ရန်" : "📺 Browse channels", url: VIEWER_SITE },
+          { text: lang === 'my' ? "🏠 Menu" : "🏠 Menu", callback_data: "/menu" },
+        ]]};
       } else if (cmd === "/build") {
-        responseText = await builds();
+        responseText = await telegramBuildsText(fetcher, "NCA-Telegram-Viewer");
       } else if (cmd === "/apk" || cmd === "/download") {
         if (chat.type !== "private" || String(chat.id) !== String(from.id)) {
           responseText = "📦 Open a private chat with @NCAFootballViewer_bot and send /apk to receive the Viewer file.";
@@ -269,12 +307,22 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       }
     } catch (error) {
       responseText = error instanceof ReleaseDeliveryError && error.code === "cooldown"
-        ? "📦 Your APK was just sent. Please wait a couple of minutes before requesting it again."
+        ? (lang === 'my' ? "📦 APK ပို့ပြီးသားဖြစ်သည်။ မိနစ်အနည်းငယ် စောင့်ပြီးမှ ထပ်တောင်းပါ။"
+                         : "📦 Your APK was just sent. Please wait a couple of minutes before requesting it again.")
+        : error instanceof ReleaseDeliveryError && error.code === "busy"
+        ? (lang === 'my' ? "📦 ယခု အလုပ်များနေပါသည်။ တစ်မိနစ်ခန့်ကြာမှ ထပ်ကြိုးစားပါ။"
+                         : "📦 APK delivery is busy right now. Try again in a minute.")
         : error instanceof ReleaseDeliveryError
         ? "📦 APK delivery unavailable (" + error.code + "). The bot did not send an unverified file. Try /apk again later."
         : t.tryLater;
     }
     if (documentSent) return reply({ ok: true });
+    if (keyboard?.inline_keyboard &&
+        !JSON.stringify(keyboard).includes('"/menu"') &&
+        !['/start','/menu','/help'].includes(cmd)) {
+      keyboard = { inline_keyboard: [...keyboard.inline_keyboard,
+        [{ text: "🏠 Menu", callback_data: "/menu" }]] };
+    }
     // T3: reply-send failure must not force a dedup retry that re-runs a
     // mutation; log and acknowledge (user can tap again).
     await telegram("sendMessage", token, {

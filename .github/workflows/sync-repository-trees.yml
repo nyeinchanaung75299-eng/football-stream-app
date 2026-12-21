@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: repository-tree-metadata
+  group: feed-writers # Q3-7: one group for every feed-branch writer
   cancel-in-progress: false
 
 jobs:

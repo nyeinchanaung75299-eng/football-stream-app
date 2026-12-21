@@ -15,6 +15,22 @@ const STRINGS = {
     reportCap: 'You have sent 10 reports this hour. Please try again later.',
     reportGlobalCap: 'Reports are temporarily full. Please try again later.',
     tryLater: 'Temporarily unavailable. Please try again later.',
+    remindersTitle: (n) => n + ' active reminder(s). Choose a match in /today or /schedule to add one.\n/unsubscribe cancels all reminders.',
+    noReminders: 'No active reminders. Choose a match in /today or /schedule and tap Remind me.',
+    cancelBtn: 'Cancel',
+    cancelled: 'Reminder cancelled.',
+    alreadyGone: 'That reminder is already gone.',
+    started: 'This match has started or is no longer available.',
+    reportPick: (name) => 'Report a broken line for ' + name + '. Select the line that failed:',
+    reportConfirm: (name, label) => 'Confirm report: ' + name + ' • ' + label + '?',
+    reportYes: 'Yes, report it', reportNo: 'Cancel',
+    reportSaved: (name, label) => 'Report saved: ' + name + ' • ' + label + '. Thank you.',
+    reportDuplicate: 'Already reported today. Thank you — the team can see it.',
+    noLines: 'This channel has no active lines to report right now.',
+    channelGone: 'Channel is no longer available.',
+    lineGone: 'This line is no longer available.',
+    moreLines: 'More lines ➡️', prevLines: '⬅️ Previous',
+    showingLines: (a, b) => 'Showing lines ' + a + ' of ' + b + '.',
   },
   my: {
     unsubscribed: 'သင်၏ ပွဲသတိပေးချက်အားလုံး ပယ်ဖျက်ပြီးပါပြီ။',
@@ -25,6 +41,22 @@ const STRINGS = {
     reportCap: 'ဤနာရီအတွင်း report ၁၀ ခု ပို့ပြီးပါပြီ။ နောက်မှ ထပ်ကြိုးစားပါ။',
     reportGlobalCap: 'Report များ ခေတ္တပြည့်နေပါပြီ။ နောက်မှ ထပ်ကြိုးစားပါ။',
     tryLater: 'ခေတ္တ မရနိုင်ပါ။ နောက်မှ ထပ်ကြိုးစားပါ။',
+    remindersTitle: (n) => 'သတိပေးချက် ' + n + ' ခု ရှိပါသည်။ /today သို့မဟုတ် /schedule တွင် ပွဲရွေးပြီး ထပ်ထည့်နိုင်ပါသည်။\n/unsubscribe ဖြင့် အားလုံး ပယ်ဖျက်နိုင်ပါသည်။',
+    noReminders: 'သတိပေးချက် မရှိသေးပါ။ /today သို့မဟုတ် /schedule တွင် ပွဲရွေးပြီး Remind me ကို နှိပ်ပါ။',
+    cancelBtn: 'ပယ်ဖျက်ရန်',
+    cancelled: 'သတိပေးချက် ပယ်ဖျက်ပြီးပါပြီ။',
+    alreadyGone: 'ထိုသတိပေးချက် မရှိတော့ပါ။',
+    started: 'ဤပွဲ စတင်ပြီးဖြစ်သည် သို့မဟုတ် မရနိုင်တော့ပါ။',
+    reportPick: (name) => name + ' အတွက် ပျက်နေသော line ကို report လုပ်ပါ။ ပျက်နေသော line ကို ရွေးပါ:',
+    reportConfirm: (name, label) => 'Report အတည်ပြုရန်: ' + name + ' • ' + label + ' လား?',
+    reportYes: 'ဟုတ်ကဲ့၊ report လုပ်ပါ', reportNo: 'မလုပ်တော့ပါ',
+    reportSaved: (name, label) => 'Report သိမ်းပြီးပါပြီ: ' + name + ' • ' + label + '။ ကျေးဇူးတင်ပါသည်။',
+    reportDuplicate: 'ယနေ့ report လုပ်ပြီးသားဖြစ်သည်။ ကျေးဇူးတင်ပါသည်။',
+    noLines: 'ဤ channel တွင် report လုပ်ရန် active line မရှိပါ။',
+    channelGone: 'Channel မရနိုင်တော့ပါ။',
+    lineGone: 'ဤ line မရနိုင်တော့ပါ။',
+    moreLines: 'Line များ ထပ်ကြည့်ရန် ➡️', prevLines: '⬅️ အရင်',
+    showingLines: (a, b) => 'Line ' + a + ' / ' + b + ' ပြထားပါသည်။',
   },
 };
 export const viewerStrings = lang => STRINGS[lang === 'my' ? 'my' : 'en'];
@@ -60,8 +92,39 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
       '&is_active=eq.true&is_featured=eq.true&publish_state=eq.published&deleted_at=is.null&is_finished=eq.false&limit=1');
     return rows[0]||null;
   }
-  async function handle(raw, chatId, lang = 'en') {
+  async function matchAny(id) {
+    if (!UUID.test(id)) return null;
+    const rows=await db('matches?select=id,home_team,away_team,kickoff_at,is_finished&id=eq.'+id+'&deleted_at=is.null&limit=1');
+    return rows[0]||null;
+  }
+  async function remindersPage(chatId, page, t) {
+    const rows=await db('nca_viewer_reminders?select=match_id,due_at&chat_id=eq.'+chatId+
+      '&delivered_at=is.null&order=due_at.asc&limit=50');
+    if (!rows.length) return {text:t.noReminders};
+    const ids=[...new Set(rows.map(r=>r.match_id).filter(id=>UUID.test(id)))];
+    const fixtures=ids.length ? await db('matches?select=id,home_team,away_team,kickoff_at&id=in.('+ids.join(',')+')') : [];
+    const byId=new Map(fixtures.map(m=>[m.id,m]));
+    const pageSize=10, pages=Math.max(1,Math.ceil(rows.length/pageSize));
+    const current=Math.min(Math.max(page,0),pages-1);
+    const slice=rows.slice(current*pageSize,current*pageSize+pageSize);
+    const fmt=iso=>new Date(iso).toLocaleString('en-GB',{timeZone:'Asia/Yangon',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hour12:true});
+    const keyboard=slice.map(r=>{
+      const m=byId.get(r.match_id);
+      const label=m ? clean(m.home_team)+' vs '+clean(m.away_team)+' • '+fmt(m.kickoff_at)+' MMT'
+                    : fmt(r.due_at)+' MMT';
+      return [{text:'❌ '+t.cancelBtn+': '+label.slice(0,60),callback_data:'cancel:'+r.match_id}];
+    });
+    const nav=[];
+    if(current>0)nav.push({text:t.prevLines,callback_data:'reminders:'+(current-1)});
+    if(current+1<pages)nav.push({text:t.moreLines,callback_data:'reminders:'+(current+1)});
+    if(nav.length)keyboard.push(nav);
+    return {text:t.remindersTitle(rows.length)+'\n'+(current+1)+'/'+pages,
+      keyboard:{inline_keyboard:keyboard}};
+  }
+  async function handle(rawInput, chatId, lang = 'en') {
     const t = viewerStrings(lang);
+    // T3-21: Telegram autocomplete appends @BotName; strip it.
+    const raw = String(rawInput || '').replace(/^\/(\w+)@[A-Za-z0-9_]+/, '/$1');
     if (raw==='/forgetme') {
       // T26: delete-my-data for everything this bot stores per chat.
       await db('nca_viewer_reminders?chat_id=eq.'+chatId,'DELETE');
@@ -73,24 +136,22 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
         await db('nca_viewer_reminders?chat_id=eq.'+chatId,'DELETE');
         return {text:t.unsubscribed};
       }
-      const rows=await db('nca_viewer_reminders?select=match_id,due_at&chat_id=eq.'+chatId+
-        '&delivered_at=is.null&order=due_at.asc&limit=50');
-      return {text:rows.length+' active reminders. Choose a match in /today or /schedule to add one.\n/unsubscribe cancels all reminders.',
-        keyboard:{inline_keyboard:rows.map(r=>[{text:'Cancel '+new Date(r.due_at).toLocaleString('en-GB',{timeZone:'Asia/Yangon'}),
-          callback_data:'cancel:'+r.match_id}])}};
+      return remindersPage(chatId, 0, t);
     }
-    const action=raw.match(/^(remind|cancel|report|broken):(.+)$/);
-    if (!action || !UUID.test(action[2])) return null;
+    const remindersNav=raw.match(/^reminders:(\d{1,3})$/);
+    if (remindersNav) return remindersPage(chatId, Number(remindersNav[1]), t);
+    const action=raw.match(/^(remind|cancel|report|broken|brokenok):([0-9a-f-]{36})(?::\d{1,3})?$/i);
+    if (!action) return null;
     const [,kind,id]=action;
     if (kind==='remind' || kind==='cancel') {
       if (kind==='cancel') {
-        await db('nca_viewer_reminders?chat_id=eq.'+chatId+'&match_id=eq.'+id,'DELETE');
-        return {text:'Reminder cancelled.'};
+        const deleted=await db('nca_viewer_reminders?chat_id=eq.'+chatId+'&match_id=eq.'+id,'DELETE');
+        return {text:Array.isArray(deleted)&&deleted.length?t.cancelled:t.alreadyGone};
       }
       const fixture=await match(id);
       const kickoff=new Date(fixture?.kickoff_at).valueOf();
       if (!fixture || !Number.isFinite(kickoff) || kickoff<=clock().valueOf())
-        return {text:'This match has started or is no longer available.'};
+        return {text:t.started};
       const dueAt=new Date(Math.max(clock().valueOf(),kickoff-10*60000)).toISOString();
       // Atomic cap via RPC (Backend-16/T14/T15). The racy check-then-insert
       // fallback runs only when the RPC is missing (pre-migration); other
@@ -125,16 +186,34 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
     }
     if (kind==='report') {
       const channels=await db('channels?select=id,name&id=eq.'+id+'&is_active=eq.true&limit=1');
-      if (!channels.length) return {text:'Channel is no longer available.'};
-      const lines=await db('channel_lines?select=id,label&channel_id=eq.'+id+'&is_active=eq.true&order=sort_order&limit=20');
-      return {text:'Report a broken line for '+clean(channels[0].name)+'. Select the line that failed:',
-        keyboard:{inline_keyboard:lines.map((l,i)=>[{text:clean(l.label)||'Line '+(i+1),callback_data:'broken:'+l.id}])}};
+      if (!channels.length) return {text:t.channelGone};
+      const pageMatch=String(rawInput).match(/:(\d{1,3})$/);
+      const page=pageMatch && String(rawInput).split(':').length>2 ? Number(pageMatch[1]) : 0;
+      const all=await db('channel_lines?select=id,label&channel_id=eq.'+id+'&is_active=eq.true&order=sort_order.asc,id.asc&limit=1000');
+      if (!all.length) return {text:t.noLines};
+      const pageSize=10, pages=Math.max(1,Math.ceil(all.length/pageSize));
+      const current=Math.min(Math.max(page,0),pages-1);
+      const slice=all.slice(current*pageSize,current*pageSize+pageSize);
+      const keyboard=slice.map((l,i)=>[{text:clean(l.label)||'Line '+(current*pageSize+i+1),callback_data:'broken:'+l.id}]);
+      const nav=[];
+      if(current>0)nav.push({text:t.prevLines,callback_data:'report:'+id+':'+(current-1)});
+      if(current+1<pages)nav.push({text:t.moreLines,callback_data:'report:'+id+':'+(current+1)});
+      if(nav.length)keyboard.push(nav);
+      return {text:t.reportPick(clean(channels[0].name))+'\n'+t.showingLines(slice.length,all.length),
+        keyboard:{inline_keyboard:keyboard}};
     }
     const lines=await db('channel_lines?select=id,channel_id,label&id=eq.'+id+'&is_active=eq.true&limit=1');
     const line=lines[0];
-    if (!line) return {text:'This line is no longer available.'};
+    if (!line) return {text:t.lineGone};
     const channels=await db('channels?select=id,name&id=eq.'+line.channel_id+'&is_active=eq.true&limit=1');
-    if (!channels.length) return {text:'This channel is no longer available.'};
+    if (!channels.length) return {text:t.channelGone};
+    if (kind==='broken') {
+      return {text:t.reportConfirm(clean(channels[0].name),clean(line.label)),
+        keyboard:{inline_keyboard:[[
+          {text:t.reportYes,callback_data:'brokenok:'+id},
+          {text:t.reportNo,callback_data:'report:'+line.channel_id},
+        ]]}};
+    }
     let outcome=null;
     try {
       outcome=await db('rpc/add_viewer_report','POST',{
@@ -146,6 +225,7 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
     }
     if (outcome!==null && !['ok','duplicate','cap','global_cap','blocked'].includes(outcome))
       return {text:t.tryLater};
+    if (outcome==='duplicate') return {text:t.reportDuplicate};
     if (outcome==='cap') return {text:t.reportCap};
     if (outcome==='global_cap') return {text:t.reportGlobalCap};
     if (outcome==='blocked') return {text:t.blocked};
@@ -153,11 +233,13 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
       const recent=await db('nca_viewer_reports?select=id&chat_id=eq.'+chatId+'&created_at=gte.'+
         new Date(clock().valueOf()-3600000).toISOString()+'&limit=10');
       if (recent.length>=10) return {text:t.reportCap};
-      await db('nca_viewer_reports?on_conflict=chat_id,line_id,report_day','POST',{
+      const inserted=await db('nca_viewer_reports?on_conflict=chat_id,line_id,report_day','POST',{
         chat_id:chatId,channel_id:line.channel_id,line_id:id,
       },'resolution=ignore-duplicates,return=representation');
+      if (Array.isArray(inserted) && !inserted.length)
+        return {text:t.reportDuplicate};
     }
-    return {text:'Report saved: '+clean(channels[0].name)+' • '+clean(line.label)+'. Thank you.'};
+    return {text:t.reportSaved(clean(channels[0].name),clean(line.label))};
   }
   // T17: cache the scheduler secret hash in-isolate for 5 minutes so the
   // 2-minute pulse does not read it from the DB every time. Rotation takes
@@ -185,18 +267,32 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
     let delivered=0;
     const started=performance.now();
     const queue=[...rows];
-    const workers=Array.from({length:Math.min(4,queue.length)},async()=>{
+    const workers=Array.from({length:Math.min(8,queue.length)},async()=>{
     while(queue.length){
       const r=queue.shift();
       if (performance.now()-started>35000) return;
       const path='nca_viewer_reminders?chat_id=eq.'+r.chat_id+'&match_id=eq.'+r.match_id;
+      try {
       // Claim a short delivery lease so overlapping scheduler calls cannot send twice.
+      // T3-24: claim errors are per-reminder, never pulse-fatal.
       const claim=await db(path+'&delivered_at=is.null&or=(retry_after.is.null,retry_after.lt.'+now.toISOString()+')','PATCH',
         {retry_after:new Date(now.valueOf()+2*60000).toISOString()});
       if (!claim.length) continue;
-      try {
         const fixture=await match(r.match_id);
-        if (!fixture || new Date(fixture.kickoff_at).valueOf()<now.valueOf()-5*60000) {
+        if (!fixture) {
+          // T3-24: unfeatured/unpublished is not "gone" -- keep the
+          // reminder until kickoff in case it is re-featured.
+          const any=await matchAny(r.match_id).catch(()=>null);
+          if (any && !any.is_finished &&
+              new Date(any.kickoff_at).valueOf()>now.valueOf()) {
+            await db(path,'PATCH',{retry_after:new Date(Math.min(
+              new Date(any.kickoff_at).valueOf(),
+              now.valueOf()+30*60000)).toISOString()}).catch(()=>{});
+            continue;
+          }
+          await db(path,'DELETE'); continue;
+        }
+        if (new Date(fixture.kickoff_at).valueOf()<now.valueOf()-5*60000) {
           await db(path,'DELETE'); continue;
         }
         if (new Date(fixture.kickoff_at).valueOf()>now.valueOf()+10*60000) {
@@ -235,7 +331,7 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
       } catch (_) { /* Lease permits a bounded retry on a later pulse. */ }
     }
     });
-    await Promise.all(workers);
+    await Promise.allSettled(workers);
     console.log(JSON.stringify({event:'viewer_reminder_pulse',due:rows.length,delivered}));
     return Response.json({ok:true,delivered});
   }

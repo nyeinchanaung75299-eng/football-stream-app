@@ -581,10 +581,17 @@ final _translationCache = <String, String>{};
 String englishFootballName(Object? value, {String kind = 'team'}) {
   final original = _nameCandidates(value).firstOrNull ?? '';
   final key = '$kind\u0000$original';
-  final cached = _translationCache[key];
-  if (cached != null) return cached;
+  final cached = _translationCache.remove(key);
+  if (cached != null) {
+    _translationCache[key] = cached; // LRU touch (V3-58)
+    return cached;
+  }
   final result = _translateFootballName(original, kind: kind);
-  if (_translationCache.length >= 500) _translationCache.clear();
+  if (_translationCache.length >= 500) {
+    for (final oldest in _translationCache.keys.take(100).toList()) {
+      _translationCache.remove(oldest);
+    }
+  }
   return _translationCache[key] = result;
 }
 

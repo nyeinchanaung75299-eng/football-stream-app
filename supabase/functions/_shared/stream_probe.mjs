@@ -22,6 +22,7 @@ export async function probeStreamFirstChunk(url, {
   let response;
   let httpStatus = 0;
   try {
+    validateUrl = validateUrl || publicSourceUrl; // B3-40 null cannot disable validation
     if (validateUrl) {
       let target = validateUrl(String(url));
       for (let hop = 0; target && hop < 4; hop++) {
@@ -54,7 +55,8 @@ export async function probeStreamFirstChunk(url, {
       chunk = await reader.read();
       if (chunk.done) throw new Error("Response body is empty.");
     } while (!chunk.value?.byteLength);
-    if (validateFirstChunk && !validateFirstChunk(chunk.value, httpStatus)) {
+    const firstChunk = chunk.value.subarray(0, 65536); // B3-40 slice overshoot
+    if (validateFirstChunk && !validateFirstChunk(firstChunk, httpStatus)) {
       throw new Error("Response body is not a valid stream manifest.");
     }
     const latencyMs = Date.now() - started;

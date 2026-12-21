@@ -10,7 +10,7 @@ import {
   readRequestJson,
 } from "./limited_body.mjs";
 import { allowRate, clientIp, _resetRateLimits } from "./rate_limit.mjs";
-import { verifyAdminSession } from "./admin_session.mjs";
+import { verifyAdminSession, _resetAdminVerifyCache } from "./admin_session.mjs";
 import { parseDarkbyteFile, publicSourceUrl } from "./darkbyte_catalog.mjs";
 import pagesBackup from "../../../cloudflare/network-backup/_worker.js";
 
@@ -68,6 +68,7 @@ test("B2-01/B2-35 rate limiter uses platform IP only and enforces limit", () => 
 });
 
 test("B2-05 admin session check uses live-session RPC semantics", async () => {
+  _resetAdminVerifyCache();
   const calls = [];
   const fetcher = async (url) => {
     calls.push(String(url));
@@ -85,6 +86,10 @@ test("B2-05 admin session check uses live-session RPC semantics", async () => {
   assert.equal(verified.ok, true);
   assert.equal(verified.actorId, "11111111-1111-4111-8111-111111111111");
   assert.match(calls[0], /check_source_match_admin_session/);
+
+  // B3-47 cache: the success above is cached for this token/base/key,
+  // so clear it or the forbidden scenario below would see the cached ok.
+  _resetAdminVerifyCache();
 
   const forbidden = await verifyAdminSession({
     authorization: "Bearer header." + payload + ".signature",

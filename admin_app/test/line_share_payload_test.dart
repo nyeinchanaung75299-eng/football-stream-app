@@ -27,7 +27,11 @@ void main() {
     expect(payload.telegramUri, isNull);
     expect(payload.hasSecrets, isTrue);
     expect(payload.textWithoutKeys, isNot(contains('example-key')));
+    // T3-6: without-keys also drops headers; preview masks URL/headers.
+    expect(payload.textWithoutKeys, isNot(contains('player.example')));
     expect(payload.maskedText, contains('saved (hidden)'));
+    expect(payload.maskedText, isNot(contains('live.mpd')));
+    expect(payload.maskedText, isNot(contains('player.example')));
     final plain = LineSharePayload('Match', [
       {'label': 'Plain', 'stream_url': 'https://cdn.example/live.m3u8'}
     ]);

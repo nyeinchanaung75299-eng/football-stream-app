@@ -4,13 +4,15 @@ import 'package:flutter/foundation.dart';
 /// fields and long tokens. Short IDs stay readable for debugging.
 String redactedErrorText(Object error) {
   var text = error.toString();
+  // URL userinfo first: otherwise the email pattern below eats
+  // "pass@host.example" and the host is lost with the password.
+  text = text.replaceAllMapped(
+      RegExp(r'(https?://)[^/\s:@]+(?::[^/\s@]*)?@'), (m) => '${m[1]}•••@');
   text = text.replaceAll(
       RegExp(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'), '•••@•••');
   text = text.replaceAll(
       RegExp(r'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'),
       '•••jwt•••');
-  text = text.replaceAllMapped(
-      RegExp(r'(https?://)[^/\s:@]+(?::[^/\s@]*)?@'), (m) => '${m[1]}•••@');
   text = text.replaceAllMapped(
       RegExp(r'([?&](?:token|key|sig|signature|auth|expires|exp)=)[^&\s]+',
           caseSensitive: false),

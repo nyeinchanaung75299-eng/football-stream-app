@@ -28,9 +28,8 @@ class SourceRoutePolicy {
   };
 
   Future<String> preferred() {
-    if (VpnRoute.active != null) {
-      return Future.value(VpnRoute.preferRelay ? vercelBackupBase : cloudflarePublicBase);
-    }
+    // A3-1: VPN-off still probes CF aliases; only verified failure
+    // (cached with TTL below) selects Vercel.
     // A recent successful catalogue/read already proves network reachability.
     final known = _knownPrimary();
     if (_cloudflare.contains(known) &&
@@ -102,8 +101,8 @@ class SourceRoutePolicy {
     } catch (error) {
       debugPrint('Source read failed (${error.runtimeType})');
       if (base == vercelBackupBase) {
-        if (VpnRoute.active == null) rethrow;
-        return load(cloudflarePublicBase);
+        // Cached verified-CF-failure may be stale; one CF retry, then surface.
+        try { return await load(cloudflarePublicBase); } catch (_) { rethrow; }
       }
       failed(base);
       return load(vercelBackupBase);

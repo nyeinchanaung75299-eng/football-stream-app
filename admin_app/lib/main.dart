@@ -185,8 +185,8 @@ class FootballAdminApp extends StatelessWidget {
           themeMode: AppThemeController.instance.mode,
           navigatorObservers: analyticsReady ? [PosthogObserver()] : const [],
           builder: (context, child) => MediaQuery.withClampedTextScaling(
-            minScaleFactor: 0.85,
-            maxScaleFactor: 1.3,
+            minScaleFactor: AppTheme.minTextScale,
+            maxScaleFactor: AppTheme.maxTextScale,
             child: child ?? const SizedBox.shrink(),
           ),
           home: const StartupGate(

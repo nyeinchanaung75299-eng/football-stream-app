@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../widgets/admin_feedback.dart';
+import '../services/myanmar_time.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 /// A deleted imported line is suppressed until an admin explicitly allows it.
@@ -196,7 +197,7 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
                   title: Text('No suppressed source lines'),
                   subtitle: Text('Future deleted synced lines will be listed here.'),
                 ),
-              for (final line in lines)
+              for (final line in lines.take(50))
                 Card(
                   child: ListTile(
                     title: Text(
@@ -210,7 +211,7 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
                           ? (line['channel_source_catalog'] as Map)['name']
                           : null) ?? line['entry_id']}\n'
                       'Line ID: ${line['source_line_id']}\n'
-                      'Deleted: ${DateTime.tryParse(line['deleted_at']?.toString() ?? '')?.toLocal().toString().split('.').first ?? 'unknown'}',
+                      'Deleted: ${DateTime.tryParse(line['deleted_at']?.toString() ?? '') == null ? 'unknown' : myanmarLabel(DateTime.parse(line['deleted_at'].toString()))}',
                     ),
                     isThreeLine: true,
                     trailing: TextButton(

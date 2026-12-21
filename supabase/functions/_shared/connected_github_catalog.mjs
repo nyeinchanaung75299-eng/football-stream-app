@@ -36,7 +36,7 @@ export async function githubCatalogEntries(source,documents,revision){
   const media=Array.isArray(row.resolved_streams)?row.resolved_streams:[];
   const notes=entry.event_meta.source_line_notes;
   if(notes){
-   notes.push(...(row.source_line_notes||[]));
+   notes.push(...(row.source_line_notes||[]).slice(0,50)); if(notes.length>50)notes.length=50;
    entry.unsupported_count=notes.length;
   }else if(!media.length)entry.unsupported_count++;
   for(const line of media){
@@ -57,6 +57,7 @@ export async function githubCatalogEntries(source,documents,revision){
     if(notes){notes.push({label:clean(line.title||line.name||name).slice(0,100),reason:'Same stream as another line'});entry.unsupported_count++;}
     continue;
    }
+   if(entry.streams.length>=20)continue;
    entry.streams.push({...c,id:lineId,label:clean(line.title||line.name||name).slice(0,100),
     configuration_status:c.key_data?'configured':'unverified'});
   }
@@ -85,7 +86,8 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
   let partialDarkbytePaths=[],darkbyteFixturesVerified=false,darkbyteEncryptedSkipped=0;
   const failedFiles=new Map();
   const failed=new Set(repositories.filter((_,i)=>!trees[i]));
-  const fresh=repositories.every((repo,i)=>{const saved=previous.filter(row=>row.event_meta?.source_repository===repo);return saved.length&&saved.every(row=>currentSourceRow(row,repo,trees[i]?.sha,managed(repo)));});
+  const previousByRepo=new Map(repositories.map(repo=>[repo,previous.filter(row=>row.event_meta?.source_repository===repo)])); // B3-41 index once
+  const fresh=repositories.every((repo,i)=>{const saved=previousByRepo.get(repo);return saved.length&&saved.every(row=>currentSourceRow(row,repo,trees[i]?.sha,managed(repo)));});
   if(!scopeChanged&&complete&&fresh&&digest===revision)return {revision:digest,unchanged:true,complete:true,entries:[],missingRepositories:[],darkbyteFailedPaths:[],sourceResults:repositories.map(repository=>({repository,status:"ok",files:[]}))};
   // B2-42: global repository concurrency cap. Per-repo document reads
   // already fan out internally; running every repository at once could
@@ -98,11 +100,11 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
      const index=nextRepository++;
      const repo=repositories[index];
      batches[index]=await (async()=>{
-   const tree=trees[index],old=previous.filter(row=>row.event_meta?.source_repository===repo);
+   const tree=trees[index],old=previousByRepo.get(repo)||[];
    if(!tree)return old;
    if(old.length&&old.every(row=>currentSourceRow(row,repo,tree.sha,managed(repo))))return old;
    try{if(repo===legacy){
-    const snapshot=await fetchDarkbyteCatalog({fetcher,tree,includeHighlights:false});
+    const snapshot=await fetchDarkbyteCatalog({fetcher,tree,includeHighlights:false,signal:controller.signal});
     darkbyteEncryptedSkipped=snapshot.encrypted_skipped_files||0;
     if(!snapshot.complete){
      complete=false;

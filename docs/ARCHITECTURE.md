@@ -16,8 +16,10 @@
 
 ## Incremental target (no big-bang rewrite)
 
-1. **Shared package** `packages/nca_shared` for the duplicated modules,
-   starting with `network_endpoints`/`backend_endpoint`, theme, and
+1. **Shared package** `packages/nca_shared` exists (error_logging,
+   vpn_route; own analysis_options + tests; CI triggers both apps on
+   `packages/**`). Continue moving duplicated modules into it:
+   `network_endpoints`/`backend_endpoint`, theme, and
    `error_logging`; app-specific deltas become parameters. (Quality-16)
    Blockers to handle in the same PR, found 2026-12-19: the customer
    export allowlist (`scripts/customer_profile.py` `ALLOWED`) only ships

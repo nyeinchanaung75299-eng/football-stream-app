@@ -6,7 +6,6 @@ import json
 import re
 import subprocess
 from pathlib import Path
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD_OWNER = 'nyeinchanaung75299-eng'

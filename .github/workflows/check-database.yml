@@ -35,6 +35,10 @@ on:
       - 'scripts/test_repository_match_publish.sql'
       - '.github/workflows/check-database.yml'
 
+concurrency:
+  group: check-database-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

@@ -13,6 +13,7 @@ class AdminActivityPage extends StatefulWidget {
 }
 
 class _AdminActivityPageState extends State<AdminActivityPage> {
+  int _limit = 100; // A3-40 load-more instead of silent 100 cap
   late Future<List<Map<String, dynamic>>> _items = _fetch();
 
   Future<List<Map<String, dynamic>>> _fetch() => Supabase.instance.client
@@ -20,7 +21,7 @@ class _AdminActivityPageState extends State<AdminActivityPage> {
       .select('action,object_id,created_at')
       .order('created_at', ascending: false)
       .order('id', ascending: false)
-      .limit(100)
+      .limit(_limit)
       .timeout(const Duration(seconds: 12));
 
   void _refresh() => setState(() => _items = _fetch());
@@ -62,8 +63,13 @@ class _AdminActivityPageState extends State<AdminActivityPage> {
               onRefresh: () async { _refresh(); await _items; },
               child: ListView.builder(
               physics: const AlwaysScrollableScrollPhysics(),
-              itemCount: items.length,
+              itemCount: items.length + (items.length >= _limit ? 1 : 0),
               itemBuilder: (context, index) {
+                if (index >= items.length) {
+                  return TextButton(
+                    onPressed: () => setState(() { _limit += 100; _items = _fetch(); }),
+                    child: const Text('Load more activity'));
+                }
                 final item = items[index];
                 final timestamp =
                     DateTime.tryParse(item['created_at'].toString());

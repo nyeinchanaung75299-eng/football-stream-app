@@ -4,8 +4,7 @@ on:
   pull_request:
     branches: [main]
     types: [labeled]
-  schedule:
-    - cron: "37 5 * * 1"
+  # Q3-14: no weekly schedule; perf label / manual only (4 web builds).
   workflow_dispatch:
     inputs:
       baseline_sha:
@@ -13,6 +12,10 @@ on:
         type: string
         required: false
         default: ''
+
+concurrency:
+  group: benchmark-web-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

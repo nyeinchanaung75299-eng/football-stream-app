@@ -6,7 +6,7 @@ import vm from 'node:vm';
 
 const read = (name) => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
 const web = read('user_app/web/index.html');
-const embedded = read('user_app/assets/embedded_player.html');
+const embedded = read('scripts/fixtures/embedded_player.html');
 const home = read('user_app/lib/screens/home_page.dart');
 const sources = read('user_app/lib/screens/source_browser_page.dart');
 const maintenance = read('supabase/functions/football-score-sync/index.ts');
@@ -64,7 +64,7 @@ assert.match(home, /watchToSourcesClock/,
 assert.match(home, /chooser_ms/,
   'retain human line-selection timing');
 assert.match(maintenance, /15 \* 60 \* 1000/, 'avoid repeat probes within 15 minutes');
-assert.match(maintenance, /\.limit\(12\)/, 'cap routine probe batches');
+assert.match(maintenance, /\.limit\(force \? 48 : 24\)/, 'cap routine probe batches (B3-29)');
 assert.match(maintenance, /hideStaleMatches\(client, now\)/);
 assert.match(maintenance, /disableExpiredStreams\(client, now\)/);
 

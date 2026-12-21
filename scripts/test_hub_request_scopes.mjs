@@ -2,7 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
-import {REPOSITORY_TREE_SOURCES} from '../supabase/functions/_shared/repository_trees.mjs';
+import {REPOSITORY_TREE_SOURCES,_resetRepositoryTreesCache} from '../supabase/functions/_shared/repository_trees.mjs';
+test.beforeEach(()=>_resetRepositoryTreesCache());
 const path=new URL('../supabase/functions/channel-source-sync/index.ts',import.meta.url);
 let code=readFileSync(path,'utf8').replace(/^import .*jsr:.*;\n/gm,'')
  .replace(/(['"])(\.\.\/_shared\/[^'"]+\.mjs)\1/g,(_,q,p)=>JSON.stringify(new URL(p,path).href));
@@ -33,7 +34,8 @@ function fixture(role='admin',{moveSnapshot=false}={}){
  },async rpc(name,args){rpcs.push({name,args});return {data:name==='begin_connected_channel_source_sync'?{lease:'fixture-lease'}:{ok:true,entry_count:args.p_entries.length},error:null};}};
  return {client,rows,rpcs,sha};
 }
-const req=body=>new Request('https://api.example.org/source-sync',{method:'POST',headers:{authorization:'Bearer fixture','Content-Type':'application/json'},body:JSON.stringify(body)});
+let reqSeq=0;
+const req=body=>new Request('https://api.example.org/source-sync',{method:'POST',headers:{authorization:'Bearer session-fixture-'+(++reqSeq),'Content-Type':'application/json'},body:JSON.stringify(body)});
 test('Hub refresh retains channel rows while combat reads only committed events without running sync',async()=>{
  const f=fixture();
  globalThis.fetch=async address=>String(address).includes('/rest/v1/rpc/')?authFetch(address)

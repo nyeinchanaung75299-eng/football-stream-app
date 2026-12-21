@@ -87,13 +87,35 @@ def metrics():
         for f in files:
             if f.name == "main.dart":
                 continue
+            # Q3-17: only import/export/part references count, not a
+            # basename mentioned in a comment or string.
+            # Conditional imports put the filename after `if (...)`.
+            ref_re = re.compile(
+                r"(?:import|export|part)\b[^;]*['\"][^'\"]*" + re.escape(f.name) + r"['\"]"
+            )
             refs = sum(
-                1 for q, text in texts.items() if q != f and f.name in text
-            ) + (f.name in test_text)
+                1 for q, text in texts.items() if q != f and ref_re.search(text)
+            ) + bool(ref_re.search(test_text))
             if refs == 0:
                 unused += 1
                 print(f"UNUSED: {f.relative_to(ROOT)}")
+    # Q3-17: giant files across every surface, empty catches of any
+    # shape, https literals in the shared package too.
+    giant_all = 0
+    for ext in ("*.dart", "*.js", "*.mjs", "*.ts", "*.html", "*.kt", "*.py"):
+        for path in ROOT.rglob(ext):
+            if ".git" in path.parts or "build" in path.parts:
+                continue
+            if len(path.read_text(errors="ignore").splitlines()) > 800:
+                giant_all += 1
+    https += sum(
+        p.read_text(errors="ignore").count("https://")
+        for p in (ROOT / "packages").rglob("*.dart")
+    )
     return {
+        "giant_files_all_surfaces_over_800_lines": giant_all,
+        "empty_catch_admin": count(r"catch\s*\([^)]*\)\s*\{\s*\}", dart_files("admin_app")),
+        "empty_catch_viewer": count(r"catch\s*\([^)]*\)\s*\{\s*\}", dart_files("user_app")),
         "unused_dart_files": unused,
         "silent_catch_admin": count(r"catch \(_\)", dart_files("admin_app")),
         "silent_catch_viewer": count(r"catch \(_\)", dart_files("user_app")),

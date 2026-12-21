@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert' show utf8;
 import 'dart:typed_data' show BytesBuilder;
-import 'dart:ui';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
@@ -36,21 +35,27 @@ class ViewerNotifications {
       await _preferences.setBool('nca_push_permission_requested', true);
       await FirebaseMessaging.instance.requestPermission();
       await _syncRegistration();
-    } catch (_) {}
+    } catch (error) {
+      debugPrint('[notifications] permission request failed (${error.runtimeType})');
+    }
   }
 
   Future<void> dismissRationale() async {
     rationalePending.value = false;
     try {
       await _preferences.setBool('nca_push_permission_requested', true);
-    } catch (_) {}
+    } catch (error) {
+      debugPrint('[notifications] rationale dismiss persist failed (${error.runtimeType})');
+    }
   }
 
   /// Recovery path after denial: Android notification settings.
   Future<void> openNotificationSettings() async {
     try {
       await _system.invokeMethod<void>('openNotificationSettings');
-    } catch (_) {}
+    } catch (error) {
+      debugPrint('[notifications] open settings failed (${error.runtimeType})');
+    }
   }
   late SharedPreferences _preferences;
   late Future<void> _backend;
@@ -178,8 +183,9 @@ class ViewerNotifications {
         uri.scheme != 'https' ||
         uri.host.isEmpty ||
         uri.userInfo.isNotEmpty ||
-        _isPrivateHost(uri.host))
+        _isPrivateHost(uri.host)) {
       return null;
+    }
     final client = http.Client();
     try {
       return await (() async {
@@ -356,18 +362,16 @@ class ViewerNotifications {
           lastRecordedMs,
           isUtc: true,
         );
-        final elapsed = now.difference(lastRecorded);
-        if (!elapsed.isNegative && elapsed < const Duration(minutes: 15)) {
-          // V15: compare the full Myanmar date, not day-of-month only
-          // (the 15th of last month is not today).
-          const myanmarOffset = Duration(hours: 6, minutes: 30);
-          final current = now.add(myanmarOffset);
-          final last = lastRecorded.add(myanmarOffset);
-          if (last.year == current.year &&
-              last.month == current.month &&
-              last.day == current.day) {
-            return;
-          }
+        // V3-38: at most one activity write per Myanmar day (unless the
+        // app version changed, handled by the version check above).
+        const myanmarOffset = Duration(hours: 6, minutes: 30);
+        final current = now.add(myanmarOffset);
+        final last = lastRecorded.add(myanmarOffset);
+        if (!now.difference(lastRecorded).isNegative &&
+            last.year == current.year &&
+            last.month == current.month &&
+            last.day == current.day) {
+          return;
         }
       }
       await _backend;
@@ -511,15 +515,17 @@ class ViewerNotifications {
     final seen =
         _preferences.getStringList('nca_campaign_opened_v1') ?? <String>[];
     if (seen.contains(id)) return;
+    // V3-38: mark seen only after the RPC succeeds, so a failed count
+    // can be retried on the next tap.
+    if (!await _noteOpened(id)) return;
     seen.add(id);
     while (seen.length > 20) {
       seen.removeAt(0);
     }
     await _preferences.setStringList('nca_campaign_opened_v1', seen);
-    await _noteOpened(id);
   }
 
-  Future<void> _noteOpened(String id) async {
+  Future<bool> _noteOpened(String id) async {
     try {
       await _backend;
       await Supabase.instance.client
@@ -531,6 +537,9 @@ class ViewerNotifications {
             params: {'p_campaign_id': id, ..._installationParams()},
           )
           .timeout(const Duration(seconds: 8));
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 }

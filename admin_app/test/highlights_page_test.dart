@@ -173,6 +173,8 @@ void main() {
     expect(find.text('Added ✓'), findsOneWidget);
     await tester.tap(find.text('Copy details'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue')); // A3-15 secret-copy confirm
+    await tester.pumpAndSettle();
     expect(
         copied,
         contains(

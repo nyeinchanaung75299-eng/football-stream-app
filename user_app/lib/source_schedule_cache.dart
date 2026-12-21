@@ -7,45 +7,45 @@ import 'football_english.dart';
 class SourceScheduleCache {
   const SourceScheduleCache._();
 
-  static final _savedAt = <String, DateTime>{};
   // V32: last encoded snapshot per source, to skip unchanged writes.
   static final _lastEncoded = <String, String>{};
-
-  static DateTime? savedAt(String source) => _savedAt[source];
 
   static String _cacheKey(String name) => 'viewer_source_cache_v1_$name';
 
   // Store public display/schedule data only. Provider stream credentials,
   // DRM information and headers must never be written to browser storage.
+  // V3-41: allowlist only. Anchors keep identity fields; referer /
+  // origin / user_agent / page_url / player_url / notes never persist.
+  static const _allowedFields = <String>{
+    'id', 'match_id', 'source_match_id', 'source', 'league', 'league_name',
+    'competition', 'home_team', 'away_team', 'home_team_name',
+    'away_team_name', 'home_team_logo', 'away_team_logo', 'team1', 'team2',
+    'match_time', 'kickoff_at', 'start_time', 'is_live', 'status',
+    'stream_count', 'anchor_count', 'anchors',
+  };
+  static const _allowedAnchorFields = <String>{
+    'room_num', 'nick_name', 'name', 'label',
+  };
+
   static dynamic _safeSourceCacheValue(dynamic value) {
     if (value is List) return value.map(_safeSourceCacheValue).toList();
     if (value is Map) {
-      const blocked = <String>{
-        'stream_url',
-        'url',
-        'key_id',
-        'key_data',
-        'token',
-        'headers',
-        'authorization',
-        'cookie',
-        'license_url',
-        // Backend-3: the license URL carries the encrypted session
-        // token, so it is a credential and must never be persisted.
-        'clearkey_license_url',
-        'clearkeylicenseurl',
-        'routefallbacklicenseurl',
-        'route_fallback_license_url',
-        'drm',
-        'stream_links',
-        'secret',
-        'access_token',
-        'refresh_token',
-      };
       return <String, dynamic>{
         for (final entry in value.entries)
-          if (!blocked.contains(entry.key.toString().toLowerCase()))
-            entry.key.toString(): _safeSourceCacheValue(entry.value),
+          if (_allowedFields.contains(entry.key.toString().toLowerCase()))
+            entry.key.toString(): entry.key.toString() == 'anchors' &&
+                    entry.value is List
+                ? [
+                    for (final anchor in entry.value as List)
+                      if (anchor is Map)
+                        {
+                          for (final field in anchor.entries)
+                            if (_allowedAnchorFields
+                                .contains(field.key.toString()))
+                              field.key.toString(): field.value,
+                        },
+                  ]
+                : _safeSourceCacheValue(entry.value),
       };
     }
     return value;
@@ -56,7 +56,6 @@ class SourceScheduleCache {
     List<Map<String, dynamic>> rows,
   ) async {
     final fetchedAt = DateTime.now().toUtc();
-    _savedAt[source] = fetchedAt;
     try {
       // V32: cap rows/size and skip the write when content is unchanged
       // (fetched_at alone must not churn SharedPreferences every load).
@@ -68,9 +67,10 @@ class SourceScheduleCache {
         'matches': matches,
       });
       if (encoded.length > 1024 * 1024) return;
-      _lastEncoded[source] = contentKey;
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_cacheKey(source), encoded);
+      final written = await prefs.setString(_cacheKey(source), encoded);
+      // V3-41: only remember the snapshot after a successful write.
+      if (written) _lastEncoded[source] = contentKey;
     } catch (_) {}
   }
 
@@ -91,7 +91,6 @@ class SourceScheduleCache {
               const Duration(hours: 12)) {
         return null;
       }
-      _savedAt.putIfAbsent(requested, () => fetched.toUtc());
       // Last-good fallback (owner-approved 2026-12-19): keep the snapshot
       // for up to 12 hours so an outage shows saved matches instead of an
       // unavailable screen, but drop rows whose kickoff is long past.

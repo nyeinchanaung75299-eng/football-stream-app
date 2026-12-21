@@ -27,6 +27,7 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
   int pageSize = 100;
   static const _backendPageSize = 100;
   bool working = false;
+  final _openingDetails = <Object?>{};
   late Future<Map<String, dynamic>> catalog = load();
   Future<Map<String, dynamic>> load() =>
       source.request('catalog', {
@@ -50,7 +51,8 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
           .showSnackBar(SnackBar(content: Text(value)));
   }
 
-  void copyField(String value) {
+  Future<void> copyField(String value, {bool secret = false}) async {
+    if (secret && !await confirmSecretCopy(context)) return;
     Clipboard.setData(ClipboardData(text: value)).then(
       (_) => notice('Copied.'),
       onError: (_) {
@@ -84,6 +86,7 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
             field == 'all'
                 ? LineSharePayload.details(line)
                 : line[field]?.toString() ?? '',
+            secret: field == 'all' || lineHasSecret(line),
           );
         },
         itemBuilder: (_) => [
@@ -130,6 +133,7 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
   }
 
   Future<void> details(Map row) async {
+    if (!_openingDetails.add(row['id'])) return;
     try {
       final data = await source.request('details', {'entry_id': row['id']});
       if (!mounted) return;
@@ -193,6 +197,8 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
       );
     } catch (_) {
       notice('Could not load match lines.');
+    } finally {
+      _openingDetails.remove(row['id']);
     }
   }
 

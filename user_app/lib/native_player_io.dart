@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart' as launcher;
 
 import 'analytics_service.dart';
 import 'screens/ios_player_page.dart';
+import 'viewer_language.dart';
 
 class NativePlayer {
   static void openExternalPage(String url) {
@@ -15,8 +16,9 @@ class NativePlayer {
     if (page == null ||
         page.scheme != 'https' ||
         page.host.isEmpty ||
-        page.userInfo.isNotEmpty)
+        page.userInfo.isNotEmpty) {
       return;
+    }
     unawaited(
       launcher
           .launchUrl(page, mode: launcher.LaunchMode.externalApplication)
@@ -110,14 +112,26 @@ class NativePlayer {
     }
     _ensureEventHandler();
     _androidSessionId = sessionId ?? '';
+    // V3-35: sources via a session file; only its path crosses the
+    // MethodChannel/Intent (no TransactionTooLargeException).
+    final sourcesFile = await _writeSourcesFile(sources);
     await _channel.invokeMethod<void>('openPlayer', {
-      'sourcesJson': jsonEncode(sources),
+      'sourcesFile': sourcesFile,
+      'language': ViewerLanguageController.instance.choice,
       'selectedIndex': selectedIndex,
       'title': title ?? 'Football Live',
       'matchId': matchId ?? '',
       'sessionId': sessionId ?? '',
       'watchTappedAtMs': watchTappedAtMs,
     });
+  }
+
+  static Future<String> _writeSourcesFile(
+      List<Map<String, dynamic>> sources) async {
+    final file = File(
+        '${Directory.systemTemp.path}/nca_sources_${DateTime.now().microsecondsSinceEpoch}.json');
+    await file.writeAsString(jsonEncode(sources), flush: true);
+    return file.path;
   }
 
   static Future<void> updateSources({
@@ -131,21 +145,23 @@ class NativePlayer {
       if (_iosSessionId != sessionId ||
           active == null ||
           updates == null ||
-          sources.length <= active.length)
+          sources.length <= active.length) {
         return;
+      }
       for (var i = 0; i < active.length; i++) {
         final old = active[i], next = sources[i];
         if (old['id'] != null && next['id'] != null
             ? old['id'].toString() != next['id'].toString()
-            : old['url'] != next['url'])
+            : old['url'] != next['url']) {
           return;
+        }
       }
       active.addAll(sources.skip(active.length));
       updates.value += 1;
       return;
     }
     final payload = <String, Object>{
-      'sourcesJson': jsonEncode(sources),
+      'sourcesFile': await _writeSourcesFile(sources),
       'sessionId': sessionId,
     };
     // A very fast backup can arrive while Android is still creating the player

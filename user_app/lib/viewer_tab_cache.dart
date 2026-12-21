@@ -51,10 +51,12 @@ class ViewerTabCache {
 
   static final Map<String, _TabResult> _sources = {};
   static final Map<String, Future<List<Map<String, dynamic>>>> _sourceInFlight = {};
+  static final Map<String, Future<List<Map<String, dynamic>>>> _sourceForceQueued = {};
   static final Map<String, ViewerSourceUiState> _sourceUi = {};
 
   static _TabResult? _channels;
   static Future<List<Map<String, dynamic>>>? _channelsInFlight;
+  static Future<List<Map<String, dynamic>>>? _channelsForceQueued;
   static ViewerChannelsUiState channelUi = const ViewerChannelsUiState();
   static DateTime? _groupFetchedAt;
   static Map<String, int> _channelGroups = const {};
@@ -114,8 +116,15 @@ class ViewerTabCache {
     );
   }
 
-  static bool sourceFresh(String source, {DateTime? now}) =>
-      _fresh(_sources[source]?.fetchedAt, sourceTtl, now: now);
+  static bool sourceFresh(String source, {DateTime? now}) {
+    final entry = _sources[source];
+    if (entry == null) return false;
+    // V3-20: live scores go stale fast; 60s TTL when any row is live.
+    final hasLive = entry.rows.any((row) => row['is_live'] == true);
+    return _fresh(entry.fetchedAt,
+        hasLive ? const Duration(seconds: 60) : sourceTtl,
+        now: now);
+  }
 
   static ViewerSourceUiState sourceUi(String source) =>
       _sourceUi[source] ?? const ViewerSourceUiState();
@@ -138,13 +147,18 @@ class ViewerTabCache {
     if (pending != null) {
       // V24: a forced (manual) refresh queues a fresh fetch after the
       // pending silent one instead of silently coalescing into it.
-      return force
-          ? pending.then(
-              (_) => loadSource(source, fetch, force: true),
-              onError: (Object _, StackTrace __) =>
-                  loadSource(source, fetch, force: true),
-            )
-          : pending;
+      if (!force) return pending;
+      // V3-20: cap the forced-refresh queue at one per source.
+      return _sourceForceQueued[source] ??= pending.then(
+        (_) {
+          _sourceForceQueued.remove(source);
+          return loadSource(source, fetch, force: true);
+        },
+        onError: (Object _, StackTrace __) {
+          _sourceForceQueued.remove(source);
+          return loadSource(source, fetch, force: true);
+        },
+      );
     }
     final operation = Future<List<Map<String, dynamic>>>.sync(() async {
       final next = await fetch();
@@ -185,13 +199,17 @@ class ViewerTabCache {
     }
     final pending = _channelsInFlight;
     if (pending != null) {
-      return force
-          ? pending.then(
-              (_) => loadChannels(fetch, force: true),
-              onError: (Object _, StackTrace __) =>
-                  loadChannels(fetch, force: true),
-            )
-          : pending;
+      if (!force) return pending;
+      return _channelsForceQueued ??= pending.then(
+        (_) {
+          _channelsForceQueued = null;
+          return loadChannels(fetch, force: true);
+        },
+        onError: (Object _, StackTrace __) {
+          _channelsForceQueued = null;
+          return loadChannels(fetch, force: true);
+        },
+      );
     }
     final operation = Future<List<Map<String, dynamic>>>.sync(() async {
       final next = await fetch();
@@ -221,8 +239,9 @@ class ViewerTabCache {
     _groupFetchedAt = null;
     _channelMatches = const [];
     _matchesFetchedAt = null;
+    _homeMatches = null; // V3-52
+    _sourceForceQueued.clear();
+    _channelsForceQueued = null;
   }
 
-  /// Useful when an admin-side event is known to change the public catalog.
-  static void invalidateChannels() => _channels = null;
 }

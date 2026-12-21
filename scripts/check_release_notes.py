@@ -27,11 +27,11 @@ def pubspec_version(app_dir: str) -> str:
     return match.group(1)
 
 
-def check(apps: list[str], notes_env: str | None) -> list[str]:
+def check(apps: list[str], notes_env: str | None, version_overrides: dict | None = None) -> list[str]:
     problems: list[str] = []
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     for app in apps:
-        version = pubspec_version(APPS[app])
+        version = (version_overrides or {}).get(app) or pubspec_version(APPS[app])
         if not re.search(rf"^## .*\b{re.escape(version)}\b", changelog, re.M):
             problems.append(
                 f"CHANGELOG.md has no '## ... {version}' entry for {app}; "
@@ -51,9 +51,12 @@ if __name__ == "__main__":
     parser.add_argument("--viewer", action="store_true")
     parser.add_argument("--admin", action="store_true")
     parser.add_argument("--notes-env")
+    parser.add_argument("--viewer-version", help="check this version instead of HEAD pubspec (Q3-25)")
+    parser.add_argument("--admin-version", help="check this version instead of HEAD pubspec (Q3-25)")
     args = parser.parse_args()
     selected = [app for app in APPS if getattr(args, app)] or list(APPS)
-    found = check(selected, args.notes_env)
+    overrides = {app: getattr(args, f"{app}_version") for app in APPS if getattr(args, f"{app}_version")}
+    found = check(selected, args.notes_env, overrides)
     for problem in found:
         print(f"FAIL: {problem}")
     sys.exit(1 if found else 0)

@@ -43,6 +43,8 @@ test('the private Admin start menu responds when the update store is unavailable
         databaseCalls++;
         return Response.json({}, { status: 503 });
       }
+      if (String(input).endsWith('/getMe'))
+        return Response.json({ ok: true, result: { username: 'NCAPrivate_bot' } });
       sent.push(JSON.parse(options.body));
       return Response.json({ ok: true });
     },
@@ -68,7 +70,9 @@ test('the private Admin start menu responds when the update store is unavailable
   const replies = sent.length;
   assert.equal((await handler(request('/subscribe'))).status, 503);
   assert.equal(sent.length, replies);
-  assert.equal(databaseCalls, 2); // T22: read-only /channels skips dedup claim
+  // T3-14: /channels is expensive (dedup claim attempted, fails open);
+  // /subscribe mutation claim fails closed.
+  assert.ok(databaseCalls >= 3);
 });
 
 test('T10 private storage is preferred and public feed is not touched',async()=>{

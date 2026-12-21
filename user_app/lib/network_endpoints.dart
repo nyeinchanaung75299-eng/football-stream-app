@@ -21,6 +21,10 @@ const githubPagesBase =
     'https://nyeinchanaung75299-eng.github.io/football-stream-app';
 const posthogHost = 'https://us.i.posthog.com';
 const vpnFreeViewerOrigin = 'https://nca.nyeinchanaung.us.ci';
+const socoDirectBase = 'https://m.sutbongtv.com/match.html';
+const channelEdgeBase = 'https://nca-channels.go.altare.global';
+const supabaseRelayAltBase = 'https://supabase-api.nyeinchanaung.ccwu.cc';
+const supabaseRelayBase = 'https://supabase-api.nyeinchanaung.us.ci';
 const rawFeedBase =
     'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public';
 
@@ -78,7 +82,9 @@ final _unavailableUntil = <String, DateTime>{};
 
 void rememberPublicApiFailure(String base, int status) {
   if (!_knownPublicApiBases().contains(base) ||
-      (status != 403 && status != 429 && status < 500)) return;
+      (status != 403 && status != 429 && status < 500)) {
+    return;
+  }
   _unavailableUntil[base] = DateTime.now().add(_publicRouteCooldown);
   if (_lastVerifiedPublicBase == base) {
     _lastVerifiedPublicBase = null;
@@ -118,13 +124,28 @@ void resetRouteMemoryForTest() {
   _lastVerifiedPublicBase = null;
   _lastVerifiedAt = null;
   _unavailableUntil.clear();
+  _lastPersistedRouteAt = null;
+  _lastPersistedRouteBase = null;
 }
+
+DateTime? _lastPersistedRouteAt;
+String? _lastPersistedRouteBase;
 
 void rememberVerifiedPublicApiBase(String base) {
   if (_knownPublicApiBases().contains(base)) {
     _unavailableUntil.remove(base);
     _lastVerifiedPublicBase = base;
     _lastVerifiedAt = DateTime.now();
+    // V3-40: skip prefs churn when the same base was persisted recently.
+    final persistedAt = _lastPersistedRouteAt;
+    if (_lastPersistedRouteBase == base &&
+        persistedAt != null &&
+        DateTime.now().difference(persistedAt) <
+            const Duration(minutes: 30)) {
+      return;
+    }
+    _lastPersistedRouteBase = base;
+    _lastPersistedRouteAt = DateTime.now();
     // S1: persist the last working route across restarts (allow-listed
     // bases only; never an arbitrary/upstream URL).
     unawaited(() async {
@@ -159,7 +180,9 @@ Future<void> restorePersistedPublicApiBase() async {
         ? _persistedVercelRouteTtl
         : _persistedRouteTtl;
     if (!_knownPublicApiBases().contains(base) ||
-        DateTime.now().difference(when) > ttl) return;
+        DateTime.now().difference(when) > ttl) {
+      return;
+    }
     // A route verified under a different VPN state must not lead now:
     // e.g. Vercel verified with VPN off yesterday must not stay first
     // after the user turns a VPN on (V1/V2). Unknown state is honoured.
@@ -193,10 +216,9 @@ List<String> _knownPublicApiBases({String? primary}) {
 
 /// Prefer the last verified public metadata route. Keep
 /// fallback hosts; never accept an arbitrary or upstream-returned URL.
-List<String> publicApiBases({String? primary, bool preferVercel = false}) {
-  // preferVercel is retained for call-site compatibility but deliberately
-  // ignored: VPN state / caller preference must not bypass the Vercel
-  // gate (V1). Verified reachability is the only promotion signal.
+List<String> publicApiBases({String? primary}) {
+  // V3-49: no preferVercel parameter; VPN state / caller preference must
+  // not bypass the Vercel gate (V1). Verified reachability only.
   _installVpnListener();
   final known = _knownPublicApiBases(primary: primary);
   final now = DateTime.now();

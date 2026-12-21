@@ -49,11 +49,21 @@ class _EditLivePageState extends State<EditLivePage> {
     super.dispose();
   }
 
-  Future<List<Map<String, dynamic>>> _load() async {
+  Future<List<Map<String, dynamic>>> _load({int? generation}) async {
     final data = await loadAdminMatches(Supabase.instance.client,
         columns:
-            'id,league,home_team,away_team,home_logo_url,away_logo_url,kickoff_at,sort_order,is_live,is_finished,status_short,is_active,is_featured,publish_state,deleted_at,updated_at,stream_links(count)');
+            'id,league,home_team,away_team,home_logo_url,away_logo_url,kickoff_at,sort_order,is_live,is_finished,status_short,is_active,is_featured,publish_state,deleted_at,updated_at,stream_links(count)',
+        // A3-24: paint first page while later pages load in background.
+        onFirstPage: (first) {
+          if (mounted && _allRows == null &&
+              (generation == null || generation == _reloadGeneration)) {
+            setState(() => _allRows = _prepare(first));
+          }
+        });
+    return _prepare(data);
+  }
 
+  List<Map<String, dynamic>> _prepare(List<Map<String, dynamic>> data) {
     final rows = List<Map<String, dynamic>>.from(data)
         .where((row) => row['deleted_at'] == null)
         .toList();
@@ -81,7 +91,7 @@ class _EditLivePageState extends State<EditLivePage> {
       _loading = _allRows == null;
     });
     try {
-      final rows = await _load();
+      final rows = await _load(generation: generation);
       if (mounted && generation == _reloadGeneration) {
         setState(() {
           _allRows = rows;
@@ -195,23 +205,28 @@ class _EditLivePageState extends State<EditLivePage> {
     if (confirmed != true || !mounted) return;
 
     try {
-      // Snapshot first so Undo can restore the exact rows (Admin-6/28).
-      final snapshot = await Supabase.instance.client
-          .from('stream_links')
-          .select(
-              'id,match_id,label,resolution,stream_type,stream_url,referer,origin,key_id,key_data,use_webview,webview_url,is_active,sort_order,channel_id,channel_line_id')
-          .eq('match_id', id)
-          .timeout(const Duration(seconds: 12));
-      final savedRows = List<Map<String, dynamic>>.from(snapshot);
+      // A3-3: paginate snapshot (PostgREST 1000-row cap) before delete.
+      final savedRows = <Map<String, dynamic>>[];
+      for (var offset = 0;; offset += 500) {
+        final page = await Supabase.instance.client
+            .from('stream_links')
+            .select(
+                'id,match_id,label,resolution,stream_type,stream_url,referer,origin,key_id,key_data,use_webview,webview_url,is_active,sort_order,channel_id,channel_line_id')
+            .eq('match_id', id)
+            .order('id')
+            .range(offset, offset + 499)
+            .timeout(const Duration(seconds: 12));
+        savedRows.addAll(List<Map<String, dynamic>>.from(page));
+        if (page.length < 500) break;
+      }
       final deletedRows = await Supabase.instance.client
           .from('stream_links')
           .delete()
           .eq('match_id', id)
           .select('id')
           .timeout(const Duration(seconds: 12));
-      if (deletedRows.length != savedRows.length) {
-        throw StateError('Link deletion was not fully confirmed.');
-      }
+      // Mismatch (concurrent change): still offer Undo for snapshot rows.
+      final mismatch = deletedRows.length != savedRows.length;
       unawaited(AnalyticsService.capture(
         'match live links deleted',
         properties: {'match_id': id},
@@ -219,7 +234,9 @@ class _EditLivePageState extends State<EditLivePage> {
       if (mounted) {
         showAdminMessage(
           context,
-          'Live links deleted.',
+          mismatch
+              ? 'Live links deleted (count changed during delete). Undo restores the snapshot.'
+              : 'Live links deleted.',
           actionLabel: savedRows.isEmpty ? null : 'Undo',
           onAction: () async {
             try {

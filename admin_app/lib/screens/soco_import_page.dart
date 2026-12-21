@@ -12,6 +12,7 @@ import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../analytics_service.dart';
+import '../network_endpoints.dart';
 import '../football_english.dart';
 import '../services/manual_source_url.dart';
 import '../services/admin_web_source_cache.dart';
@@ -183,11 +184,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
   static const _rawMirrorBase =
       'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public/sources';
 
-  static final bool _enableNoVpnFallback = const String.fromEnvironment(
-        'ENABLE_NO_VPN_FALLBACK',
-        defaultValue: '0',
-      ).trim() ==
-      '1';
+  static const bool _enableNoVpnFallback = enableNoVpnFallback;
   late final SourceImportService _importer =
       SourceImportService(Supabase.instance.client);
   Map<String, dynamic>? _destinationSourceMatch;
@@ -251,7 +248,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
   final Map<String, int> _anchorLineCounts = <String, int>{};
   // Status is advisory, not a prerequisite for tapping a stream source.
   final Map<String, DateTime> _anchorStatusCheckedAt = <String, DateTime>{};
-  static const _statusTtl = Duration(minutes: 2);
+  static const _statusTtl = Duration(minutes: 5);
   // Check every visible room, but cap simultaneous resolver work so one slow
   // upstream cannot serialize the whole page or overload the gateway.
   static const _statusProbeConcurrency = 3;
@@ -417,13 +414,9 @@ class _SocoImportPageState extends State<SocoImportPage> {
     for (final base in const [_pagesMirrorBase, _rawMirrorBase]) {
       try {
         final response = await http.get(
-          Uri.parse(base + '/' + provider + '.json').replace(
-            queryParameters: {
-              't': DateTime.now().millisecondsSinceEpoch.toString(),
-            },
-          ),
+Uri.parse(base + '/' + provider + '.json'),
           headers: const {'Accept': 'application/json'},
-        ).timeout(const Duration(seconds: 18));
+        ).timeout(const Duration(seconds: 8));
         if (response.statusCode < 200 || response.statusCode >= 300) {
           throw Exception(
             'Source mirror HTTP ' + response.statusCode.toString(),
@@ -695,6 +688,8 @@ class _SocoImportPageState extends State<SocoImportPage> {
           continue;
         }
 
+        final kickoff = DateTime.tryParse(match['match_time']?.toString() ?? '');
+        if (kickoff != null && kickoff.difference(now) > const Duration(hours: 2)) continue;
         final checked = _anchorStatusCheckedAt[key];
         if (sourceStatusIsFresh(checked, now, ttl: _statusTtl)) {
           continue;
@@ -799,7 +794,22 @@ class _SocoImportPageState extends State<SocoImportPage> {
   bool _sameDate(DateTime a, DateTime b) =>
       a.year == b.year && a.month == b.month && a.day == b.day;
 
+  Object? _visibleKey;
+  List<Map<String, dynamic>> _visibleMemo = const [];
+
   List<Map<String, dynamic>> get _visibleSourceMatches {
+    // A3-7: memoize derived list; probe setState must not re-filter/sort.
+    final key = (identityHashCode(sourceMatches), _sourceQuery,
+        availableOnly, source, dayFilter,
+        DateTime.now().toUtc().add(const Duration(hours: 6, minutes: 30)).day);
+    if (_visibleKey == key) return _visibleMemo;
+    final result = _computeVisibleSourceMatches();
+    _visibleKey = key;
+    _visibleMemo = result;
+    return result;
+  }
+
+  List<Map<String, dynamic>> _computeVisibleSourceMatches() {
     Iterable<Map<String, dynamic>> rows = sourceMatches.where(
       (row) => sourceMatchMatchesQuery(row, _sourceQuery),
     );
@@ -1532,7 +1542,8 @@ class _SocoImportPageState extends State<SocoImportPage> {
                 if (snapshot.connectionState == ConnectionState.waiting ||
                     snapshot.hasError)
                   const LinearProgressIndicator(),
-                ...entries.map((entry) {
+                if (entries.length > 50) Text('Showing first 50 of ${entries.length} saved lines.', style: const TextStyle(fontSize: 12)),
+                ...entries.take(50).map((entry) {
                 final deleting = _deletingLibraryId == entry.id;
                 return Card.outlined(
                   margin: const EdgeInsets.only(bottom: 8),
@@ -1933,10 +1944,12 @@ class _SocoImportPageState extends State<SocoImportPage> {
       ),
       body: RefreshIndicator(
         onRefresh: _loadSoco,
-        child: ListView(
+        child: CustomScrollView(
           controller: _sourceScroll,
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 30),
-          children: [
+          slivers: [
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              sliver: SliverList.list(children: [
             if (source == 'crichd') ...[
               SegmentedButton<String>(
                 segments: const [
@@ -2086,7 +2099,17 @@ class _SocoImportPageState extends State<SocoImportPage> {
                   ),
                 ),
               ),
-            ...visible.map((match) {
+            if (_extractingAnchorKey != null)
+              Align(alignment: Alignment.centerLeft, child: TextButton.icon(
+                  onPressed: () { ++_extractionGeneration; setState(() => _extractingAnchorKey = null); },
+                  icon: const Icon(Icons.close), label: const Text('Cancel link search'))),
+              ])),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 30),
+              sliver: SliverList.builder(
+                itemCount: visible.length,
+                itemBuilder: (context, index) {
+                  final match = visible[index];
               final parsedKickoff = DateTime.tryParse(
                 match['match_time']?.toString() ?? '',
               );
@@ -2177,14 +2200,6 @@ class _SocoImportPageState extends State<SocoImportPage> {
                               style: TextStyle(fontSize: 12)),
                         ),
                       const SizedBox(height: 12),
-                      if (_extractingAnchorKey != null)
-                        TextButton.icon(
-                            onPressed: () {
-                              ++_extractionGeneration;
-                              setState(() => _extractingAnchorKey = null);
-                            },
-                            icon: const Icon(Icons.close),
-                            label: const Text('Cancel link search')),
                       if (anchors.isEmpty)
                         Text(
                           'No streamer is listed yet.',
@@ -2219,12 +2234,12 @@ class _SocoImportPageState extends State<SocoImportPage> {
                             final suffix = switch (status) {
                               'live' => ' • LIVE',
                               'ready' => lineCount > 0
-                                  ? ' • READY ($lineCount)'
-                                  : ' • READY',
-                              'detected' => ' • DETECTED ($lineCount)',
-                              'offline' => ' • OFFLINE',
-                              'checking' => ' • CHECKING (TAP)',
-                              _ => ' • UNKNOWN',
+                                  ? ' • Ready ($lineCount)'
+                                  : ' • Ready',
+                              'detected' => ' • Detected ($lineCount)',
+                              'offline' => ' • Offline',
+                              'checking' => ' • Checking (tap)',
+                              _ => ' • Unknown',
                             };
                             final color = switch (status) {
                               'live' => Colors.redAccent,
@@ -2258,7 +2273,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
                                     )
                                   : Icon(icon, size: 17),
                               label: Text(
-                                extracting ? '$name • LOADING' : '$name$suffix',
+                                extracting ? '$name • Loading' : '$name$suffix',
                               ),
                             );
                           }).toList(),
@@ -2267,7 +2282,9 @@ class _SocoImportPageState extends State<SocoImportPage> {
                   ),
                 ),
               );
-            }),
+                },
+              ),
+            ),
           ],
         ),
       ),

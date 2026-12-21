@@ -23,7 +23,8 @@ class AdminUpdateService {
     '$rawFeedBase/releases/admin-latest.json',
     '$cloudflarePublicBase/releases/admin-latest.json',
   ];
-  static String? _etag;
+  static final _etags = <String, String>{};
+  static DateTime? _lastAutomaticCheck;
   static Map<String, dynamic>? _cachedRelease;
 
   @visibleForTesting
@@ -50,7 +51,7 @@ class AdminUpdateService {
       try {
         final response = await http.get(Uri.parse(url), headers: {
           'Accept': 'application/json',
-          if (_etag != null) 'If-None-Match': _etag!,
+          if (_etags[url] != null) 'If-None-Match': _etags[url]!,
         }).timeout(const Duration(seconds: 8));
         if (response.statusCode == 304 && _cachedRelease != null) {
           return _cachedRelease;
@@ -60,7 +61,8 @@ class AdminUpdateService {
         if (data is Map) {
           final release = Map<String, dynamic>.from(data);
           if (validAdminRelease(release)) {
-            _etag = response.headers['etag'];
+            final etag = response.headers['etag'];
+            if (etag != null) _etags[url] = etag;
             _cachedRelease = release;
             return release;
           }
@@ -79,13 +81,18 @@ class AdminUpdateService {
       }
       return;
     }
-    if (_checking || _downloading || (automatic && _checkedAtStartup)) return;
-    if (automatic) _checkedAtStartup = true;
+    if (_checking || _downloading) return;
+    if (automatic && _checkedAtStartup && _lastAutomaticCheck != null &&
+        DateTime.now().difference(_lastAutomaticCheck!) < const Duration(hours: 6)) return;
     _checking = true;
     try {
       final info = await PackageInfo.fromPlatform();
       final installed = int.tryParse(info.buildNumber) ?? 0;
       final release = preparedRelease ?? await latest();
+      if (automatic && release != null) {
+        _checkedAtStartup = true;
+        _lastAutomaticCheck = DateTime.now();
+      }
       if (!context.mounted) return;
       if (release == null) {
         if (!automatic) {
@@ -109,18 +116,19 @@ class AdminUpdateService {
         context: context,
         builder: (dialogContext) => AlertDialog(
           title: Text('NCA Admin $version'),
-          content: Text(
-              'Admin build $nextBuild. The APK will be verified before Install, Save or Share.'),
+          content: Text(nextBuild <= installed
+              ? 'Already on the latest Admin build ($installed). Save/Share below copies the current published APK.'
+              : 'Admin build $nextBuild. The APK will be verified before Install, Save or Share.'),
           actions: [
             TextButton(
                 onPressed: () => Navigator.pop(dialogContext),
                 child: const Text('Not now')),
             TextButton(
                 onPressed: () => Navigator.pop(dialogContext, ApkAction.save),
-                child: const Text('Save APK')),
+                child: Text(nextBuild <= installed ? 'Save current APK' : 'Save APK')),
             TextButton(
                 onPressed: () => Navigator.pop(dialogContext, ApkAction.share),
-                child: const Text('Share APK')),
+                child: Text(nextBuild <= installed ? 'Share current APK' : 'Share APK')),
             if (nextBuild > installed)
               FilledButton(
                   onPressed: () =>

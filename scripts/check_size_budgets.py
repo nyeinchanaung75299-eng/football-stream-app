@@ -57,6 +57,37 @@ def main() -> int:
         else:
             print("FAIL: main.dart.js missing from web bundle")
             ok = False
+        # W3-23: per-app initial-load budget (what a first visit downloads),
+        # not just the whole-tree ceiling.
+        for label, app_dir, key in (
+            ("viewer initial load gzip", web, "viewer_initial_load_gzip_bytes"),
+            ("admin initial load gzip", web / "admin", "admin_initial_load_gzip_bytes"),
+        ):
+            if not (app_dir / "main.dart.js").is_file():
+                print(f"FAIL: {label}: main.dart.js missing under {app_dir}")
+                ok = False
+                continue
+            parts = [
+                app_dir / "index.html",
+                app_dir / "flutter_bootstrap.js",
+                app_dir / "main.dart.js",
+            ]
+            parts += sorted((app_dir / "canvaskit").glob("*.wasm"))
+            parts += sorted((app_dir / "canvaskit").glob("*.js"))
+            parts += sorted(app_dir.glob("assets/**/*.ttf"))
+            total_gz = sum(
+                len(gzip.compress(part.read_bytes(), compresslevel=6))
+                for part in parts
+                if part.is_file()
+            )
+            ok &= check(label, total_gz, BUDGETS[key])        # Q3-10: Admin main.dart.js checked too (own ceiling; the
+        # initial-load budget above bounds its full first load).
+        admin_js = web / "admin" / "main.dart.js"
+        if admin_js.is_file():
+            gz = len(gzip.compress(admin_js.read_bytes(), compresslevel=6))
+            ok &= check("admin main.dart.js gzip", gz,
+                        BUDGETS.get("admin_main_js_gzip_bytes",
+                                    BUDGETS["web_main_js_gzip_bytes"]))
     if args.assets:
         for pattern, ceiling in (
             ("user_app/assets/nca_icon.png", BUDGETS["icon_png_bytes"]),

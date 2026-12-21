@@ -9,18 +9,18 @@ import test from "node:test";
 const read = path => readFileSync(new URL("../" + path, import.meta.url), "utf8");
 const readJson = path => JSON.parse(read(path));
 
-test("W-58 web-entry rewrites admin before the viewer catch-all", () => {
+test("W3-1/W3-5 web-entry redirects admin off Vercel, viewer deep-links", () => {
   const config = readJson("vercel/web-entry/vercel.json");
-  const sources = config.rewrites.map(rule => rule.source);
-  const adminIndex = sources.findIndex(s => s.includes("admin"));
-  const catchAll = sources.indexOf("/football-stream-app/:path*");
-  assert.ok(adminIndex >= 0 && catchAll > adminIndex,
-    "admin rewrite must precede the viewer catch-all or admin boots the viewer");
   for (const rule of config.rewrites) {
     assert.ok(rule.destination.startsWith(
       "https://nyeinchanaung75299-eng.github.io/"),
       "web-entry must only rewrite to the Pages origin");
+    assert.ok(!rule.destination.includes("/admin/"),
+      "admin bundle must not consume Vercel bandwidth (W3-1)");
   }
+  assert.ok(config.redirects.some(r => r.source === "/admin/:path*"));
+  assert.ok(config.rewrites.some(r => r.source === "/:path([^.]*)"),
+    "root viewer deep links must boot the shell (W3-5)");
 });
 
 test("W-58 web-entry keeps security headers incl. admin frame denial", () => {
@@ -90,4 +90,14 @@ test("W-26/W-58 credentialed CORS origins cover web entrypoints", () => {
   ]) {
     assert.ok(proxy.includes(origin), "relay CORS allowlist missing " + origin);
   }
+});
+
+test("W3-31/W3-38 admin noindex, unused viewer icons removed", () => {
+  assert.ok(read("admin_app/web/index.html").includes('name="robots" content="noindex'));
+  for (const gone of ["user_app/web/favicon.png", "user_app/web/favicon.svg",
+      "user_app/web/icons/Icon-192.png"]) {
+    assert.ok(!existsSync(new URL("../" + gone, import.meta.url)), gone);
+  }
+  const manifest = readJson("user_app/web/manifest.json");
+  assert.equal(manifest.display, "standalone");
 });

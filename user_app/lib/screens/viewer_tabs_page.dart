@@ -26,6 +26,9 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
   int _slideDirection = 1;
   final Set<int> _visited = {0};
   final _notifications = ViewerNotifications.instance;
+  bool _userSelected = false;
+  final Map<int, Widget> _pageCache = {};
+  final Map<int, bool> _pageCacheActive = {};
 
   @override
   void initState() {
@@ -42,6 +45,7 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
   void _openNotification() {
     final destination = _notifications.destination.value;
     if (!mounted || destination == null) return;
+    _userSelected = true; // V3-13: notification wins over tab restore
     _notifications.destination.value = null;
     _select(switch (destination) {
       'live2' => viewerSourceIndex('repository'),
@@ -71,14 +75,21 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
     try {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getInt('viewer_last_tab_v1');
-      if (!mounted || saved == null || _index != 0) return;
-      if (saved > 0 && saved < viewerSourceTabs.length) _select(saved);
+      // V3-13: let Live paint/load first; restore must not add startup
+      // network for a tab the user may not even look at, and must never
+      // override a notification/user selection.
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      if (!mounted || saved == null || _index != 0 || _userSelected) return;
+      if (saved > 0 && saved < viewerSourceTabs.length) {
+        _select(saved, fromRestore: true);
+      }
     } catch (error) {
       debugPrint('[tabs] restore failed: $error');
     }
   }
 
-  void _select(int index) {
+  void _select(int index, {bool fromRestore = false}) {
+    if (!fromRestore) _userSelected = true;
     if (index == _index || index < 0 || index >= viewerSourceTabs.length) return;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
@@ -92,7 +103,19 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
           .catchError((Object _) => false),
     );
   }
-  Widget _page(int index) => switch (index) {
+  Widget _page(int index) {
+    // V3-13: reuse the page widget between builds; only an active-flag
+    // change recreates it, so inactive tabs are not rebuilt each frame.
+    final active = _index == index;
+    final cached = _pageCache[index];
+    if (cached != null && _pageCacheActive[index] == active) return cached;
+    final page = _buildPage(index);
+    _pageCache[index] = page;
+    _pageCacheActive[index] = active;
+    return page;
+  }
+
+  Widget _buildPage(int index) => switch (index) {
     0 => HomePage(backendReady: widget.backendReady, initialMatchId: widget.initialMatchId,
       active: _index == 0, onTabSelected: _select),
     6 => ChannelsPage(active: _index == 6, onTabSelected: _select),

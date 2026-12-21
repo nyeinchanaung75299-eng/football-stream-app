@@ -16,6 +16,10 @@ const supabaseDirectBase = 'https://woggzixprvyjnfjzsglz.supabase.co';
 const githubPagesBase =
     'https://nyeinchanaung75299-eng.github.io/football-stream-app';
 const posthogHost = 'https://us.i.posthog.com';
+/// A3-32: single shared build flag (default off; set via
+/// --dart-define=ENABLE_NO_VPN_FALLBACK=1 only for no-VPN mirror builds).
+const enableNoVpnFallback =
+    String.fromEnvironment('ENABLE_NO_VPN_FALLBACK', defaultValue: '0') == '1';
 const vpnFreeViewerOrigin = 'https://nca.nyeinchanaung.us.ci';
 const rawFeedBase =
     'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public';
@@ -41,15 +45,16 @@ String independentImageUrl(String path, {String? version}) =>
 // Prefer the supported Cloudflare routes. Retain the operator-reachable
 // Vercel route as a last fallback for networks that cannot reach Cloudflare.
 List<String> publicApiBases({String? primary, bool preferVercel = false, bool followVpn = true}) {
-  if (followVpn && VpnRoute.active != null) preferVercel = VpnRoute.preferRelay;
+  // A3-1: VPN-off / Auth-on-Vercel must not reorder to Vercel-first.
+  // Cloudflare primary+alt first; Vercel gated last fallback only.
   final first = (primary ?? cloudflarePublicBase)
       .trim()
       .replaceAll(RegExp(r'/+$'), '');
   return <String>{
-    if (preferVercel) vercelBackupBase,
-    if (first.isNotEmpty) first,
+    if (first.isNotEmpty && first != vercelBackupBase) first,
+    cloudflarePublicBase,
     cloudflarePublicBaseAlt,
-    if (!preferVercel) vercelBackupBase,
+    vercelBackupBase,
   }.toList();
 }
 

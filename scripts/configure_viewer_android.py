@@ -2,7 +2,7 @@
 """Patch the generated Viewer Android tree (Q2-11/V46).
 
 Replaces the inline heredocs in build-apks.yml and the smaller PR-compile
-copy in verify-admin-stream-detector.yml, so PR verify compiles exactly
+copy in verify-apps.yml, so PR verify compiles exactly
 the native patch set release builds use. Fail-closed anchors; idempotent.
 
 Usage: configure_viewer_android.py <app_dir>   (run from repo root)
@@ -27,6 +27,7 @@ PERMISSIONS = (
     "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.REQUEST_INSTALL_PACKAGES",
     "android.permission.POST_NOTIFICATIONS",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
 )
 
 
@@ -57,6 +58,15 @@ def configure_manifest(app_dir: Path) -> None:
     reminder = '        <receiver android:name=".KickoffReminderReceiver" android:exported="false" />\n'
     if "KickoffReminderReceiver" not in source:
         source = source.replace("    </application>", reminder + "    </application>")
+    boot = (
+        '        <receiver android:name=".KickoffBootReceiver" android:exported="true">\n'
+        '            <intent-filter>\n'
+        '                <action android:name="android.intent.action.BOOT_COMPLETED" />\n'
+        '            </intent-filter>\n'
+        '        </receiver>\n'
+    )
+    if "KickoffBootReceiver" not in source:
+        source = source.replace("    </application>", boot + "    </application>")
     notification_meta = (
         '    <meta-data android:name="com.google.firebase.messaging.'
         'default_notification_channel_id" android:value="nca_viewer_announcements" />\n'

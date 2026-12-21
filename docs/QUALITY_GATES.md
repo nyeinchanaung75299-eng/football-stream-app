@@ -10,20 +10,21 @@ into fiction again.
 | `flutter analyze` with `analysis_options.yaml` (flutter_lints) | Verify Apps, Build Android APKs, Deploy Web | Yes for warnings/errors; `--no-fatal-infos` until the info ratchet reaches zero (below) |
 | Analyzer info ratchet (`scripts/check_analyzer_infos.py`) | Verify Apps | Non-blocking until the first CI run sets ceilings in `scripts/analyzer_info_baseline.json`, then blocking and only shrinking; at zero, drop `--no-fatal-infos` (V45/A-78/Q2-16) |
 | `dart format --set-exit-if-changed` | Verify Apps | Non-blocking until the one-time repo-wide `dart format` commit lands, then remove `continue-on-error` |
-| `flutter test --coverage` + coverage floor | Verify Apps | Yes; floors 44% per app (`scripts/coverage_floors.json`), fail-closed on missing lcov including the admin segfault fallback, which re-runs **with** coverage (Q2-08) |
+| `flutter test --coverage` + coverage floor | Verify Apps | Yes; floors 46% per app (`scripts/coverage_floors.json`), fail-closed on missing lcov including the admin segfault fallback, which re-runs **with** coverage (Q2-08) |
 | Node/Python suites + test-wiring guard | Verify Apps quality-guards job | Yes; every `scripts/test_*.mjs` must be workflow-referenced |
 | Ratchet guard | Verify Apps (`make quality-guards`) | Yes; silent catches, source-text asserts, https literals, >800-line Dart files may only shrink |
 | Docs/fakes-parity/live-network/localisation/workflow meta-guards | Verify Apps (`make quality-guards`) | Yes |
 | Size budgets (`scripts/check_size_budgets.py`) | Verify Apps (assets), Build Android APKs (APKs), Deploy Web (bundle) | Yes at generous first ceilings in `scripts/size_budgets.json`; tighten from CI-printed sizes |
 | Release identity gate (`scripts/check_release_notes.py`) | Build Android APKs + Publish signed Viewer APK publish paths | Yes; pubspec version needs a CHANGELOG entry, notes non-empty (Q2-35) |
 | Generated-platform verification (`scripts/verify_generated_platform.py`) | Verify Apps, Build Android APKs | Yes; manifest permissions/exported flags/label/icon asserted, snapshot artifact uploaded (V46) |
-| Secret/hygiene guard + token patterns | Security Scan, Verify Release Source Hygiene | Yes |
+| Secret/hygiene guard + token patterns | Security Scan guards job | Yes |
 | Node/Python/shell syntax checks | Security Scan | Yes |
-| gitleaks, CodeQL, shellcheck, ruff, `deno check`, ktlint | Security Scan | Non-blocking triage first; remove `continue-on-error` per tool after first findings are fixed (Q2-07/Q2-25). New actions are version-tagged; SHA-pin at the first Dependabot PR |
+| gitleaks, ShellCheck, ruff E9/F | Security Scan | **Yes** since Q3-4 triage 2026-12-21 (gitleaks allowlist = public client keys/cache keys/named test fixtures only; full ruff backlog ratcheted in `scripts/ruff_baseline.json`) |
+| CodeQL, full ruff + format, `deno check`, ktlint | Security Scan | **Non-blocking until 2027-01-31** (Q3-4 deadline): triage findings, then remove `continue-on-error` per tool; after the deadline this row must not still say non-blocking. All actions SHA-pinned (Q3-13), ktlint checksum-verified, scanner tools cached |
 | Deploy workflows on PR | Build Android APKs (workflow/script changes), Deploy Web, Deploy Cloudflare | Build/verify only; publish/deploy steps require `main` + push/dispatch |
-| Aggregator check | Verify Apps `all-checks` job | The single required status check to enable in branch protection (owner, Q2-24) |
-| Benchmark | Compare Web startup workflow | `perf` label / weekly / manual only; interleaved samples, fails on >25% P50 regression (Q2-13) |
-| Drift/staleness | Drift Check workflow (daily) | Fails + opens an issue when feed sync/CI status/Pages go stale (Q2-05/Q2-29) |
+| Aggregator check | Verify Apps `all-checks` job | Required status check #1 (below) |
+| Benchmark | Compare Web startup workflow | `perf` label / manual only (weekly removed Q3-14); interleaved samples, fails on >25% P50 regression (Q2-13) |
+| Drift/staleness | Drift Check workflow (daily) | Fails + opens an issue when feed sync/CI status/Pages go stale (Q2-05/Q2-29); deployed-SHA vs repo comparison via `scripts/check_deployed_drift.py` fails on real surface drift once a surface exposes its build SHA (Q3-8, `--require-sha` per surface as they do) |
 
 ## CI shape (Q2-06/Q2-14)
 
@@ -37,8 +38,7 @@ into fiction again.
   `NCA-Viewer-Release-APKs`, `NCA-Admin-Release-APKs`, `NCA-Web`);
   published versions are tagged `viewer-v<version>`/`admin-v<version>`.
 - Runners pinned (`ubuntu-24.04`, `macos-15` + Xcode 26.3 for iOS —
-  keep that pairing with Flutter 3.50.3), actions SHA-pinned except
-  newly added ones awaiting Dependabot, timeouts/retention on every
+  keep that pairing with Flutter 3.50.3), actions SHA-pinned (meta-guard fails on tag pins, Q3-13), timeouts/retention on every
   job/artifact, `persist-credentials: false` on read-only checkouts.
 - Signing key is decoded only after `pub get`/analyze/test in the
   build job (Q2-03). Residual: publish steps share that job's write
@@ -66,8 +66,8 @@ into fiction again.
 - **No live network in tests.** Stub `globalThis.fetch`; live checks are
   labelled non-blocking `diagnose_*.mjs` smokes with timeouts.
 - **Source-text asserts are ratcheted, behaviour asserts are not.**
-- **Mocking standard: hand-written fakes**, byte-identical copies in
-  both apps until a shared package exists.
+- **Mocking standard: hand-written fakes**, byte-identical copies in both apps; `packages/nca_shared` now exists
+  (error_logging + vpn_route, own lint/test) and fakes move there next.
 - **Local parity:** `make quality-guards` is what CI runs.
 - **Myanmar rendering:** Noto Sans Myanmar is bundled in the Viewer
   (OFL, `user_app/assets/fonts/`); `check_localisation.py` guards it and
@@ -79,8 +79,15 @@ into fiction again.
 
 ## Deferred, with owners' next step
 
-- Set analyzer-info ceilings from the first CI counts; land the format
-  commit; make format/scanners blocking after triage.
+- **Deadline 2027-01-31 (Q3-4):** set analyzer-info ceilings from CI
+  counts, land the format commit, make format/CodeQL/deno/ktlint
+  blocking after triage (gitleaks/ShellCheck/ruff-E9F already block).
+  Until then they are non-blocking and must be described so.
+- Required branch-protection checks (Q3-3, owner to enable): Verify
+  Apps `all-checks` + Security Scan `guards` on every PR; plus, when
+  their paths trigger, Check Database, Verify NCA Telegram Bots,
+  Verify Customer Profiles, Verify iOS, Deploy Web build, Deploy
+  Cloudflare. `all-checks` alone does NOT cover those workflows.
 - Branch protection/rulesets + required `all-checks`, environment
   reviewer, manifest-signing key, LICENSE: owner decisions
   (docs/BACKEND_OPS_CHECKLIST.md).

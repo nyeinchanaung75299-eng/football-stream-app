@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:football_admin/app_theme.dart';
-import 'package:football_admin/big_match_source_policy.dart';
 import 'package:football_admin/connected_channel_providers.dart';
 import 'package:football_admin/services/line_share_payload.dart';
 import 'package:football_admin/services/match_paging.dart';
@@ -30,10 +29,6 @@ void main() {
     expect(connectedChannelProviderName(999), 'Unknown provider');
     expect(visibleConnectedChannelProviders.containsKey(12), isFalse);
     expect(connectedChannelProviderName(12), 'DudeTV');
-    expect(bigMatchProvidersFrom(null), pickBigMatchProviders);
-    expect(bigMatchProvidersFrom({'new': 'New Provider'}),
-        {'new': 'New Provider'});
-    expect(bigMatchProvidersFrom({'': ''}), pickBigMatchProviders);
   });
 
   test('A-75 match paging finished detection', () {

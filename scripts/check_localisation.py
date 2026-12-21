@@ -42,6 +42,14 @@ def problems() -> list[str]:
             f"only {with_myanmar} Viewer Dart files contain Myanmar strings; "
             "localisation may have been stripped"
         )
+    # Q3-33: Admin has no bundled font; at minimum its theme fallback
+    # must name Noto Sans Myanmar and Myanmar strings must survive.
+    admin_theme = (ROOT / "admin_app/lib/app_theme.dart").read_text(encoding="utf-8")
+    if "'Noto Sans Myanmar'" not in admin_theme:
+        found.append("admin app_theme.dart fontFamilyFallback lost Noto Sans Myanmar")
+    admin_dart = list((ROOT / "admin_app/lib").rglob("*.dart"))
+    if not any(MYANMAR.search(p.read_text(errors="ignore")) for p in admin_dart):
+        found.append("no Admin Dart file contains Myanmar strings")
     return found
 
 

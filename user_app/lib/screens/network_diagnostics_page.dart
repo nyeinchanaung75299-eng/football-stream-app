@@ -10,7 +10,6 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../playback_routes.dart';
 import '../app_update_service.dart';
-import '../backend_endpoint.dart';
 import '../network_endpoints.dart';
 import '../football_english.dart';
 import '../viewer_connectivity.dart';
@@ -52,7 +51,7 @@ class NetworkDiagnosticsPage extends StatefulWidget {
 }
 
 class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
-  static const _socoUrl = 'https://m.sutbongtv.com/match.html';
+  static const _socoUrl = socoDirectBase;
   // V1/V11: independent/Cloudflare first, Vercel last.
   List<String> get _publicApiUrls => [
     cloudflarePublicBase,
@@ -60,10 +59,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     cloudflarePublicBaseAlt,
     vercelBackupBase,
   ];
-  static const _mirrorUrl =
-      'https://raw.githubusercontent.com/'
-      'nyeinchanaung75299-eng/football-stream-app/'
-      'feed/public/matches.json';
+  static const _mirrorUrl = '$rawFeedBase/matches.json';
   Uri _mirrorMatchesUri() =>
       kIsWeb ? Uri.base.resolve('matches.json') : Uri.parse(_mirrorUrl);
 
@@ -124,9 +120,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
         _DiagResult(
           title: 'Supabase',
           detail:
-              'Database connection OK • '
-              '${Uri.tryParse(selectedBackend ?? '')?.host ?? 'current backend'} • '
-              '${_ms(started)} ms',
+              'Database connection OK • ${_ms(started)} ms',
           status: _DiagStatus.ok,
         ),
       );
@@ -150,7 +144,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     }
   }
 
-  Future<List> _checkPublicApi() async {
+  Future<({List rows, String? base})> _checkPublicApi() async {
     Object? lastError;
     for (final base in _publicApiUrls) {
       final started = DateTime.now();
@@ -171,12 +165,11 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
             _DiagResult(
               title: base == vercelBackupBase ? 'Public API / Vercel' : 'Public API / Cloudflare',
               detail:
-                  'API connection OK • ${Uri.parse(base).host} • '
-                  'HTTP ${response.statusCode} • ${_ms(started)} ms',
+                  'API connection OK • HTTP ${response.statusCode} • ${_ms(started)} ms',
               status: _DiagStatus.ok,
             ),
           );
-          return rows;
+          return (rows: rows, base: base);
         }
         lastError = Exception('HTTP ${response.statusCode}');
       } catch (e) {
@@ -194,7 +187,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
         status: _DiagStatus.fail,
       ),
     );
-    return const [];
+    return (rows: const [], base: null);
   }
 
   Future<List> _checkMirror() async {
@@ -307,8 +300,12 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
   Future<void> _checkStreams() async {
     // A mirror can contain a retired match. Use the current API's ID and
     // only associate mirror links that belong to that exact match.
-    final feeds = await Future.wait([_checkPublicApi(), _checkMirror()]);
+    final publicApi = _checkPublicApi();
+    final mirror = _checkMirror();
+    final apiResult = await publicApi;
+    final mirrorRows = await mirror;
     if (!mounted) return;
+    final feeds = [apiResult.rows, mirrorRows];
     final matchId = diagnosticMatchId(feeds.first, feeds.last);
     final mirrorBackup = <Map<String, dynamic>>[];
     for (final row in feeds.last.whereType<Map>()) {
@@ -336,7 +333,16 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     }
 
     Object? lastError;
-    for (final base in _publicApiUrls) {
+    // V3-12: reuse the winning base; Vercel is probed at most once and
+    // only after every non-Vercel base has failed.
+    final winning = apiResult.base;
+    final streamBases = <String>[
+      if (winning != null) winning,
+      for (final base in _publicApiUrls)
+        if (base != winning && base != vercelBackupBase) base,
+      if (winning != vercelBackupBase) vercelBackupBase,
+    ];
+    for (final base in streamBases) {
       final api = http.Client();
       try {
         final response = await api
@@ -372,8 +378,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
           _DiagResult(
             title: 'Protected stream API',
             detail:
-                'Protected playback URLs loaded • ${Uri.parse(base).host} • '
-                'HTTP ${response.statusCode}',
+                'Protected playback URLs loaded • HTTP ${response.statusCode}',
             status: _DiagStatus.ok,
           ),
         );
@@ -422,7 +427,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     final label = sanitiseDiagnosticText(
       (sample['label'] ?? 'Line').toString(),
     );
-    final host = uri.host.isEmpty ? 'stream host' : uri.host;
+    const host = 'Stream host'; // V3-46: never show upstream hosts
     final started = DateTime.now();
     final client = http.Client();
 
@@ -523,10 +528,11 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
       ...unknownNames.map((name) => '  $name'),
     ];
     await Clipboard.setData(ClipboardData(text: lines.join('\n')));
-    if (mounted)
+    if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(viewerText(context, 'Connection report copied.', 'ချိတ်ဆက်မှု အစီရင်ခံစာ ကူးပြီးပါပြီ။'))),
       );
+    }
   }
 
   static const _resultOrder = [

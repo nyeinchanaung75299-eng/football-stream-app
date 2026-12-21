@@ -28,6 +28,7 @@ bool isSourceLinkResolution(String functionName, Object? body) =>
     body['action'] == 'streams';
 
 class FunctionGateway {
+  static int _completedCount = 0;
   static String? _lastHealthyReadBase;
   static DateTime? _lastHealthyReadAt;
   static const _rememberFor = Duration(minutes: 5);
@@ -35,9 +36,8 @@ class FunctionGateway {
     'PUBLIC_API_BASE',
     defaultValue: cloudflarePublicBase,
   );
-  // A-02: all gateway traffic (writes included) follows the VPN signal.
-  // VPN on -> Cloudflare first; VPN off -> relay first (Cloudflare is
-  // ISP-blocked); unknown -> Auth route only as a hint.
+  // A3-1: Cloudflare first regardless of VPN signal; Vercel last.
+  // Only a fresh verified-healthy persisted route may reorder.
   static List<String> get _gatewayBases => publicApiBases(
       primary: _publicApiBase, preferVercel: usesVercelBackend, followVpn: true);
 
@@ -60,14 +60,18 @@ class FunctionGateway {
             _lastHealthyReadBase = saved;
             _lastHealthyReadAt = DateTime.now();
           }
-        } catch (_) {}
+        } catch (error) {
+          debugPrint('[gateway] persisted route load failed (${error.runtimeType})');
+        }
       }();
   static void _persistRoute(String base) {
     unawaited(() async {
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString(_persistKey, base);
-      } catch (_) {}
+      } catch (error) {
+        debugPrint('[gateway] route persist failed (${error.runtimeType})');
+      }
     }());
   }
 
@@ -80,7 +84,6 @@ class FunctionGateway {
     }
     // A-05: remember the last healthy route (persisted per VPN state) so a
     // known-blocked Cloudflare is not re-timed-out on every request.
-    if (VpnRoute.active != null) return known;
     await _loadPersistedRoute();
     final when = _lastHealthyReadAt;
     final fresh =
@@ -160,7 +163,10 @@ class FunctionGateway {
       if (result.base != null && GatewayRequest.canRetry(functionName, body)) {
         rememberVerifiedCloudflareBase(result.base!);
       }
-      unawaited(
+      // A3-28: sample completed events (1/10), skip probe/resolution noise.
+      _completedCount++;
+      if (!isSourceLinkResolution(functionName, body) &&
+          _completedCount % 10 == 0) unawaited(
           AnalyticsService.capture('admin function completed', properties: {
         'function': functionName,
         'duration_ms': elapsed.elapsedMilliseconds,

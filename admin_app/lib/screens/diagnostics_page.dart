@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import '../backend_endpoint.dart';
 import '../services/diagnostics_service.dart';
+import '../services/myanmar_time.dart';
 
 class DiagnosticsPage extends StatefulWidget {
   const DiagnosticsPage({super.key});
@@ -29,7 +30,7 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
     super.dispose();
   }
 
-  Future<void> _run() async {
+  Future<void> _run({bool force = false}) async {
     if (_running) return;
     setState(() {
       _running = true;
@@ -38,7 +39,7 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
       _error = null;
     });
     try {
-      await _service.run(onResult: (result) {
+      await _service.run(force: force, onResult: (result) {
         if (mounted) setState(() => _results.add(result));
       });
     } catch (caught, stack) {
@@ -104,6 +105,12 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
               icon: const Icon(Icons.network_check_rounded),
               label: Text(_running ? 'Checking…' : 'Run checks'),
             ),
+            if (DiagnosticsService.hasFreshCache)
+              OutlinedButton.icon(
+                onPressed: _running ? null : () => _run(force: true),
+                icon: const Icon(Icons.refresh_rounded),
+                label: Text('Cached ${DiagnosticsService.cachedAt == null ? '' : myanmarLabel(DiagnosticsService.cachedAt!)} — Run again'),
+              ),
             OutlinedButton.icon(
               onPressed: _running || _results.isEmpty ? null : _copy,
               icon: const Icon(Icons.copy_rounded),

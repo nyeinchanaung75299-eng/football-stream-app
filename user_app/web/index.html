@@ -13,30 +13,70 @@
   <meta property="og:type" content="website">
   <link rel="canonical" href="https://nyeinchanaung75299-eng.github.io/football-stream-app/">
   <link rel="manifest" href="manifest.json">
-  <link rel="icon" type="image/png" href="icons/nca_icon.png">
-  <link rel="apple-touch-icon" href="icons/nca_icon.png">
+  <link rel="icon" type="image/png" href="icons/Icon-512.png">
+  <link rel="apple-touch-icon" href="icons/Icon-512.png">
   <title>NCA</title>
   <!-- W-05: preload only the bundle; warm the Cloudflare API + Supabase
        origins first data needs. Never preconnect the Vercel relay. -->
   <link rel="preload" href="main.dart.js" as="script" fetchpriority="high">
+  <!-- W3-35: Myanmar font is needed for first-frame text; preload it at low
+       priority. CanvasKit WASM is deliberately not preloaded: the engine
+       requests it unstamped, so a stamped preload would double-download. -->
+  <link rel="preload" href="assets/assets/fonts/NotoSansMyanmar-Regular.ttf" as="font" type="font/ttf" crossorigin fetchpriority="low">
   <link rel="preconnect" href="https://football-api.nyeinchanaung.us.ci" crossorigin>
   <link rel="preconnect" href="https://woggzixprvyjnfjzsglz.supabase.co" crossorigin>
   <link rel="dns-prefetch" href="https://football-api.nyeinchanaung.ccwu.cc">
   <script>
     !function(t,e){var o,n,p,r;e.__SV||(window.posthog&&window.posthog.__loaded)||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(".");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}p||((p=t.createElement("script")).type="text/javascript",p.crossOrigin="anonymous",p.async=!0,p.src=s.api_host.replace(".i.posthog.com","-assets.i.posthog.com")+"/static/array.js",p.onerror=function(){p=null},window.ncaLoadAnalytics=()=>t.head.appendChild(p));var u=e;for(void 0!==a?u=e[a]=[]:a="posthog",u.people=u.people||[],Object.defineProperty(u,"toString",{configurable:!0,enumerable:!0,writable:!0,value:function(t){var e="posthog";return"posthog"!==a&&(e+="."+a),t||(e+=" (stub)"),e}}),Object.defineProperty(u.people,"toString",{configurable:!0,enumerable:!0,writable:!0,value:function(){return u.toString(1)+".people (stub)"}}),o="init capture register register_once register_for_session unregister opt_out_capturing has_opted_out_capturing opt_in_capturing reset isFeatureEnabled getFeatureFlag getFeatureFlagPayload reloadFeatureFlags group identify setPersonProperties setPersonPropertiesForFlags resetPersonPropertiesForFlags setGroupPropertiesForFlags resetGroups onFeatureFlags addFeatureFlagsHandler onSessionId getSurveys getActiveMatchingSurveys renderSurvey canRenderSurvey getNextSurveyStep".split(" "),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);
-    // W-01: explicit config (no opaque defaults): no autocapture, no
-    // pageview, no session recording/surveys. Opt out with
-    // localStorage nca_analytics_opt_out=1.
-    window.ncaAnalyticsOptedOut=(()=>{try{return localStorage.getItem('nca_analytics_opt_out')==='1';}catch(_){return false;}})();
-    if(!window.ncaAnalyticsOptedOut)posthog.init('phc_quTeE4uCQa8G5MtSoVg6tgYjWULipCWMo8R38RsnijL6', {
-      api_host: 'https://us.i.posthog.com',
-      autocapture: false,
-      capture_pageview: false,
-      capture_pageleave: false,
-      disable_session_recording: true,
-      disable_surveys: true,
-      person_profiles: 'never'
-    });
+    // W-01/W3-4: explicit config (no opaque defaults): no autocapture, no
+    // pageview, no session recording/surveys. This shell is the ONLY PostHog
+    // init on web (Dart captures through ncaCaptureAnalytics below). The
+    // opt-out honours the Dart Settings key exactly as shared_preferences
+    // stores it on web (flutter. prefix + JSON bool), plus the legacy key.
+    window.ncaAnalyticsOptedOut=(()=>{
+      try{
+        if(localStorage.getItem('nca_analytics_opt_out')==='1')return true;
+        const raw=localStorage.getItem('flutter.nca_analytics_opt_out_v1');
+        return raw==='true'||JSON.parse(raw||'false')===true;
+      }catch(_){return false;}
+    })();
+    let analyticsInitialised=false;
+    function initAnalytics(){
+      if(analyticsInitialised||window.ncaAnalyticsOptedOut)return;
+      analyticsInitialised=true;
+      posthog.init('phc_quTeE4uCQa8G5MtSoVg6tgYjWULipCWMo8R38RsnijL6', {
+        api_host: 'https://us.i.posthog.com',
+        autocapture: false,
+        capture_pageview: false,
+        capture_pageleave: false,
+        disable_session_recording: true,
+        disable_surveys: true,
+        person_profiles: 'never'
+      });
+    }
+    initAnalytics();
+    // Dart bridge (analytics_bridge_web.dart): capture + live opt-out toggle.
+    window.ncaCaptureAnalytics=(name,propertiesJson)=>{
+      if(window.ncaAnalyticsOptedOut)return;
+      try{
+        const properties=JSON.parse(String(propertiesJson||'{}'));
+        window.posthog?.capture?.(String(name),properties);
+      }catch(_){}
+    };
+    window.ncaSetAnalyticsOptOut=(value)=>{
+      window.ncaAnalyticsOptedOut=value===true;
+      try{
+        if(window.ncaAnalyticsOptedOut)localStorage.setItem('nca_analytics_opt_out','1');
+        else localStorage.removeItem('nca_analytics_opt_out');
+      }catch(_){}
+      if(window.ncaAnalyticsOptedOut){
+        try{window.posthog?.opt_out_capturing?.();}catch(_){}
+      }else{
+        initAnalytics();
+        try{window.posthog?.opt_in_capturing?.();}catch(_){}
+        loadAnalyticsAfterPaint();
+      }
+    };
     let analyticsScheduled=false;
     function loadAnalyticsAfterPaint(){
       if(analyticsScheduled)return;
@@ -113,12 +153,6 @@
     }
     /* Keep the native controls attached to the picture. The dedicated
        fullscreen button sits immediately below it, clear of Apple's controls. */
-    #football-player-overlay.ios-native-mode #football-player-video-frame{
-      flex-direction:column;justify-content:flex-start
-    }
-    #football-player-overlay.ios-native-mode #football-player-video{
-      height:calc(100% - 48px)!important;flex:0 0 auto;object-fit:contain
-    }
     #football-player-overlay.ios-native-mode #football-player-video::-webkit-media-controls-fullscreen-button{
       display:none!important
     }
@@ -651,9 +685,20 @@
       // Force a fresh shell: drop any service worker + Cache Storage so a
       // stale index/bootstrap pair cannot loop forever.
       try{
+        // W3-32: only this app's service-worker scope (viewer and admin
+        // share the Pages origin) and Flutter/NCA caches, never the whole
+        // origin's storage.
+        const scopePrefix=location.origin+location.pathname.replace(/[^/]*$/,'');
         const registrations=await navigator.serviceWorker?.getRegistrations?.()||[];
-        await Promise.all(registrations.map(r=>r.unregister()));
-        if(window.caches){const keys=await caches.keys();await Promise.all(keys.map(k=>caches.delete(k)));}
+        await Promise.all(registrations
+          .filter(r=>r.scope.startsWith(scopePrefix)&&!r.scope.includes('/admin/'))
+          .map(r=>r.unregister()));
+        if(window.caches){
+          const keys=await caches.keys();
+          await Promise.all(keys
+            .filter(k=>/^(flutter|nca)[-_]/i.test(k))
+            .map(k=>caches.delete(k)));
+        }
       }catch(_){}
       const url=new URL(location.href);
       url.searchParams.set('reload',Date.now().toString());
@@ -661,6 +706,14 @@
     });
     window.addEventListener('flutter-first-frame',()=>{
       clearTimeout(slow);shell.remove();
+      // W3-32: do not leave the cache-busting reload param in the URL.
+      try{
+        const url=new URL(location.href);
+        if(url.searchParams.has('reload')){
+          url.searchParams.delete('reload');
+          history.replaceState(history.state,'',url.href);
+        }
+      }catch(_){}
     },{once:true});
   })();
   </script>
@@ -768,13 +821,15 @@
       if(!raw)return '';
       try{
         const parsed=new URL(raw);
+        // V3-36: allowlist matches Dart/native protected hosts exactly;
+        // no same-origin or pages.dev extras.
         const allowedHosts=new Set(['football-api.nyeinchanaung.us.ci',
-          'football-api.nyeinchanaung.ccwu.cc','nca25-live-relay.vercel.app',
-          'nca-network-backup.pages.dev']);
-        let sameOrigin=false;
-        try{sameOrigin=parsed.origin===location.origin}catch(_){}
+          'football-api.nyeinchanaung.ccwu.cc',
+          'football-public-api.nyeinchanaung75299-eng.workers.dev',
+          'nca25-live-relay.vercel.app',
+          'nca-network-backup-test.vercel.app']);
         if(parsed.protocol!=='https:'||parsed.username||parsed.password||
-            !(allowedHosts.has(parsed.hostname)||sameOrigin)||
+            !allowedHosts.has(parsed.hostname)||
             !/^\/p\/[^/]+\/clearkey$/.test(parsed.pathname))return '';
         return raw;
       }catch(_){return ''}
@@ -800,8 +855,9 @@
     // Stream lists no longer carry inline key_data (Backend-3). The
     // JWK is fetched lazily from the encrypted session's license URL
     // only when a ClearKey line is opened, then cached for this open
-    // so line recovery does not refetch. The same URL is also given
-    // to Shaka as the ClearKey license server below.
+    // so line recovery does not refetch. V3-36: exactly one license
+    // path is used — fetched clearKeys, or (only if fetch failed) the
+    // Shaka license server — never both.
     function fetchClearKeyLicense(url){
       if(clearKeyLicenseCache.has(url))return clearKeyLicenseCache.get(url);
       const request=(async()=>{
@@ -864,6 +920,15 @@
     function connectionInfo(){
       try{return navigator.connection||{}}catch(_){return{}}
     }
+    function defaultMaxHeight(){
+      if(connectionInfo().saveData)return 480;
+      if(dataSaver())return 720;
+      const width=window.innerWidth||0;
+      if(width&&width<=900)return 720;
+      if(connectionInfo().effectiveType&&
+          connectionInfo().effectiveType!=='4g')return 720;
+      return 1080;
+    }
     function dataSaver(){
       const c=connectionInfo();
       return c.saveData===true||['slow-2g','2g','3g'].includes(c.effectiveType);
@@ -898,6 +963,7 @@
 
     function capturePlayerEvent(name,properties={}){
       try{
+        if(window.ncaAnalyticsOptedOut)return;
         if(window.posthog && typeof window.posthog.capture==='function'){
           window.posthog.capture(name,{
             app:'nca_viewer',
@@ -942,6 +1008,12 @@
       bufferingTotalMs+=Math.max(0,Math.round(playbackClock()-buffering.startedAt));
     }
 
+    // W3-8: CDN engine copies are pinned by SRI to the same bytes CI
+    // vendors locally (checksums in deploy-web.yml).
+    const engineIntegrity={
+      shaka:'sha256-si39umMRBMSKZUy2I7CLD3ni1SyDwOm0t8/1RzC1WJQ=',
+      mpegts:'sha256-vaMXSHNqacthDC7fRiPmM/H09Htb2oNmjI0oflGww6g='
+    };
     function loadScriptOnce(src,key){
       if(window[key]) return Promise.resolve();
       if(scriptLoads.has(src)) return scriptLoads.get(src);
@@ -958,6 +1030,12 @@
         const timer=setTimeout(()=>finish(new Error(key+' player engine timed out.')),engineTimeoutMs);
         script.src=src;
         script.async=true;
+        let sameOrigin=false;
+        try{sameOrigin=src.startsWith(location.origin);}catch(_){}
+        if(/^https:\/\//.test(src)&&engineIntegrity[key]&&!sameOrigin){
+          script.integrity=engineIntegrity[key];
+          script.crossOrigin='anonymous';
+        }
         script.onload=()=>finish(window[key]?null:new Error(key+' player engine loaded without a global.'));
         script.onerror=()=>finish(new Error('Could not load '+key+' player engine.'));
         document.head.appendChild(script);
@@ -973,10 +1051,11 @@
     async function loadScriptFallback(urls,key){
       if(window[key])return;
       if(!urls.length)throw new Error('Could not load '+key+' player engine.');
-      // W-06: stagger-race local vs CDN (CDN starts after 1.2s if local
-      // has not won) instead of sequential 5s-per-source waits. A load
-      // token makes late executions from timed-out scripts harmless:
-      // only the first settled winner is honoured.
+      // W-06/W3-8: stagger-race local vs CDN instead of sequential
+      // 5s-per-source waits, but on slow/unknown links give the local copy
+      // a long head start so Myanmar mobile does not download the engine
+      // twice. Only the first settled winner is honoured; a late script
+      // is the identical pinned version, so its global is equivalent.
       let winner=false, failures=0, lastError=null;
       await new Promise((resolve,reject)=>{
         const attempt=(src,delay)=>{
@@ -992,7 +1071,9 @@
           };
           if(delay>0)setTimeout(start,delay);else start();
         };
-        urls.forEach((src,i)=>attempt(src,i===0?0:1200*i));
+        const raceDelay=dataSaver()?6000
+          :connectionInfo().effectiveType==='4g'?1200:3000;
+        urls.forEach((src,i)=>attempt(src,i===0?0:raceDelay*i));
       });
       if(!window[key])throw lastError||new Error('Could not load '+key+' player engine.');
     }
@@ -1610,7 +1691,7 @@
       auto.className='football-menu-item'+(qualityButton.dataset.mode!=='manual'?' current':'');
       auto.innerHTML='<span class="football-menu-item-main"><span class="football-menu-item-label">Auto</span><span class="football-menu-item-sub">Adaptive quality</span></span>';
       auto.addEventListener('click',()=>{
-        if(shakaPlayer) shakaPlayer.configure({abr:{enabled:true}});
+        if(shakaPlayer) shakaPlayer.configure({abr:{enabled:true,restrictions:{maxHeight:defaultMaxHeight()}}});
         qualityButton.textContent='Auto';
         qualityButton.dataset.mode='auto';
         capturePlayerEvent('playback quality selected',{quality:'auto'});
@@ -1626,7 +1707,7 @@
         item.innerHTML='<span class="football-menu-item-main"><span class="football-menu-item-label">'+escapeHtml(label)+'</span><span class="football-menu-item-sub">Manual quality</span></span>';
         item.addEventListener('click',()=>{
           if(shakaPlayer){
-            shakaPlayer.configure({abr:{enabled:false}});
+            shakaPlayer.configure({abr:{enabled:false,restrictions:{maxHeight:10000}}});
             shakaPlayer.selectVariantTrack(track,true);
           }
           qualityButton.textContent=label;
@@ -1768,7 +1849,7 @@
       };
       if(section==='video'){
         choice('Auto','Adaptive quality',qualityButton.dataset.mode!=='manual',()=>{
-          if(shakaPlayer)shakaPlayer.configure({abr:{enabled:true}});
+          if(shakaPlayer)shakaPlayer.configure({abr:{enabled:true,restrictions:{maxHeight:defaultMaxHeight()}}});
           qualityButton.textContent='Auto';qualityButton.dataset.mode='auto';qualityButton.dataset.trackId='';
           capturePlayerEvent('playback quality selected',{quality:'auto'});
         });
@@ -1777,7 +1858,7 @@
           const label=(track.width&&track.height?track.width+' × '+track.height:
             (track.height||'?')+'p')+(bitrate?' · '+(bitrate/1000000).toFixed(2)+' Mbps':'');
           choice(label,'Video track',qualityButton.dataset.trackId===String(track.id),()=>{
-            if(shakaPlayer){shakaPlayer.configure({abr:{enabled:false}});shakaPlayer.selectVariantTrack(track,true)}
+            if(shakaPlayer){shakaPlayer.configure({abr:{enabled:false,restrictions:{maxHeight:10000}}});shakaPlayer.selectVariantTrack(track,true)}
             qualityButton.textContent=String(track.height||'Auto')+'p';
             qualityButton.dataset.mode='manual';qualityButton.dataset.trackId=String(track.id);qualityButton.dataset.manualHeight=String(track.height||'');qualityButton.dataset.manualBandwidth=String(track.bandwidth||'');
             capturePlayerEvent('playback quality selected',{quality:label});
@@ -1961,7 +2042,7 @@
       const match=wanted?(sameHeight.sort((a,b)=>
         Math.abs((a.bandwidth||0)-wantedBandwidth)-Math.abs((b.bandwidth||0)-wantedBandwidth))[0]||null):null;
       if(match&&shakaPlayer){
-        shakaPlayer.configure({abr:{enabled:false}});
+        shakaPlayer.configure({abr:{enabled:false,restrictions:{maxHeight:10000}}});
         shakaPlayer.selectVariantTrack(match,true);
         qualityButton.textContent=wanted+'p';
         qualityButton.dataset.mode='manual';
@@ -2067,6 +2148,19 @@
           });
           mpegtsPlayer.attachMediaElement(video);
           mpegtsPlayer.load();
+          // W3-14: a Vercel-relayed FLV connection is capped at 180s by
+          // the function; reconnect the same line at ~165s instead of
+          // dying mid-match. Cloudflare/direct FLV is left alone.
+          try{
+            if(new URL(url).hostname==='nca25-live-relay.vercel.app'){
+              const flvToken=token,flvIndex=index;
+              setTimeout(()=>{
+                if(isCurrentPlayback(flvToken)&&overlay.classList.contains('open')){
+                  loadSource(flvIndex,false);
+                }
+              },165000);
+            }
+          }catch(_){}
           video.defaultPlaybackRate=1;
           video.playbackRate=1;
           await requestVideoPlay(index,token);return;
@@ -2103,8 +2197,11 @@
           const shakaConfig={
             // Begin on a modest rendition on mobile links. ABR can raise
             // quality after measuring real segment throughput; Auto stays on.
+            // W3-10: default ABR cap by viewport/connection (720p on
+            // phones and slow/unknown links, 1080p desktop); a manual
+            // quality pick lifts the cap below.
             abr:{enabled:true, defaultBandwidthEstimate:dataSaver()?400000:800000,
-              ...(dataSaver()?{restrictions:{maxHeight:connectionInfo().saveData?480:720}}:{})},
+              restrictions:{maxHeight:defaultMaxHeight()}},
             manifest:{
               retryParameters:{
                 maxAttempts:2,
@@ -2158,6 +2255,20 @@
             };
           }
           player.configure(shakaConfig);
+          // W3-10: a 403/404/410 manifest or segment will not heal on
+          // retry; fail fast to line fallback instead of re-requesting
+          // through the relay.
+          try{
+            player.getNetworkingEngine?.().registerResponseFilter((type,response)=>{
+              if([403,404,410].includes(response?.status)){
+                throw new shaka.util.Error(
+                  shaka.util.Error.Severity.CRITICAL,
+                  shaka.util.Error.Category.NETWORK,
+                  shaka.util.Error.Code.BAD_HTTP_STATUS,
+                  response.uri,response.status,response.data,response.headers,type);
+              }
+            });
+          }catch(_){}
           const rawKeyId=String(source.keyId||source.key_id||'').trim();
           const rawKeyData=String(source.keyData||source.key_data||'').trim();
           // W-11: never silently mutate a key by stripping non-hex chars.
@@ -2168,7 +2279,9 @@
           let keyData=inlineValid?rawKeyData.toLowerCase():'';
           const licenseUrl=clearKeyLicenseUrl(source,index);
           let licensedKeys=null;
-          if(!(keyId&&keyData)&&licenseUrl){
+          // W3-11: the license URL is preferred; an inline pair is only a
+          // legacy fallback when no license URL exists or it fails.
+          if(licenseUrl){
             const licensed=await fetchClearKeyLicense(licenseUrl);
             if(!isCurrentPlayback(token)||fallbackScheduledToken===token)return;
             if(licensed){keyId=licensed.keyId;keyData=licensed.keyData;licensedKeys=licensed.clearKeys}
@@ -2180,6 +2293,8 @@
             const drmConfig={retryParameters:{maxAttempts:2,baseDelay:300,backoffFactor:2,fuzzFactor:.2,timeout:6000}};
             if(keyId&&keyData){
               drmConfig.clearKeys=licensedKeys||{[keyId]:keyData};
+              // Do not keep key material sitting on the source object.
+              try{delete source.keyData;delete source.key_data;}catch(_){}
             }else if(licenseUrl){
               // W-10: license server only when the fetched-key path did
               // not already pay for the license request (no double fetch
@@ -2273,7 +2388,7 @@
       if(menuPanel.classList.contains('hidden')) openQualityMenu();
       else closePlayerMenu();
     });
-    let playerOpener=null, playerHistoryPushed=false;
+    let playerOpener=null, playerHistoryPushed=false, playerHistorySuppress=false;
     closeButton.addEventListener('click',async()=>{
       capturePlayerEvent('playback closed',{
         selected_index:currentSourceIndex,
@@ -2315,6 +2430,13 @@
       overlay.classList.remove('open');
       overlay.setAttribute('aria-hidden','true');
       await destroyPlayback();
+      // W3-19: manual close consumes our own history entry so the next
+      // open pushes a fresh one and Back closes the player, not the app.
+      if(playerHistoryPushed){
+        playerHistoryPushed=false;
+        playerHistorySuppress=true;
+        try{window.history.back();}catch(_){playerHistorySuppress=false;}
+      }
     });
     const isVideoSurface=target=>target===video||target===videoWrap||target===videoFrame;
     let surfaceTap=null;
@@ -2532,6 +2654,7 @@
       new window.ResizeObserver(layoutVideoFrame).observe(videoWrap);
     }
     window.addEventListener?.('popstate',()=>{
+      if(playerHistorySuppress){playerHistorySuppress=false;return;}
       if(playerHistoryPushed&&overlay.classList.contains('open')){
         playerHistoryPushed=false;
         closeButton.click();
@@ -2614,10 +2737,14 @@
         activeBuffering=null;
         statusEl.textContent='';
         // Pause cleanly in background unless PiP is showing the video.
+        // W3-28: audio-only lines (no video track / audio stream type)
+        // keep playing in the background like a radio.
+        const audioOnly=video.readyState>0&&video.videoWidth===0&&
+          video.videoHeight===0;
         if(overlay.classList.contains('open')&&!video.paused&&
            !document.pictureInPictureElement&&
            video.webkitPresentationMode!=='picture-in-picture'&&
-           !(video.videoHeight===0&&video.readyState>0)){
+           !audioOnly){
           pausedForHidden=true;
           try{video.pause()}catch(_){}
         }
@@ -2643,8 +2770,12 @@
       if(!currentSessionId||String(sessionId||'')!==currentSessionId||
           !overlay.classList.contains('open'))return;
       let incoming;
-      try{incoming=JSON.parse(String(sourcesJson||'[]'))}catch(_){return}
-      if(!Array.isArray(incoming)||incoming.length<=sources.length)return;
+      try{incoming=JSON.parse(String(sourcesJson||'[]').slice(0,262144))}catch(_){return}
+      // W3-20: same caps as open (64 sources, 4096-char URLs).
+      if(!Array.isArray(incoming)||incoming.length<=sources.length||
+          incoming.length>64)return;
+      if(incoming.some(source=>!source||!source.url||
+          String(source.url).length>4096))return;
       // Existing indices identify the selected line and all recovery timers.
       // Only matching prefixes may add backups; never replace active media.
       for(let i=0;i<sources.length;i++){
@@ -2662,8 +2793,9 @@
     function preconnectMediaRoute(value){
       let origin;
       try{origin=new URL(String(value||'')).origin}catch(_){return}
-      if((origin!=='https://football-api.nyeinchanaung.us.ci'&&
-          origin!=='https://nca25-live-relay.vercel.app')||warmedMediaRoutes.has(origin))return;
+      // W3-9: never warm the Vercel relay for a maybe-play.
+      if(origin!=='https://football-api.nyeinchanaung.us.ci'||
+          warmedMediaRoutes.has(origin))return;
       warmedMediaRoutes.add(origin);
       const link=document.createElement('link');
       link.rel='preconnect';link.href=origin;link.crossOrigin='anonymous';
@@ -2676,12 +2808,15 @@
         const parsed=JSON.parse(String(sourcesJson||'[]'));
         if(Array.isArray(parsed))incoming=parsed.filter(source=>source&&source.url);
       }catch(_){return}
-      // W-07: never download an engine on metered/data-saver links just
-      // because a chooser opened.
-      if(dataSaver())return;
+      // W-07/W3-9: never download an engine on metered/data-saver links,
+      // or when the connection class is unknown (Safari/Firefox expose no
+      // navigator.connection), just because a chooser opened. Preconnect
+      // only in those cases; the engine loads on actual Watch.
       if(incoming.length)preconnectMediaRoute(incoming[0].url);
+      if(dataSaver()||!navigator.connection)return;
       const playable=source=>['hls','dash','flv'].includes(sourceType(source));
-      const candidate=playable(incoming[0]||{})?incoming[0]:incoming.find(playable);
+      // Only the recommended first line's engine, not any later candidate.
+      const candidate=playable(incoming[0]||{})?incoming[0]:null;
       if(!candidate)return;
       // Load only the decoder script. No manifest, media URL, headers or key
       // material is requested until the user actually opens a line.

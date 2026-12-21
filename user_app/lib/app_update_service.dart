@@ -118,7 +118,28 @@ class AppUpdateService {
   @visibleForTesting
   static List<String> get manifestUrls => _manifestUrls;
 
-  static Future<String> versionSummary() async {
+  static String? _versionSummaryCache;
+  static DateTime? _versionSummaryAt;
+  static Future<String>? _versionSummaryInFlight;
+
+  static Future<String> versionSummary() {
+    // V3-37: static cache + in-flight dedupe (Home/Combat share it).
+    final cached = _versionSummaryCache;
+    final at = _versionSummaryAt;
+    if (cached != null &&
+        at != null &&
+        DateTime.now().difference(at) < const Duration(minutes: 30)) {
+      return Future.value(cached);
+    }
+    return _versionSummaryInFlight ??= _versionSummary().then((value) {
+      _versionSummaryCache = value;
+      _versionSummaryAt = DateTime.now();
+      _versionSummaryInFlight = null;
+      return value;
+    });
+  }
+
+  static Future<String> _versionSummary() async {
     try {
       final info = await PackageInfo.fromPlatform();
       final currentVersion = info.version.trim().isEmpty
@@ -133,9 +154,9 @@ class AppUpdateService {
         return 'Installed $installed';
       }
 
-      final decoded = await _fetchNewestManifest(
+      final decoded = (await _fetchNewestManifest(
         timeout: const Duration(seconds: 5),
-      );
+      )).manifest;
       if (decoded == null) {
         return 'Installed $installed • Latest unavailable';
       }
@@ -153,54 +174,42 @@ class AppUpdateService {
     }
   }
 
-  static bool _sawAbiMismatch = false;
 
   /// V13: query every mirror and take the newest valid manifest, so a
   /// stale first mirror cannot hide a newer release. Mirrors are
   /// GitHub/Cloudflare only (no Vercel), and checks are throttled.
-  static Future<Map<String, dynamic>?> _fetchNewestManifest({
+  static Future<({Map<String, dynamic>? manifest, bool abiMismatch})>
+      _fetchNewestManifest({
     Duration timeout = const Duration(seconds: 8),
   }) async {
-    // 5-minute cache bucket instead of a millisecond buster: still fresh
-    // enough for releases, but CDN-cacheable between checks.
+    // V3-37: mirrors are tried sequentially; the atomic raw feed leads
+    // and a valid manifest stops the search (no parallel triple fetch,
+    // no no-cache header defeating the bucket).
     final bucket = DateTime.now().millisecondsSinceEpoch ~/ 300000;
-    final results = await Future.wait(
-      _manifestUrls.map((base) async {
-        try {
-          final response = await http
-              .get(
-                Uri.parse('$base?t=$bucket'),
-                headers: const {
-                  'Accept': 'application/json',
-                  'Cache-Control': 'no-cache',
-                },
-              )
-              .timeout(timeout);
-          if (response.statusCode < 200 || response.statusCode >= 300) {
-            return null;
-          }
-          final decoded = jsonDecode(response.body);
-          if (decoded is! Map) return null;
-          final candidate = Map<String, dynamic>.from(decoded);
-          if (viewerReleaseAbiMismatch(candidate)) _sawAbiMismatch = true;
-          return validViewerRelease(candidate) ? candidate : null;
-        } catch (_) {
-          return null;
+    var abiMismatch = false;
+    for (final base in _manifestUrls) {
+      try {
+        final response = await http
+            .get(
+              Uri.parse('$base?t=$bucket'),
+              headers: const {'Accept': 'application/json'},
+            )
+            .timeout(timeout);
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          continue;
         }
-      }),
-    );
-    Map<String, dynamic>? newest;
-    var newestBuild = -1;
-    for (final candidate in results) {
-      if (candidate == null) continue;
-      final build =
-          int.tryParse(candidate['build_number']?.toString() ?? '') ?? 0;
-      if (build > newestBuild) {
-        newestBuild = build;
-        newest = candidate;
+        final decoded = jsonDecode(response.body);
+        if (decoded is! Map) continue;
+        final candidate = Map<String, dynamic>.from(decoded);
+        if (viewerReleaseAbiMismatch(candidate)) abiMismatch = true;
+        if (validViewerRelease(candidate)) {
+          return (manifest: candidate, abiMismatch: abiMismatch);
+        }
+      } catch (_) {
+        continue;
       }
     }
-    return newest;
+    return (manifest: null, abiMismatch: abiMismatch);
   }
 
   static Future<void> check(BuildContext context, {bool force = false}) async {
@@ -235,8 +244,8 @@ class AppUpdateService {
     try {
       final info = await PackageInfo.fromPlatform();
       final currentBuild = int.tryParse(info.buildNumber) ?? 0;
-      _sawAbiMismatch = false;
-      final data = await _fetchNewestManifest();
+      final fetched = await _fetchNewestManifest();
+      final data = fetched.manifest;
       // Only a completed manifest fetch starts the 6h throttle; a failed
       // check (offline) may retry on the next resume.
       if (data != null) _lastCheckAt = DateTime.now();
@@ -250,7 +259,7 @@ class AppUpdateService {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                _sawAbiMismatch
+                fetched.abiMismatch
                     ? viewerText(
                         context,
                         'The latest update does not support this phone\u2019s CPU.',
@@ -314,7 +323,11 @@ class AppUpdateService {
         },
       );
 
-      await showDialog<void>(
+      // V3-8: mandatory loop — cancel/fail returns to this dialog;
+      // Save/Share are not offered for mandatory updates.
+      while (true) {
+        ApkAction? chosen;
+        await showDialog<void>(
         context: context,
         barrierDismissible: !mandatory,
         builder: (dialogContext) => PopScope(
@@ -351,12 +364,12 @@ class AppUpdateService {
                 onPressed: () => Navigator.pop(dialogContext),
                 child: Text(viewerText(dialogContext, 'Later', 'နောက်မှ')),
               ),
-            // Save/Share are secondary: one overflow menu, plain labels.
+            if (!mandatory)
             PopupMenuButton<ApkAction>(
               tooltip: viewerText(dialogContext, 'More options', 'နောက်ထပ်'),
               onSelected: (action) {
+                chosen = action;
                 Navigator.pop(dialogContext);
-                _download(context, apkUrl, apkSha256, action: action);
               },
               itemBuilder: (_) => [
                 PopupMenuItem(
@@ -381,8 +394,8 @@ class AppUpdateService {
                       'version': version,
                     },
                   );
+                  chosen = ApkAction.install;
                   Navigator.pop(dialogContext);
-                  _download(context, apkUrl, apkSha256);
                 },
                 icon: const Icon(Icons.download_rounded),
                 label: Text(viewerText(dialogContext, 'Update now', 'အခု update လုပ်မယ်')),
@@ -390,7 +403,12 @@ class AppUpdateService {
           ],
           ),
         ),
-      );
+        );
+        if (chosen == null || !context.mounted) break;
+        final installed =
+            await _download(context, apkUrl, apkSha256, action: chosen!);
+        if (!mandatory || installed) break;
+      }
     } catch (_) {
       await AnalyticsService.capture(
         'update check failed',
@@ -406,13 +424,13 @@ class AppUpdateService {
     }
   }
 
-  static Future<void> _download(
+  static Future<bool> _download(
     BuildContext context,
     String apkUrl,
     String apkSha256, {
     ApkAction action = ApkAction.install,
   }) async {
-    if (_downloading || !context.mounted) return;
+    if (_downloading || !context.mounted) return false;
     _downloading = true;
     final progress = ValueNotifier<double>(0);
     final cancellation = ApkDownloadCancellation();
@@ -470,6 +488,7 @@ class AppUpdateService {
         'update download completed',
         properties: {'sha256_verified': true},
       );
+      return true;
     } on ApkDownloadCancelled {
       await AnalyticsService.capture('update download cancelled');
     } catch (error) {
@@ -504,5 +523,6 @@ class AppUpdateService {
       progress.dispose();
       _downloading = false;
     }
+    return false;
   }
 }

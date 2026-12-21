@@ -51,9 +51,15 @@ jobs:
               '.github/workflows/deploy-cloudflare-public-api.yml',
             ]);
 
+            // Q3-30: only paginate runs old enough to be deletable
+            // (created before the 90-day cutoff) instead of the whole
+            // history. Latest-success/open-PR protection below still
+            // applies within this set, so a dormant workflow keeps its
+            // newest old success; newer runs are never candidates.
+            const createdBefore = new Date(cutoff).toISOString().slice(0, 10);
             const runs = await github.paginate(
               github.rest.actions.listWorkflowRunsForRepo,
-              { owner, repo, per_page: 100 },
+              { owner, repo, per_page: 100, created: `<${createdBefore}` },
             );
             runs.sort((a, b) =>
               new Date(b.created_at).getTime() - new Date(a.created_at).getTime());

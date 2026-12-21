@@ -193,12 +193,19 @@ class _ChannelsPageState extends State<ChannelsPage> {
               'id,name,category,image_url,is_active,sort_order,category_locked,image_locked')
           .eq('id', id)
           .timeout(const Duration(seconds: 12));
-      final lineRows = await db
-          .from('channel_lines')
-          .select(
-              'id,channel_id,label,stream_url,stream_type,referer,origin,key_id,key_data,sort_order,is_active,configuration_status')
-          .eq('channel_id', id)
-          .timeout(const Duration(seconds: 12));
+      final lineRows = <Map<String, dynamic>>[];
+      for (var offset = 0;; offset += 500) {
+        final page = await db
+            .from('channel_lines')
+            .select(
+                'id,channel_id,label,stream_url,stream_type,referer,origin,key_id,key_data,sort_order,is_active,configuration_status')
+            .eq('channel_id', id)
+            .order('id')
+            .range(offset, offset + 499)
+            .timeout(const Duration(seconds: 12));
+        lineRows.addAll(List<Map<String, dynamic>>.from(page));
+        if (page.length < 500) break;
+      }
       final deleted = await db
           .from('channels')
           .delete()
@@ -210,7 +217,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
       }
       if (mounted) {
         refresh();
-        showAdminMessage(context, 'Channel deleted.',
+        showAdminMessage(context, 'Channel deleted. Undo restores channel + its lines only; linked match lines are not restored.',
             actionLabel: 'Undo', onAction: () async {
           try {
             await db
@@ -221,7 +228,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
             if (lineRows.isNotEmpty) {
               await db
                   .from('channel_lines')
-                  .upsert(List<Map<String, dynamic>>.from(lineRows),
+                  .upsert(lineRows,
                       onConflict: 'id', ignoreDuplicates: true)
                   .timeout(const Duration(seconds: 12));
             }
@@ -599,6 +606,8 @@ class _ChannelEditorState extends State<_ChannelEditor> {
   final lines = <_Line>[];
   final removed = <_Line>[];
   bool loading = false, loadFailed = false, saving = false;
+  bool _saveAmbiguous = false;
+  String? _adoptedChannelId;
   final _form = GlobalKey<FormState>();
   final _nameFocus = FocusNode();
   final _categoryFocus = FocusNode();
@@ -651,12 +660,19 @@ class _ChannelEditorState extends State<_ChannelEditor> {
 
   Future<void> loadLines() async {
     try {
-      final rows = await Supabase.instance.client
-          .from('channel_lines')
-          .select(
-              'id,label,stream_url,stream_type,referer,origin,key_id,key_data,sort_order,configuration_status')
-          .eq('channel_id', widget.channel!['id'])
-          .order('sort_order');
+      final rows = <Map<String, dynamic>>[];
+      for (var offset = 0;; offset += 500) {
+        final page = await Supabase.instance.client
+            .from('channel_lines')
+            .select(
+                'id,label,stream_url,stream_type,referer,origin,key_id,key_data,sort_order,configuration_status')
+            .eq('channel_id', widget.channel!['id'])
+            .order('sort_order')
+            .range(offset, offset + 499)
+            .timeout(const Duration(seconds: 12));
+        rows.addAll(List<Map<String, dynamic>>.from(page));
+        if (page.length < 500) break;
+      }
       if (!mounted) return;
       setState(() {
         lines.addAll(
@@ -822,9 +838,21 @@ class _ChannelEditorState extends State<_ChannelEditor> {
         }
         edits.add(changed);
       }
+      // A3-9: after an ambiguous timeout on create, adopt the channel that
+      // was actually created instead of creating a duplicate on retry.
+      if (widget.channel == null && _saveAmbiguous && _adoptedChannelId == null) {
+        try {
+          final existing = await db.from('channels').select('id')
+              .eq('name', fields['name'] as String)
+              .eq('category', fields['category'] as String)
+              .order('created_at', ascending: false).limit(1)
+              .timeout(const Duration(seconds: 8));
+          if (existing.isNotEmpty) _adoptedChannelId = existing.first['id'].toString();
+        } catch (_) {}
+      }
       await db
           .rpc('save_channel_editor', params: {
-            'p_channel_id': widget.channel?['id'],
+            'p_channel_id': widget.channel?['id'] ?? _adoptedChannelId,
             'p_fields': fields,
             'p_lines': edits,
             'p_removed_ids':
@@ -833,9 +861,10 @@ class _ChannelEditorState extends State<_ChannelEditor> {
           .timeout(const Duration(seconds: 20));
       if (mounted) _formExit.savedPop(context, true);
     } catch (error) {
+      _saveAmbiguous = true;
       if (mounted) {
         showAdminError(context,
-            'Save failed. Check the channel and try again.', error);
+            'Save was not confirmed. Retrying will reuse the channel if it was created.', error);
       }
     } finally {
       if (mounted) setState(() => saving = false);

@@ -14,6 +14,8 @@
 // <PREFIX>_WEBHOOK_SECRET_PREV so queued updates are not lost.
 import { readLimitedJson, readLimitedText } from './limited_body.mjs';
 import { sameSecret } from './secret_compare.mjs';
+import { allowRate } from './rate_limit.mjs';
+import { telegramApiFetch } from './telegram_api.mjs';
 
 const MUTATIONS = {
   viewer: new Set(['/apk', '/download', '/unsubscribe', '/forgetme']),
@@ -23,17 +25,23 @@ const MUTATIONS = {
     '/confirmmap', '/confirmunmap',
   ]),
 };
+// T3-14: every command that loads whole tables / many rows is expensive,
+// so a Telegram retry cannot re-run it and the pre-claim bucket applies.
 const EXPENSIVE_READS = {
-  viewer: new Set(['/build']),
-  admin: new Set(['/build', '/testbot', '/highlights']),
+  viewer: new Set(['/build', '/channels', '/today', '/live', '/schedule']),
+  admin: new Set(['/build', '/testbot', '/highlights', '/stats', '/health',
+    '/status', '/readiness', '/broadcasts', '/channelmatch', '/diagnostics',
+    '/diag', '/logs', '/audit', '/filter', '/matches', '/schedule',
+    '/channels', '/categories', '/bein', '/search', '/manage', '/reports',
+    '/backup', '/match', '/details']),
 };
 const MUTATION_CALLBACK = {
-  viewer: /^(?:remind|cancel|broken):[0-9a-f-]{36}$/i,
-  admin: /^(?:manageon|manageoff):[0-9a-f-]{36}(?::\d{1,12})?$/i,
+  viewer: /^(?:remind|cancel|brokenok):[0-9a-f-]{36}$/i,
+  admin: /^(?:(?:manageon|manageoff):[0-9a-f-]{36}(?::\d{1,12})?|mapok:[A-Za-z0-9_-]{8,64})$/i,
 };
 const EXPENSIVE_CALLBACK = {
-  viewer: null,
-  admin: /^hl:\d{1,3}$/,
+  viewer: /^feed:(?:today|live|schedule):\d{1,4}$/,
+  admin: /^(?:hl:\d{1,3}|all:\d{1,4}|cats:\d{1,4}|cat:[A-Za-z0-9]{1,10}:\d{1,4}|bein:\d{1,4}|search:[A-Za-z0-9_-]{1,64}:\d{1,4}|filter:[a-z]+:\d{1,4}|manage:\d{1,4}|bc:\d{1,4}|mt:\d{1,4})$/,
 };
 
 export function telegramUpdateNeedsDedup(mode, raw) {
@@ -71,6 +79,12 @@ export function withTelegramUpdateDedup(handler, {mode, env, fetcher = fetch}) {
     const raw = String(update.callback_query?.data ?? update.message?.text ?? '').trim();
     const kind = telegramUpdateNeedsDedup(mode, raw);
     if (!kind) return handler(req);
+    // T3-14: per-chat + global bucket BEFORE the claim DB write, so a
+    // flood of unique update_ids cannot write rows past the rate limit.
+    if (!allowRate('telegram-dedup-' + mode, String(message.chat.id), 30) ||
+        !allowRate('telegram-dedup-global-' + mode, 'all', 600)) {
+      return Response.json({ok:true, rate_limited:true});
+    }
 
     const claim = crypto.randomUUID();
     const base = env.SUPABASE_URL.replace(/\/+$/, '')+'/rest/v1/';
@@ -97,7 +111,19 @@ export function withTelegramUpdateDedup(handler, {mode, env, fetcher = fetch}) {
       const response = await handler(req);
       if (!response.ok) throw new Error('Update not completed');
       try {
-        await run(path,'PATCH',{completed:true});
+        // T3-15: verify the completion PATCH actually matched our claim;
+        // a 0-row result means the lease expired and another claim owns
+        // the update now -- log it instead of assuming success.
+        const done = await fetcher(base+path,{method:'PATCH',
+          headers:{...headers,Prefer:'return=representation'},
+          body:JSON.stringify({completed:true}),
+          signal:AbortSignal.timeout(8000)});
+        const rows = done.ok
+          ? await readLimitedJson(done,{limit:65536,fallback:null,allowArray:true}) : null;
+        if (!Array.isArray(rows) || rows.length === 0)
+          console.error(JSON.stringify({
+            event:'telegram_dedup_completion_no_row', bot:mode,
+          }));
       } catch (_) {
         // T3: handler already succeeded; forcing a retry would re-run the
         // mutation. Acknowledge and let the lease expire (the completed
@@ -109,9 +135,25 @@ export function withTelegramUpdateDedup(handler, {mode, env, fetcher = fetch}) {
       return response;
     } catch (_) {
       if (!claimed && kind === 'expensive') return handler(req);
-      // B2-27/T3: never delete a claimed update on handler failure. The
-      // claim lease expires for retry; deleting it let a Telegram retry
-      // repeat a partially-applied mutation immediately.
+      if (claimed) {
+        // T3-15: shorten the lease to a 45s retry-after instead of
+        // pinning the update for the full 10 minutes, and tell the user
+        // (best effort) instead of staying silent. The claim row is
+        // kept, so a retry inside 45s still cannot double-apply.
+        try {
+          await run(path,'PATCH',{
+            locked_until:new Date(Date.now()+45000).toISOString(),
+          });
+        } catch (_) { /* lease expiry remains the fallback */ }
+        try {
+          await telegramApiFetch(fetcher, env[prefix+'_BOT_TOKEN'],
+            'sendMessage', {method:'POST',
+              headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({chat_id:message.chat.id,
+                text:'Something went wrong. Please try again in a minute.'}),
+              signal:AbortSignal.timeout(8000)});
+        } catch (_) { /* user can tap again */ }
+      }
       return Response.json({error:'Please retry this update'}, {status:503});
     }
   };

@@ -61,8 +61,10 @@ Deno.serve(async (req) => {
     const pulse = req.headers.get('x-nca-channel-source-key');
     let healthWorker = false;
     if (pulse && /^[a-f\d]{64}$/i.test(pulse)) {
+      if (!secretAttemptAllowed("stream-health-pulse", req)) return json({error:"Too many attempts."},429);
       const {data: auth} = await admin.from('channel_source_sync_auth').select('secret_sha256').eq('id',1).maybeSingle();
       healthWorker = await sameSecretDigest(pulse, auth?.secret_sha256 || "");
+      if (!healthWorker) noteSecretFailure("stream-health-pulse", req);
       cronAuthorized ||= healthWorker;
     }
     let adminAuthorized = false;
@@ -110,9 +112,10 @@ Deno.serve(async (req) => {
       // B2-29: self-invocation chain is budgeted by count and deadline so
       // a claim/finish failure cannot create an unbounded cost chain. The
       // scheduled worker re-kicks a still-running job after the budget.
-      const chain=Math.max(0,Math.min(1000,Number(body.chain)||0));
+      // B3-30: server-derived chain budget; caller values only shrink it.
+      const chain=Math.max(0,Math.min(40,Number(body.chain)||0));
       const deadline=Number(body.deadline)||0;
-      const chainDeadline=deadline>Date.now()&&deadline<Date.now()+15*60000
+      const chainDeadline=deadline>Date.now()&&deadline<Date.now()+10*60000
         ?deadline:Date.now()+10*60000;
       if(items.length && job.status==='running' && chain<40 && Date.now()<chainDeadline){
         const next=fetch(supabaseUrl+'/functions/v1/stream-health',{method:'POST',
@@ -132,10 +135,12 @@ Deno.serve(async (req) => {
       }
       if(action==='job_status')return json({ok:true,job:await rpc('channel_health_job_status')});
       if(['pause_job','resume_job','cancel_job'].includes(action)){
+        if(!/^[a-f\d-]{36}$/i.test(String(body.job_id||'')))return json({error:'Invalid job id'},400);
         const status=action==='pause_job'?'paused':action==='resume_job'?'running':'cancelled';
-        const {error}=await admin.from('channel_health_jobs').update({status,updated_at:new Date().toISOString()})
-          .eq('id',String(body.job_id)).in('status',['running','paused']);
+        const {data:changed,error}=await admin.from('channel_health_jobs').update({status,updated_at:new Date().toISOString()})
+          .eq('id',String(body.job_id)).in('status',['running','paused']).select('id');
         if(error)throw new Error('Could not change scan state');
+        if(!changed?.length)return json({error:'Job not found or already finished'},404); // B3-30 no false success
         if(status==='running')await rpc('request_channel_health_worker');
         return json({ok:true,job:await rpc('channel_health_job_status')});
       }
@@ -155,7 +160,9 @@ Deno.serve(async (req) => {
         if(body.version!==version)return json({error:'Source changed; test the current line'},409);
         const status=String(body.status);
         if(!['verified','failed','unsupported'].includes(status))return json({error:'Invalid playback result'},400);
-        if(status==='verified' && !(Number(body.frames)>0 && Number(body.width)>0 && Number(body.height)>0 && Number(body.advanced)>0.2))
+        if(status==='verified' && !(Number(body.frames)>=10 && Number(body.frames)<=100000 &&
+            Number(body.width)>=16 && Number(body.width)<=7680 && Number(body.height)>=16 &&
+            Number(body.height)<=4320 && Number(body.advanced)>0.2 && Number(body.advanced)<=86400))
           return json({error:'Decoded video frames required'},400);
         const {error:updateError}=await admin.from('channel_lines').update({playback_status:status,playback_device:String(body.device||'Admin').slice(0,30),last_playback_checked_at:new Date().toISOString()}).eq('id',id);
         if(updateError)throw new Error('Could not store playback result');
@@ -210,6 +217,7 @@ Deno.serve(async (req) => {
         "id,match_id,stream_url,referer,origin,use_webview,webview_url",
       )
       .eq("is_active", true)
+      .order("last_checked_at", { ascending: true, nullsFirst: true }) // B3-30 rotation
       .order("priority", { ascending: true })
       .limit(checkAll ? 100 : 30);
 
