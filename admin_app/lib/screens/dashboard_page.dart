@@ -531,6 +531,7 @@ class _DashboardPageState extends State<DashboardPage> {
         appBar: AppBar(title: const Text('Admin settings')),
               body: AdminMaxWidth(
                 child: ListView(
+                  key: const ValueKey('admin-settings-list'),
                   padding: const EdgeInsets.all(12),
                   children: [
           AdminSettingsSection(
