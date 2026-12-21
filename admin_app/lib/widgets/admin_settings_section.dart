@@ -3,6 +3,8 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import '../admin_settings.dart';
 import '../services/admin_web_source_cache.dart';
+import '../services/diagnostics_service.dart';
+import '../services/error_logging.dart';
 import '../services/tv_schedule_service.dart';
 import '../theme_controller.dart';
 import 'admin_chip_row.dart';
@@ -53,6 +55,7 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
     } else {
       AdminWebSourceCache.clearKeepingUser();
       TvScheduleService.invalidateShared();
+      DiagnosticsService.clearCache();
       PaintingBinding.instance.imageCache.clear();
       PaintingBinding.instance.imageCache.clearLiveImages();
     }
@@ -86,12 +89,61 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
     if (confirmed == true && context.mounted) _clearCaches(context);
   }
 
+  /// Persist a setting; a storage failure must not look like success
+  /// (the chip already moved). Log redacted + tell the operator.
+  Future<void> _save(
+    BuildContext context,
+    Future<void> Function() write,
+  ) async {
+    try {
+      await write();
+    } catch (error, stack) {
+      logCaughtError('admin settings save', error, stack);
+      if (context.mounted) {
+        showAdminMessage(
+          context,
+          'Setting could not be saved on this device.',
+        );
+      }
+    }
+  }
+
+  Future<void> _confirmReset(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Reset settings?'),
+        content: const Text(
+          'Font size, compact layout, detector filter, copy format and '
+          'time zone return to defaults. Theme and analytics are kept.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Reset settings'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && context.mounted) {
+      await _save(context, AdminSettings.instance.resetToDefaults);
+      if (context.mounted) {
+        showAdminMessage(context, 'Settings reset to defaults.');
+      }
+    }
+  }
+
   Widget _label(String text) => Text(
         text,
         style: const TextStyle(fontWeight: FontWeight.w800),
       );
 
   Widget _choiceRow<T>(
+    BuildContext context,
     ValueNotifier<T> setting,
     List<(String, T)> choices,
     Future<void> Function(T) onPick,
@@ -104,7 +156,7 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
               ChoiceChip(
                 label: Text(label),
                 selected: current == value,
-                onSelected: (_) => onPick(value),
+                onSelected: (_) => _save(context, () => onPick(value)),
               ),
           ],
         ),
@@ -116,6 +168,25 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
     final primary = Theme.of(context).colorScheme.primary;
     return Column(
       children: [
+        ValueListenableBuilder<bool>(
+          valueListenable: settings.loadFailed,
+          builder: (_, failed, __) => failed
+              ? Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.warning_amber_rounded),
+                    title: const Text('Saved settings could not be read'),
+                    subtitle: const Text(
+                      'Defaults are in use. Changing a setting below '
+                      'saves it again.',
+                    ),
+                    trailing: TextButton(
+                      onPressed: () => _save(context, settings.load),
+                      child: const Text('Retry'),
+                    ),
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
         Card(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -132,7 +203,8 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
                         ChoiceChip(
                           label: Text(label),
                           selected: (scale - value).abs() < 0.01,
-                          onSelected: (_) => settings.setFontScale(value),
+                          onSelected: (_) =>
+                            _save(context, () => settings.setFontScale(value)),
                         ),
                     ],
                   ),
@@ -169,13 +241,15 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
                       'Smaller bars, cards and spacing',
                     ),
                     value: compact,
-                    onChanged: settings.setCompact,
+                    onChanged: (v) =>
+                        _save(context, () => settings.setCompact(v)),
                   ),
                 ),
                 const SizedBox(height: 6),
                 _label('Detector default filter'),
                 const SizedBox(height: 6),
                 _choiceRow(
+                  context,
                   settings.detectorFilter,
                   AdminSettings.detectorChoices,
                   settings.setDetectorFilter,
@@ -184,6 +258,7 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
                 _label('Copy format'),
                 const SizedBox(height: 6),
                 _choiceRow(
+                  context,
                   settings.copyFormat,
                   AdminSettings.copyChoices,
                   settings.setCopyFormat,
@@ -192,25 +267,32 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
                 _label('Kickoff time zone'),
                 const SizedBox(height: 6),
                 _choiceRow(
+                  context,
                   settings.timeZone,
                   AdminSettings.zoneChoices,
                   settings.setTimeZone,
                 ),
                 const SizedBox(height: 12),
-                Row(
+                FutureBuilder<String>(
+                  future: _version,
+                  builder: (_, snapshot) => Text(
+                    snapshot.data ?? 'Version …',
+                    style: TextStyle(
+                      color:
+                          Theme.of(context).colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
                   children: [
-                    Expanded(
-                      child: FutureBuilder<String>(
-                        future: _version,
-                        builder: (_, snapshot) => Text(
-                          snapshot.data ?? 'Version …',
-                          style: TextStyle(
-                            color:
-                                Theme.of(context).colorScheme.onSurfaceVariant,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
+                    OutlinedButton.icon(
+                      onPressed: () => _confirmReset(context),
+                      icon: const Icon(Icons.restart_alt_rounded, size: 18),
+                      label: const Text('Reset'),
                     ),
                     OutlinedButton.icon(
                       onPressed: () => _confirmClearCache(context),

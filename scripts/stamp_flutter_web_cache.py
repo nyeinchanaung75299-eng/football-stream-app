@@ -114,7 +114,7 @@ def stamp_flutter_web(build_dir: Path, build_id: str) -> None:
 
     asset_pattern = re.compile(
         r"""(?P<q>['"])(?P<asset>(?:vendor|canvaskit|icons|assets)/[A-Za-z0-9_./-]+"""
-        r"""\.(?:js|wasm|json|png|svg|woff2?|ttf)|manifest\.json|player\.js)(?P=q)"""
+        r"""\.(?:js|wasm|json|png|svg|woff2?|ttf)|manifest\.json|player\.js|player\.css|shell\.js)(?P=q)"""
     )
     updated_html, asset_count = asset_pattern.subn(stamp_asset, updated_html)
     updated_js, js_asset_count = asset_pattern.subn(stamp_asset, updated_js)

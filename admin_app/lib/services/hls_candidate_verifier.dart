@@ -75,7 +75,9 @@ class HlsCandidateVerifier {
     final response = await client.send(request);
     if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
       final location = response.headers['location'];
-      unawaited(response.stream.drain<void>().catchError((Object _) {}));
+      unawaited(response.stream.drain<void>().catchError(
+          (Object e, StackTrace s) =>
+              logCaughtError('hls playlist drain', e, s)));
       if (location == null || redirects >= 2)
         return const HlsCandidateCheck(
             false, 'Playlist redirect could not be verified');
@@ -83,7 +85,9 @@ class HlsCandidateVerifier {
           redirects: redirects + 1);
     }
     if (response.statusCode != 200 && response.statusCode != 206) {
-      unawaited(response.stream.drain<void>().catchError((Object _) {}));
+      unawaited(response.stream.drain<void>().catchError(
+          (Object e, StackTrace s) =>
+              logCaughtError('hls playlist drain', e, s)));
       return HlsCandidateCheck(
           false, 'HTTP ${response.statusCode} — not verified',
           httpStatus: response.statusCode);

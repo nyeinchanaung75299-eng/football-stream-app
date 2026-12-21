@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'services/error_logging.dart';
+
 /// Admin-only display settings, persisted locally (no network cost).
 ///
 /// Every setting here is wired to real behaviour:
@@ -52,6 +54,10 @@ class AdminSettings {
   final ValueNotifier<String> copyFormat = ValueNotifier<String>('url');
   final ValueNotifier<String> timeZone = ValueNotifier<String>('mmt');
 
+  /// True when saved settings could not be read; Settings shows a
+  /// banner instead of silently running on defaults.
+  final ValueNotifier<bool> loadFailed = ValueNotifier<bool>(false);
+
   static String _valid(String? value, List<(String, String)> choices,
       String fallback) {
     for (final (_, v) in choices) {
@@ -61,7 +67,15 @@ class AdminSettings {
   }
 
   Future<void> load() async {
-    final prefs = await SharedPreferences.getInstance();
+    final SharedPreferences prefs;
+    try {
+      prefs = await SharedPreferences.getInstance();
+    } catch (error, stack) {
+      logCaughtError('admin settings load', error, stack);
+      loadFailed.value = true;
+      return;
+    }
+    loadFailed.value = false;
     final saved = prefs.getDouble(_fontKey);
     if (saved != null) fontScale.value = saved.clamp(0.85, 1.25);
     compact.value = prefs.getBool(_compactKey) ?? true;
@@ -99,6 +113,20 @@ class AdminSettings {
     timeZone.value = _valid(value, zoneChoices, 'mmt');
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_zoneKey, timeZone.value);
+  }
+
+  /// Restore every setting above to its default and persist that.
+  /// Theme/analytics are separate stores and are not touched.
+  Future<void> resetToDefaults() async {
+    fontScale.value = 1.0;
+    compact.value = true;
+    detectorFilter.value = 'all';
+    copyFormat.value = 'url';
+    timeZone.value = 'mmt';
+    final prefs = await SharedPreferences.getInstance();
+    for (final key in [_fontKey, _compactKey, _detectorKey, _copyKey, _zoneKey]) {
+      await prefs.remove(key);
+    }
   }
 
   /// Wall-clock fields for [instant] in [zone], ready for DateFormat.

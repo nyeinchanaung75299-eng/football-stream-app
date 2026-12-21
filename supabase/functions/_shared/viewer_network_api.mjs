@@ -26,12 +26,20 @@ async function readBounded(body, limit) {
 }
 /** @param {{ apiKey?: string, fetcher?: typeof fetch, now?: () => number }} [options] */
 export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date.now}={}) {
+ // Ops status in code (checklist #75): a missing VIEWER_PUBLIC_API_KEY
+ // Edge secret is a server misconfiguration, not a client auth
+ // failure. Say so (503 + stable code, never the value) so health
+ // checks and logs distinguish it from a wrong presented key.
+ if(!apiKey)console.error(JSON.stringify(
+  {event:'viewer_public_api_key_missing',service:'viewer-network-api'}));
  const cache=new Map(),limits=new Map(),inflight=new Map();let cachedBytes=0;
  const json=(body,status)=>Response.json(body,{status,headers:{...CORS,'Cache-Control':'no-store'}});
  return async function handle(request) {
   const incoming=new URL(request.url);
   if(request.method==='OPTIONS')return new Response(null,{status:204,headers:CORS});
   const path=incoming.pathname.replace(/^\/(?:functions\/v1\/)?viewer-network-api(?=\/|$)/,'')||'/';
+  if(!apiKey)return json({error:'Public API is not configured.',
+   code:'viewer_public_api_key_missing'},503);
   // The key is the existing public publishable key, never a user/service
   // JWT. Header-only, except image routes where <img> cannot set headers.
   const imageRoute=/^\/(?:team-logos\/\d{1,12}|channel-logos\/[0-9a-fA-F-]{36})$/.test(path);

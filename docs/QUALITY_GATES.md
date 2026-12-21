@@ -56,7 +56,8 @@ into fiction again.
 - Caret ranges + committed lockfiles are the default. Exact pins are for
   packages whose upstream has broken us or is pre-release.
 - `flutter_inappwebview` is pinned exact at `6.2.0-beta.3`. Checked
-  pub.dev 2026-12-21 (Q3-19): latest stable is 6.1.5 (older line, no
+  pub.dev 2026-12-21 (Q3-19), re-checked 2026-12-22: latest stable
+  is still 6.1.5 (older line, no
   6.2 stable yet); the settings fields/JS handlers used exist in 6.1,
   so 6.1.5 is a downgrade candidate, but it must pass an on-device
   detector + Pop-up Restricted Player test before switching — do not

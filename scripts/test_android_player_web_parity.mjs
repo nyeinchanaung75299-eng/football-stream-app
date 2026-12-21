@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process';
 
 const native = readFileSync('user_app/android_patch/NativePlayerActivity.kt','utf8');
 const mainActivity = readFileSync('user_app/android_patch/MainActivity.kt','utf8');
-const web = readFileSync('user_app/web/index.html','utf8') + readFileSync('user_app/web/player.js','utf8');
+const web = readFileSync('user_app/web/index.html','utf8') + readFileSync('user_app/web/player.css','utf8') + readFileSync('user_app/web/player.js','utf8');
 const embedded = readFileSync('scripts/fixtures/embedded_player.html','utf8');
 
 test('Android portrait player is top-aligned and landscape header overlays picture', () => {

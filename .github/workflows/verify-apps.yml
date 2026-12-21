@@ -160,6 +160,17 @@ jobs:
           python3 ../scripts/configure_gradle_distribution.py android/gradle/wrapper/gradle-wrapper.properties
           python3 ../scripts/configure_admin_android.py .
           python3 ../scripts/verify_generated_platform.py admin .
+      - name: Snapshot generated Admin platform files (A3-42)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: generated-admin-platform-snapshot
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            admin_app/android/app/src/main/AndroidManifest.xml
+            admin_app/android/app/build.gradle.kts
+            admin_app/android/settings.gradle.kts
+            admin_app/android/app/src/main/kotlin/com/example/football_admin/MainActivity.kt
       - name: Install dependencies
         working-directory: admin_app
         run: flutter pub get
@@ -287,6 +298,17 @@ jobs:
         run: |
           python3 scripts/configure_viewer_android.py user_app
           python3 scripts/verify_generated_platform.py viewer user_app
+      - name: Snapshot generated Viewer platform files (A3-42)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: generated-viewer-platform-snapshot
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            user_app/android/app/src/main/AndroidManifest.xml
+            user_app/android/app/build.gradle.kts
+            user_app/android/settings.gradle.kts
+            user_app/android/app/src/main/kotlin/com/example/football_viewer/MainActivity.kt
       - name: Install Viewer dependencies
         working-directory: user_app
         run: flutter pub get

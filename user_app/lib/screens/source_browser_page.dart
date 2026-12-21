@@ -75,13 +75,8 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   // but Viewer never exposes an all-schedule toggle for YYZB.
 
   String get source => widget.source.toLowerCase();
-  String get title => switch (source) {
-    'repository' => 'Live 2',
-    'yyzb' => 'YYZB',
-    'fawa' => 'Fawa',
-    'cola' => 'ColaTV',
-    _ => 'Soco',
-  };
+  // #39: shared Cola/Fawa/... display names (nca_shared).
+  String get title => sourceDisplayName(source);
   int get navIndex => viewerSourceIndex(source);
   List<Future<List<Map<String, dynamic>>> Function()> _apiJobs(
     Future<List<Map<String, dynamic>>> Function(String) load,

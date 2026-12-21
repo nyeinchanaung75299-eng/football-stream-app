@@ -29,6 +29,7 @@ import '../viewer_language.dart';
 import '../viewer_helpers.dart';
 import '../viewer_preferences.dart';
 import '../viewer_connectivity.dart';
+import '../voice_search.dart';
 
 class ChannelsPage extends StatefulWidget {
   const ChannelsPage({super.key, this.active = true, this.onTabSelected});
@@ -920,7 +921,38 @@ class _ChannelsPageState extends State<ChannelsPage>
                 hintText: viewerText(context, 'Search channels, teams or matches', 'ချန်နယ်၊ အသင်း ရှာရန်'),
                 prefixIcon: const Icon(Icons.search),
                 // V3-24: suffix rebuilds alone, not the whole grid.
-                suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                suffixIcon: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: viewerText(
+                          context, 'Voice search', 'အသံဖြင့် ရှာရန်'),
+                      icon: const Icon(Icons.mic_rounded),
+                      onPressed: () async {
+                        final burmese = Localizations.localeOf(context)
+                                .languageCode ==
+                            'my';
+                        final heard =
+                            await VoiceSearch.recognize(burmese: burmese);
+                        if (!context.mounted) return;
+                        if (heard == null) {
+                          ScaffoldMessenger.of(context)
+                              .showSnackBar(SnackBar(
+                            content: Text(viewerText(
+                                context,
+                                'Voice search is not available on this device.',
+                                'ဒီဖုန်းတွင် အသံဖြင့် ရှာမရပါ။')),
+                          ));
+                          return;
+                        }
+                        search.text = heard;
+                        search.selection =
+                            TextSelection.collapsed(offset: heard.length);
+                        _searchDebounce?.cancel();
+                        setState(() => _appliedSearch = heard);
+                      },
+                    ),
+                    ValueListenableBuilder<TextEditingValue>(
                   valueListenable: search,
                   builder: (context, value, _) => value.text.isEmpty
                       ? IconButton(
@@ -939,6 +971,8 @@ class _ChannelsPageState extends State<ChannelsPage>
                           },
                           icon: const Icon(Icons.close),
                         ),
+                    ),
+                  ],
                 ),
                 isDense: true,
                 filled: true,

@@ -128,10 +128,12 @@ point a log alert at that event name.
   `clearkey_license_url`, never inline `key_data`. New APKs play
   ClearKey lines via the session license endpoint; old APKs cannot
   play ClearKey lines (non-ClearKey lines unaffected).
-- Rollback only if old-APK ClearKey playback must keep working
-  immediately: Worker var `LEGACY_CLEARKEY_INLINE=1`. This re-exposes
-  `key_data` in public stream lists — remove it as soon as the new APK
-  is the minimum supported version.
+- Checklist #40 (remain-web-backend): the `LEGACY_CLEARKEY_INLINE`
+  rollback is **closed in code** — the env var no longer does
+  anything and `key_data` is always null in list responses. It
+  defaulted off and current Viewer/Admin/web/iOS fetch the license
+  URL; old APKs lose ClearKey lines only and must update. If the var
+  is still set on the Worker it is inert; delete it for clarity.
 - Rotate ClearKey pairs that were previously exposed inline; treat
   them as compromised. True DRM (Widevine/FairPlay) is not implemented.
 
@@ -142,8 +144,14 @@ point a log alert at that event name.
   needs it, and per-route durations would require extra functions.
 - Optional account-level step: Vercel WAF / rate-limit rules on
   `/auth/v1/*` and `/rest/v1/*` (plan-dependent). In-code per-IP caps
-  (auth 48/min, admin 120/min, backend write 600/min, read 1800/min)
   already bound abuse without affecting the gated fallback routing.
+  #76 free alternative in code: aggregate `/p/` byte budget
+  (192MB/min per token+IP, `RELAY_MEDIA_BYTES_PER_MINUTE` tunable),
+  empty-IP credentialed buckets at x2 (not public x8), and the
+  Worker's free per-location Rate Limiting bindings on forwarded
+  public routes. A truly shared relay limiter still needs Vercel
+  WAF or an external KV account — owner/paid, not code; per-isolate
+  limits multiply across isolates by design on the free plan.
 
 ## 8. Playback token TTL (Backend-5, design note)
 
@@ -186,7 +194,16 @@ NCA_MANIFEST_SIGNING_KEY="$(cat manifest-signing.pem)" \
 
 Until both sides are set, publishes stay unsigned and the Telegram
 caption stays softened; once set, the bot fails closed on a missing or
-invalid manifest signature. Rotate by generating a new keypair, updating
+invalid manifest signature. Code-side status (#75):
+`scripts/sign_release_manifest.py --status` reports configured / not
+configured (exit 3 when absent, value never printed); after
+provisioning, set `NCA_REQUIRE_MANIFEST_SIGNING=1` in the publish
+workflows so a missing key fails the publish instead of silently
+going unsigned again. `VIEWER_PUBLIC_API_KEY` absence is likewise a
+503 `viewer_public_api_key_missing` from `viewer-network-api`, not a
+client 401. Verified live 2026-12-21: `VIEWER_PUBLIC_API_KEY` was
+set; `NCA_MANIFEST_SIGNING_KEY` provisioning is still owner-side and
+was not verified from code. Rotate by generating a new keypair, updating
 both stores, and publishing a fresh release so new `.sig` files land.
 
 ### Branch protection, environment, auto-merge (Q2-24/Q2-12)
@@ -249,11 +266,17 @@ current publishable key (B3-26 done; it is a public key, not a secret).
 Still blocked on a coordinated push/deploy window, in this order:
 
 1. B3-02: closed by GitHub OIDC (see above); no secret to generate.
-2. B3-03: gateway rotation per §2, then set Worker
-   `PLAYBACK_SESSION_LEGACY_DECRYPT=0` and delete the legacy
-   `cloudflare_playback` row. Optional: `PLAYBACK_BIND_IP=1` after
-   confirming mint/playback networks match (B3-19 soft binding is on by
-   default; hard binding can break carrier-IP rotation mid-match).
+2. B3-03/#74: gateway rotation per §2, then delete the legacy
+   `cloudflare_playback` row. Session dual-accept now ends by
+   default once `PLAYBACK_SESSION_SECRET` is set (set
+   `PLAYBACK_SESSION_LEGACY_DECRYPT=1` only as a 2h grace window
+   during the rotation, then remove it). The legacy relay v1
+   signature is likewise closed (`RELAY_LEGACY_SIGNATURE=1` is a
+   rollback-only reopen). Optional: `PLAYBACK_BIND_IP=1` after
+   confirming mint/playback networks match (B3-19 soft binding is on
+   by default and now also shrinks budgets for unknown networks;
+   hard binding fails closed on unknown IP and can break carrier-IP
+   rotation mid-match).
 3. B3-52: ClearKey license HEAD is closed; GET remains for iOS/web
    fetchers. Close GET only after both clients POST the license request.
 

@@ -15,10 +15,15 @@ Key setup (owner, once): see docs/BACKEND_OPS_CHECKLIST.md.
 
 Usage:
   sign_release_manifest.py <manifest.json> [<manifest.json>...]
+  sign_release_manifest.py --status   # configured / not configured
 Writes <manifest>.sig (base64) beside each manifest. If the signing key
 env var is absent, exits 0 with a warning so publishes are not blocked
 before the owner provisions the key; the bot caption stays softened
-until verification is actually configured.
+until verification is actually configured. Once the owner provisions
+it, set NCA_REQUIRE_MANIFEST_SIGNING=1 (or pass --require) in the
+publish workflows so a missing key fails closed instead of silently
+publishing unsigned again (checklist #75). The key value is never
+printed.
 """
 import base64
 import os
@@ -61,6 +66,10 @@ def print_public_key(private_pem: str) -> str:
 
 if __name__ == "__main__":
     private = os.environ.get("NCA_MANIFEST_SIGNING_KEY", "").strip()
+    if "--status" in sys.argv:
+        print("NCA_MANIFEST_SIGNING_KEY: "
+              + ("configured" if private else "not configured"))
+        raise SystemExit(0 if private else 3)
     if "--print-public-key" in sys.argv:
         if not private:
             raise SystemExit("NCA_MANIFEST_SIGNING_KEY is not set")
@@ -70,12 +79,15 @@ if __name__ == "__main__":
     if not manifests:
         raise SystemExit("Usage: sign_release_manifest.py <manifest.json>...")
     if not private:
+        required = "--require" in sys.argv or os.environ.get(
+            "NCA_REQUIRE_MANIFEST_SIGNING", "").strip() == "1"
         print(
-            "::warning::NCA_MANIFEST_SIGNING_KEY not configured; release "
+            ("::error::" if required else "::warning::")
+            + "NCA_MANIFEST_SIGNING_KEY not configured; release "
             "manifests are unsigned (T9). Provision the key per "
             "docs/BACKEND_OPS_CHECKLIST.md."
         )
-        raise SystemExit(0)
+        raise SystemExit(1 if required else 0)
     for manifest in manifests:
         if manifest.is_file():
             print(f"signed {manifest} -> {sign(manifest, private)}")

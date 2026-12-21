@@ -1,0 +1,556 @@
+/* Player layer (checklist #10): loaded non-render-blocking from
+   index.html (preload + onload swap, noscript fallback). Cascade
+   order inside this file is the original inline order; the critical
+   shell layer stays inline in index.html. */
+#football-player-overlay{display:none;position:fixed;inset:0;z-index:2147483647;background:#000;color:#fff;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    #football-player-overlay.open{display:flex;flex-direction:column}
+    #football-player-topbar{position:absolute;top:0;left:0;right:0;z-index:3;min-height:56px;display:flex;align-items:center;gap:10px;padding:8px 12px;background:rgba(0,0,0,.76);box-sizing:border-box;flex-wrap:wrap;transition:opacity .18s ease}
+    #football-player-topbar.controls-hidden{opacity:0;pointer-events:none}
+    #football-player-title{font-weight:800;flex:1 1 220px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+    #football-player-video-wrap{position:relative;flex:1;min-height:0;display:flex;align-items:flex-start;justify-content:center;background:#000}
+    #football-player-video-frame{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center}
+    #football-player-video{width:100%;height:100%;object-fit:cover;background:#000;transform-origin:center center}
+    #football-player-video.mode-fit{object-fit:contain}
+    #football-player-video.mode-full{object-fit:fill}
+    #football-player-video.mode-zoom{object-fit:cover}
+    #football-player-ios-fullscreen{display:none}
+    #football-player-line-rail{position:absolute;left:0;right:0;bottom:0;z-index:4;min-height:54px;box-sizing:border-box;padding:7px 10px calc(7px + env(safe-area-inset-bottom));border-top:1px solid rgba(255,255,255,.12);background:#080b0a;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;scrollbar-width:none;transition:opacity .18s ease,transform .18s ease}
+    #football-player-line-rail.hidden{display:none}
+    #football-player-line-rail.controls-hidden{opacity:0;transform:translateY(100%);pointer-events:none}
+    #football-player-overlay.channel-player #football-player-server{display:none!important}
+    #football-player-overlay.ios-native-mode.channel-player #football-player-rotate{display:inline-flex!important}
+    #football-player-line-rail::-webkit-scrollbar{display:none}
+    #football-player-line-rail:empty{display:none}
+    #football-player-line-items{display:flex;align-items:stretch;gap:8px;width:max-content;min-width:100%}
+    .football-line-chip{display:flex;align-items:center;gap:7px;flex:0 0 auto;min-height:40px;max-width:190px;padding:6px 12px;border:1px solid rgba(255,255,255,.2);border-radius:12px;background:#171a19;color:#fff;text-align:left;cursor:pointer;touch-action:manipulation}
+    .football-line-chip.current{border-color:#38d88a;background:#163c2d;box-shadow:inset 0 0 0 1px rgba(56,216,138,.22)}
+    .football-line-chip-mark{display:none;flex:0 0 auto;color:#66e6a4;font-size:14px;font-weight:1000}
+    .football-line-chip.current .football-line-chip-mark{display:block}
+    .football-line-chip-copy{min-width:0}
+    .football-line-chip-label{display:block;max-width:145px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:900}
+    .football-line-chip-meta{display:block;margin-top:1px;color:#aeb7b3;font-size:10px;font-weight:800;letter-spacing:.02em}
+    /* Other browsers fullscreen NCA's container. iPhone instead enters
+       native video fullscreen from the button beside the picture, with
+       system portrait/landscape rotation owning the video. */
+    #football-player-video.nca-custom-fullscreen::-webkit-media-controls-fullscreen-button{display:none!important}
+
+    /* iPhone keeps Apple's native video UI, plus only the NCA controls that
+       iOS does not provide: Back, stream line, and adaptive quality. Keep the
+       strip in normal layout so it never covers Apple's fullscreen controls. */
+    #football-player-overlay.ios-native-mode #football-player-topbar{
+      position:relative;top:auto;left:auto;right:auto;z-index:4;
+      min-height:44px;flex:0 0 auto;display:flex;align-items:center;
+      gap:6px;padding:4px 8px;background:#000;flex-wrap:nowrap;
+      opacity:1!important;pointer-events:auto!important;transition:none
+    }
+    #football-player-overlay.ios-native-mode #football-player-title,
+    #football-player-overlay.ios-native-mode #football-player-fit,
+    #football-player-overlay.ios-native-mode #football-player-rotate,
+    #football-player-overlay.ios-native-mode #football-player-fullscreen{
+      display:none!important
+    }
+    #football-player-overlay.ios-native-mode #football-player-close,
+    #football-player-overlay.ios-native-mode #football-player-server,
+    #football-player-overlay.ios-native-mode #football-player-quality{
+      display:inline-flex!important;align-items:center;justify-content:center;
+      min-height:36px;padding:0 10px;font-size:12px;max-width:132px
+    }
+    #football-player-overlay.ios-native-mode #football-player-menu{
+      top:48px;left:8px;right:8px;width:auto;max-height:56vh
+    }
+    /* Keep the native controls attached to the picture. The dedicated
+       fullscreen button sits immediately below it, clear of Apple's controls. */
+    #football-player-overlay.ios-native-mode #football-player-video::-webkit-media-controls-fullscreen-button{
+      display:none!important
+    }
+    #football-player-overlay.ios-native-mode #football-player-ios-fullscreen{
+      position:absolute;right:6px;bottom:2px;z-index:2;display:flex;
+      align-items:center;justify-content:center;width:44px;height:44px;
+      padding:10px;border:1px solid rgba(255,255,255,.35);border-radius:6px;
+      background:#171717;color:#fff;cursor:pointer;touch-action:manipulation
+    }
+    #football-player-ios-fullscreen svg{width:22px;height:22px;pointer-events:none}
+    #football-player-feedback{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);max-width:min(680px,88vw);padding:12px 16px;border-radius:12px;background:rgba(0,0,0,.82);color:#fff;text-align:center;line-height:1.4}
+    #football-player-recovery:not([hidden]){display:flex;justify-content:center;flex-wrap:wrap;gap:8px;margin-top:10px}
+    #football-player-status{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:8px 14px;border-radius:12px;background:rgba(0,0,0,.78);color:#fff;pointer-events:none}
+    #football-player-status:empty{padding:0}
+    .football-control{min-height:38px;padding:0 12px;border:1px solid rgba(255,255,255,.22);border-radius:10px;color:#fff;background:#171717;font-weight:800}
+    button.football-control{cursor:pointer}
+    #football-player-server,#football-player-quality{max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    #football-player-menu{position:absolute;z-index:5;top:62px;right:10px;width:min(360px,calc(100vw - 20px));max-height:min(64vh,520px);overflow:hidden;border:1px solid rgba(255,255,255,.18);border-radius:16px;background:#121212;box-shadow:0 16px 40px rgba(0,0,0,.45);color:#fff}
+    #football-player-menu.hidden{display:none}
+    #football-player-menu-title{padding:12px 14px 8px;font-size:13px;font-weight:900;color:#bdbdbd;text-transform:uppercase;letter-spacing:.05em}
+    #football-player-menu-items{max-height:min(56vh,450px);overflow-y:auto;padding:4px 8px 10px;-webkit-overflow-scrolling:touch}
+    .football-menu-item{width:100%;display:flex;align-items:center;gap:10px;min-height:52px;margin:4px 0;padding:9px 10px;border:1px solid rgba(255,255,255,.12);border-radius:12px;background:#1d1d1d;color:#fff;text-align:left}
+    .football-menu-item.current{border-color:#38b979;background:#173128}
+    .football-menu-item.unsupported{opacity:.48}
+    .football-menu-item-main{min-width:0;flex:1}
+    .football-menu-item-label{display:block;font-weight:900;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .football-menu-item-sub{display:block;margin-top:2px;font-size:12px;color:#bdbdbd;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .football-menu-item-badge{flex:0 0 auto;font-size:11px;font-weight:900;color:#8fe3b9}
+    @media(max-width:720px){
+      #football-player-topbar{
+        position:relative;top:auto;left:auto;right:auto;flex:0 0 auto;
+        min-height:64px;gap:10px;padding:10px 14px;background:#15151e;
+        flex-wrap:nowrap;opacity:1!important;pointer-events:auto!important
+      }
+      #football-player-close{min-width:46px;font-size:24px}
+      #football-player-title{flex:1 1 auto;min-width:0;font-size:19px;font-weight:800}
+      #football-player-server,#football-player-quality,
+      #football-player-rotate,#football-player-fullscreen{display:none!important}
+      #football-player-fit{
+        position:absolute;top:calc(100% + 10px);right:10px;z-index:6;
+        min-width:66px;background:rgba(12,12,12,.78);border-color:rgba(255,255,255,.3)
+      }
+      .football-control{min-height:36px;padding:0 9px}
+      #football-player-menu{top:72px;left:8px;right:8px;width:auto;max-height:62vh}
+      #football-player-line-rail{min-height:52px;padding:6px 8px calc(6px + env(safe-area-inset-bottom))}
+      .football-line-chip{min-height:40px;max-width:160px;padding:5px 10px}
+      .football-line-chip-label{max-width:118px}
+    }
+    @media(orientation:landscape) and (max-height:600px){
+      #football-player-topbar{min-height:46px;gap:5px;padding:5px 7px;flex-wrap:nowrap}
+      #football-player-title{display:none}
+      .football-control{min-height:34px;padding:0 8px;font-size:12px}
+      #football-player-server,#football-player-quality{max-width:150px}
+      #football-player-menu{top:50px;right:8px;left:auto;width:min(360px,48vw);max-height:calc(100vh - 58px)}
+      #football-player-menu-items{max-height:calc(100vh - 105px)}
+      #football-player-line-rail{min-height:46px;padding:4px 7px calc(4px + env(safe-area-inset-bottom))}
+      .football-line-chip{min-height:36px;padding:3px 9px}
+    }
+    #football-player-overlay{background:#000;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+    #football-player-topbar{min-height:46px;gap:5px;padding:4px 7px;background:#15151e}
+    #football-player-title{font-size:12px;font-weight:700;flex:1 1 auto;min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;white-space:normal;line-height:1.2;overflow:hidden;overflow-wrap:anywhere}
+    #football-player-close{width:36px;min-width:36px;min-height:36px;flex:0 0 36px;padding:0;font-size:21px}
+    #football-player-fit,#football-player-rotate{min-width:38px;min-height:36px;padding:0 5px;flex:0 0 auto}
+    #football-player-rotate{width:38px;display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;overflow:hidden}
+    #football-player-rotate svg{display:block;width:20px;height:20px;flex:none;pointer-events:none}
+    #football-player-server{display:none!important}
+    #football-player-line-rail{background:#101018}
+    .football-line-chip{gap:5px;max-width:160px;padding:4px 8px}
+    .football-line-chip-label{max-width:128px;font-size:11px;font-weight:750}
+    .football-line-chip-meta{font-size:9px;font-weight:650}
+    .football-control{background:#1e1e29;border-color:#393945;border-radius:7px;font-size:12px}
+    #football-player-overlay.ios-native-mode #football-player-topbar{
+      min-height:44px;background:#15151e
+    }
+    #football-player-overlay.ios-native-mode #football-player-title{
+      display:-webkit-box!important;min-width:0;flex:1 1 auto;
+      font-size:12px;font-weight:700
+    }
+    #football-player-overlay.ios-native-mode #football-player-server{display:none!important}
+    #football-player-overlay.ios-native-mode #football-player-close{width:36px;min-width:36px;padding:0}
+    #football-player-overlay.ios-native-mode #football-player-quality{
+      flex:0 0 52px;width:52px;min-width:52px;max-width:52px;
+      height:36px;min-height:36px;box-sizing:border-box;padding:0 6px;
+      font-size:12px;line-height:1.2
+    }
+    #football-player-overlay.ios-native-mode #football-player-rotate{
+      flex:0 0 44px;width:44px;min-width:44px;max-width:44px;
+      height:36px;min-height:36px;max-height:36px;padding:0
+    }
+    /* Portrait player starts in a source-preserving 16:9 video box. */
+    #football-player-video{object-fit:contain}
+    #football-player-overlay.ios-native-mode #football-player-video{object-fit:contain}
+    #football-player-video-wrap{background:#000;align-items:flex-start}
+    #football-player-ios-fullscreen{touch-action:manipulation}
+
+    #football-player-custom-controls{position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;
+      justify-content:space-between;pointer-events:none;background:linear-gradient(transparent 40%,rgba(0,0,0,.65));transition:opacity .18s}
+    #football-player-custom-controls.controls-hidden{opacity:0}
+    #football-player-custom-controls button,#football-player-custom-controls input{pointer-events:auto}
+    #football-player-custom-controls.controls-hidden *{pointer-events:none}
+    .nca-transport{display:flex;align-items:center;justify-content:center;gap:clamp(2px,1.6vw,10px);margin-top:auto;margin-bottom:0;min-height:40px;padding:0 5px 2px}
+    /* Roughly half-sized visible button faces with full 40px touch targets. */
+    .nca-transport button{position:relative;isolation:isolate;flex:0 0 40px;width:40px;height:40px;min-width:40px;min-height:40px;padding:0;border:0;border-radius:0;background:transparent;color:white;font-size:14px;cursor:pointer}
+    .nca-transport button::before{content:"";position:absolute;inset:7px;z-index:-1;border-radius:7px;background:#080e0ddd}
+    #nca-play-pause{flex-basis:42px;width:42px;height:42px;font-size:18px}
+    #nca-play-pause::before{inset:5px;border-radius:50%;background:#1dc88b}
+    .nca-playback-footer{display:flex;align-items:center;gap:6px;background:#000b;min-height:31px;padding:3px 8px}
+    .nca-playback-footer button{min-width:34px;min-height:34px;border:0;border-radius:8px;background:#080e0dcc;color:white;font-size:16px;cursor:pointer}
+    #nca-player-time{font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:700}
+    #nca-player-progress{flex:1;min-width:25px;accent-color:#31dfa1}
+    #nca-player-progress:disabled{opacity:.4}
+    .nca-settings-tabs{display:flex;gap:6px;position:sticky;top:0;z-index:1;background:#121212;padding:5px 0 10px}
+    .nca-settings-tabs button{flex:1}
+    .nca-settings-tabs button.selected{border-color:#38d88a;background:#163c2d}
+    #football-player-overlay.ios-native-mode #football-player-custom-controls{display:none!important}
+    @media (orientation:portrait){
+      #football-player-overlay.ios-native-mode #football-player-video-wrap{flex:0 0 auto;width:100%;height:min(calc(56.25vw + 48px),calc(100dvh - 120px))}
+      #football-player-overlay.ios-native-mode #football-player-line-rail{position:relative;inset:auto;flex:0 0 auto;transform:none;border-top:0}
+      #football-player-overlay.ios-native-mode #football-player-line-rail.controls-hidden{opacity:1;pointer-events:auto}
+      #football-player-overlay:not(.ios-native-mode) #football-player-topbar{
+        position:relative;top:auto;min-height:46px;flex:0 0 auto;gap:4px;padding:4px 6px;flex-wrap:nowrap;opacity:1!important;pointer-events:auto!important}
+      #football-player-overlay:not(.ios-native-mode) #football-player-title{font-size:12px;flex:1 1 auto;min-width:0}
+      #football-player-overlay:not(.ios-native-mode) #football-player-video-wrap{flex:0 0 auto;width:100%;height:min(56.25vw,calc(100dvh - 120px));align-items:center}
+      #football-player-overlay:not(.ios-native-mode) #football-player-fit{position:static!important;min-width:38px;display:inline-flex!important}
+      #football-player-overlay:not(.ios-native-mode) #football-player-rotate{display:inline-flex!important}
+      #football-player-overlay:not(.ios-native-mode) #football-player-server{display:none!important}
+      #football-player-overlay:not(.ios-native-mode) #football-player-quality,
+      #football-player-overlay:not(.ios-native-mode) #football-player-fullscreen{display:none!important}
+      #football-player-overlay:not(.ios-native-mode) #football-player-line-rail{position:relative;top:auto;bottom:auto;flex:0 0 auto;transform:none;padding-bottom:7px;border-top:0;max-height:54px}
+      #football-player-overlay:not(.ios-native-mode) #football-player-line-rail.controls-hidden{opacity:0;max-height:0;padding:0;overflow:hidden}
+      #football-player-overlay:not(.ios-native-mode) #football-player-menu{top:54px;left:8px;right:8px;max-height:60dvh}
+    }
+    @media (orientation:landscape){
+      #football-player-overlay:not(.ios-native-mode) #football-player-topbar{position:absolute;z-index:4;min-height:42px;padding:5px 9px;flex-wrap:nowrap}
+      #football-player-overlay:not(.ios-native-mode) #football-player-title{display:none;font-size:12px;min-width:0}
+      #football-player-overlay:not(.ios-native-mode) #football-player-quality{display:none!important}
+      #football-player-overlay:not(.ios-native-mode) #football-player-fit,
+      #football-player-overlay:not(.ios-native-mode) #football-player-rotate{display:inline-flex!important}
+      #football-player-overlay:not(.ios-native-mode) #football-player-line-rail{top:44px;bottom:auto;max-height:54px}
+    }
+    /* NCA compact player UI v2 */
+    /* Live/Live2/Soco/YYZB/ColaTV/Fawa/Channels share this one player. */
+    #football-player-custom-controls{
+      justify-content:flex-end!important;
+      background:transparent!important;
+    }
+    #football-player-overlay:not(.ios-native-mode) .nca-playback-footer{
+      display:flex;align-items:center;gap:clamp(2px,.6vw,8px);
+      box-sizing:border-box;width:100%;min-height:34px;
+      padding:2px clamp(4px,1vw,12px);
+      background:linear-gradient(transparent,rgba(0,0,0,.24));
+      backdrop-filter:none;
+    }
+    #football-player-overlay:not(.ios-native-mode) .nca-playback-footer button{
+      flex:0 0 35px;min-width:35px;min-height:35px;
+      width:35px;height:35px;padding:0;background:transparent;border:0;
+      color:#fff;font-size:13px;font-weight:650;line-height:1;
+    }
+    #football-player-overlay:not(.ios-native-mode) #nca-play-pause{
+      flex:0 0 35px;width:35px;height:35px;background:transparent;
+      color:#fff;font-size:18px;border:0;border-radius:50%;
+    }
+    #football-player-overlay:not(.ios-native-mode) #nca-play-pause::before{display:none}
+    #football-player-overlay:not(.ios-native-mode) #nca-player-time{
+      flex:0 0 auto;max-width:110px;font-size:10px;font-weight:600;
+      color:#f5f5f5;white-space:nowrap;
+    }
+    #football-player-overlay:not(.ios-native-mode) #nca-player-progress{
+      flex:1 1 auto;min-width:26px;height:3px;margin:0 3px;
+      padding:0;accent-color:#47e59e;
+    }
+    #football-player-overlay:not(.ios-native-mode) #football-player-line-rail{
+      position:relative;top:auto;bottom:auto;flex:0 0 auto;
+      min-height:0;border-top:0;background:#101018;padding:4px 8px;
+    }
+    #football-player-overlay:not(.ios-native-mode) #football-player-line-rail.hidden{
+      display:none!important;
+    }
+    #football-player-overlay:not(.ios-native-mode) .football-line-chip-meta{
+      display:none!important;
+    }
+    #football-player-overlay:not(.ios-native-mode) .football-line-chip-label{
+      max-width:180px;font-size:11px;line-height:1.2;
+    }
+    @media (orientation:portrait) {
+      #football-player-overlay.open:not(.ios-native-mode) {
+        display:flex;flex-direction:column;justify-content:center;
+      }
+      #football-player-overlay:not(.ios-native-mode) #football-player-topbar{
+        position:relative;top:auto;min-height:44px;flex:0 0 auto;
+        background:#15151e;
+      }
+      #football-player-overlay:not(.ios-native-mode) #football-player-video-wrap{
+        flex:0 0 auto;height:min(56.25vw,calc(100dvh - 150px));
+      }
+    }
+    @media (orientation:landscape) {
+      #football-player-overlay:not(.ios-native-mode) #football-player-topbar{
+        position:relative;top:auto;left:auto;right:auto;
+        flex:0 0 auto;min-height:42px;
+      }
+      #football-player-overlay:not(.ios-native-mode) #football-player-title{
+        display:-webkit-box!important;
+      }
+      #football-player-overlay:not(.ios-native-mode) #football-player-line-rail{
+        position:relative;top:auto;bottom:auto;left:auto;right:auto;
+        flex:0 0 auto;max-height:52px;z-index:5;background:#101018;
+      }
+      #football-player-overlay:not(.ios-native-mode) #football-player-video-wrap{
+        flex:1 1 auto;min-height:0;height:auto;width:100%;
+      }
+    }
+    /* Critical: the player is not a page. On a cold viewer-web load it
+       must stay hidden until an explicit WATCH/line click calls
+       openFootballPlayer() and sets aria-hidden="false". Media queries
+       must never override this invariant. */
+    #football-player-overlay[aria-hidden="true"]{
+      display:none!important;
+      pointer-events:none!important;
+    }
+    /* Settings navigation and smaller ~1/3 compact typography/cards. Keep
+       accessible 34px tap areas while eliminating oversized text/boxes. */
+    #football-player-menu{width:min(335px,calc(100vw - 16px));max-height:min(72dvh,510px)}
+    #football-player-menu-header{
+      display:flex;align-items:center;gap:6px;padding:7px 9px 4px;
+    }
+    #football-player-menu-title{
+      flex:1 1 auto;min-width:0;padding:0;font-size:12px;
+      font-weight:700;line-height:1.3;letter-spacing:0.02em;
+    }
+    #football-player-menu-back,#football-player-menu-close{
+      flex:0 0 34px;width:34px;height:34px;border-radius:7px;
+      border:1px solid #474853;color:white;background:#242630;
+      font-size:16px;cursor:pointer;
+    }
+    #football-player-menu-items{max-height:min(61dvh,455px);padding:3px 7px 7px}
+    #football-player-menu.settings-open .football-menu-item{
+      min-height:36px;margin:3px 0;padding:5px 8px;
+      border-radius:8px;gap:5px;
+    }
+    #football-player-menu.settings-open .football-menu-item-label{
+      font-size:12px;font-weight:700;line-height:1.22;
+    }
+    #football-player-menu.settings-open .football-menu-item-sub{
+      font-size:10px;margin-top:1px;line-height:1.18;
+    }
+    #football-player-menu.settings-open .football-menu-item-badge{font-size:11px}
+    #football-player-menu.settings-open .nca-settings-tabs{
+      gap:3px;padding:3px 0 5px;
+    }
+    #football-player-menu.settings-open .nca-settings-tabs .football-control{
+      flex:1 1 0;min-width:0;min-height:34px;padding:0 3px;
+      font-size:10px;font-weight:700;line-height:1.1;
+    }
+    /* Compact Fit / Full / Zoom selector: Web viewer only. Keep native-iOS sizes. */
+    #football-player-overlay:not(.ios-native-mode) #football-player-fit{
+      position:static!important;top:auto!important;right:auto!important;
+      flex:0 0 34px;min-width:34px;max-width:34px;width:34px;
+      height:34px;min-height:34px;max-height:34px;
+      box-sizing:border-box;padding:0 2px;border-radius:7px;
+      font-size:11px;font-weight:700;line-height:1.1;
+    }
+
+    /* Shared Web/Android UI contract. Both controls and line chips float ON
+       the picture; nothing below the video reserves a line-rail strip. */
+    #football-player-overlay.open #football-player-topbar{
+      position:absolute!important;top:0!important;left:0!important;right:0!important;
+      z-index:8!important;min-height:42px;flex:0 0 auto;
+      background:linear-gradient(to bottom,rgba(0,0,0,.88),rgba(0,0,0,.54))!important;
+    }
+    #football-player-overlay.open #football-player-topbar.controls-hidden{
+      opacity:0!important;pointer-events:none!important;visibility:hidden!important;
+    }
+    #football-player-overlay #football-player-video-wrap{
+      position:relative!important;justify-content:flex-start!important;align-items:flex-start!important;
+    }
+    #football-player-overlay #football-player-video-wrap > #football-player-line-rail{
+      position:absolute!important;left:0!important;right:0!important;
+      top:auto!important;bottom:41px!important;z-index:7!important;
+      flex:none!important;min-height:0!important;height:auto!important;
+      max-height:72px!important;box-sizing:border-box!important;
+      padding:4px 8px!important;border:0!important;
+      background:linear-gradient(to top,rgba(0,0,0,.8),rgba(0,0,0,.48))!important;
+      transform:none!important;overflow-x:auto!important;overflow-y:hidden!important;
+      opacity:1;pointer-events:auto;transition:opacity .18s ease,transform .18s ease;
+    }
+    #football-player-overlay #football-player-video-wrap > #football-player-line-rail.hidden{
+      display:none!important;
+    }
+    #football-player-overlay #football-player-video-wrap > #football-player-line-rail.controls-hidden{
+      opacity:0!important;pointer-events:none!important;
+      visibility:hidden!important;transform:translateY(5px)!important;
+    }
+    #football-player-overlay #football-player-video-wrap .football-line-chip{
+      min-height:38px;max-width:162px;min-width:110px;
+      box-sizing:border-box;padding:4px 7px;gap:0;
+      background:rgba(20,24,24,.9);border-radius:9px;
+    }
+    #football-player-overlay #football-player-video-wrap .football-line-chip.current{
+      background:rgba(16,54,38,.92);border-color:#38d88a;
+    }
+    #football-player-overlay #football-player-video-wrap .football-line-chip-label{
+      display:block;max-width:145px;overflow:hidden;text-overflow:ellipsis;
+      white-space:nowrap;font-size:10px;font-weight:650;line-height:1.2;
+    }
+    #football-player-overlay #football-player-video-wrap .football-line-chip-meta{
+      display:flex!important;align-items:center;gap:5px;
+      margin-top:3px;font-size:9px;font-weight:600;color:#c6d0cb;
+    }
+    #football-player-overlay .football-line-chip-format{
+      display:inline-flex;align-items:center;justify-content:center;
+      border-radius:6px;padding:1px 5px;font-size:9px;line-height:1.2;
+      background:#22594a;color:#e3fff3;font-weight:700;
+    }
+    #football-player-overlay .football-line-chip-format.dash{background:#20577a}
+    #football-player-overlay .football-line-chip-format.flv{background:#693276}
+    #football-player-overlay .football-line-chip-format.mp4{background:#454b5b}
+    #football-player-overlay #football-player-video-wrap #football-player-custom-controls{
+      z-index:6; /* The selected line row is just above the seek controls. */
+    }
+    #football-player-overlay #football-player-video-wrap #nca-player-progress{
+      appearance:none;-webkit-appearance:none;background:transparent;
+      height:32px;min-height:32px;max-height:32px;accent-color:#47e59e;
+    }
+    #football-player-overlay #football-player-video-wrap #nca-player-progress::-webkit-slider-runnable-track{
+      height:3px;border-radius:4px;background:#78817d;
+    }
+    #football-player-overlay #football-player-video-wrap #nca-player-progress::-webkit-slider-thumb{
+      -webkit-appearance:none;width:11px;height:11px;margin-top:-4px;
+      border:0;border-radius:50%;background:#fff;
+    }
+    #football-player-overlay #nca-player-progress::-moz-range-track{height:3px;background:#78817d;border-radius:4px}
+    #football-player-overlay #nca-player-progress::-moz-range-progress{height:3px;background:#47e59e}
+    #football-player-overlay #nca-player-progress::-moz-range-thumb{width:11px;height:11px;border:0;border-radius:50%;background:#fff}
+    #football-player-overlay #football-player-video-wrap .football-line-chip{max-width:min(340px,90vw)}
+    #football-player-overlay #football-player-video-wrap .football-line-chip-label{max-width:290px}
+    #football-player-overlay .football-menu-item-label{white-space:normal;overflow-wrap:anywhere}
+    /* Chooser/settings always paint above line chips and dim overlays. */
+    #football-player-overlay #football-player-menu{z-index:12!important}
+    /* A tap should never leave an invisible topbar intercepting the picture. */
+    /* iPhone Safari: fullscreen belongs next to Rotate on the top toolbar,
+       never in a spare black box below the video. The volume/speaker UI
+       remains owned by Safari inside the video and must not be overlaid. */
+    #football-player-overlay.ios-native-mode #football-player-ios-fullscreen{
+      display:inline-flex!important;align-items:center;justify-content:center;
+      position:static;right:auto;bottom:auto;z-index:auto;
+      flex:0 0 38px;width:38px;height:36px;min-height:36px;
+      padding:5px;border:1px solid #393945;border-radius:7px;
+      background:#1e1e29;box-sizing:border-box;
+    }
+    #football-player-overlay.ios-native-mode #football-player-ios-fullscreen svg{
+      width:18px;height:18px;
+    }
+    #football-player-overlay:not(.ios-native-mode) #football-player-ios-fullscreen{
+      display:none!important;
+    }
+    #football-player-overlay.ios-native-mode #football-player-video{
+      height:100%!important;flex:1 1 auto;object-fit:contain;
+    }
+    #football-player-overlay.ios-native-mode #football-player-video-frame{
+      flex-direction:row;justify-content:center;
+    }
+    #football-player-overlay.ios-native-mode #football-player-topbar{
+      gap:4px;padding:4px 6px;flex-wrap:nowrap;
+    }
+    #football-player-overlay.ios-native-mode #football-player-title{
+      flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;
+    }
+    #football-player-overlay.ios-native-mode #football-player-quality{
+      flex:0 0 44px;min-width:44px;max-width:44px;width:44px;
+      height:36px;padding:0 3px;font-size:11px;
+    }
+    #football-player-overlay.ios-native-mode #football-player-fit,
+    #football-player-overlay.ios-native-mode #football-player-rotate{
+      flex:0 0 38px;min-width:38px;max-width:38px;
+      width:38px;height:36px;min-height:36px;max-height:36px;
+      position:static!important;top:auto!important;right:auto!important;
+      padding:0 3px;box-sizing:border-box;border-radius:7px;
+      background:#1e1e29;border:1px solid #393945;
+    }
+    #football-player-overlay.ios-native-mode #football-player-rotate svg{
+      width:19px;height:19px;
+    }
+    @media (orientation:portrait){
+      /* Avoid a giant black region before the player. Fit preserves aspect
+         ratio, so unused screen space can remain BELOW rather than above. */
+      #football-player-overlay.open{
+        justify-content:flex-start!important;
+      }
+      #football-player-overlay.ios-native-mode #football-player-video-wrap{
+        height:min(56.25vw,calc(100dvh - 100px));
+      }
+      #football-player-overlay.open:not(.ios-native-mode){
+        padding-top:0;justify-content:flex-start!important;
+      }
+      #football-player-overlay.ios-native-mode #football-player-topbar{
+        position:relative;top:auto;background:#15151e;
+      }
+    }
+    @media (orientation:landscape){
+      /* No dedicated black header strip above a landscape video. Auto-hide
+         the controls instead of reserving space for them. */
+      #football-player-overlay.open{justify-content:flex-start!important}
+      #football-player-overlay #football-player-topbar{
+        position:absolute!important;top:0;left:0;right:0;
+        min-height:44px;z-index:6;
+        background:linear-gradient(to bottom,rgba(0,0,0,.88),rgba(0,0,0,.54));
+      }
+      #football-player-overlay.ios-native-mode #football-player-video-wrap,
+      #football-player-overlay:not(.ios-native-mode) #football-player-video-wrap{
+        flex:1 1 auto;height:100%;min-height:0;
+      }
+      #football-player-overlay.ios-native-mode #football-player-topbar.controls-hidden,
+      #football-player-overlay:not(.ios-native-mode) #football-player-topbar.controls-hidden{
+        opacity:0!important;pointer-events:none!important;
+      }
+      #football-player-overlay.ios-native-mode #football-player-line-rail{
+        position:relative;bottom:auto;top:auto;flex:0 0 auto;
+      }
+    }
+    /* Safari native fullscreen is owned by iOS; keep in-page controls
+       outside the video so they never conflict with Apple transport UI. */
+    #football-player-overlay.ios-native-mode #football-player-fit,
+    #football-player-overlay.ios-native-mode #football-player-rotate{
+      display:inline-flex!important;align-items:center;justify-content:center;
+    }
+
+    /* Viewer-20/22/30 final overrides: 44px targets, hidden controls are
+       not focusable, visible focus, Myanmar font/line-height, spinner. */
+    #football-player-overlay{font-family:system-ui,-apple-system,"Noto Sans Myanmar",Padauk,sans-serif}
+    /* Compact visuals (user preference) with 44px hit areas via ::after. */
+    #football-player-overlay button{min-height:38px;position:relative}
+    #football-player-overlay button::after{content:"";position:absolute;inset:-3px}
+    #football-player-overlay .football-control{min-height:38px;min-width:38px}
+    #football-player-close{width:38px!important;min-width:38px!important;min-height:38px!important;flex-basis:38px!important}
+    #football-player-topbar{padding-top:max(4px,env(safe-area-inset-top))}
+    #football-player-overlay:not(.ios-native-mode) .nca-playback-footer button,
+    #football-player-overlay:not(.ios-native-mode) #nca-play-pause{
+      flex:0 0 40px;min-width:40px;min-height:40px;width:40px;height:40px}
+    #football-player-overlay:not(.ios-native-mode) #nca-player-time{font-size:11.5px;line-height:1.4}
+    #football-player-menu-back,#football-player-menu-close{flex-basis:44px;width:44px;height:44px}
+    #football-player-menu.settings-open .football-menu-item{min-height:48px}
+    #football-player-menu.settings-open .football-menu-item-label{font-size:13px;line-height:1.4;white-space:normal}
+    #football-player-menu.settings-open .football-menu-item-sub{font-size:11.5px;line-height:1.4;white-space:normal}
+    #football-player-menu.settings-open .nca-settings-tabs .football-control{min-height:44px;font-size:11px;line-height:1.35}
+    /* Compact top/bottom player controls (previous layout). */
+    #football-player-overlay.open #football-player-topbar{min-height:36px;padding:3px 6px;gap:5px}
+    #football-player-overlay .football-control{min-height:32px;min-width:32px;font-size:11px;border-radius:7px}
+    #football-player-close{width:32px!important;min-width:32px!important;min-height:32px!important;flex-basis:32px!important;font-size:17px}
+    #football-player-title{font-size:11.5px}
+    #football-player-overlay:not(.ios-native-mode) #football-player-fit,
+    #football-player-overlay:not(.ios-native-mode) #football-player-rotate{
+      flex:0 0 32px;min-width:32px;max-width:32px;width:32px;height:32px;min-height:32px;max-height:32px;font-size:10.5px}
+    #football-player-overlay:not(.ios-native-mode) .nca-playback-footer{min-height:36px;padding:2px 6px;gap:3px}
+    #football-player-overlay:not(.ios-native-mode) .nca-playback-footer button,
+    #football-player-overlay:not(.ios-native-mode) #nca-play-pause{
+      flex:0 0 32px;min-width:32px;min-height:32px;width:32px;height:32px;font-size:12px}
+    #football-player-overlay:not(.ios-native-mode) #nca-player-time{font-size:10.5px;max-width:104px}
+    /* Single compact Change-line row: no double frame/gradient layer and
+       clear of the playback footer below it. */
+    #football-player-overlay #football-player-video-wrap > #football-player-line-rail{
+      bottom:46px!important;padding:0 8px!important;background:transparent!important}
+    #football-player-overlay #football-player-video-wrap .football-line-chip{
+      min-height:34px;height:34px;padding:0 10px;border-radius:8px;box-shadow:none}
+    #football-player-overlay #football-player-video-wrap .football-line-chip.current{box-shadow:none}
+    #football-player-overlay #football-player-video-wrap .football-line-chip-copy{
+      display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap}
+    #football-player-overlay #football-player-video-wrap .football-line-chip-label{
+      font-size:11.5px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #football-player-overlay #football-player-video-wrap .football-line-chip-meta{
+      margin-top:0;font-size:10.5px;line-height:1.2;white-space:nowrap}
+    #football-player-custom-controls.controls-hidden{opacity:0;visibility:hidden}
+    #football-player-overlay button:focus-visible,
+    #football-player-overlay input:focus-visible{
+      outline:3px solid #47e59e;outline-offset:2px}
+    #football-player-status:not(:empty)::before{
+      content:"";display:inline-block;width:14px;height:14px;margin-right:8px;
+      vertical-align:-2px;border:2px solid rgba(255,255,255,.35);
+      border-top-color:#fff;border-radius:50%;
+      animation:nca-status-spin .8s linear infinite}
+    @keyframes nca-status-spin{to{transform:rotate(360deg)}}
+    @media(prefers-reduced-motion:reduce){
+      #football-player-status:not(:empty)::before{animation:none}}
+    #nca-back-live[hidden]{display:none!important}
+    /* B30: keyboard shortcut help (player, ? key) */
+    #football-player-shortcuts{position:absolute;inset:auto 12px 64px auto;z-index:6;max-width:min(340px,calc(100vw - 24px));background:rgba(10,14,12,.94);border:1px solid rgba(255,255,255,.18);border-radius:12px;padding:12px 14px;font-size:13px;line-height:1.9}
+    #football-player-shortcuts[hidden]{display:none!important}
+    #football-player-shortcuts kbd{background:#26302a;border-radius:5px;padding:1px 7px;font-family:inherit;font-weight:700}
+    /* B27/F100: install pill + announcement banner, compact and dismissible */
+    #nca-install,#nca-banner{position:fixed;left:12px;right:12px;z-index:2147483646;display:flex;gap:10px;align-items:center;justify-content:space-between;background:#0b3d2e;color:#fff;border-radius:12px;padding:10px 14px;font:600 14px system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.35)}
+    #nca-install{bottom:12px}#nca-banner{top:12px}
+    #nca-install button,#nca-banner button{border:0;border-radius:9px;padding:8px 14px;font:700 14px system-ui,sans-serif;cursor:pointer}
+    #nca-install .nca-install-go,#nca-banner button{background:#38d88a;color:#06281b}
+    #nca-install .nca-install-x{background:transparent;color:#fff;padding:8px}

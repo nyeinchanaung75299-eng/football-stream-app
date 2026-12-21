@@ -32,6 +32,19 @@ class BranchProtectionTest(unittest.TestCase):
         self.assertIsNone(body["required_pull_request_reviews"])
         self.assertFalse(body["enforce_admins"])
 
+    def test_feed_ruleset_blocks_only_destructive_ops(self):
+        body = apply_branch_protection.feed_ruleset_payload()
+        self.assertEqual(
+            body["conditions"]["ref_name"]["include"], ["refs/heads/feed"]
+        )
+        self.assertEqual(
+            {rule["type"] for rule in body["rules"]},
+            {"deletion", "non_fast_forward"},
+        )
+
+    def test_required_contexts_match_workflow_job_names(self):
+        self.assertEqual(apply_branch_protection.missing_contexts(), [])
+
 
 class BackupManifestTest(unittest.TestCase):
     def test_reads_filename_and_rejects_paths(self):

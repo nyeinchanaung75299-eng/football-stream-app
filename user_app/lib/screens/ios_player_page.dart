@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../analytics_service.dart';
 import '../native_playback_progress.dart';
@@ -994,6 +995,20 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
   }
 
   Future<void> _playerMenuAction(String action) async {
+    if (action == 'share_tv') {
+      // Cast fallback: iOS AirPlay mirroring is system-level; in-app we
+      // hand the current line to the share sheet (TV apps / VLC / etc).
+      // True Chromecast needs a Cast receiver + unprotected stream,
+      // which tokenized/ClearKey lines are not — see docs.
+      if (widget.sources.isEmpty) return;
+      final url =
+          (widget.sources[_selectedIndex]['url'] ?? '').toString().trim();
+      final uri = Uri.tryParse(url);
+      if (uri == null || uri.scheme != 'https') return;
+      await SharePlus.instance.share(ShareParams(
+          text: url, title: widget.title, subject: widget.title));
+      return;
+    }
     if (action == 'external') {
       // F1#39 external player (user explicitly chooses to leave NCA).
       if (widget.sources.isEmpty) return;
@@ -1206,6 +1221,10 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                   value: 'subtitle',
                   child: Text(viewerText(
                       menuContext, 'Subtitles', 'စာတန်းထိုး'))),
+              PopupMenuItem(
+                  value: 'share_tv',
+                  child: Text(viewerText(menuContext,
+                      'Share to TV / other app', 'TV / အခြား app သို့ ပို့ရန်'))),
               PopupMenuItem(
                   value: 'external',
                   child: Text(viewerText(menuContext,
@@ -1468,6 +1487,12 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                             rate: _userPlaybackRate,
                             onRateChanged: (rate) =>
                                 setState(() => _userPlaybackRate = rate),
+                            isLive: widget.sources.isEmpty ||
+                                (_sourceType(
+                                        widget.sources[_selectedIndex]) !=
+                                    'mp4' &&
+                                widget.sources[_selectedIndex]['viewerTab'] !=
+                                    'hl'),
                           ),
                         ),
                       if (_opening || _buffering)

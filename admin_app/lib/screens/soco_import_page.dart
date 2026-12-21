@@ -1371,7 +1371,8 @@ Uri.parse(base + '/' + provider + '.json'),
     unawaited(
       _streamLibrary.markUsed(entry.id).then((_) {
         if (mounted) _refreshLibrary();
-      }).catchError((_) {}),
+      }).catchError((Object e, StackTrace s) =>
+          logCaughtError('soco library mark used', e, s)),
     );
   }
 

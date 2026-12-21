@@ -252,6 +252,7 @@ class _DashboardPageState extends State<DashboardPage> {
     final body = TabSwipeRegion(
       index: _tab,
       count: 5,
+      policy: TabSwipePolicy.edgeOrLong,
       onSelected: _selectTab,
       child: Stack(
       children: [

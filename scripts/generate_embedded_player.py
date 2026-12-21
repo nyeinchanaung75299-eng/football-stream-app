@@ -24,20 +24,27 @@ def _region(source: str, name: str) -> str:
     return source[start:end].strip()
 
 
-def generate(source: str, player_js: str = "") -> str:
-    # W3-7/C2: one merged style layer; player code lives in player.js
-    # (external + deferred on web) and is inlined here for the fixture.
-    style = _region(source, "style")
+def generate(source: str, player_js: str = "", player_css: str = "") -> str:
+    # Checklist #10 three layers: critical shell CSS inline in
+    # index.html, player CSS in player.css (non-render-blocking on
+    # web), analytics/PWA in deferred shell.js. The fixture inlines
+    # player.css + player.js so it stays a single self-contained file.
+    style_region = _region(source, "style")
     body = _region(source, "body")
-    if not style.startswith('<style id="nca-reference-player-style">') or not style.endswith("</style>"):
-        raise ValueError("Embedded style region must contain the one merged <style> block.")
-    # The merged style layer also carries the web loading-shell rules;
-    # they are not part of the shared player fixture.
-    style = "\n".join(
-        line for line in style.splitlines()
-        if "#nca-app-loading" not in line and "nca-loading-spin" not in line
-        and "#nca-install" not in line and "#nca-banner" not in line
+    if '<style id="nca-critical-style">' not in style_region or \
+            'href="player.css"' not in style_region:
+        raise ValueError("Embedded style region must hold the critical "
+                         "layer plus the player.css link.")
+    if not player_css.strip():
+        raise ValueError("Embedded player needs player.css contents.")
+    # Install/banner rules are web-shell only, not shared player.
+    css = "\n".join(
+        line for line in player_css.strip().splitlines()
+        if "#nca-install" not in line and "#nca-banner" not in line
     )
+    style = ('<style id="nca-reference-player-style">\n'
+             "    html,body{margin:0;width:100%;height:100%;background:#f6f8f7}\n"
+             "    body{overflow:hidden}\n" + css + "\n  </style>")
     tag = '<script src="player.js" defer></script>'
     if body.count(tag) != 1 or not player_js.strip():
         raise ValueError("Embedded body must reference player.js exactly once.")
@@ -78,6 +85,7 @@ def main() -> None:
     generated = generate(
         (root / "user_app/web/index.html").read_text(encoding="utf-8"),
         (root / "user_app/web/player.js").read_text(encoding="utf-8"),
+        (root / "user_app/web/player.css").read_text(encoding="utf-8"),
     )
     destination = root / "scripts/fixtures/embedded_player.html"
     if args.check:

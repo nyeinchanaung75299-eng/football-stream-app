@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart' as launcher;
 
 import 'analytics_service.dart';
+import 'error_logging.dart';
 import 'screens/ios_player_page.dart';
 import 'viewer_language.dart';
 import 'viewer_preferences.dart';
@@ -23,7 +24,10 @@ class NativePlayer {
     unawaited(
       launcher
           .launchUrl(page, mode: launcher.LaunchMode.externalApplication)
-          .catchError((Object _) => false),
+          .catchError((Object e, StackTrace s) {
+        logCaughtError('open external page', e, s);
+        return false;
+      }),
     );
   }
 

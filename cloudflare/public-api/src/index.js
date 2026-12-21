@@ -2151,8 +2151,25 @@ async function playbackNetworkHash(request, env) {
   let network = '';
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ip))
     network = ip.split('.').slice(0,3).join('.') + '.0/24';
-  else if (ip.includes(':'))
-    network = ip.toLowerCase().split(':').slice(0,4).join(':') + '::/64';
+  else if (ip.includes(':')) {
+    // Expand :: compression first: slicing the raw text put the same
+    // /64 in different buckets (2001:db8::1 vs 2001:db8:0:0:...).
+    // IPv4-mapped forms (::ffff:a.b.c.d) bind as their IPv4 /24.
+    const mapped = ip.toLowerCase().match(/::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+    if (mapped) network = mapped[1].split('.').slice(0,3).join('.') + '.0/24';
+    else {
+      const [head, tail] = ip.toLowerCase().split('::');
+      const headParts = head ? head.split(':') : [];
+      const tailParts = tail ? tail.split(':') : [];
+      const parts = ip.includes('::')
+        ? [...headParts,
+           ...Array(Math.max(0, 8 - headParts.length - tailParts.length)).fill('0'),
+           ...tailParts]
+        : headParts;
+      if (parts.length === 8 && parts.every((x) => /^[0-9a-f]{1,4}$/.test(x)))
+        network = parts.slice(0,4).map((x) => parseInt(x,16).toString(16)).join(':') + '::/64';
+    }
+  }
   if (!network) return null;
   const digest = await crypto.subtle.digest('SHA-256',
     new TextEncoder().encode('playback-network-v1:' + network));
@@ -2175,7 +2192,6 @@ async function protectedClientLinks(raw, env, publicOrigin, request = null) {
   const maxLifetime = Number.isFinite(configuredTtl) && configuredTtl > 0
     ? Math.min(2 * 60 * 60, Math.max(30 * 60, Math.floor(configuredTtl)))
     : 2 * 60 * 60;
-  const legacyInlineKey = env.LEGACY_CLEARKEY_INLINE === "1";
   // B2-33: cap the list and encrypt with bounded parallelism so a huge
   // line list cannot slow the stream-list response unboundedly.
   const candidates = [...links].sort(compareLinks).slice(0, 300);
@@ -2242,10 +2258,13 @@ async function protectedClientLinks(raw, env, publicOrigin, request = null) {
       origin: null,
       // The upstream URL and ClearKey value stay inside the encrypted
       // session. key_id is not secret (it is in the DASH manifest).
-      // LEGACY_CLEARKEY_INLINE=1 temporarily restores inline key_data for
-      // old APKs that cannot call the session license endpoint yet.
+      // Checklist #40: the LEGACY_CLEARKEY_INLINE rollback is closed.
+      // It defaulted off, current Viewer/Admin/web/iOS all fetch the
+      // license URL, and re-exposing key_data in public lists is not
+      // an acceptable rollback any more; old APKs lose ClearKey lines
+      // only (other lines unaffected) and must update.
       key_id: keyId || null,
-      key_data: legacyInlineKey ? (keyData || null) : null,
+      key_data: null,
       has_clearkey: Boolean(keyId && keyData),
       clearkey_license_url: keyId && keyData
         ? publicOrigin.replace(/\/+$/, "") + "/p/" + sessionToken + "/clearkey"
@@ -2304,16 +2323,35 @@ function isFawaSession(session) {
   return referer.includes("fawanews.") || origin.includes("fawanews.");
 }
 
+// #74: the bad-token negative cache must key on the decrypt-secret
+// generation too, or toggling the legacy grace window (or rotating
+// a secret) stays poisoned by earlier 410s until the cache TTL.
+const DECRYPT_FINGERPRINTS = new Map();
+async function decryptSecretsFingerprint(secrets) {
+  const joined = secrets.join("\0");
+  let fingerprint = DECRYPT_FINGERPRINTS.get(joined);
+  if (!fingerprint) {
+    const digest = await crypto.subtle.digest("SHA-256",
+      new TextEncoder().encode("decrypt-gen-v1:" + joined));
+    fingerprint = bytesToBase64Url(new Uint8Array(digest)).slice(0, 12);
+    if (DECRYPT_FINGERPRINTS.size < 8)
+      DECRYPT_FINGERPRINTS.set(joined, fingerprint);
+  }
+  return fingerprint;
+}
 async function handleProtectedPlayback(request, sessionToken, childPath, env) {
   const backendSecret = env.PLAYBACK_BACKEND_SECRET?.trim() || "";
   if (!backendSecret && !env.PLAYBACK_SESSION_SECRET?.trim()) {
     return json({ error: "Protected playback is unavailable." }, 503);
   }
 
+  const decryptSecrets = playbackSessionDecryptSecrets(env, backendSecret);
+  const decryptGeneration = await decryptSecretsFingerprint(decryptSecrets);
   // B3-04: cheap shape check + negative cache + per-IP invalid bucket
   // before any key derivation/decrypt work. No KV.
   if (sessionToken.length < 40 || sessionToken.length > 8192 ||
-      completedCacheGet("bad-token:" + sessionToken.slice(0, 64) + ":" + sessionToken.length)) {
+      completedCacheGet("bad-token:" + decryptGeneration + ":" +
+        sessionToken.slice(0, 64) + ":" + sessionToken.length)) {
     return json({ error: "Invalid or expired playback session." }, 410,
       { "Cache-Control": "no-store" });
   }
@@ -2325,10 +2363,10 @@ async function handleProtectedPlayback(request, sessionToken, childPath, env) {
   }
   let session;
   try {
-    session = await decryptPlaybackSession(sessionToken,
-      playbackSessionDecryptSecrets(env, backendSecret));
+    session = await decryptPlaybackSession(sessionToken, decryptSecrets);
   } catch (_) {
-    completedCacheSet("bad-token:" + sessionToken.slice(0, 64) + ":" + sessionToken.length, true, 60000);
+    completedCacheSet("bad-token:" + decryptGeneration + ":" +
+        sessionToken.slice(0, 64) + ":" + sessionToken.length, true, 60000);
     const nowMs = Date.now();
     const prior = INVALID_TOKEN_COUNTS.get(invalidIp);
     if (INVALID_TOKEN_COUNTS.size < 4096 || prior) {
@@ -2360,7 +2398,14 @@ async function handleProtectedPlayback(request, sessionToken, childPath, env) {
   let networkMismatch = false;
   if (session.n) {
     const currentNetwork = await playbackNetworkHash(request, env);
-    networkMismatch = Boolean(currentNetwork && currentNetwork !== session.n);
+    // Checklist #20: an unknown current network no longer counts as a
+    // match. Soft mode only shrinks budgets; hard mode
+    // (PLAYBACK_BIND_IP=1, operator opt-in) fails closed, so a proxy
+    // stripping the client IP cannot bypass the bind. Device binding
+    // stays partial: Media3/Shaka/mpv segment requests cannot all
+    // carry an installation header yet, so network is the bindable
+    // signal that works for old APKs unchanged.
+    networkMismatch = !currentNetwork || currentNetwork !== session.n;
     if (networkMismatch && env.PLAYBACK_BIND_IP === '1') {
       return json({ error: "Playback session network mismatch. Reload the stream list." }, 403,
         { "Cache-Control": "no-store" });
@@ -3087,12 +3132,18 @@ function playbackSessionSecret(env, backendSecret) {
   return env?.PLAYBACK_SESSION_SECRET?.trim() || backendSecret;
 }
 function playbackSessionDecryptSecrets(env, backendSecret) {
-  // B3-03: after gateway rotation is verified, set
-  // PLAYBACK_SESSION_LEGACY_DECRYPT=0 to stop accepting sessions minted
-  // under the legacy gateway secret (max 2h old) and end dual-accept on
-  // the session side without waiting for the legacy DB row deletion.
-  const legacy = env?.PLAYBACK_SESSION_LEGACY_DECRYPT === '0'
-    ? null : backendSecret;
+  // B3-03/#74: dual-accept now ends by default. Once a dedicated
+  // PLAYBACK_SESSION_SECRET is set, sessions minted under the legacy
+  // gateway secret are accepted only during an explicit grace window
+  // (PLAYBACK_SESSION_LEGACY_DECRYPT=1, set it before rotating and
+  // remove it after the 2h session TTL). With no dedicated secret the
+  // gateway secret IS the mint secret, so it must stay accepted or
+  // every session breaks; that state ends by setting the dedicated
+  // secret (ops), not by code alone.
+  const dedicated = env?.PLAYBACK_SESSION_SECRET?.trim();
+  const legacy = !dedicated ||
+      env?.PLAYBACK_SESSION_LEGACY_DECRYPT === '1'
+    ? backendSecret : null;
   return [...new Set([
     env?.PLAYBACK_SESSION_SECRET?.trim(),
     legacy,
@@ -3210,7 +3261,19 @@ function isRelayedRequest(request) {
 }
 const RELAY_NONCES = new Map();
 let relayHmacKeyCache = null;
-async function signedRelayClientIp(request, env) {
+// One verification per request: the nonce is single-use, so the
+// several callers in one request (network bind, limiter, budget)
+// must share the first result instead of replay-rejecting each other.
+const RELAY_VERIFY_CACHE = new WeakMap();
+function signedRelayClientIp(request, env) {
+  let pending = RELAY_VERIFY_CACHE.get(request);
+  if (!pending) {
+    pending = verifySignedRelayClientIp(request, env);
+    RELAY_VERIFY_CACHE.set(request, pending);
+  }
+  return pending;
+}
+async function verifySignedRelayClientIp(request, env) {
   const secret = env?.RELAY_SIGNING_SECRET?.trim();
   if (!secret || !isRelayedRequest(request)) return null;
   const ip = request.headers.get("X-NCA-Relay-Client-IP")?.trim() || "";
@@ -3220,22 +3283,22 @@ async function signedRelayClientIp(request, env) {
   if (!ip || ip.length > 64 || !/^\d{10}$/.test(ts) ||
       !/^[a-f0-9]{64}$/.test(signature)) return null;
   // B3-24: v2 binds method+path+nonce, 60s window, nonce replay cache.
-  // Legacy ip.ts (180s) accepted only during relay rollout.
+  // #74: the legacy ip.ts form (180s, replayable inside its window)
+  // is closed by default; the relay has sent v2 only since B3-24.
+  // RELAY_LEGACY_SIGNATURE=1 reopens it for a rollback window only.
   const age = Math.abs(Date.now() / 1000 - Number(ts));
   let message;
+  let nonceKey = null;
   if (/^[a-f0-9]{24}$/.test(nonce)) {
     if (age > 60) return null;
-    const nonceKey = nonce + ":" + ts;
+    nonceKey = nonce + ":" + ts;
     if (RELAY_NONCES.has(nonceKey)) return null;
-    if (RELAY_NONCES.size >= 4096) {
-      for (const [k, until] of RELAY_NONCES) if (until <= Date.now()) RELAY_NONCES.delete(k);
-      if (RELAY_NONCES.size >= 4096) return null;
-    }
-    RELAY_NONCES.set(nonceKey, Date.now() + 120000);
     message = ["v2", request.method, new URL(request.url).pathname, ip, ts, nonce].join(".");
-  } else {
+  } else if (env?.RELAY_LEGACY_SIGNATURE === '1') {
     if (age > 180) return null;
     message = ip + "." + ts;
+  } else {
+    return null;
   }
   if (!relayHmacKeyCache || relayHmacKeyCache.secret !== secret) {
     relayHmacKeyCache = { secret, key: await crypto.subtle.importKey("raw",
@@ -3248,7 +3311,18 @@ async function signedRelayClientIp(request, env) {
     (byte) => byte.toString(16).padStart(2, "0")).join("");
   let diff = 0;
   for (let i = 0; i < 64; i++) diff |= expected.charCodeAt(i) ^ signature.charCodeAt(i);
-  return diff === 0 ? ip : null;
+  if (diff !== 0) return null;
+  // Record the nonce only after the HMAC verifies, so forged requests
+  // cannot burn a legitimate relay nonce.
+  if (nonceKey) {
+    if (RELAY_NONCES.size >= 4096) {
+      for (const [k, until] of RELAY_NONCES) if (until <= Date.now()) RELAY_NONCES.delete(k);
+      if (RELAY_NONCES.size >= 4096) return null;
+    }
+    if (RELAY_NONCES.has(nonceKey)) return null;
+    RELAY_NONCES.set(nonceKey, Date.now() + 120000);
+  }
+  return ip;
 }
 async function relayAuthAccount(request) {
   try {

@@ -177,3 +177,93 @@ test('follow-up migration scopes read RPCs, leases maintenance, hashes FCM token
   assert.ok(/claim_maintenance_lease/.test(scoreSync));
   assert.ok(/release_maintenance_lease/.test(scoreSync));
 });
+
+test('#40 legacy ClearKey inline rollback is closed even if env set', async () => {
+  const rows = await mod.protectedClientLinks([{
+    id: 'line-legacy', label: 'HD', stream_type: 'dash',
+    stream_url: 'https://media.example.com/live.mpd', referer: '', origin: '',
+    key_id: 'a'.repeat(32), key_data: 'b'.repeat(32),
+    use_webview: false, is_active: true, priority: 1,
+  }], { ...env, LEGACY_CLEARKEY_INLINE: '1' }, 'https://api.example.org');
+  assert.equal(rows[0].key_data, null);
+  assert.ok(rows[0].clearkey_license_url);
+});
+
+test('#20 IPv6 /64 bind expands :: and hard mode fails closed on unknown IP', async () => {
+  const mint = new Request('https://api.example.org/matches/x/streams',
+    { headers: { 'CF-Connecting-IP': '2001:db8:1:2::10' } });
+  const rows = await mod.protectedClientLinks([{
+    id: 'line-v6', label: 'HD', stream_type: 'dash',
+    stream_url: 'https://media.example.com/live.mpd', referer: '', origin: '',
+    key_id: 'a'.repeat(32), key_data: 'b'.repeat(32),
+    use_webview: false, is_active: true, priority: 1,
+  }], env, 'https://api.example.org', mint);
+  const url = rows[0].clearkey_license_url;
+  const hard = { ...env, PLAYBACK_BIND_IP: '1' };
+  const same = await worker.fetch(new Request(url,
+    { headers: { 'CF-Connecting-IP': '2001:0db8:0001:0002:ffff::99' } }), hard, {});
+  assert.equal(same.status, 200, 'same /64 in expanded form passes');
+  const unknown = await worker.fetch(new Request(url), hard, {});
+  assert.equal(unknown.status, 403, 'unknown network must not bypass hard bind');
+  const unknownSoft = await worker.fetch(new Request(url), env, {});
+  assert.equal(unknownSoft.status, 200, 'soft bind keeps old clients working');
+});
+
+test('#74 legacy session decrypt ends by default once dedicated secret set', async () => {
+  const rows = await mod.protectedClientLinks([{
+    id: 'line-legacy-session', label: 'HD', stream_type: 'dash',
+    stream_url: 'https://media.example.com/live.mpd', referer: '', origin: '',
+    key_id: 'a'.repeat(32), key_data: 'b'.repeat(32),
+    use_webview: false, is_active: true, priority: 1,
+  }], env, 'https://api.example.org');
+  const url = rows[0].clearkey_license_url;
+  const dedicated = { ...env, PLAYBACK_SESSION_SECRET: 'dedicated-fixture' };
+  assert.equal((await worker.fetch(new Request(url), dedicated, {})).status,
+    410, 'legacy-minted session rejected after dedicated secret set');
+  assert.equal((await worker.fetch(new Request(url),
+    { ...dedicated, PLAYBACK_SESSION_LEGACY_DECRYPT: '1' }, {})).status,
+    200, 'explicit grace window still opens legacy sessions');
+});
+
+test('#74 signed relay v2 verifies once per request, replay and v1 rejected', async () => {
+  const { createHmac } = await import('node:crypto');
+  const relayEnv = { ...env, RELAY_SIGNING_SECRET: 'relay-fixture',
+    PLAYBACK_BIND_IP: '1' };
+  const mint = new Request('https://api.example.org/matches/x/streams',
+    { headers: { 'CF-Connecting-IP': '203.0.113.10' } });
+  const rows = await mod.protectedClientLinks([{
+    id: 'line-relay', label: 'HD', stream_type: 'dash',
+    stream_url: 'https://media.example.com/live.mpd', referer: '', origin: '',
+    key_id: 'a'.repeat(32), key_data: 'b'.repeat(32),
+    use_webview: false, is_active: true, priority: 1,
+  }], relayEnv, 'https://api.example.org', mint);
+  const url = rows[0].clearkey_license_url;
+  const path = new URL(url).pathname;
+  const signed = (nonce) => {
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig = createHmac('sha256', 'relay-fixture')
+      .update(['v2', 'GET', path, '203.0.113.10', ts, nonce].join('.'))
+      .digest('hex');
+    return new Request(url, { headers: {
+      'CF-Connecting-IP': '198.51.100.1', 'User-Agent': 'NCA-Relay/1.0',
+      'X-NCA-Relay': 'vercel', 'X-NCA-Relay-Client-IP': '203.0.113.10',
+      'X-NCA-Relay-Ts': ts, 'X-NCA-Relay-Nonce': nonce,
+      'X-NCA-Relay-Signature': sig } });
+  };
+  assert.equal((await worker.fetch(signed('a'.repeat(24)), relayEnv, {})).status,
+    200, 'v2 signed relay IP satisfies the hard bind');
+  assert.equal((await worker.fetch(signed('a'.repeat(24)), relayEnv, {})).status,
+    403, 'nonce replay across requests is rejected');
+  const ts = String(Math.floor(Date.now() / 1000));
+  const v1 = new Request(url, { headers: {
+    'CF-Connecting-IP': '198.51.100.1', 'User-Agent': 'NCA-Relay/1.0',
+    'X-NCA-Relay': 'vercel', 'X-NCA-Relay-Client-IP': '203.0.113.10',
+    'X-NCA-Relay-Ts': ts,
+    'X-NCA-Relay-Signature': createHmac('sha256', 'relay-fixture')
+      .update('203.0.113.10.' + ts).digest('hex') } });
+  assert.equal((await worker.fetch(v1, relayEnv, {})).status, 403,
+    'legacy v1 relay signature closed by default');
+  assert.equal((await worker.fetch(v1.clone(),
+    { ...relayEnv, RELAY_LEGACY_SIGNATURE: '1' }, {})).status, 200,
+    'explicit rollback flag reopens v1');
+});

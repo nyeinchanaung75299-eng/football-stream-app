@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 const htmlPath = fileURLToPath(new URL('../user_app/web/index.html', import.meta.url));
-const html = readFileSync(htmlPath, 'utf8');
+const html = readFileSync(htmlPath, 'utf8') +
+  readFileSync(new URL('../user_app/web/player.css', import.meta.url), 'utf8');
 const playerJs = readFileSync(new URL('../user_app/web/player.js', import.meta.url), 'utf8');
 const playerScript = playerJs.match(/(\(\(\) => \{[\s\S]*\}\)\(\);)/)?.[1];
 assert.ok(playerScript, 'The shared browser player must remain extractable from player.js');
@@ -289,7 +290,7 @@ test('a failed active route reconnects the same line and ignores the old decoder
 test('viewer home keeps web player hidden until WATCH is explicitly requested', async () => {
   // Regression: portrait @media once set display:flex even when .open was absent.
   // It obscured the entire Flutter home on a cold Chrome/Safari page load.
-  const css=html.match(/<style id="nca-reference-player-style">([\s\S]*?)<\/style>/)?.[1]||'';
+  const css=html; // #10: player CSS lives in player.css, appended above
   assert.match(html, /id="football-player-overlay" aria-hidden="true"/);
   assert.match(html, /#football-player-overlay\{display:none;/);
   assert.match(css, /#football-player-overlay\.open:not\(\.ios-native-mode\)\s*\{\s*display:flex/);
@@ -333,7 +334,7 @@ test('settings show accessible Back and Close; closing never stops video', async
 });
 
 test('all Safari web players have fullscreen in header with Fit and Rotate', async () => {
-  const css=html.match(/<style id="nca-reference-player-style">([\s\S]*?)<\/style>/)?.[1]||'';
+  const css=html; // #10: player CSS lives in player.css, appended above
   const header=html.slice(
     html.indexOf('<div id="football-player-topbar">'),
     html.indexOf('<div id="football-player-menu"')
@@ -373,7 +374,7 @@ test('top aligned portrait player uses Fit by default and cycles Fit Full Zoom o
 });
 
 test('compact player toolbar and bottom controls show de-duplicated provider lines', async () => {
-  const css=html.match(/<style id="nca-reference-player-style">([\s\S]*?)<\/style>/)?.[1]||'';
+  const css=html; // #10: player CSS lives in player.css, appended above
   assert.match(html,/id="football-player-close"[^>]*aria-label="Back"[^>]*>←<\/button>/);
   assert.match(html,/id="football-player-rotate"[^>]*aria-label="Rotate video"[^>]*><svg/);
   assert.doesNotMatch(playerScript,/rotateButton\.textContent\s*=/);

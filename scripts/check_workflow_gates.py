@@ -118,6 +118,16 @@ def problems() -> tuple[list[str], list[str]]:
     for name in PR_TRIGGER_WORKFLOWS:
         if "pull_request:" not in files.get(name, ""):
             found.append(f"{name} has no pull_request trigger (Q2-06/W-44/T28)")
+    # Required branch-protection contexts (apply_branch_protection.py)
+    # must still be real job names, or enabling protection would block
+    # every PR on a check that never reports (Q3-3).
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import apply_branch_protection
+
+    for context in apply_branch_protection.missing_contexts(ROOT):
+        found.append(
+            f"required status context {context!r} is not a workflow job name"
+        )
     verify = files.get("verify-apps.yml", "")
     if "name: Verify Apps" not in verify:
         found.append("PR gate workflow is not named 'Verify Apps' (Q2-30)")

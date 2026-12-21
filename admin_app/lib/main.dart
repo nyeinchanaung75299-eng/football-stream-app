@@ -80,7 +80,8 @@ Future<void> main() async {
   runApp(const FootballAdminApp());
   unawaited(VpnRoute.initialize());
   unawaited(_loadTheme());
-  unawaited(AdminSettings.instance.load().catchError((_) {}));
+  unawaited(AdminSettings.instance.load().catchError(
+      (Object e, StackTrace s) => logCaughtError('admin settings load', e, s)));
   unawaited(AnalyticsService.initialize());
 }
 
@@ -154,7 +155,11 @@ Future<void> _initializeBackendOnce() async {
     );
     if (preferences != null) {
       try {
-        unawaited(preferences.setString(routeKey, url).catchError((_) => false));
+        unawaited(preferences.setString(routeKey, url).catchError(
+            (Object e, StackTrace s) {
+          logCaughtError('admin auth route save', e, s);
+          return false;
+        }));
       } catch (error, stack) {
         logCaughtError('main', error, stack);
         // A storage failure must not delay a verified Admin Auth route.

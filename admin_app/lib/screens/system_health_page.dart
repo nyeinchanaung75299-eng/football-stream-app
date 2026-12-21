@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../network_endpoints.dart';
 import '../services/system_monitor_service.dart';
 import '../services/admin_improvements.dart';
 import '../services/myanmar_time.dart';
@@ -325,17 +326,8 @@ String _timingLabel(Map row) => switch (row['event']) {
       _ => 'Measured duration',
     };
 
-const _viewerTabLabels = {
-  'live': 'Live',
-  'live2': 'Live 2',
-  'soco': 'Soco',
-  'yyzb': 'YYZB',
-  'cola': 'ColaTV',
-  'fawa': 'Fawa',
-  'channels': 'Channels',
-  'hl': 'HL',
-  'combat': 'Combat Sports',
-};
+// #39: shared Cola/Fawa/... display names (nca_shared).
+const _viewerTabLabels = sourceDisplayNames;
 
 class _ServiceCard extends StatelessWidget {
   const _ServiceCard({required this.service});
