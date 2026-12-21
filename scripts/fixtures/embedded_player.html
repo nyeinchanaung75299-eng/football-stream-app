@@ -510,9 +510,19 @@
     #football-player-menu.settings-open .football-menu-item-label{font-size:13px;line-height:1.4;white-space:normal}
     #football-player-menu.settings-open .football-menu-item-sub{font-size:11.5px;line-height:1.4;white-space:normal}
     #football-player-menu.settings-open .nca-settings-tabs .football-control{min-height:44px;font-size:11px;line-height:1.35}
-    #football-player-overlay #football-player-video-wrap .football-line-chip{min-height:48px}
-    #football-player-overlay #football-player-video-wrap .football-line-chip-label{font-size:12px;line-height:1.4;white-space:normal}
-    #football-player-overlay #football-player-video-wrap .football-line-chip-meta{font-size:11px;line-height:1.4}
+    /* Single compact Change-line row: no double frame/gradient layer and
+       clear of the playback footer below it. */
+    #football-player-overlay #football-player-video-wrap > #football-player-line-rail{
+      bottom:46px!important;padding:0 8px!important;background:transparent!important}
+    #football-player-overlay #football-player-video-wrap .football-line-chip{
+      min-height:34px;height:34px;padding:0 10px;border-radius:8px;box-shadow:none}
+    #football-player-overlay #football-player-video-wrap .football-line-chip.current{box-shadow:none}
+    #football-player-overlay #football-player-video-wrap .football-line-chip-copy{
+      display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap}
+    #football-player-overlay #football-player-video-wrap .football-line-chip-label{
+      font-size:11.5px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #football-player-overlay #football-player-video-wrap .football-line-chip-meta{
+      margin-top:0;font-size:10.5px;line-height:1.2;white-space:nowrap}
     #football-player-custom-controls.controls-hidden{opacity:0;visibility:hidden}
     #football-player-overlay button:focus-visible,
     #football-player-overlay input:focus-visible{

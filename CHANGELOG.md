@@ -15,6 +15,10 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Viewer 9.8.41
+
+- Player Change-line chip is now one compact row, clear of playback controls (no double frame/overlap).
+
 ## Viewer 9.8.40
 
 - Channels logos no longer stretched: decode by width only (aspect
