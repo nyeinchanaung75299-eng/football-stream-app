@@ -128,6 +128,36 @@ def get_json(stage, url, headers, opener=None, sleep=time.sleep):
     raise SystemExit(f"Public feed: {stage} {last_reason} after 3 attempts")
 
 
+def fetch_github_oidc_token(environ, opener=None):
+    """Return a GitHub Actions OIDC JWT for public-feed-lines, or None.
+
+    The runner exposes ACTIONS_ID_TOKEN_REQUEST_URL/TOKEN when the job has
+    id-token: write. The function verifies the JWT against GitHub's JWKS
+    and this repo/workflow claims, so no shared secret pairing is needed.
+    """
+    request_url = (environ.get("ACTIONS_ID_TOKEN_REQUEST_URL") or "").strip()
+    request_token = (environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN") or "").strip()
+    if not request_url or not request_token:
+        return None
+    parsed = urllib.parse.urlparse(request_url)
+    if parsed.scheme != "https" or not (parsed.hostname or "").endswith(
+        ".actions.githubusercontent.com"
+    ):
+        raise SystemExit("Public feed: OIDC request URL host is not allowlisted")
+    separator = "&" if parsed.query else "?"
+    url = request_url + separator + "audience=nca-feed-sync"
+    payload = get_json(
+        "github-oidc", url,
+        {"Accept": "application/json",
+         "Authorization": f"Bearer {request_token}"},
+        opener,
+    )
+    token = payload.get("value") if isinstance(payload, dict) else None
+    if not token or not isinstance(token, str):
+        raise SystemExit("Public feed: OIDC token response had no value")
+    return token
+
+
 def get_rows(stage, url, headers, opener=None):
     rows = []
     for page in range(MAX_PAGES):
@@ -225,11 +255,16 @@ def main(argv=None, environ=None, opener=None):
         "Accept": "application/json",
         "User-Agent": "football-stream-public-feed/5.0",
     }
-    # Optional shared secret for public-feed-lines (Backend-7). Set the same
-    # value as the FEED_SYNC_SECRET function secret and workflow secret.
+    # public-feed-lines auth: GitHub OIDC (primary, no shared secret) or a
+    # paired FEED_SYNC_SECRET when configured. Only the backup call carries
+    # either proof; REST reads keep the plain publishable-key headers.
+    backup_headers = dict(headers)
     feed_secret = environ.get("FEED_SYNC_SECRET", "").strip()
     if feed_secret:
-        headers["x-feed-sync-secret"] = feed_secret
+        backup_headers["x-feed-sync-secret"] = feed_secret
+    oidc_token = fetch_github_oidc_token(environ, opener)
+    if oidc_token:
+        backup_headers["x-feed-sync-oidc"] = oidc_token
 
     match_params = {
         "select": MATCH_SELECT,
@@ -260,7 +295,7 @@ def main(argv=None, environ=None, opener=None):
             "data": pool.submit(get_rows, "featured matches", match_url, headers, opener),
             "counts": pool.submit(get_rows, "stream counts", counts_url, headers, opener),
             "backup": pool.submit(get_json, "public-feed-lines",
-                                  supabase_url + "/functions/v1/public-feed-lines", headers, opener),
+                                  supabase_url + "/functions/v1/public-feed-lines", backup_headers, opener),
         }
         data = futures["data"].result()
         counts = futures["counts"].result()

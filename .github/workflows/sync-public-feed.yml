@@ -8,6 +8,7 @@ on:
       - ".github/workflows/sync-public-feed.yml"
       - "scripts/sync_public_feed.py"
       - "supabase/functions/public-feed-lines/index.ts"
+      - "supabase/functions/_shared/github_oidc.mjs"
       - "user_app/lib/screens/home_page.dart"
       - "user_app/lib/screens/source_browser_page.dart"
       - "admin_app/lib/screens/soco_import_page.dart"
@@ -25,6 +26,7 @@ on:
 permissions:
   contents: write
   actions: write
+  id-token: write # OIDC proof for public-feed-lines (no shared secret)
 
 concurrency:
   group: feed-writers # Q3-7: one group for every feed-branch writer
