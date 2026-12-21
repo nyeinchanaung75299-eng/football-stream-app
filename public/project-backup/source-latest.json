@@ -1,8 +1,8 @@
 {
-  "source_commit": "6bf2ba0085ef1f400d5889b3a3bbe570cd6af91a",
-  "filename": "NCA-project-source-6bf2ba0085ef.zip",
-  "size_bytes": 7463701,
-  "sha256": "81d78d43c0c16396191a2341e557b57cefc53d6bb660b70652dd8c8d1db6505e",
+  "source_commit": "afef39d0b9e29f992f82d2691be5d2c5f7148e9b",
+  "filename": "NCA-project-source-afef39d0b9e2.zip",
+  "size_bytes": 7463819,
+  "sha256": "14ff6657be4459edcd5de46f16f3bdd682b78bc5c8992360295c5d72ba81cbc0",
   "scope": "source-and-recovery-instructions",
-  "generated_at": "2026-12-21T14:55:26.966340+00:00"
+  "generated_at": "2026-12-21T15:03:11.164291+00:00"
 }
