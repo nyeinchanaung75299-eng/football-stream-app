@@ -13,7 +13,6 @@ import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../analytics_service.dart';
-import '../network_endpoints.dart';
 import '../football_english.dart';
 import '../services/manual_source_url.dart';
 import '../services/admin_web_source_cache.dart';
