@@ -644,7 +644,7 @@ test('W3-15 single-line MPD streams before EOF and rewrites origins', async () =
     assert.equal(first.done, false);
     const head = new TextDecoder().decode(first.value);
     assert.ok(head.includes(origin + '/p/tok/'), head.slice(0, 200));
-    assert.ok(!head.includes(worker));
+    assert.ok(!head.includes(new URL(worker).hostname));
     release();
     let rest = '';
     for (;;) {
@@ -653,7 +653,7 @@ test('W3-15 single-line MPD streams before EOF and rewrites origins', async () =
       rest += new TextDecoder().decode(value);
     }
     assert.ok((head + rest).includes(origin + '/p/tok2/'));
-    assert.ok(!(head + rest).includes(worker));
+    assert.ok(!(head + rest).includes(new URL(worker).hostname));
   });
 });
 

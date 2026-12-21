@@ -106,7 +106,7 @@ function apkFetcher({ cachedSend }) {
         return Response.json([{ file_id: "stale-id" }]);
       return new Response(null, { status: 204 });
     }
-    if (href.includes("api.telegram.org")) {
+    if (new URL(href).hostname === "api.telegram.org") {
       const isForm = init.body instanceof FormData;
       if (!isForm) return cachedSend();
       return Response.json({ ok: true,
