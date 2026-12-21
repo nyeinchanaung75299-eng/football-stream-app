@@ -65,7 +65,7 @@ jobs:
             // the whole history. Latest-run/latest-success/open-PR
             // protection below still applies within this set, so a dormant
             // workflow keeps its newest run; newer runs are never candidates.
-            const createdBefore = new Date(cutoff).toISOString().slice(0, 10);
+            const createdBefore = new Date(cutoff).toISOString();
             const runs = await github.paginate(
               github.rest.actions.listWorkflowRunsForRepo,
               { owner, repo, per_page: 100, created: `<${createdBefore}` },
