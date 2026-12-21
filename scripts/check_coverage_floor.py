@@ -69,7 +69,7 @@ MINIMUM_FLOORS = {"admin_app": 46.0, "user_app": 46.0, "nca_shared": 20.0}
 def validate_floors(floors: dict) -> None:
     for app, minimum in MINIMUM_FLOORS.items():
         value = floors.get(app)
-        if not isinstance(value, (int, float)) or value < minimum:
+        if not isinstance(value, int | float) or value < minimum:
             raise CoverageError(
                 f"coverage floor for {app} is {value!r}, below the "
                 f"committed minimum {minimum}% (Q3-16); raise tests, "

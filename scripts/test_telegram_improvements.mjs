@@ -32,7 +32,7 @@ function viewerFixture({ kickoff = "2026-11-06T12:10:00Z" } = {}) {
   const fetcher = async (url, init = {}) => {
     const href = String(url), method = init.method || "GET";
     const body = init.body ? JSON.parse(init.body) : null;
-    if (href.includes("api.telegram.org")) {
+    if (new URL(href).hostname === "api.telegram.org") {
       sent.push(body);
       return Response.json({ ok: true, result: {} });
     }
@@ -176,7 +176,7 @@ function viewerBotFixture() {
     is_live: true, is_finished: false, home_score: 1, away_score: 0 };
   const fetcher = async (url, init = {}) => {
     const href = String(url);
-    if (href.includes("api.telegram.org")) {
+    if (new URL(href).hostname === "api.telegram.org") {
       sent.push({ method: href.split("/").at(-1),
         body: JSON.parse(init.body) });
       return Response.json({ ok: true, result: {} });
@@ -235,7 +235,7 @@ function adminFixture({ lines = [], matches = [], sendStatus = 200,
   const fetcher = async (url, init = {}) => {
     const href = String(url), method = init.method || "GET";
     const body = init.body ? JSON.parse(init.body) : null;
-    if (href.includes("api.telegram.org")) {
+    if (new URL(href).hostname === "api.telegram.org") {
       sent.push({ method: href.split("/").at(-1), body });
       return sendStatus === 200
         ? Response.json({ ok: true, result: { message_id: 1 } })

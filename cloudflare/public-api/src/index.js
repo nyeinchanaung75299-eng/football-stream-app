@@ -72,7 +72,7 @@ async function loadAppControls(env) {
     const key = env?.SUPABASE_PUBLISHABLE_KEY?.trim();
     if (base && key) {
       const {data} = await fetchJsonWithTimeout(
-        base.replace(/\/+$/,'') + '/rest/v1/rpc/get_app_controls',
+        base.replace(/\/$/,'') + '/rest/v1/rpc/get_app_controls',
         {method:'POST',headers:{apikey:key,Accept:'application/json',
           'Content-Type':'application/json'},body:'{}'}, 4000);
       if (data && typeof data === 'object' &&
@@ -151,7 +151,7 @@ async function handleLineReport(request, env) {
     .map((b) => b.toString(16).padStart(2,'0')).join('');
   try {
     const {data} = await fetchJsonWithTimeout(
-      base.replace(/\/+$/,'') + '/rest/v1/rpc/submit_line_report',
+      base.replace(/\/$/,'') + '/rest/v1/rpc/submit_line_report',
       {method:'POST',headers:{apikey:key,Accept:'application/json',
         'Content-Type':'application/json'},
        body:JSON.stringify({p_secret:secret,p_reporter_hash:reporterHash,
@@ -601,7 +601,7 @@ async function handleRepositorySource(request,env,publicOrigin,streamsOnly){
   }
   const rpc=paging?'get_repository_catalog_page_for_gateway':'get_repository_metadata_for_gateway';
   const argumentsForRpc=paging?{p_date:date,p_limit:Number(limit),p_offset:Number(offset),p_secret:secret}:{p_entry_id:entry,p_secret:secret};
-  const {data}=await fetchJsonWithTimeout(base.replace(/\/+$/,'')+'/rest/v1/rpc/'+rpc,{
+  const {data}=await fetchJsonWithTimeout(base.replace(/\/$/,'')+'/rest/v1/rpc/'+rpc,{
    method:'POST',headers:{apikey:key,Accept:'application/json','Content-Type':'application/json'},
    body:JSON.stringify(argumentsForRpc)},METADATA_TIMEOUT_MS);
   if(streamsOnly){

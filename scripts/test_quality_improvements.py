@@ -8,8 +8,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import apply_branch_protection
 import backup_manifest_filename
-import version_code
 import check_coverage_floor
+import version_code
 import write_mobile_ci_status
 
 

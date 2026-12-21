@@ -9,7 +9,7 @@ ADMIN_ONLY_RELEASE)
 import json
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -29,7 +29,7 @@ def status_payload(env: dict) -> dict:
             "NCA-Admin-Release-APKs",
             "NCA-Viewer-Release-APKs",
         ],
-        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": datetime.now(UTC).isoformat(),
     }
 
 

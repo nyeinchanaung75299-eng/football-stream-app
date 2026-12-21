@@ -29,7 +29,7 @@ OWNED_HOSTS = {
 # B2-40: the buyer export includes the Cloudflare Worker and Vercel relay
 # templates (transformed like everything else), so the full backend can be
 # reproduced; deployment bindings/secrets are never included.
-ALLOWED = ('admin_app/lib/', 'admin_app/web/', 'user_app/lib/', 'user_app/web/',
+ALLOWED = ('admin_app/lib/', 'admin_app/web/', 'admin_app/assets/', 'user_app/lib/', 'user_app/web/',
            'user_app/assets/', 'user_app/android_patch/', 'scripts/', 'supabase/',
            'cloudflare/', 'vercel/', 'packages/')  # packages/: nca_shared path dep
 BINARY_EXTENSIONS = {'.png', '.webp', '.jpg', '.jpeg', '.gif', '.ico', '.woff', '.woff2', '.ttf', '.otf'}  # .ttf: bundled Myanmar font (V30)

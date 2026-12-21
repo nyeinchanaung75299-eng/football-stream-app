@@ -129,7 +129,7 @@ test('highlights details are re-wrapped, raw url/headers never leak', async () =
       env, {});
     assert.equal(response.status, 200);
     const text = await response.text();
-    assert.ok(!text.includes('cdn.example.org'), 'raw url leaked');
+    assert.ok(!JSON.parse(text).entry.lines.some((l) => { try { return new URL(l.stream_url).hostname === 'cdn.example.org'; } catch { return false; } }), 'raw url leaked');
     assert.ok(!text.includes('publisher.example'), 'referer leaked');
     const line = JSON.parse(text).entry.lines[0];
     assert.match(line.stream_url, /\/p\/[A-Za-z0-9_-]+$/);

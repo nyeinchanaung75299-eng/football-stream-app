@@ -566,7 +566,7 @@ do $$ declare payload jsonb; begin
  if payload->'kill_switches'->'cola'->>'reason_en'<>'Paused' then raise exception 'Anon controls missing kill reason'; end if;
  if has_function_privilege('anon','public.set_source_kill_switch(text,boolean,text,text,timestamptz)','execute')
   or has_function_privilege('anon','public.verify_gateway_secret(text,text)','execute')
-  or has_function_privilege('anon','public.submit_line_report(text,text,text,uuid,uuid,uuid,uuid,text,text,text)','execute')
+  or has_function_privilege('anon','public.submit_line_report(text,text,text,text,text,uuid,uuid,uuid,uuid,text,text)','execute')
  then raise exception 'Improvements mutation exposed to anon'; end if;
 end $$;
 reset role;
