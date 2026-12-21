@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'error_logging.dart';
 import 'search_fuzzy.dart';
 import 'voice_recognizer_bridge.dart';
 
@@ -123,7 +124,8 @@ class VoiceSearch {
           _ => VoiceSearchStatus.unavailable,
         };
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('voice_search.web_result', error, stack);
       lastStatus = VoiceSearchStatus.unavailable;
     }
     return const [];

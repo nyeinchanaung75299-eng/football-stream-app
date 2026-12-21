@@ -125,6 +125,24 @@ void main() {
       }
     });
 
+    test('different channel number does not fuzzy-match', () {
+      expect(
+          channelMatchesProgrammeQuery(
+              {'name': 'Channel 1'}, const [], 'channel200'),
+          isFalse);
+      expect(
+          channelMatchesProgrammeQuery(
+              {'name': 'beIN Sports 2'}, const [], 'bein sports 1'),
+          isFalse);
+    });
+
+    test('substring accident does not fuzzy-match', () {
+      expect(
+          channelMatchesProgrammeQuery(
+              {'name': 'Winter Sports'}, const [], 'inter'),
+          isFalse);
+    });
+
     test('unrelated query does not fuzzy-match beIN', () {
       expect(channelMatchesProgrammeQuery(bein, const [], 'banana'), isFalse);
     });

@@ -28,7 +28,8 @@ Future<String?> recognizeSpeechWeb(String localeTag) async {
 bool get voiceSearchWebSupported {
   try {
     return _ncaVoiceSearchSupported()?.toDart ?? false;
-  } catch (_) {
+  } catch (error, stack) {
+    logCaughtError('voice_recognizer_bridge_web.supported', error, stack);
     return false;
   }
 }

@@ -133,6 +133,9 @@ double fuzzySearchScore(String heard, String candidate) {
         if (best < 0.9) best = 0.9;
         continue;
       }
+      // "inter" inside "winter" is a substring accident, not a
+      // mishearing: never let it score as a near match.
+      if (candidateToken.contains(token)) continue;
       final d = _editDistance(token, candidateToken);
       final s =
           1 -
@@ -145,7 +148,20 @@ double fuzzySearchScore(String heard, String candidate) {
     tokenTotal += best;
   }
   final tokenScore = tokenTotal / hTokens.length;
-  return flatScore > tokenScore ? flatScore : tokenScore;
+  var score = flatScore > tokenScore ? flatScore : tokenScore;
+  // A different number is a different channel: "channel 200" must not
+  // fuzzy-match "Channel 1", nor "bein sports 1" match beIN Sports 2.
+  final heardDigits =
+      RegExp(r'\d+').allMatches(h).map((m) => m.group(0)).toSet();
+  final candidateDigits =
+      RegExp(r'\d+').allMatches(c).map((m) => m.group(0)).toSet();
+  if (heardDigits.isNotEmpty &&
+      candidateDigits.isNotEmpty &&
+      heardDigits.intersection(candidateDigits).isEmpty &&
+      score > 0.5) {
+    score = 0.5;
+  }
+  return score;
 }
 
 /// Minimum score for a fuzzy hit to be shown as a nearest match.
