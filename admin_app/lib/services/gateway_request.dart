@@ -73,6 +73,8 @@ class GatewayRequest {
           'github_backup',
         }.contains(action),
       'system-monitor' => action == 'summary',
+      // Audience preview is read-only; sends stay single-attempt.
+      'viewer-notify' => action == 'preview_audience',
       _ => false,
     };
   }
