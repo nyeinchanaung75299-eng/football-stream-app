@@ -168,7 +168,7 @@
       ]
     },
     {
-      "source": "/football-stream-app/(.*\\.(?:js|wasm|png|svg|woff2?|ttf))",
+      "source": "/football-stream-app/(.*\\.(?:js|css|wasm|png|svg|woff2?|ttf))",
       "headers": [
         {
           "key": "Cache-Control",
@@ -186,7 +186,7 @@
       ]
     },
     {
-      "source": "/football-stream-app/(.*\\.(?:js|wasm|png|svg|jpe?g|webp|woff2?|ttf))",
+      "source": "/football-stream-app/(.*\\.(?:js|css|wasm|png|svg|jpe?g|webp|woff2?|ttf))",
       "has": [
         {
           "type": "query",

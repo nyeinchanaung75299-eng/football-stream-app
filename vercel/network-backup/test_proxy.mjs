@@ -158,7 +158,7 @@ test('Admin authorization stays with the original Worker and unsupported proxy t
 test('TV schedule metadata forwards through Vercel without requiring VPN access to the client Worker', async () => {
   const today = new Date().toISOString().slice(0, 10);
   await withFetch(async (url, init) => {
-    assert.equal(String(url), worker + '/tv-schedule?date=' + today + '&days=8');
+    assert.equal(String(url), worker + '/tv-schedule'); // defaults stripped
     assert.equal(init.method, 'GET');
     assert.equal(init.headers.has('Authorization'), false);
     return Response.json({ channels: [], channel_count: 0 });
@@ -530,14 +530,16 @@ test('W3-2 middleware canonicalises junk-query public GETs at the edge', async (
   assert.equal(junkHighlights.headers.get('location'), origin + '/highlights');
   assert.equal(middleware(new Request(origin + '/matches?fresh=1')), undefined);
   const today = new Date().toISOString().slice(0, 10);
-  assert.equal(middleware(new Request(origin + '/tv-schedule?date=' + today + '&days=8')), undefined);
+  // W3-2 round 2: default-valued date/days canonicalise away entirely.
+  assert.equal(middleware(new Request(origin + '/tv-schedule?date=' + today + '&days=8'))
+    .headers.get('location'), origin + '/tv-schedule');
   // W3-2: days=2 is not a guide size the Worker honours (it falls back
   // to the 8-day default), so it canonicalises away instead of forking
   // the CDN cache key; a date outside -2..+7 collapses the same way.
   assert.equal(middleware(new Request(origin + '/tv-schedule?date=' + today + '&days=2'))
-    .headers.get('location'), origin + '/tv-schedule?date=' + today);
+    .headers.get('location'), origin + '/tv-schedule');
   assert.equal(middleware(new Request(origin + '/tv-schedule?date=2020-01-01&days=8'))
-    .headers.get('location'), origin + '/tv-schedule?days=8');
+    .headers.get('location'), origin + '/tv-schedule');
   assert.equal(middleware(new Request(origin + '/highlights?action=check'))
     .headers.get('location'), origin + '/highlights');
   assert.equal(middleware(new Request(origin + '/matches', { method: 'POST', body: '{}' })), undefined);
@@ -604,7 +606,18 @@ test('W3-2 middleware strips junk values of allowlisted params', async () => {
     ['/matches?fresh=random', '/matches'],
     ['/matches?fresh=1&fresh=1', '/matches'],
     ['/tv-schedule?date=junk&days=999', '/tv-schedule'],
-    ['/tv-schedule?date=' + new Date().toISOString().slice(0, 10) + '&days=8', null],
+    ['/tv-schedule?date=' + new Date().toISOString().slice(0, 10) + '&days=8',
+      '/tv-schedule'], // defaults canonicalise away (W3-2 round 2)
+    ['/tv-schedule?days=1&fresh=1', null],
+    ['/tv-schedule?fresh=1&days=1', '/tv-schedule?days=1&fresh=1'],
+    ['/highlights?offset=20&action=catalog', '/highlights?offset=20'],
+    ['/highlights?action=catalog&offset=0', '/highlights'],
+    ['/highlights?entry_id=abc', '/highlights'],
+    ['/highlights?offset=10000', null], // Worker bound is 15000, not 5000
+    ['/sources/repository/matches?limit=500', '/sources/repository/matches'],
+    ['/sources/repository/matches?date=2020-01-01', null], // any real date
+    ['/sources/repository/matches?offset=200&limit=100',
+      '/sources/repository/matches?limit=100&offset=200'], // order sorted
     ['/channels?fresh=1', null],
     ['/highlights?metadata_only=1', '/highlights'], // B3-06 unused param stripped
     ['/matches?limit=10&offset=20', '/matches'], // B3-06 per-route allowlist
@@ -679,7 +692,7 @@ test('audit3 integration: middleware keeps highlights/source pagination, proxy s
   const { default: middleware } = await import('./middleware.js');
   // B3-06 highlights params and repository limit/offset survive the edge;
   // junk values of the same params are canonicalised away.
-  assert.equal(middleware(new Request(origin + '/highlights?action=catalog&offset=20&query=arsenal')), undefined);
+  assert.equal(middleware(new Request(origin + '/highlights?offset=20&query=arsenal')), undefined);
   assert.equal(middleware(new Request(origin + '/highlights?action=details&entry_id=dasfootball%3Aabc&refresh=1')), undefined);
   assert.equal(middleware(new Request(origin + '/sources/repository/matches?limit=100&offset=200')), undefined);
   assert.equal(middleware(new Request(origin + '/highlights?offset=99999')).headers.get('location'), origin + '/highlights');
@@ -701,7 +714,7 @@ test('audit3 integration: middleware keeps highlights/source pagination, proxy s
     assert.equal(response.status, 200);
     await response.body.cancel();
     const upstream = new URL(seen[0]);
-    assert.equal(upstream.searchParams.get('action'), 'catalog');
+    assert.equal(upstream.searchParams.has('action'), false); // default stripped
     assert.equal(upstream.searchParams.get('offset'), '20');
     assert.equal(upstream.searchParams.has('evil'), false);
     assert.equal(upstream.searchParams.has('refresh'), false);

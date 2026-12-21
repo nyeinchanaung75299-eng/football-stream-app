@@ -18,6 +18,7 @@
 - [Backend/API improvements](IMPROVEMENTS_BACKEND_API.md)
 - [Next-batch checklist gap notes](NEXT_BATCH_GAPS.md)
 - [Remaining web/backend partials](REMAIN_WEB_BACKEND.md)
+- [Web partials status](PARTIAL_WEB.md)
 - [Viewer cast/DVR/voice/widget](VIEWER_CAST_DVR_VOICE_WIDGET.md)
 - [Audit-2 remainders status](AUDIT2_REMAINDERS.md)
 - [Remaining items assessment](REMAINING_ITEMS.md) — inappwebview pin, native snapshot, dedupe, silent catches, goldens, settings, branch protection, old PRs, WAF

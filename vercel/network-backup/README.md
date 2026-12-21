@@ -29,6 +29,8 @@ failing open. Media (`/p/`) and storage bodies are byte-capped
 #76: `/p/` also has an aggregate byte budget (192MB/min per
 token+IP, refused pre-fetch once exhausted) and empty-IP
 credentialed buckets use a x2 multiplier instead of the public x8.
+Default-valued params and parameter order canonicalise too
+(W3-2 round 2, middleware + proxy mirror).
 These are per-isolate soft limits only — the hard limit is a Vercel
 Firewall/WAF rate rule on this project (dashboard, owner action):
 rate-limit by IP on `/matches`, `/channels`, `/highlights`,

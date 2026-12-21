@@ -16,7 +16,10 @@ class _ChannelPlaybackFrameState extends State<ChannelPlaybackFrame> {
   late final JSFunction listener;
   @override
   void initState(){super.initState();listener=((web.MessageEvent event){
-    if(frame==null||event.source!=frame!.contentWindow)return;
+    // W3-17: Blob document inherits this origin; require both the exact
+    // frame window and our own origin before trusting any message.
+    if(frame==null||event.source!=frame!.contentWindow||
+        event.origin!=web.window.location.origin)return;
     final data=event.data.dartify();
     if(data is Map){
       final row=Map<String,dynamic>.from(data);

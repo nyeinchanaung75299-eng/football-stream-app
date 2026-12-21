@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 // Backend-3/4/5/9/25 regression checks against the public Worker.
 const source = readFileSync(
   new URL('../cloudflare/public-api/src/index.js', import.meta.url), 'utf8')
-  + '\nexport { protectedClientLinks };\n';
+  + '\nexport { protectedClientLinks, playbackNetwork, playbackNetworkMatches, signedRelayClientIp };\n';
 const mod = await import(
   'data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 const worker = mod.default;
@@ -266,4 +266,86 @@ test('#74 signed relay v2 verifies once per request, replay and v1 rejected', as
   assert.equal((await worker.fetch(v1.clone(),
     { ...relayEnv, RELAY_LEGACY_SIGNATURE: '1' }, {})).status, 200,
     'explicit rollback flag reopens v1');
+});
+
+test('playback network bind: IPv6 /64, mapped IPv4, legacy v1 hash (B3-19)', async () => {
+  // Same /64 in different compression/host forms is one network.
+  assert.equal(mod.playbackNetwork('2001:db8:1:2::1'),
+    mod.playbackNetwork('2001:0db8:0001:0002:ffff::99'));
+  assert.notEqual(mod.playbackNetwork('2001:db8:1:2::1'),
+    mod.playbackNetwork('2001:db8:1:3::1'));
+  assert.equal(mod.playbackNetwork('::ffff:203.0.113.10'),
+    mod.playbackNetwork('203.0.113.99'));
+  assert.equal(mod.playbackNetwork('999.0.113.10'), '');
+  assert.equal(mod.playbackNetwork('2001:db8:::1'), '');
+  // A v1 (unsalted, pre-deploy) session hash still matches its network
+  // and only its network, so hard bind does not 403 in-flight tokens.
+  const legacyDigest = await crypto.subtle.digest('SHA-256',
+    new TextEncoder().encode('playback-network-v1:203.0.113.0/24'));
+  const legacy = Buffer.from(legacyDigest).toString('base64url').slice(0, 22);
+  const same = new Request('https://api.example.org/p/x',
+    { headers: { 'CF-Connecting-IP': '203.0.113.55' } });
+  const other = new Request('https://api.example.org/p/x',
+    { headers: { 'CF-Connecting-IP': '198.51.100.55' } });
+  assert.equal(await mod.playbackNetworkMatches(same, env, legacy), true);
+  assert.equal(await mod.playbackNetworkMatches(other, env, legacy), false);
+  // IPv6 mint/playback through the license endpoint under hard bind.
+  const mint6 = new Request('https://api.example.org/matches/x/streams',
+    { headers: { 'CF-Connecting-IP': '2001:db8:1:2::1' } });
+  const rows = await mod.protectedClientLinks([{
+    id: 'line-bind6', label: 'HD', stream_type: 'dash',
+    stream_url: 'https://media.example.com/live.mpd', referer: '', origin: '',
+    key_id: 'a'.repeat(32), key_data: 'b'.repeat(32),
+    use_webview: false, is_active: true, priority: 1,
+  }], env, 'https://api.example.org', mint6);
+  const same64 = await worker.fetch(new Request(rows[0].clearkey_license_url,
+    { headers: { 'CF-Connecting-IP': '2001:db8:1:2:ffff::99' } }),
+    { ...env, PLAYBACK_BIND_IP: '1' }, {});
+  assert.equal(same64.status, 200, 'same IPv6 /64 passes the hard bind');
+});
+
+test('signed relay IP verifies once per request, nonce still single-use', async () => {
+  const relayEnv = { ...env, RELAY_SIGNING_SECRET: 'relay-fixture-secret' };
+  const ts = String(Math.floor(Date.now() / 1000));
+  const nonce = 'b'.repeat(24); // distinct from the #74 test nonce above
+  const path = '/matches/x/streams';
+  const key = await crypto.subtle.importKey('raw',
+    new TextEncoder().encode('relay-fixture-secret'),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(
+    ['v2', 'GET', path, '203.0.113.10', ts, nonce].join('.')));
+  const signature = Buffer.from(mac).toString('hex');
+  const make = () => new Request('https://api.example.org' + path, {
+    headers: {
+      'User-Agent': 'NCA-Relay/1.0', 'X-NCA-Relay': 'vercel',
+      'X-NCA-Relay-Client-IP': '203.0.113.10', 'X-NCA-Relay-Ts': ts,
+      'X-NCA-Relay-Nonce': nonce, 'X-NCA-Relay-Signature': signature,
+      'CF-Connecting-IP': '192.0.2.1',
+    },
+  });
+  const request = make();
+  assert.equal(await mod.signedRelayClientIp(request, relayEnv), '203.0.113.10');
+  assert.equal(await mod.signedRelayClientIp(request, relayEnv), '203.0.113.10',
+    'second lookup in the same request must not eat its own nonce');
+  assert.equal(await mod.signedRelayClientIp(make(), relayEnv), null,
+    'a different request replaying the nonce is still rejected');
+});
+
+test('gateway legacy migration guards the dual-accept endgame (B3-03)', () => {
+  const migration = readFileSync(new URL(
+    '../supabase/migrations/20261222140000_partial_backend_gateway_legacy.sql',
+    import.meta.url), 'utf8');
+  // Unknown scopes rejected; scoped name/scope must agree.
+  assert.ok(/p_scope in \('read', 'write'\)/.test(migration));
+  assert.ok(/s\.name = 'cloudflare_playback_' \|\| p_scope/.test(migration));
+  assert.ok(/s\.scope is null or s\.scope = p_scope/.test(migration));
+  // Status RPC never exposes hashes and is service-role only.
+  assert.ok(/gateway_secret_status/.test(migration));
+  assert.ok(!/secret_hash/.test(
+    migration.split('gateway_secret_status')[1].split('set_gateway_legacy_deadline')[0]));
+  // Deadline refuses until scoped rows exist; nothing deleted/expired here.
+  assert.ok(/Seed unexpired read and write gateway rows/.test(migration));
+  assert.ok(/interval '1 hour'/.test(migration));
+  assert.ok(!/delete from private\.gateway_secrets/i.test(migration));
+  assert.ok(/grant execute on function public\.set_gateway_legacy_deadline\(timestamptz\)\s*\n\s*to service_role/.test(migration));
 });

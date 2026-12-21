@@ -12,7 +12,8 @@ const MAX_AGE=55*60000; // B3-07 unchanged-skip window below
 // at 60, a 5-minute null window every hour that pushed viewers onto
 // the live fallback. Worst case puts: 96/day changed-every-run
 // (was 144), ~32/day unchanged, plus browser-budget puts only on the
-// browser fallback path.
+// browser fallback path (budget puts flush every 30s of browser
+// time, so at most ~20/day instead of one per attempt).
 // B3-55: module-level bounded cache (env identity is not guaranteed
 // stable per request); keyed by nothing sensitive, TTL-checked on read.
 let READ_CACHE=null;
@@ -40,6 +41,12 @@ export async function readSocoSnapshot(env,{now=Date.now()}={}){
  return data;
 }
 let REFRESH_INFLIGHT=null; let BROWSER_BACKOFF={failures:0,nextAt:0};
+// B3-07: browser-budget charges accumulate in-isolate and flush to KV
+// only every 30s of measured browser time (was one put per attempt:
+// HTTP-down/browser-up all day cost 96 budget puts + 96 snapshot puts).
+// An isolate eviction loses <30s of accounting, the same order as the
+// existing in-isolate backoff; the daily cap check includes pending.
+let BROWSER_BUDGET_PENDING=null;
 export function refreshSocoSnapshot(env,options={}){
  // Single-flight per env: overlapping cron/manual refreshes share one
  // provider fetch and one KV write instead of racing the budget counter.
@@ -51,7 +58,7 @@ export function refreshSocoSnapshot(env,options={}){
 }
 async function refreshSocoSnapshotOnce(env,{fetcher=fetch,now=Date.now()}={}){
  if(!env.SOURCE_SNAPSHOTS)return {ok:false,reason:'storage_missing'};
- let data,transport='http';
+ let data,transport='http',browserBudgetPuts=0;
  try{
   const response=await fetcher('https://json.vnres.co/matches.json',{
    headers:{Accept:'application/javascript,application/json','User-Agent':'Mozilla/5.0'},
@@ -66,10 +73,14 @@ async function refreshSocoSnapshotOnce(env,{fetcher=fetch,now=Date.now()}={}){
   if(now<BROWSER_BACKOFF.nextAt)return {ok:false,reason:'browser_backoff',kv_puts:0};
   const budgetKey='browser-budget-'+new Date(now).toISOString().slice(0,10);
   let spent=Number(await env.SOURCE_SNAPSHOTS.get(budgetKey))||0;
+  const pendingMs=BROWSER_BUDGET_PENDING?.envId===envId(env)&&
+   BROWSER_BUDGET_PENDING.budgetKey===budgetKey
+   ?BROWSER_BUDGET_PENDING.ms:0;
   // At most five minutes of measured browser wall time per day for this
   // publisher. Reserve before starting, including failures. No per-viewer scan.
-  if(spent+6000>300000)return {ok:false,reason:'daily_browser_budget',kv_puts:0};
+  if(spent+pendingMs+6000>300000)return {ok:false,reason:'daily_browser_budget',kv_puts:0};
   const started=Date.now();
+  let budgetPuts=0, browserFailure=null;
   try{
    transport='browser';
    const response=await env.BROWSER.quickAction('content',{
@@ -77,25 +88,37 @@ async function refreshSocoSnapshotOnce(env,{fetcher=fetch,now=Date.now()}={}){
     gotoOptions:{waitUntil:'domcontentloaded',timeout:2500},actionTimeout:2000,
     rejectResourceTypes:['image','media','font','stylesheet'],setJavaScriptEnabled:false,
    });
-   if(!response.ok){await response.body?.cancel();return {ok:false,reason:'browser_http_'+response.status};}
-   const payload=JSON.parse(await boundedText(response));
-   if(payload.success!==true||typeof payload.result!=='string')return {ok:false,reason:'browser_response'};
-   const pre=payload.result.match(/<pre\b[^>]*>([\s\S]*?)<\/pre>/i)?.[1];
-   if(!pre)return {ok:false,reason:'browser_catalog_missing'};
-   const text=pre.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&');
-   data=socoCatalog(text,{now});
+   if(!response.ok){await response.body?.cancel();browserFailure='browser_http_'+response.status;}
+   else{
+    const payload=JSON.parse(await boundedText(response));
+    if(payload.success!==true||typeof payload.result!=='string')browserFailure='browser_response';
+    else{
+     const pre=payload.result.match(/<pre\b[^>]*>([\s\S]*?)<\/pre>/i)?.[1];
+     if(!pre)browserFailure='browser_catalog_missing';
+     else{
+      const text=pre.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&');
+      data=socoCatalog(text,{now});
+     }
+    }
+   }
   }catch{
    BROWSER_BACKOFF.failures+=1;
    BROWSER_BACKOFF.nextAt=now+Math.min(3600000,600000*2**Math.min(3,BROWSER_BACKOFF.failures-1));
-   return {ok:false,reason:'browser_unavailable',kv_puts:1};
+   browserFailure='browser_unavailable';
   }
-  finally{
-   // B3-07: exactly one budget put per browser attempt (was reserve +
-   // possible second put). Count at least the 6s reservation.
-   const actual=spent+Math.max(6000,Date.now()-started);
-   await env.SOURCE_SNAPSHOTS.put(budgetKey,String(actual),{expirationTtl:172800})
-    .catch(()=>{});
+  // B3-07: flush the budget to KV only once 30s has accumulated (count
+  // at least the 6s reservation per attempt); below that it stays in
+  // BROWSER_BUDGET_PENDING and costs no put.
+  const accumulated=pendingMs+Math.max(6000,Date.now()-started);
+  if(accumulated>=30000){
+   await env.SOURCE_SNAPSHOTS.put(budgetKey,String(spent+accumulated),
+    {expirationTtl:172800}).catch(()=>{});
+   budgetPuts=1;BROWSER_BUDGET_PENDING=null;
+  }else{
+   BROWSER_BUDGET_PENDING={envId:envId(env),budgetKey,ms:accumulated};
   }
+  if(browserFailure)return {ok:false,reason:browserFailure,kv_puts:budgetPuts};
+  browserBudgetPuts=budgetPuts;
  }
  BROWSER_BACKOFF={failures:0,nextAt:0};
  // Only normalized public football metadata is stored. Failed refreshes retain
@@ -115,7 +138,7 @@ async function refreshSocoSnapshotOnce(env,{fetcher=fetch,now=Date.now()}={}){
    const volatileOnly=!unchanged&&
      material(previous.matches)===material(data.matches);
    if((unchanged||volatileOnly)&&previousAge<=30*60000){
-    return {ok:true,results:data.matches.length,transport,generated_at:previous.generated_at,unchanged:true,kv_puts:transport==='browser'?1:0};
+    return {ok:true,results:data.matches.length,transport,generated_at:previous.generated_at,unchanged:true,kv_puts:transport==='browser'?browserBudgetPuts:0};
    }
   }
  }catch(error){
@@ -125,5 +148,5 @@ async function refreshSocoSnapshotOnce(env,{fetcher=fetch,now=Date.now()}={}){
    category:error?.name||'Error'}));
  }
  await env.SOURCE_SNAPSHOTS.put(KEY,JSON.stringify(data),{expirationTtl:5400});
- return {ok:true,results:data.matches.length,transport,generated_at:data.generated_at,kv_puts:transport==='browser'?2:1};
+ return {ok:true,results:data.matches.length,transport,generated_at:data.generated_at,kv_puts:transport==='browser'?browserBudgetPuts+1:1};
 }

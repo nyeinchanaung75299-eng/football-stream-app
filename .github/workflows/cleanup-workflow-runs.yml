@@ -1,8 +1,10 @@
 name: Cleanup Old Workflow Runs
 
 # Q2-02: previously triggered by the 5-minute feed sync and deleted
-# nearly all run history, destroying release/audit evidence. Now weekly
-# (or manual), keeps successful runs younger than 90 days, keeps the
+# nearly all run history, destroying release/audit evidence. Now daily
+# (failed/unneeded retention is 1-2 days, so a weekly cadence let them
+# pile up for up to 8 days and the 200-deletion cap fell behind),
+# keeps successful runs younger than 90 days, keeps the
 # latest run and latest success per workflow and all open-PR head runs,
 # and caps deletions. Failed/cancelled and unneeded (skipped, closed-PR,
 # superseded duplicate) runs are cleaned sooner: 1 day, or 2 days for
@@ -17,7 +19,7 @@ on:
         required: false
         default: true
   schedule:
-    - cron: "41 3 * * 0"
+    - cron: "41 3 * * *"
 
 permissions:
   actions: write

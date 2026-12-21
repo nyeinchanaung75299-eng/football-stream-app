@@ -41,6 +41,19 @@ class DuplicateLibRatchetTests(unittest.TestCase):
         )
 
 
+class DeadBranchTests(unittest.TestCase):
+    def test_no_vpn_fallback_dead_branch_stays_removed(self):
+        # V3-47: ENABLE_NO_VPN_FALLBACK was a compile-time dead branch in
+        # home_page/source_browser_page; routing is runtime-gated now.
+        for app in ("user_app", "admin_app"):
+            for f in (ROOT / app / "lib").rglob("*.dart"):
+                self.assertNotIn(
+                    "ENABLE_NO_VPN_FALLBACK",
+                    f.read_text(errors="ignore"),
+                    str(f),
+                )
+
+
 class RuffRatchetTests(unittest.TestCase):
     def test_count(self):
         self.assertEqual(check_ruff_ratchet.count_findings("[]"), 0)

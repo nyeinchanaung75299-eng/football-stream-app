@@ -57,3 +57,27 @@ test('unchanged snapshot puts by age 45, never crossing the 55m read window',asy
  assert.equal(puts,2,'put must land at 45m, before MAX_AGE 55m');
  assert.equal((await readSocoSnapshot(e,{now:now+56*60000})).matches.length,1);
 });
+test('browser budget KV put flushes every 30s of browser time, not per attempt (B3-07)',async()=>{
+ const e=env();let puts=0;const put=e.SOURCE_SNAPSHOTS.put;
+ e.SOURCE_SNAPSHOTS.put=async(...args)=>{puts++;return put(...args);};
+ e.BROWSER={quickAction:async()=>Response.json({success:true,
+  result:'<pre>matches('+fixture+')</pre>'})};
+ const fail=async()=>new Response('',{status:502});
+ // Attempt 1: snapshot put only; 6s budget charge stays in-isolate.
+ const first=await refreshSocoSnapshot(e,{now,fetcher:fail});
+ assert.equal(first.kv_puts,1);assert.equal(puts,1);
+ // Attempts 2-4 (unchanged snapshot): no KV puts at all.
+ for(let i=1;i<=3;i++){
+  const skipped=await refreshSocoSnapshot(e,{now:now+i*5*60000,fetcher:fail});
+  assert.equal(skipped.unchanged,true);
+  assert.equal(skipped.kv_puts,0,'attempt '+(i+1)+' must not put');
+ }
+ assert.equal(puts,1);
+ // Attempt 5 reaches 30s accumulated: exactly one budget flush put.
+ const fifth=await refreshSocoSnapshot(e,{now:now+20*60000,fetcher:fail});
+ assert.equal(fifth.unchanged,true);
+ assert.equal(fifth.kv_puts,1);
+ assert.equal(puts,2);
+ const budgetKey='browser-budget-'+new Date(now).toISOString().slice(0,10);
+ assert.equal(Number(e.values.get(budgetKey)),30000);
+});

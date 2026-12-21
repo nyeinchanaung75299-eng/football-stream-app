@@ -154,6 +154,15 @@ def stamp_flutter_web(build_dir: Path, build_id: str) -> None:
             shutil.rmtree(target)
         canvaskit.rename(target)
 
+    # W3-7: player.css is external now; minify the built copy the same
+    # way inline CSS was minified (source file stays readable).
+    player_css = build_dir / "player.css"
+    if player_css.is_file():
+        player_css.write_text(
+            _minify_css(player_css.read_text(encoding="utf-8")) + "\n",
+            encoding="utf-8",
+        )
+
     # W3-7: deploy-time HTML minification (comments + inter-tag whitespace
     # outside script/style) so the large inline player shell costs fewer
     # bytes on every cold load. Script/style bodies are untouched.

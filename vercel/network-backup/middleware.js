@@ -18,6 +18,14 @@
 // is a real action. Stripping here therefore returns the identical
 // upstream result from one canonical cache entry. Search-shaped values
 // (query/entry_id/logo url) are inherently per-request and stay bounded.
+// W3-2 round 2: default-valued params (tv date=today/days=8, highlights
+// action=catalog/offset=0) and parameter order also forked the key, so
+// they canonicalise away / sort. Repository paging params are NOT
+// stripped at their defaults: their presence selects the paging RPC.
+// Bounds now match the Worker exactly (offset<=15000, limit 1..200);
+// the old 5000/500 caps silently truncated legit paging / let through
+// values the Worker 400s. Repository date is any real calendar date,
+// not the tv-guide -2..+7 window.
 function validGuideDate(value) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(value + "T00:00:00Z");
@@ -39,8 +47,9 @@ const valueRules = {
   v: (value) => /^[a-f0-9]{24,64}$/.test(value),
   // B3-06 highlights params, bounded exactly as in proxy.js/worker.
   action: (value) => ["catalog", "details"].includes(value),
-  offset: (value) => /^\d{1,5}$/.test(value) && Number(value) <= 5000,
-  limit: (value) => /^\d{1,4}$/.test(value) && Number(value) <= 500,
+  offset: (value) => /^\d{1,5}$/.test(value) && Number(value) <= 15000,
+  limit: (value) => /^\d{1,3}$/.test(value) && Number(value) >= 1 &&
+    Number(value) <= 200,
   query: (value) => value.length <= 80,
   entry_id: (value) => value.length <= 128,
   refresh: (value) => value === "1",
@@ -69,11 +78,18 @@ export default function middleware(request) {
   const url = new URL(request.url);
   if (!url.search) return;
   const allowed = allowedParams(url.pathname);
+  const today = new Date().toISOString().slice(0, 10);
   let changed = false;
-  for (const name of [...url.searchParams.keys()]) {
+  for (const name of [...new Set(url.searchParams.keys())]) {
     const values = url.searchParams.getAll(name);
-    if (!allowed.has(name) || values.length !== 1 ||
-        !valueRules[name]?.(values[0])) {
+    // Repository paging accepts any real date; tv-guide only -2..+7.
+    const rule = name === "date" &&
+        url.pathname === "/sources/repository/matches"
+      ? (value) => /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+          !Number.isNaN(Date.parse(value)) &&
+          new Date(value + "T00:00:00Z").toISOString().slice(0, 10) === value
+      : valueRules[name];
+    if (!allowed.has(name) || values.length !== 1 || !rule?.(values[0])) {
       url.searchParams.delete(name);
       changed = true;
       continue;
@@ -87,11 +103,28 @@ export default function middleware(request) {
       canonical = values[0].trim().replace(/\s+/g, " ").toLowerCase();
     if (name === "action" && !["catalog", "details"].includes(values[0]))
       canonical = "catalog";
+    // Default-valued params return the identical upstream result.
+    if (url.pathname === "/tv-schedule" &&
+        ((name === "date" && values[0] === today) ||
+         (name === "days" && values[0] === "8"))) canonical = "";
+    if (url.pathname === "/highlights" &&
+        ((name === "action" && values[0] === "catalog") ||
+         (name === "offset" && Number(values[0]) === 0) ||
+         (name === "entry_id" &&
+          url.searchParams.get("action") !== "details"))) canonical = "";
     if (canonical !== values[0]) {
       if (canonical) url.searchParams.set(name, canonical);
       else url.searchParams.delete(name);
       changed = true;
     }
+  }
+  // Parameter order must not fork the cache key either.
+  const entries = [...url.searchParams.entries()];
+  const sorted = [...entries].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  if (entries.some(([name], i) => name !== sorted[i][0])) {
+    url.search = "";
+    for (const [name, value] of sorted) url.searchParams.append(name, value);
+    changed = true;
   }
   if (!changed) return;
   // Canonicalisation is stable, so let browsers/CDN reuse the redirect

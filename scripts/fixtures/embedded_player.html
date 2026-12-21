@@ -686,11 +686,29 @@
         return raw;
       }catch(_){return ''}
     }
+    // W3-11 round 2: legacy inline pairs are scrubbed off the source
+    // object the moment sources arrive (open/update) into this private
+    // WeakMap, so key material never sits in player state, chooser
+    // rendering, or DevTools-visible objects. It is read back only at
+    // loadSource time, and only when no license URL exists. Closing
+    // inline acceptance entirely still waits on the inline-only line
+    // population (repository/channel lines without a license session).
+    const inlineClearKeys=new WeakMap();
+    function scrubInlineClearKey(source){
+      if(!source||typeof source!=='object')return source;
+      const keyId=String(source.keyId||source.key_id||'').trim();
+      const keyData=String(source.keyData||source.key_data||'').trim();
+      try{delete source.keyData;delete source.key_data;}catch(_){}
+      if(/^[0-9a-f]{32}$/i.test(keyId)&&/^[0-9a-f]{32}$/i.test(keyData)){
+        inlineClearKeys.set(source,{keyId:keyId.toLowerCase(),
+          keyData:keyData.toLowerCase()});
+        source.hasClearKey=true;
+      }
+      return source;
+    }
     function hasClearKey(source,index){
       if(!source)return false;
-      const inline=String(source.keyId||source.key_id||'').trim()&&
-        String(source.keyData||source.key_data||'').trim();
-      return !!(inline||source.hasClearKey===true||
+      return !!(inlineClearKeys.has(source)||source.hasClearKey===true||
         source.has_clearkey===true||clearKeyLicenseUrl(source,index));
     }
     function base64UrlToHex(value){
@@ -2121,8 +2139,9 @@
               }
             });
           }catch(_){}
-          const rawKeyId=String(source.keyId||source.key_id||'').trim();
-          const rawKeyData=String(source.keyData||source.key_data||'').trim();
+          const inlinePair=inlineClearKeys.get(source)||{};
+          const rawKeyId=inlinePair.keyId||'';
+          const rawKeyData=inlinePair.keyData||'';
           // W-11: never silently mutate a key by stripping non-hex chars.
           // Inline pairs are legacy-only (old APK/backend); a malformed
           // pair is ignored when a license URL exists, else rejected.
@@ -2641,7 +2660,7 @@
       }
       const extra=incoming.slice(sources.length);
       if(extra.some(source=>!source||!source.url))return;
-      sources.push(...extra);
+      sources.push(...extra.map(scrubInlineClearKey));
       updateServerButton(currentSourceIndex);
       if(!menuPanel.classList.contains('hidden')&&menuTitle.textContent===chooseLineTitle)openLineMenu();
     };
@@ -2694,7 +2713,8 @@
       try{
         const parsed=JSON.parse(String(sourcesJson||'[]').slice(0,262144));
         sources=Array.isArray(parsed)
-          ? parsed.filter(x=>x&&x.url&&String(x.url).length<=4096).slice(0,64)
+          ? parsed.filter(x=>x&&x.url&&String(x.url).length<=4096)
+              .slice(0,64).map(scrubInlineClearKey)
           : [];
       }catch(_){sources=[]}
       autoFallbackTried.clear();

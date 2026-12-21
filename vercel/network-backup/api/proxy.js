@@ -86,40 +86,29 @@ function allowRelay(key, limit) {
 function allowCheap(request) {
   return allowRelay("relay-cheap:" + clientIp(request), 240);
 }
-// #76 aggregate media byte budget: the per-response 128MB cap alone
-// lets one token+IP pull 128MB per request back-to-back through the
-// free relay. Bound total /p/ bytes per token+IP per minute instead
-// (192MB/min ~= 25Mbps sustained, far above one HD viewer incl. line
-// switches). Per-isolate like every relay limit: a truly shared
-// limiter needs Vercel WAF or an external KV account (owner/paid),
-// while public routes already get the Worker's free per-location
-// Rate Limiting bindings once forwarded. No extra invocations, no KV.
+// #76 aggregate media byte budget: per-response 128MB cap alone lets one
+// token+IP pull 128MB back-to-back through the free relay; bound total /p/
+// bytes per token+IP per minute (192MB/min ~= 25Mbps, far above one HD
+// viewer). Per-isolate like every relay limit (shared cap = Vercel WAF,
+// owner/paid); no extra invocations, no KV.
 const relayByteBudgets = new Map();
-function relayMediaByteCap() {
-  // Ops-tunable (also lets tests exercise the budget without pulling
-  // 192MB); clamped so a typo cannot disable or strangle playback.
+function relayMediaByteCap() { // ops-tunable, clamped; tests use small caps
   const configured = Number(process.env.RELAY_MEDIA_BYTES_PER_MINUTE);
   return Number.isFinite(configured) && configured > 0
-    ? Math.min(1024 * 1024 * 1024, Math.max(1024, Math.floor(configured)))
-    : 192 * 1024 * 1024;
+    ? Math.min(1024 * 1024 * 1024, Math.max(1024, Math.floor(configured))) : 192 * 1024 * 1024;
 }
 function mediaByteBudget(key) {
-  const now = Date.now();
-  const id = key + ":" + Math.floor(now / 60000);
+  const now = Date.now(), id = key + ":" + Math.floor(now / 60000);
   if (relayByteBudgets.size > 4096) {
     let scanned = 0;
     for (const [candidate, value] of relayByteBudgets) {
       if (value.expiresAt <= now) relayByteBudgets.delete(candidate);
       if (++scanned >= 512) break;
     }
-    if (relayByteBudgets.size >= 8192 && !relayByteBudgets.has(id))
-      return null; // shed new keys, never evict live budgets
+    if (relayByteBudgets.size >= 8192 && !relayByteBudgets.has(id)) return null; // shed new, never evict live
   }
   let entry = relayByteBudgets.get(id);
-  if (!entry) {
-    entry = { bytes: 0, expiresAt: now + 120000 };
-    relayByteBudgets.set(id, entry);
-  }
+  if (!entry) { entry = { bytes: 0, expiresAt: now + 120000 }; relayByteBudgets.set(id, entry); }
   return entry;
 }
 let serviceHealthCache = null;
@@ -150,7 +139,7 @@ function countedBody(body, cap, controller, onOverflow, onProgress, onDone,
     async pull(stream) {
       try {
         const { done, value } = await reader.read();
-        if (!done) onProgress?.(); // B3-48 idle-progress rearm
+        if (!done) onProgress?.(value.byteLength); // B3-48 idle-progress rearm
         if (done) { onDone?.(); stream.close(); return; }
         size += value.byteLength;
         if (size > cap) { onOverflow?.(); throw new Error("Body exceeds relay cap."); }
@@ -429,6 +418,8 @@ async function proxy(request) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(value || "")) return false;
       const parsed = new Date(value + "T00:00:00Z");
       if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) return false;
+      // Repository paging accepts any real date; tv-guide -2..+7 only.
+      if (path === "/sources/repository/matches") return true;
       const ageDays = (Date.now() - parsed) / 86400000;
       return ageDays >= -2 && ageDays <= 7; // Worker window (W3-2)
     };
@@ -442,8 +433,9 @@ async function proxy(request) {
     if (incoming.searchParams.has("v") && !/^[a-f0-9]{24,64}$/.test(incoming.searchParams.get("v"))) incoming.searchParams.delete("v");
     for (const name of ["limit", "offset"]) {
       const value = incoming.searchParams.get(name);
-      const max = name === "limit" ? 500 : 5000;
-      if (value !== null && (!/^\d{1,5}$/.test(value) || Number(value) > max)) incoming.searchParams.delete(name);
+      const max = name === "limit" ? 200 : 15000; // Worker bounds (W3-2)
+      if (value !== null && (!/^\d{1,5}$/.test(value) || Number(value) > max ||
+          (name === "limit" && Number(value) < 1))) incoming.searchParams.delete(name);
     }
     if ((incoming.searchParams.get("query") || "").length > 80) incoming.searchParams.delete("query");
     else if (incoming.searchParams.has("query")) {
@@ -459,6 +451,14 @@ async function proxy(request) {
     }
     if ((incoming.searchParams.get("entry_id") || "").length > 128) incoming.searchParams.delete("entry_id");
     if (incoming.searchParams.has("action") && !["catalog", "details"].includes(incoming.searchParams.get("action"))) incoming.searchParams.delete("action");
+    // W3-2 round 2: default-valued params canonicalise away (mirrors
+    // middleware.js); repository paging presence is meaningful, keep it.
+    const sp = incoming.searchParams, drop = (n, v) => { if (sp.get(n) === v) sp.delete(n); };
+    if (path === "/tv-schedule") { drop("date", new Date().toISOString().slice(0, 10)); drop("days", "8"); }
+    if (path === "/highlights") {
+      if (sp.get("action") !== "details") sp.delete("entry_id");
+      drop("action", "catalog"); drop("offset", "0");
+    }
   }
   const backend = kind === "backend" || path === "/backend-health";
   // Probe the *real* Auth endpoint, not a generic Worker /health success.
@@ -766,8 +766,16 @@ async function proxy(request) {
         ? mediaByteBudget("relay-bytes:" + (ip || "noip") + ":" +
             (path.split("/")[2]?.slice(0, 22) || ""))
         : null;
+      const mediaStartedAt = Date.now();
+      let mediaBytes = 0;
       const boundedMedia = countedBody(response.body, mediaCap, controller,
-        null, armIdleTimer, () => { clearTimeout(timer); clearTimeout(deadline); },
+        null, (bytes) => {
+          armIdleTimer();
+          mediaBytes += bytes || 0;
+          // W3-14 slow-trickle: <256KB in 45s holds the function, not
+          // playing video (manifests exempt above); abort, don't wait 175s.
+          if (Date.now() - mediaStartedAt > 45000 && mediaBytes < 256 * 1024) controller.abort();
+        }, () => { clearTimeout(timer); clearTimeout(deadline); },
         byteBudget ? (count) => {
           byteBudget.bytes += count;
           return byteBudget.bytes <= relayMediaByteCap();
@@ -785,10 +793,5 @@ async function proxy(request) {
   } finally { if (!bodyOwnsTimer) clearTimeout(timer); }
 }
 
-export const GET = proxy;
-export const HEAD = proxy;
-export const OPTIONS = proxy;
-export const POST = proxy;
-export const PUT = proxy;
-export const PATCH = proxy;
-export const DELETE = proxy;
+export const GET = proxy, HEAD = proxy, OPTIONS = proxy, POST = proxy;
+export const PUT = proxy, PATCH = proxy, DELETE = proxy;

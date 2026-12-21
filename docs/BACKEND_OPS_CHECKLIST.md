@@ -209,7 +209,10 @@ both stores, and publishing a fresh release so new `.sig` files land.
 ### Branch protection, environment, auto-merge (Q2-24/Q2-12)
 
 1. Rulesets for `main` and `feed`: no force-push, no deletion.
-2. Require the Verify Apps **All checks** status check on `main`.
+2. Require the **All checks**, **Repo guards, syntax and hygiene** and
+   **Security scanners** status checks on `main`
+   (`scripts/apply_branch_protection.py --check/--apply`; re-checked
+   2026-12-22, the repo-scoped token still gets 403, owner token needed).
 3. Add a required reviewer to the `production-release` environment
    (publish-viewer-apk) and, if desired, `github-pages`.
 4. Only after (2): set repository variable `DEPENDABOT_AUTOMERGE=true`
@@ -303,3 +306,31 @@ After deploy, verify: audience preview count, one test-send, one
 broadcast (a repeat of the same text within 10 minutes must return
 409), Channel Health scan completes, Soco catalogue stays populated
 across the hour, and highlights/source catalogues return ETag/304.
+
+## Partial-backend batch (local, not yet deployed)
+
+Deploy order: apply `20261222140000_partial_backend_gateway_legacy.sql`
+(safe while only the legacy gateway row exists; it expires/deletes
+nothing), then the Worker, then Edge Functions (admin/viewer bots).
+No APK change and no new secrets. Notes:
+
+- Playback network bind is now an HMAC (v2) with correct IPv6 /64 and
+  IPv4-mapped handling; v1 session hashes are still accepted, so
+  in-flight tokens (max 2h) do not mismatch. Soft by default as
+  before; device binding remains impossible for old APKs (players
+  send no installation header). Signed-relay IP verification is
+  cached per request, fixing mint/playback via the relay falling
+  back to the relay egress network.
+- Gateway legacy: after seeding read/write rows and swapping Worker
+  secrets (section 2), verify with `select * from
+  public.gateway_secret_status();` (service role, no hashes), then
+  `select public.set_gateway_legacy_deadline(now() + interval '1 day');`
+  instead of deleting the legacy row by hand. It refuses until
+  unexpired scoped rows exist. Set `PLAYBACK_SESSION_LEGACY_DECRYPT=0`
+  in the same window.
+- Soco KV: browser-budget charges flush every 30s of browser time
+  instead of one put per attempt; HTTP-down/browser-up worst case is
+  now ~96 snapshot puts + ~20 budget puts/day (was ~192).
+- Telegram: probe waves widen to 24 for large catalogs (2400 lines
+  rotate inside 30 minutes even if every line times out); reminder
+  pulse sends 16-wide so a popular-match backlog drains in one pulse.

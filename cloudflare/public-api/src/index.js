@@ -2144,36 +2144,109 @@ function advertisedLinkCount(raw) {
 // distinct-IP budget instead of a hard failure, and
 // PLAYBACK_BIND_IP=1 turns mismatch into a hard 403 once the operator
 // has confirmed mint/playback networks match in production logs.
+// Device binding is not possible for old APKs: players fetch /p/<token>
+// with no installation header, so the network is the strongest signal
+// that does not break them. v2 hashes are HMACs keyed by the playback
+// secret (the v1 unsalted SHA-256 of a /24 was brute-forceable back to
+// the network); verification still accepts v1 hashes so sessions minted
+// before this deploy (max 2h) keep matching under the hard bind too.
+function playbackNetwork(ip) {
+  const value = String(ip || '').trim().toLowerCase().split('%')[0];
+  const ipv4 = value.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const octets = ipv4.slice(1).map(Number);
+    if (octets.some((octet) => octet > 255)) return '';
+    return octets.slice(0, 3).join('.') + '.0/24';
+  }
+  if (!value.includes(':')) return '';
+  // Expand compressed IPv6 properly: the old split(':').slice(0,4)
+  // kept host bits for addresses like 2001:db8::1, so the same /64
+  // hashed differently per host and false-mismatched.
+  let text = value;
+  const embedded = text.match(/^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (embedded) {
+    const octets = embedded[2].split('.').map(Number);
+    if (octets.some((octet) => octet > 255)) return '';
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    text = embedded[1] + hi + ':' + lo;
+  }
+  const halves = text.split('::');
+  if (halves.length > 2) return '';
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  if (halves.length === 1 && head.length !== 8) return '';
+  if (head.length + tail.length > 8) return '';
+  const groups = [...head,
+    ...Array(8 - head.length - tail.length).fill('0'), ...tail];
+  if (groups.some((group) => !/^[0-9a-f]{1,4}$/.test(group))) return '';
+  const words = groups.map((group) => parseInt(group, 16));
+  // IPv4-mapped ::ffff:a.b.c.d binds as the IPv4 /24 it really is, so
+  // a mint on the mapped form matches playback on the plain form.
+  if (words.slice(0, 5).every((word) => word === 0) && words[5] === 0xffff)
+    return [words[6] >> 8, words[6] & 255, words[7] >> 8].join('.') + '.0/24';
+  return words.slice(0, 4)
+    .map((word) => word.toString(16).padStart(4, '0')).join(':') + '::/64';
+}
+async function playbackClientIp(request, env) {
+  return await signedRelayClientIp(request, env) ||
+    request.headers.get('CF-Connecting-IP') || '';
+}
 async function playbackNetworkHash(request, env) {
   if (!request) return null;
-  const ip = await signedRelayClientIp(request, env) ||
-    request.headers.get('CF-Connecting-IP') || '';
-  let network = '';
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ip))
-    network = ip.split('.').slice(0,3).join('.') + '.0/24';
-  else if (ip.includes(':')) {
-    // Expand :: compression first: slicing the raw text put the same
-    // /64 in different buckets (2001:db8::1 vs 2001:db8:0:0:...).
-    // IPv4-mapped forms (::ffff:a.b.c.d) bind as their IPv4 /24.
-    const mapped = ip.toLowerCase().match(/::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
-    if (mapped) network = mapped[1].split('.').slice(0,3).join('.') + '.0/24';
-    else {
-      const [head, tail] = ip.toLowerCase().split('::');
-      const headParts = head ? head.split(':') : [];
-      const tailParts = tail ? tail.split(':') : [];
-      const parts = ip.includes('::')
-        ? [...headParts,
-           ...Array(Math.max(0, 8 - headParts.length - tailParts.length)).fill('0'),
-           ...tailParts]
-        : headParts;
-      if (parts.length === 8 && parts.every((x) => /^[0-9a-f]{1,4}$/.test(x)))
-        network = parts.slice(0,4).map((x) => parseInt(x,16).toString(16)).join(':') + '::/64';
+  const network = playbackNetwork(await playbackClientIp(request, env));
+  const secret = env?.PLAYBACK_SESSION_SECRET?.trim() ||
+    env?.PLAYBACK_BACKEND_SECRET?.trim() || '';
+  if (!network || !secret) return null;
+  const key = await crypto.subtle.importKey('raw',
+    new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' },
+    false, ['sign']);
+  const mac = await crypto.subtle.sign('HMAC', key,
+    new TextEncoder().encode('playback-network-v2:' + network));
+  return bytesToBase64Url(new Uint8Array(mac)).slice(0, 22);
+}
+async function playbackNetworkMatches(request, env, expected) {
+  const ip = await playbackClientIp(request, env);
+  const candidates = [];
+  const network = playbackNetwork(ip);
+  if (network) {
+    const secrets = [...new Set([
+      env?.PLAYBACK_SESSION_SECRET?.trim(),
+      env?.PLAYBACK_BACKEND_SECRET?.trim(),
+    ].filter(Boolean))];
+    for (const secret of secrets) {
+      const key = await crypto.subtle.importKey('raw',
+        new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' },
+        false, ['sign']);
+      const mac = await crypto.subtle.sign('HMAC', key,
+        new TextEncoder().encode('playback-network-v2:' + network));
+      candidates.push(bytesToBase64Url(new Uint8Array(mac)).slice(0, 22));
     }
   }
-  if (!network) return null;
-  const digest = await crypto.subtle.digest('SHA-256',
-    new TextEncoder().encode('playback-network-v1:' + network));
-  return bytesToBase64Url(new Uint8Array(digest)).slice(0, 22);
+  // Legacy v1 candidate, byte-for-byte the pre-v2 algorithm, only so
+  // in-flight sessions still match; new sessions never mint it.
+  const legacyNetworks = new Set();
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ip))
+    legacyNetworks.add(ip.split('.').slice(0, 3).join('.') + '.0/24');
+  else if (ip.includes(':')) {
+    // Pre-expansion v1 form (raw slice) for sessions minted before the
+    // :: expansion fix, plus the expanded form main minted after it.
+    legacyNetworks.add(ip.toLowerCase().split(':').slice(0, 4).join(':') + '::/64');
+    const mapped = ip.toLowerCase().match(/::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+    if (mapped) legacyNetworks.add(mapped[1].split('.').slice(0, 3).join('.') + '.0/24');
+    else if (network) {
+      // network is the padded /64; the expanded v1 form is unpadded.
+      legacyNetworks.add(network.replace('::/64', '').split(':')
+        .map((x) => parseInt(x, 16).toString(16)).join(':') + '::/64');
+    }
+  }
+  for (const legacyNetwork of legacyNetworks) {
+    const digest = await crypto.subtle.digest('SHA-256',
+      new TextEncoder().encode('playback-network-v1:' + legacyNetwork));
+    candidates.push(bytesToBase64Url(new Uint8Array(digest)).slice(0, 22));
+  }
+  if (!candidates.length) return null; // unknown network: no verdict
+  return candidates.includes(expected);
 }
 async function protectedClientLinks(raw, env, publicOrigin, request = null) {
   const networkHash = await playbackNetworkHash(request, env);
@@ -2397,15 +2470,15 @@ async function handleProtectedPlayback(request, sessionToken, childPath, env) {
   // the session and must not bypass the bind.
   let networkMismatch = false;
   if (session.n) {
-    const currentNetwork = await playbackNetworkHash(request, env);
-    // Checklist #20: an unknown current network no longer counts as a
-    // match. Soft mode only shrinks budgets; hard mode
-    // (PLAYBACK_BIND_IP=1, operator opt-in) fails closed, so a proxy
-    // stripping the client IP cannot bypass the bind. Device binding
-    // stays partial: Media3/Shaka/mpv segment requests cannot all
-    // carry an installation header yet, so network is the bindable
+    const matches = await playbackNetworkMatches(request, env, session.n);
+    // Checklist #20: an unknown current network (matches === null) no
+    // longer counts as a match. Soft mode only shrinks budgets; hard
+    // mode (PLAYBACK_BIND_IP=1, operator opt-in) fails closed, so a
+    // proxy stripping the client IP cannot bypass the bind. Device
+    // binding stays partial: Media3/Shaka/mpv segment requests cannot
+    // all carry an installation header yet, so network is the bindable
     // signal that works for old APKs unchanged.
-    networkMismatch = !currentNetwork || currentNetwork !== session.n;
+    networkMismatch = matches !== true;
     if (networkMismatch && env.PLAYBACK_BIND_IP === '1') {
       return json({ error: "Playback session network mismatch. Reload the stream list." }, 403,
         { "Cache-Control": "no-store" });

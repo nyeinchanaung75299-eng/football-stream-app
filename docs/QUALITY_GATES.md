@@ -92,11 +92,14 @@ into fiction again.
 - Required branch-protection checks (Q3-3, owner to enable): run
   `python3 scripts/apply_branch_protection.py` for the exact payload
   (required contexts `All checks` + `Repo guards, syntax and
-  hygiene`, no force-push/delete; path-scoped workflows are not
-  required or PRs that never trigger them would block forever).
-  Attempted via API 2026-12-21: the repo-scoped token lacks
-  Administration permission (403), so applying needs an owner token
-  (`GH_TOKEN=... python3 scripts/apply_branch_protection.py --apply`)
+  hygiene` + `Security scanners`, no force-push/delete; path-scoped
+  workflows are not required or PRs that never trigger them would
+  block forever). The meta-guard asserts every context is a real job
+  name and ratchets `continue-on-error` steps at the 2026-12-22 count
+  (9). Attempted via API 2026-12-21 and re-checked 2026-12-22: the
+  repo-scoped token lacks Administration permission (403 on GET and
+  PUT), so applying needs an owner token
+  (`GH_TOKEN=... python3 scripts/apply_branch_protection.py --check` / `--apply`)
   or Settings -> Branches. Until then `all-checks` does not block
   merges by itself.
 - Branch protection/rulesets + required `all-checks`, environment

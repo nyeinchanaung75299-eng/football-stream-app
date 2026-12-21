@@ -195,7 +195,17 @@ class ViewerSettingsSection extends StatelessWidget {
               onLongPress: () async {
                 final prefs = await SharedPreferences.getInstance();
                 final code = prefs.getString('nca_install_id');
-                if (code == null || code.isEmpty || !context.mounted) return;
+                if (!context.mounted) return;
+                if (code == null || code.isEmpty) {
+                  // A3-14: never a silent no-op; the code is created on
+                  // first launch / announcement registration.
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content: Text(viewerText(context,
+                        'Test code not ready yet. Enable match alerts, reopen the app, then long-press again.',
+                        'Test code မရသေးပါ။ ပွဲအသိပေးချက် ဖွင့်ပြီး app ပြန်ဖွင့်ကာ ထပ်ဖိကြည့်ပါ။')),
+                  ));
+                  return;
+                }
                 await Clipboard.setData(ClipboardData(text: code));
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(SnackBar(

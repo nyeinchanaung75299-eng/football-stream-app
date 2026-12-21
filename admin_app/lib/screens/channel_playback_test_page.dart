@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
 import '../network_endpoints.dart';
+import '../services/error_logging.dart';
 import '../services/function_gateway.dart';
 import '../services/channel_playback_document.dart';
 import '../widgets/channel_playback_frame.dart';
@@ -37,7 +38,7 @@ class _ChannelPlaybackTestPageState extends State<ChannelPlaybackTestPage> {
         for(final row in (data['streams'] as List? ?? const [])){
           if(row is Map&&row['id']==widget.lineId)return Map<String,dynamic>.from(row);
         }
-      }catch(_){}
+      }catch(error,stack){logCaughtError('channel playback probe',error,stack);}
       return null;
     }
     final hits=await Future.wait(bases.map(probe));
@@ -55,7 +56,7 @@ class _ChannelPlaybackTestPageState extends State<ChannelPlaybackTestPage> {
           .timeout(const Duration(seconds:12));
       recorded=true; // only after the save succeeds: retry stays possible
       if(mounted)setState(()=>status=data['status']=='verified'?'Decoded video verified on this device':data['status']=='unsupported'?'Unsupported on this device':'Video test failed on this device');
-    }catch(_){if(mounted)setState(()=>status='The result could not be saved. Tap Retry save.');}
+    }catch(error,stack){logCaughtError('channel playback result save',error,stack);if(mounted)setState(()=>status='The result could not be saved. Tap Retry save.');}
   }
   @override
   Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Test Video')),body:AdminMaxWidth(child: FutureBuilder<Map<String,dynamic>>(
