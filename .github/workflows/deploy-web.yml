@@ -299,15 +299,34 @@ jobs:
           python3 -m http.server 8931 --directory user_app/build/web >/tmp/web-smoke.log 2>&1 &
           server_pid=$!
           trap 'kill $server_pid' EXIT
-          sleep 2
-          "$CHROME_BIN" --headless=new --disable-gpu --no-sandbox \
-            --virtual-time-budget=20000 --dump-dom http://127.0.0.1:8931/ \
-            > /tmp/web-dom.html
+          for _ in $(seq 1 30); do
+            curl -fsS -o /dev/null http://127.0.0.1:8931/ && break
+            sleep 0.5
+          done
+          curl -fsS -o /dev/null http://127.0.0.1:8931/
           # W3-22: a real first frame removes the loading shell and mounts
           # flutter-view; the shell alone contains "NCA" and must not pass.
-          grep -q 'flutter-view' /tmp/web-dom.html
-          if grep -q 'id="nca-app-loading"' /tmp/web-dom.html; then
-            echo "Boot smoke failed: loading shell still present" >&2
+          # CanvasKit needs WebGL: newer Chrome deprecated the SwiftShader
+          # software-WebGL fallback, so opt back in explicitly or the app
+          # never mounts flutter-view headlessly. Retry once for flakes.
+          boot_ok=0
+          for attempt in 1 2; do
+            "$CHROME_BIN" --headless=new --disable-gpu --no-sandbox \
+              --disable-dev-shm-usage --enable-unsafe-swiftshader \
+              --virtual-time-budget=30000 --dump-dom http://127.0.0.1:8931/ \
+              > /tmp/web-dom.html 2>/tmp/web-chrome.log || true
+            if grep -q 'flutter-view' /tmp/web-dom.html && \
+               ! grep -q 'id="nca-app-loading"' /tmp/web-dom.html; then
+              boot_ok=1
+              break
+            fi
+            echo "boot smoke attempt $attempt: no flutter-view yet" >&2
+          done
+          if [ "$boot_ok" != 1 ]; then
+            echo "Boot smoke failed: flutter-view missing or loading shell present" >&2
+            echo "DOM bytes: $(wc -c < /tmp/web-dom.html)" >&2
+            tail -n 50 /tmp/web-chrome.log >&2 || true
+            tail -n 20 /tmp/web-smoke.log >&2 || true
             exit 1
           fi
           echo "boot smoke DOM bytes: $(wc -c < /tmp/web-dom.html)"

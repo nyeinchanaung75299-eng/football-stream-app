@@ -17,11 +17,17 @@ const PROFILE_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
  * 401 invalid/missing session, 403 signed-in non-admin, 503 check failed.
  */
 const adminVerifyCache = new Map(); // token-hash -> {until,result} B3-47
+// Test isolation (same pattern as _resetRateLimits): a cached success
+// must not leak into a later scenario reusing the same token/base.
+export function _resetAdminVerifyCache() { adminVerifyCache.clear(); }
 export async function verifyAdminSession({ authorization, base, key, fetcher = fetch } = {}) {
   const auth = String(authorization || "");
   let cacheKey = null;
   if (/^Bearer \S+$/.test(auth) && auth.length <= 12000 && base && key) {
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(auth + "|" + base));
+    // Key is part of the identity: a result verified under one API key
+    // must not answer for another.
+    const digest = await crypto.subtle.digest(
+      "SHA-256", new TextEncoder().encode(auth + "|" + base + "|" + key));
     cacheKey = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
     const hit = adminVerifyCache.get(cacheKey);
     if (hit && hit.until > Date.now()) return hit.result;

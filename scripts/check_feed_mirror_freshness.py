@@ -15,7 +15,7 @@ import argparse
 import hashlib
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 REQUIRED_MANIFEST_FIELDS = ("version_name", "build_number", "sha256", "size_bytes")
@@ -24,13 +24,13 @@ REQUIRED_MANIFEST_FIELDS = ("version_name", "build_number", "sha256", "size_byte
 def parse_time(value: str) -> datetime:
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     return parsed
 
 
 def check(web_dir: Path, max_age_hours: float, now: datetime | None = None) -> list[str]:
     problems: list[str] = []
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     matches = web_dir / "matches.json"
     if not matches.is_file():
         problems.append("matches.json mirror is missing")
@@ -41,7 +41,7 @@ def check(web_dir: Path, max_age_hours: float, now: datetime | None = None) -> l
                 data = []
             else:
                 data = json.loads(matches.read_text(encoding="utf-8"))
-            if not isinstance(data, (list, dict)):
+            if not isinstance(data, list | dict):
                 problems.append("matches.json is not a JSON list/object")
         except (OSError, json.JSONDecodeError) as error:
             problems.append(f"matches.json is unreadable: {error}")

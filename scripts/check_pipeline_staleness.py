@@ -17,7 +17,7 @@ tests via check() inputs.
 import json
 import sys
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 FEED_BASE = (
     "https://raw.githubusercontent.com/nyeinchanaung75299-eng/"
@@ -34,7 +34,7 @@ MAX_BUNDLE_AGE_DAYS = 30
 
 def parse_time(value: str) -> datetime:
     parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 def age_hours(now: datetime, value: str) -> float:
@@ -43,7 +43,7 @@ def age_hours(now: datetime, value: str) -> float:
 
 def check(documents: dict, now: datetime | None = None) -> list[str]:
     """documents: name -> parsed JSON dict or None when unavailable."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     problems: list[str] = []
     status = documents.get("status")
     if not status or "updated_at" not in status:
