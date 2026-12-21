@@ -22,7 +22,7 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -37,11 +37,14 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # The loop switches to the feed branch, which does not carry
+          # main's scripts; stage the checker outside the worktree first.
+          cp scripts/check_repository_trees_unchanged.py /tmp/
           for attempt in 1 2 3; do
             git fetch origin feed
             git switch --force-create feed FETCH_HEAD
             unchanged=0
-            python3 scripts/check_repository_trees_unchanged.py \
+            python3 /tmp/check_repository_trees_unchanged.py \
               /tmp/repository-trees.json public/repository-trees.json \
               || unchanged=$?
             if [ "$unchanged" -eq 3 ]; then exit 0; fi
