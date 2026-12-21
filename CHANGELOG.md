@@ -15,7 +15,9 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
-## Viewer 9.8.41
+## Viewer 9.8.41 / Admin 2.5.59
+
+- Admin font tuned to middle size; bottom nav compact single-line labels (TV/Channels). Admin settings now include font size, theme, system health and backup shortcuts. Edit Live filter chips and Edit match/Links/menu each fit one row; Clone removed.
 
 - Player Change-line chip is now one compact row, clear of playback controls (no double frame/overlap).
 
