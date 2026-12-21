@@ -692,10 +692,11 @@ class _ChannelEditorState extends State<_ChannelEditor> {
   final lines = <_Line>[];
   final removed = <_Line>[];
   bool loading = false, loadFailed = false, saving = false;
-  bool _saveAmbiguous = false;
-  // A3-9: stable idempotency key for this create attempt; retries reuse it.
+  // A3-9: stable idempotency key for this create attempt; retries reuse
+  // it and the server adopts the channel the first attempt created.
+  // Never adopt by name/category: a pre-existing channel with the same
+  // name would be silently overwritten by the retry.
   final String _requestId = const Uuid().v4();
-  String? _adoptedChannelId;
   final _form = GlobalKey<FormState>();
   final _nameFocus = FocusNode();
   final _categoryFocus = FocusNode();
@@ -1068,32 +1069,11 @@ class _ChannelEditorState extends State<_ChannelEditor> {
         }
         edits.add(changed);
       }
-      // A3-9: after an ambiguous timeout on create, adopt the channel that
-      // was actually created instead of creating a duplicate on retry.
-      if (widget.channel == null &&
-          _saveAmbiguous &&
-          _adoptedChannelId == null) {
-        try {
-          final existing = await db
-              .from('channels')
-              .select('id')
-              .eq('name', fields['name'] as String)
-              .eq('category', fields['category'] as String)
-              .order('created_at', ascending: false)
-              .limit(1)
-              .timeout(const Duration(seconds: 8));
-          if (existing.isNotEmpty) {
-            _adoptedChannelId = existing.first['id'].toString();
-          }
-        } catch (error, stack) {
-          logCaughtError('channel save probe', error, stack);
-        }
-      }
       await db
           .rpc(
             'save_channel_editor',
             params: {
-              'p_channel_id': widget.channel?['id'] ?? _adoptedChannelId,
+              'p_channel_id': widget.channel?['id'],
               'p_request_id': widget.channel == null ? _requestId : null,
               'p_fields': fields,
               'p_lines': edits,
@@ -1106,7 +1086,6 @@ class _ChannelEditorState extends State<_ChannelEditor> {
           .timeout(const Duration(seconds: 20));
       if (mounted) _formExit.savedPop(context, true);
     } catch (error) {
-      _saveAmbiguous = true;
       if (mounted) {
         showAdminError(
           context,

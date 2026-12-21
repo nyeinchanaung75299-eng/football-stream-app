@@ -104,8 +104,13 @@ class StampFlutterWebTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             (base / "index.html").write_text(
+                '<link rel="preload" href="player.css" as="style">'
                 '<script src="player.js" defer></script>'
                 '<script src="flutter_bootstrap.js" async></script>',
+                encoding="utf-8",
+            )
+            (base / "player.css").write_text(
+                "/* dead */ .a .b { padding: calc(7px + 2px); }",
                 encoding="utf-8",
             )
             (base / "flutter_bootstrap.js").write_text(
@@ -120,6 +125,14 @@ class StampFlutterWebTests(unittest.TestCase):
                 (base / "index.html").read_text(),
                 r'player\.js\?v=abc123-5-[0-9a-f]{8}',
             )
+            # W3-7: player.css stamped like player.js and minified.
+            self.assertRegex(
+                (base / "index.html").read_text(),
+                r'player\.css\?v=abc123-5-[0-9a-f]{8}',
+            )
+            css = (base / "player.css").read_text()
+            self.assertNotIn("dead", css)
+            self.assertIn(".a .b{padding:calc(7px + 2px)}", css)
             renamed = list(base.glob("canvaskit-abc123-5-*"))
             self.assertEqual(len(renamed), 1)
             self.assertTrue((renamed[0] / "canvaskit.wasm").is_file())

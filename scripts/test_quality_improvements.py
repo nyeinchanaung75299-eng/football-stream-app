@@ -25,7 +25,7 @@ class BranchProtectionTest(unittest.TestCase):
     def test_payload_requires_aggregator_and_guards_only(self):
         body = apply_branch_protection.payload()
         contexts = body["required_status_checks"]["contexts"]
-        self.assertEqual(contexts, ["All checks", "Repo guards, syntax and hygiene"])
+        self.assertEqual(contexts, ["All checks", "Repo guards, syntax and hygiene", "Security scanners"])
         self.assertFalse(body["allow_force_pushes"])
         self.assertFalse(body["allow_deletions"])
         # Solo owner: no self-approval trap, emergency admin path kept.

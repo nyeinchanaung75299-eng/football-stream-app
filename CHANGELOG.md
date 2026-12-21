@@ -15,6 +15,20 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Viewer 9.8.44 / Admin 2.5.62
+
+- Partials integration rebased onto 9.8.43: shared-widget tests,
+  silent-catch cleanup and idempotent Admin actions.
+- Backend/Telegram/quality: playback network bind v2 (HMAC, legacy
+  v1 sessions still match), gateway legacy guard (Supabase migration
+  20261222140000), Soco KV snapshot, wider probe/reminder handling,
+  CI gates, Security-scanners branch-protection context and daily
+  workflow-run cleanup.
+- Web: inline ClearKey pairs scrubbed off source objects, query
+  canonicalisation (middleware + relay mirror), relay slow-trickle
+  abort and player.css minification. Vercel stays the gated no-VPN
+  fallback; Cloudflare preferred when reachable.
+
 ## Viewer 9.8.43 / Admin 2.5.61
 
 - Viewer: DVR seek-back window with behind-live label, Watch on TV/share fallback, voice search (system recognizer, no mic permission), home-screen match widget (no polling).

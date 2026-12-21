@@ -192,6 +192,39 @@ def problems() -> tuple[list[str], list[str]]:
             f"inline Python in workflows = {inline_python} (ceiling 8, Q3-28); "
             "extract to scripts/ with a test"
         )
+    # Q3-4 ratchet: non-blocking steps may only shrink. Ceiling is the
+    # 2026-12-22 count (CodeQL init/analyze, full ruff, deno, ktlint,
+    # dart format x2, benchmark x2); making one blocking lowers it,
+    # adding a new continue-on-error anywhere (step or job level) fails.
+    coe = sum(text.count("continue-on-error: true") for text in files.values())
+    if coe > 9:
+        found.append(
+            f"continue-on-error steps = {coe} (ceiling 9, Q3-4); "
+            "make a triage gate blocking instead of adding another"
+        )
+    # Cleanup retention for failed/unneeded runs is 1-2 days, so the
+    # cleanup schedule must be daily, not weekly.
+    cleanup = files.get("cleanup-workflow-runs.yml", "")
+    if not re.search(r'cron:\s*"\d+ \d+ \* \* \*"', cleanup):
+        found.append("cleanup-workflow-runs.yml: schedule is not daily")
+    # Branch-protection contexts must be real job names, or applying
+    # the payload would require a check that never reports and block
+    # every merge. Job names are the `name:` lines at job indent.
+    protection = (ROOT / "scripts/apply_branch_protection.py").read_text(
+        encoding="utf-8")
+    contexts = re.findall(r'REQUIRED_CONTEXTS = \[(.*?)\]', protection, re.S)
+    wanted = re.findall(r'"([^"]+)"', contexts[0]) if contexts else []
+    if not wanted:
+        found.append("apply_branch_protection.py: REQUIRED_CONTEXTS not found")
+    job_names = set()
+    for text in files.values():
+        job_names.update(re.findall(r"^    name: (.+)$", text, re.M))
+    for context in wanted:
+        if context not in job_names:
+            found.append(
+                f"branch-protection context {context!r} is not a workflow "
+                "job name; it would never report"
+            )
     return found, warnings
 
 

@@ -22,10 +22,11 @@ const pulseReq = (header) => new Request("https://edge.example", {
 });
 
 // ---------- viewer features fixture (stateful reminders/favorites) ----------
-function viewerFixture({ kickoff = "2026-11-06T12:10:00Z" } = {}) {
+function viewerFixture({ kickoff = "2026-11-06T12:10:00Z", sendDelayMs = 0 } = {}) {
   const reminders = new Map(); // chat:match -> row
   const favorites = [];
   const sent = [];
+  const sendStats = { inFlight: 0, maxInFlight: 0 };
   const match = { id: matchId, home_team: "Arsenal", away_team: "Chelsea",
     league: "Premier League", kickoff_at: kickoff, is_live: false,
     is_finished: false, is_featured: true };
@@ -34,6 +35,10 @@ function viewerFixture({ kickoff = "2026-11-06T12:10:00Z" } = {}) {
     const body = init.body ? JSON.parse(init.body) : null;
     if (new URL(href).hostname === "api.telegram.org") {
       sent.push(body);
+      sendStats.inFlight++;
+      sendStats.maxInFlight = Math.max(sendStats.maxInFlight, sendStats.inFlight);
+      if (sendDelayMs) await new Promise(r => setTimeout(r, sendDelayMs));
+      sendStats.inFlight--;
       return Response.json({ ok: true, result: {} });
     }
     if (href.includes("nca_viewer_scheduler"))
@@ -109,7 +114,7 @@ function viewerFixture({ kickoff = "2026-11-06T12:10:00Z" } = {}) {
     fetcher, site: "https://viewer.example/",
     clock: () => new Date("2026-11-06T12:00:00Z"),
   });
-  return { features, reminders, favorites, sent };
+  return { features, reminders, favorites, sent, sendStats };
 }
 
 test("NEW-T5/#28 reminder confirmation + pulse message are Myanmar", async () => {
@@ -228,10 +233,12 @@ test("#97 /search + inline search + Myanmar menu", async () => {
 // ---------- admin pulse fixture ----------
 function adminFixture({ lines = [], matches = [], sendStatus = 200,
   totalLines = lines.length, storedScores = [], digestSubs = [],
+  patchDelayMs = 0,
   clock = () => new Date("2026-11-06T12:00:00Z") } = {}) {
   _resetRateLimits();
   const sent = [], patches = [], claims = new Set(), claimDeletes = [];
   const scorePosts = [], digestWrites = [];
+  const patchStats = { inFlight: 0, maxInFlight: 0 };
   const fetcher = async (url, init = {}) => {
     const href = String(url), method = init.method || "GET";
     const body = init.body ? JSON.parse(init.body) : null;
@@ -288,7 +295,14 @@ function adminFixture({ lines = [], matches = [], sendStatus = 200,
       return Response.json([{ chat_id: 111, alert_enabled: true,
         monitor_enabled: true, football_enabled: true }]);
     if (href.includes("channel_lines")) {
-      if (method === "PATCH") { patches.push(body); return Response.json([body]); }
+      if (method === "PATCH") {
+        patches.push(body);
+        patchStats.inFlight++;
+        patchStats.maxInFlight = Math.max(patchStats.maxInFlight, patchStats.inFlight);
+        if (patchDelayMs) await new Promise(r => setTimeout(r, patchDelayMs));
+        patchStats.inFlight--;
+        return Response.json([body]);
+      }
       return Response.json(lines);
     }
     if (href.includes("/channels"))
@@ -303,7 +317,7 @@ function adminFixture({ lines = [], matches = [], sendStatus = 200,
       SUPABASE_SERVICE_ROLE_KEY: "svc" },
     fetcher, clock });
   return { handler, sent, patches, claims, claimDeletes, scorePosts,
-    digestWrites };
+    digestWrites, patchStats };
 }
 const failingLine = { id: "line-1", channel_id: "chan-1",
   stream_url: "https://127.0.0.1:9/x.m3u8", telegram_probe_status: "failed",
@@ -417,4 +431,33 @@ test("improvements migration carries favorites/score/digest/language", async () 
     "nca_bot_score_state", "nca_bot_digest_subs",
     "enable row level security", "to service_role"])
     assert.ok(sql.includes(needle), needle);
+});
+
+test("reminder pulse sends 16-wide so a popular-match backlog drains", async () => {
+  const f = viewerFixture({ sendDelayMs: 15 });
+  for (let i = 0; i < 64; i++)
+    f.reminders.set((2000 + i) + ":" + matchId,
+      { chat_id: 2000 + i, match_id: matchId,
+        due_at: "2026-11-06T12:00:00Z", delivered_at: null,
+        retry_after: null, language_code: "my" });
+  const res = await f.features.pulse(pulseReq("x-nca-viewer-pulse-key"));
+  assert.deepEqual(await res.json(), { ok: true, delivered: 64 });
+  assert.ok(f.sendStats.maxInFlight > 8,
+    "send concurrency must exceed the old 8 workers, saw " +
+    f.sendStats.maxInFlight);
+  assert.ok(f.sendStats.maxInFlight <= 16);
+});
+
+test("probe wave widens for a 2400-line catalog (30min rotation)", async () => {
+  const lines = Array.from({ length: 48 }, (_, i) => ({
+    ...failingLine, id: "line-" + i, channel_id: "chan-gone",
+    telegram_probe_failure_streak: 0 }));
+  const f = adminFixture({ lines, totalLines: 2400, patchDelayMs: 15 });
+  const res = await f.handler(pulseReq("x-nca-pulse-key"));
+  const summary = await res.json();
+  assert.equal(summary.probe_rotation_target, 160);
+  assert.equal(summary.probe_attempted, 48);
+  assert.ok(f.patchStats.maxInFlight > 12,
+    "probe wave must exceed the old 12, saw " + f.patchStats.maxInFlight);
+  assert.ok(f.patchStats.maxInFlight <= 24);
 });

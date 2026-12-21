@@ -500,7 +500,11 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
     if (!rows.length) break;
     processed+=rows.length;
     const queue=[...rows];
-    const workers=Array.from({length:Math.min(8,queue.length)},async()=>{
+    // 16 senders: a popular match can queue >600 reminders for one
+    // kickoff; at 8 workers the 38s budget drained only ~300 and the
+    // rest arrived after kickoff. Telegram allows ~30 msg/s globally,
+    // and each worker also does two DB round-trips, so 16 stays inside.
+    const workers=Array.from({length:Math.min(16,queue.length)},async()=>{
     while(queue.length){
       const r=queue.shift();
       if (performance.now()-started>38000) return;

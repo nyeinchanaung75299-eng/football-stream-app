@@ -63,7 +63,9 @@ jobs:
         run: python3 -m compileall -q scripts
 
   scanners:
-    name: External scanners (gitleaks/ShellCheck blocking, rest triage)
+    # Stable short name: it is a required branch-protection context
+    # (scripts/apply_branch_protection.py), so do not rename casually.
+    name: Security scanners
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

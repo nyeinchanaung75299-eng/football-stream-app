@@ -217,11 +217,14 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
                             onPressed: () => setState(() {
                               _search.clear();
                               _query = '';
+                              _shown = 50;
                             }),
                           ),
                   ),
-                  onChanged: (v) =>
-                      setState(() => _query = v.trim().toLowerCase()),
+                  onChanged: (v) => setState(() {
+                    _query = v.trim().toLowerCase();
+                    _shown = 50;
+                  }),
                 ),
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 6),
@@ -240,6 +243,7 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
                       onPressed: () => setState(() {
                         _search.clear();
                         _query = '';
+                        _shown = 50;
                       }),
                       child: const Text('Clear search'),
                     ),

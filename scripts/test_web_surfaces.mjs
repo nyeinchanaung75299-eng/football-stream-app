@@ -120,7 +120,15 @@ test("#10 three-layer CSS, external deferred player/shell, ClearKey gate", () =>
   const html = read("user_app/web/index.html");
   assert.equal((html.match(/<style/g) || []).length, 1,
     "only the critical shell layer stays inline");
-  assert.ok(html.includes('href="player.css"'), "player CSS external");
+  assert.ok(html.length < 30000,
+    "index.html must stay small; player CSS is external (W3-7)");
+  assert.ok(html.includes(
+    '<link rel="preload" href="player.css" as="style"'));
+  assert.ok(html.includes(
+    '<noscript><link rel="stylesheet" href="player.css"></noscript>'));
+  const css = read("user_app/web/player.css");
+  assert.ok(css.includes("#football-player-overlay.open"),
+    "full player layer must live in player.css");
   assert.ok(html.includes('<script src="shell.js" defer></script>'),
     "analytics/PWA deferred");
   assert.ok(!html.includes("posthog.init"), "no inline analytics");
@@ -128,6 +136,12 @@ test("#10 three-layer CSS, external deferred player/shell, ClearKey gate", () =>
   const player = read("user_app/web/player.js");
   assert.ok(player.includes("!licenseUrl&&inlineValid"),
     "inline ClearKey must be ignored when a license URL exists");
+  assert.ok(player.includes("scrubInlineClearKey"),
+    "W3-11: inline pairs scrubbed off source objects on arrival");
+  const config = readJson("vercel/web-entry/vercel.json");
+  assert.ok(config.headers.some(h => h.source.includes("js|css") &&
+    JSON.stringify(h).includes("immutable")),
+    "player.css?v=<stamp> needs immutable headers (W3-1)");
   assert.ok(player.includes("football-player-shortcuts"), "B30 ? help missing");
 });
 
@@ -156,6 +170,8 @@ test("W3-17/C4 admin frame: no srcdoc, no embedded key on web", () => {
   const frame = read("admin_app/lib/widgets/channel_playback_frame_web.dart");
   assert.ok(!frame.includes(".srcdoc"), "srcdoc must be gone");
   assert.ok(frame.includes("createObjectURL"));
+  assert.ok(frame.includes("event.origin!=web.window.location.origin"),
+    "W3-17: frame messages must check origin, not just source window");
   const doc = read("admin_app/lib/services/channel_playback_document.dart");
   assert.ok(doc.includes("embedConfig"));
   assert.ok(doc.includes("nca-probe-config"));

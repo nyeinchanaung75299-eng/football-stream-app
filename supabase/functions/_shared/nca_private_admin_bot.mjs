@@ -964,13 +964,21 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
           database("channels?select=id,name,is_active&id=in.("+
             batchIds.slice(i*40,i*40+40).join(",")+")",env)))).flat();
       const names=new Map(channelRows.filter(c=>c.is_active).map(c=>[c.id,c.name]));
-      // Bound concurrency: waves of 12, never streaming the media.
+      // Bound concurrency: adaptive waves, never streaming the media.
       // Independent of device playback and manifest/segment diagnostics.
       const probeDeadline=Math.min(deadline-10000,Date.now()+30000);
-      for(let offset=0;offset<lines.length;offset+=12){
+      // Wave width scales with the rotation target: at 12/wave a
+      // 2400-line catalog (target 160/pulse) of slow 4.5s-timeout lines
+      // only reached ~84 lines in the 30s budget and rotation slipped
+      // past 30 minutes. 24/wave covers the full 160 batch even when
+      // every line times out (7 waves x 4.5s), while small catalogs
+      // keep the gentler 12-wide waves.
+      const waveSize=Math.min(24,Math.max(12,
+        Math.ceil(probeRotationTarget/3)));
+      for(let offset=0;offset<lines.length;offset+=waveSize){
         if(Date.now()>probeDeadline)break;
-        probeAttempted+=Math.min(12,lines.length-offset);
-        await Promise.allSettled(lines.slice(offset,offset+12).map(async line=>{
+        probeAttempted+=Math.min(waveSize,lines.length-offset);
+        await Promise.allSettled(lines.slice(offset,offset+waveSize).map(async line=>{
           if(!names.has(line.channel_id)){
             // T5: stamp skipped lines so inactive/unlisted channels cannot
             // pin the rotation batch forever.
