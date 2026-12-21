@@ -598,7 +598,9 @@ jobs:
             tags="viewer-v$NCA_VIEWER_VERSION $tags"
           fi
           for tag in $tags; do
-            if git rev-parse "$tag" >/dev/null 2>&1; then
+            # Checkout does not fetch tags, so a local rev-parse misses tags
+            # published by earlier runs; check the remote before tagging.
+            if git rev-parse "$tag" >/dev/null 2>&1 || git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
               echo "Tag $tag already exists."
             else
               git tag -a "$tag" -m "Published $tag from $GITHUB_SHA"
