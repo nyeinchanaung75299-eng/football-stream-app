@@ -294,5 +294,51 @@ https://cdn.example/a.m3u8?token=abc
           label: '', url: 'https://x.example/a.m3u8'), contains('Stream'));
     });
 
+
+    test('admin improvement helpers', () {
+      expect(kickoffZoneLabel(DateTime.utc(2026, 12, 22, 12)),
+          contains('18:30 MMT'));
+      final now = DateTime.utc(2026, 12, 22, 20);
+      expect(
+          isStaleLive(
+              isLive: true,
+              isFinished: false,
+              kickoff: DateTime.utc(2026, 12, 22, 12),
+              now: now),
+          isTrue);
+      expect(
+          isStaleLive(
+              isLive: true, isFinished: true, kickoff: null, now: now),
+          isFalse);
+      expect(logoProblem(''), isNull);
+      expect(logoProblem('http://x.example/a.png'), 'Logo is not HTTPS');
+      expect(logoProblem('not a url'), 'Invalid logo URL');
+      expect(logoProblem('https://x.example/a.png'), isNull);
+      expect(quotaLevel(95, 100), QuotaLevel.critical);
+      expect(quotaLevel(75, 100), QuotaLevel.warn);
+      expect(quotaLevel(10, 100), QuotaLevel.ok);
+      expect(quotaLevel(10, 0), QuotaLevel.ok);
+      expect(sourceBadgeLabel('healthy'), 'OK');
+      expect(sourceBadgeLabel('stale'), 'Partial');
+      expect(sourceBadgeLabel('failed'), 'Down');
+      expect(sourceBadgeLabel(null), 'Unknown');
+      expect(
+          dashboardSummaryLine(
+              todayMatches: 3, liveMatches: 1, brokenLines: 2),
+          contains('Today 3'));
+      final backup = buildBackupJson(
+        channels: [
+          {'id': 'c1', 'name': 'One', 'key_data': 'secret'}
+        ],
+        matches: const [],
+        exportedAt: DateTime.utc(2026, 12, 22),
+      );
+      expect(backup, isNot(contains('secret')));
+      final parsed = parseBackupJson(backup);
+      expect(parsed, isNotNull);
+      expect(parsed!.channels.single['name'], 'One');
+      expect(parseBackupJson('{}'), isNull);
+      expect(parseBackupJson('not json'), isNull);
+    });
   });
 }
