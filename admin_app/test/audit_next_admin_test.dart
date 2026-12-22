@@ -1,8 +1,12 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:football_admin/services/admin_improvements.dart';
 import 'package:football_admin/services/line_share_payload.dart';
 import 'package:football_admin/source_match_search.dart';
+import 'package:football_admin/services/diagnostics_service.dart';
+import 'package:football_admin/widgets/admin_chip_row.dart';
 import 'package:football_admin/widgets/admin_feedback.dart';
+import 'package:football_admin/widgets/secret_text.dart';
 
 void main() {
   group('bulk parser (A-12/A-22/A-30)', () {
@@ -157,6 +161,73 @@ https://cdn.example/a.m3u8?token=abc
       expect(sourceMatchMatchesQuery(match, 'ရီးယဲလ်'), isTrue);
       expect(sourceMatchMatchesQuery(match, 'newcastle\u200b'), isTrue);
       expect(sourceMatchMatchesQuery(match, 'အာဆင်နယ်'), isFalse);
+    });
+  });
+
+  group('secret text + chip row + diagnostics cache (coverage)', () {
+    test('lineHasSecret and maskedUrlLabel', () {
+      expect(lineHasSecret({'key_data': 'x'}), isTrue);
+      expect(lineHasSecret({'cookie': 'a=b'}), isTrue);
+      expect(lineHasSecret({'label': 'x'}), isFalse);
+      expect(maskedUrlLabel('https://cdn.example/live/a.m3u8?token=t'),
+          'cdn.example/live/…');
+      expect(maskedUrlLabel('not a url'), 'URL saved (hidden)');
+      expect(maskedUrlLabel(null), 'URL saved (hidden)');
+    });
+
+    testWidgets('SecretText masks, reveals, re-hides', (tester) async {
+      await tester.pumpWidget(const MaterialApp(
+          home: Scaffold(body: SecretText(label: 'Key', value: 'abc123'))));
+      expect(find.text('Key: saved (hidden)'), findsOneWidget);
+      await tester.tap(find.byTooltip('Show Key'));
+      await tester.pump();
+      expect(find.text('Key: abc123'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 16));
+      expect(find.text('Key: saved (hidden)'), findsOneWidget);
+      await tester.tap(find.byTooltip('Show Key'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Hide Key'));
+      await tester.pump();
+      expect(find.text('Key: saved (hidden)'), findsOneWidget);
+    });
+
+    testWidgets('confirmSecretCopy cancel and continue', (tester) async {
+      late BuildContext ctx;
+      await tester.pumpWidget(MaterialApp(
+          home: Builder(builder: (context) {
+        ctx = context;
+        return const SizedBox();
+      })));
+      final cancelled = confirmSecretCopy(ctx);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(await cancelled, isFalse);
+      final continued = confirmSecretCopy(ctx);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+      expect(await continued, isTrue);
+    });
+
+    testWidgets('AdminChipRow reveals selected chip', (tester) async {
+      Widget row(int selected) => MaterialApp(
+              home: Scaffold(
+                  body: AdminChipRow(selectedIndex: selected, children: [
+            for (var i = 0; i < 8; i++)
+              ChoiceChip(label: Text('Chip $i'), selected: i == selected)
+          ])));
+      await tester.pumpWidget(row(0));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(row(7));
+      await tester.pumpAndSettle();
+      expect(find.text('Chip 7'), findsOneWidget);
+    });
+
+    test('diagnostics cache clear', () {
+      DiagnosticsService.clearCache();
+      expect(DiagnosticsService.hasFreshCache, isFalse);
+      expect(DiagnosticsService.cachedAt, isNull);
     });
   });
 }
