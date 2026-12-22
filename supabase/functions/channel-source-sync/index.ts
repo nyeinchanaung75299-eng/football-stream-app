@@ -62,14 +62,18 @@ async function readStreamHub(client:any){
 // and reuse the grouped result briefly per hub revision.
 let combatCache:{key:string,at:number,groups:any[],state:any}|null=null;
 async function readCombatGroups(client:any){
+ // A scheduled refresh can commit between pages; retry once fresh.
+ for(let attempt=0;attempt<2;attempt++){
  const state=await check(client.from('channel_source_state').select(stateColumns).eq('id','darkbyte').single());
  if(state.catalog_schema_version!==3)throw Error('Stream Hub snapshot update required');
  const key=[state.revision,state.last_checked_at,state.entry_count].join('|');
- if(combatCache&&combatCache.key===key&&Date.now()-combatCache.at<60000)return combatCache;
+ if(combatCache&&combatCache.key===key&&Date.now()-combatCache.at<60000)return {...combatCache,state};
  const light=await readAllPages(()=>client.from('channel_source_catalog')
    .select('id,provider,kind,name,category,event_meta')
    .eq('source_id','darkbyte').eq('kind','event').eq('is_present',true).order('id'),
   {label:'Combat catalogue'});
+ const after=await check(client.from('channel_source_state').select('last_checked_at').eq('id','darkbyte').single());
+ if(state.last_checked_at!==after.last_checked_at)continue;
  const combatRows=light.filter((row:any)=>combatClassification({...(row.event_meta||{}),name:row.name}));
  const streamsById=new Map<string,any>();
  for(let i=0;i<combatRows.length;i+=200){
@@ -81,6 +85,8 @@ async function readCombatGroups(client:any){
  const groups=await combatEventsFromHub(entries);
  combatCache={key,at:Date.now(),groups,state};
  return combatCache;
+ }
+ throw Error('Stream Hub changed during read; retry');
 }
 function same(a:string,b:string){if(a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0;}
 async function access(req:Request,client:any){
