@@ -6,7 +6,10 @@ import 'package:football_admin/source_match_search.dart';
 import 'package:football_admin/services/diagnostics_service.dart';
 import 'package:football_admin/widgets/admin_chip_row.dart';
 import 'package:football_admin/widgets/admin_feedback.dart';
+import 'package:football_admin/admin_settings.dart';
+import 'package:football_admin/services/stream_detector_service.dart';
 import 'package:football_admin/widgets/dashboard_tools_tab.dart';
+import 'package:football_admin/widgets/detector_copy.dart';
 import 'package:football_admin/widgets/secret_text.dart';
 
 void main() {
@@ -266,6 +269,54 @@ https://cdn.example/a.m3u8?token=abc
       }
       expect(opened.length, 13);
       expect(opened.toSet().length, 13);
+    });
+
+    test('detector copy label and presets', () {
+      const item = DetectedStream(
+          url: 'https://cdn.example/live.m3u8',
+          type: 'hls',
+          referer: 'https://ref.example/',
+          origin: 'https://ref.example');
+      expect(detectorLabelFor(item), 'cdn.example HLS');
+      expect(
+          detectorLabelFor(const DetectedStream(url: 'x', type: 'mp4')),
+          'MP4 line');
+      expect(item.copyDetails, contains('Referer:'));
+      for (final format in ['url', 'app', 'telegram', 'm3u']) {
+        AdminSettings.instance.copyFormat.value = format;
+        final text = detectorCopyText(item);
+        expect(text, contains('https://cdn.example/live.m3u8'));
+        if (format == 'm3u') expect(text, contains('#EXTVLCOPT'));
+        if (format == 'app') expect(text, contains('Label:'));
+      }
+      AdminSettings.instance.copyFormat.value = 'url';
+      expect(formatCopyPreset(CopyPreset.telegram,
+          label: '', url: 'https://x.example/a.m3u8'), contains('Stream'));
+    });
+
+    testWidgets('copyDetectedStream copies and confirms headers',
+        (tester) async {
+      late BuildContext ctx;
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(body: Builder(builder: (context) {
+        ctx = context;
+        return const SizedBox();
+      }))));
+      const item = DetectedStream(
+          url: 'https://cdn.example/live.m3u8', type: 'hls');
+      await copyDetectedStream(ctx, item, item.url);
+      await tester.pump();
+      expect(find.textContaining('Copied cdn.example HLS'), findsOneWidget);
+      const withHeaders = DetectedStream(
+          url: 'https://cdn.example/live.m3u8',
+          type: 'hls',
+          referer: 'https://ref.example/');
+      final pending = copyDetectedStream(ctx, withHeaders, 'x',
+          includesHeaders: true);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      await pending;
     });
   });
 }
