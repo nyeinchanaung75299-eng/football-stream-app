@@ -6,7 +6,8 @@ const source = readFileSync(new URL('../cloudflare/public-api/src/index.js', imp
 const { default: worker, loadMatchRows, fetchJsonWithTimeout } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 const env = { SUPABASE_URL: 'https://database.example', SUPABASE_PUBLISHABLE_KEY: 'test-public-key', GITHUB_MIRROR_URL: 'https://mirror.example/matches.json' };
 const match = { id: 'test-match', home_team: 'Team Alpha' };
-const day = offset => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+// Worker guide dates are Asia/Yangon civil dates (UTC+6:30).
+const day = offset => new Date(Date.now() + 6.5 * 3600000 + offset * 86400000).toISOString().slice(0, 10);
 const D0 = day(0), D1 = day(1), D2 = day(2), D5 = day(5);
 
 test('published combat identity is available and a confirmed final fixture loses its LIVE flag', async () => {

@@ -169,7 +169,7 @@ test('unavailable programme origin still refreshes saved channels without claimi
   }
   return new Response('Deployment disabled', {status:402});
  }, async () => {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Date(Date.now() + 6.5 * 3600000).toISOString().slice(0, 10); // Asia/Yangon civil date
   const base = 'https://worker.example/tv-schedule?date=' + today + '&days=3';
   const clean = await worker.fetch(new Request(base), env, {});
   assert.equal(clean.status, 200);
