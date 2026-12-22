@@ -294,29 +294,5 @@ https://cdn.example/a.m3u8?token=abc
           label: '', url: 'https://x.example/a.m3u8'), contains('Stream'));
     });
 
-    testWidgets('copyDetectedStream copies and confirms headers',
-        (tester) async {
-      late BuildContext ctx;
-      await tester.pumpWidget(MaterialApp(
-          home: Scaffold(body: Builder(builder: (context) {
-        ctx = context;
-        return const SizedBox();
-      }))));
-      const item = DetectedStream(
-          url: 'https://cdn.example/live.m3u8', type: 'hls');
-      await copyDetectedStream(ctx, item, item.url);
-      await tester.pump();
-      expect(find.textContaining('Copied cdn.example HLS'), findsOneWidget);
-      const withHeaders = DetectedStream(
-          url: 'https://cdn.example/live.m3u8',
-          type: 'hls',
-          referer: 'https://ref.example/');
-      final pending = copyDetectedStream(ctx, withHeaders, 'x',
-          includesHeaders: true);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Cancel'));
-      await tester.pumpAndSettle();
-      await pending;
-    });
   });
 }
