@@ -24,6 +24,12 @@ Versioning policy (Quality-6):
   Extended/Full availability and offer an "Open DasFootball page"
   fallback (the page opens on the Extended HL tab; Full Match sign-in
   happens there) instead of silently showing only the Normal line.
+- System Health opened from Admin settings rendered giant red underlined
+  monospace text overflowing the screen: the page was pushed without a
+  Scaffold/Material ancestor, so every Text used Flutter's fallback
+  style and the title overlapped the status bar. System Health (and
+  Connection checks, same pattern) now own their Scaffold/AppBar/
+  SafeArea; regression test pumps the bare route.
 
 ## Viewer 9.8.46 / Admin 2.5.64
 
