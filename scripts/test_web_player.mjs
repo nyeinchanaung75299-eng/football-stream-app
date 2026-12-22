@@ -9,8 +9,9 @@ const html = readFileSync(htmlPath, 'utf8') +
 const playerJs = readFileSync(new URL('../user_app/web/player.js', import.meta.url), 'utf8');
 const playerScript = playerJs.match(/(\(\(\) => \{[\s\S]*\}\)\(\);)/)?.[1];
 assert.ok(playerScript, 'The shared browser player must remain extractable from player.js');
-assert.ok(html.includes('<script src="player.js" defer></script>'),
-  'W3-7: player must load external + deferred, not parser-blocking inline');
+assert.ok(html.includes('id="nca-player-loader"') &&
+  html.includes("script.src = 'player.js'"),
+  'W-7: player lazy-loads external player.js on first Watch/prewarm');
 
 function deferred() {
   let resolve, reject;
@@ -200,8 +201,10 @@ function createHarness({ ios = true, streaming = true, webCrypto = true, nativeH
 
   return {
     video, overlay, message, elements, events, loads, plays, players, flvPlayers, logs, scripts, fetches, document, window,
-    async open(sources, index = 0, match = 'test-match', session = 'test-session') {
-      await window.openFootballPlayer(JSON.stringify(sources), index, 'Test match', match, session);
+    async open(sources, index = 0, match = 'test-match', session = 'test-session', extra = {}) {
+      await window.openFootballPlayer(JSON.stringify(sources), index, 'Test match', match, session,
+        0, extra.startPositionSeconds || 0, extra.scoreLabel || '',
+        JSON.stringify(extra.prefs || {}));
       await flush();
     },
     update(sources, session = 'test-session') {
@@ -291,7 +294,7 @@ test('viewer home keeps web player hidden until WATCH is explicitly requested', 
   // Regression: portrait @media once set display:flex even when .open was absent.
   // It obscured the entire Flutter home on a cold Chrome/Safari page load.
   const css=html; // #10: player CSS lives in player.css, appended above
-  assert.match(html, /id="football-player-overlay" aria-hidden="true"/);
+  assert.match(html, /id="football-player-overlay" role="dialog" aria-modal="true"[^>]*aria-hidden="true"/);
   assert.match(html, /#football-player-overlay\{display:none;/);
   assert.match(css, /#football-player-overlay\.open:not\(\.ios-native-mode\)\s*\{\s*display:flex/);
   assert.match(css, /#football-player-overlay\[aria-hidden="true"\]\s*\{\s*display:none!important/);
@@ -456,7 +459,7 @@ test('in-player controls show progress/time and Settings video audio speed tabs'
 test('server rail is inside the video, tap toggles everything, and idle hides at seven seconds', async () => {
   const opening = html.indexOf('<div id="football-player-video-wrap">');
   const railInVideo = html.indexOf('<div id="football-player-line-rail"', opening);
-  const endOfVideo = html.indexOf('</div>\n  </div>\n  <script src="player.js"', opening);
+  const endOfVideo = html.indexOf('</div>\n  </div>\n  <script id="nca-player-loader">', opening);
   assert.ok(railInVideo > opening && railInVideo < endOfVideo,
     'The line rail must not occupy a separate black strip');
   assert.match(html, /#football-player-video-wrap > #football-player-line-rail/);
@@ -1373,9 +1376,11 @@ test('late backups append only to the current session without restarting or repl
   h.elements.get('football-player-server').click();
   await h.choose(1);
   assert.deepEqual(h.plays, [first.url, backup.url]);
-  h.update([{ ...first, id: 'changed-prefix' }, backup, source('hls', 'unexpected')]);
+  // V-13: identity-set merge — reordered/changed prefix rows are new
+  // lines, existing selection is preserved, nothing is rejected.
+  h.update([backup, first, source('hls', 'unexpected')]);
   h.elements.get('football-player-server').click();
-  assert.equal(h.elements.get('football-player-menu-items').children.length, 2);
+  assert.equal(h.elements.get('football-player-menu-items').children.length, 3);
   await h.open([first], 0, 'new-match', 'new-session');
   h.update([first, backup]);
   h.elements.get('football-player-server').click();
@@ -1419,6 +1424,41 @@ test('Chrome starts with conservative adaptive quality and a W3-10 default resol
   assert.equal(config.abr.defaultBandwidthEstimate, 800000);
   assert.equal(config.abr.restrictions.maxHeight, 1080);
   assert.equal(h.plays.length, 1);
+});
+
+test('route fallback chain reaches fallback2 before changing line', async () => {
+  const line = { ...source('hls', 'chain'),
+    url: 'https://football-api.nyeinchanaung.us.ci/p/t/index.m3u8',
+    routeFallbackUrl: 'https://football-api.nyeinchanaung.ccwu.cc/p/t/index.m3u8',
+    routeFallback2Url: 'https://nca25-live-relay.vercel.app/p/t/index.m3u8' };
+  const error = { category: 1, code: 1001 };
+  const h = createHarness({ ios: false, plans: {
+    [line.url]: { loadError: error, emitError: true },
+    [line.routeFallbackUrl]: { loadError: error, emitError: true },
+  } });
+  await h.open([line]);
+  await h.tick(1000);
+  const urls = h.loads.map(load => load.url);
+  assert.ok(urls.some(url => url.includes('ccwu.cc')), 'alt Cloudflare first');
+  assert.ok(urls.some(url => url.includes('vercel.app')), 'gated Vercel last');
+  assert.ok(urls.indexOf(line.routeFallbackUrl) <
+    urls.indexOf(line.routeFallback2Url), 'fallback order preserved');
+});
+
+test('data-saver prefs cap ABR and manual state resets on new match', async () => {
+  const h = createHarness({ ios: false });
+  await h.open([source('dash')], 0, 'm1', 's1',
+    { prefs: { dataSaver: true }, scoreLabel: '2 - 1' });
+  const config = h.players[0].configurations.find(c => c.abr);
+  assert.equal(config.abr.restrictions.maxHeight, 480);
+  assert.match(h.elements.get('football-player-title').textContent, /2 - 1/);
+  const quality = h.elements.get('football-player-quality');
+  quality.dataset.mode = 'manual'; quality.dataset.manualHeight = '1080';
+  h.video.playbackRate = 1.5;
+  await h.open([source('dash')], 0, 'm2', 's2');
+  assert.equal(quality.dataset.mode, 'auto');
+  assert.equal(quality.dataset.manualHeight, '');
+  assert.equal(h.video.playbackRate, 1);
 });
 
 for (const { name, run } of tests) {

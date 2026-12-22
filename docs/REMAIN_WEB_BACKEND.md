@@ -1,5 +1,8 @@
 # Remaining web/backend partials — remain-web-backend (local, not pushed)
 
+> **Archived (2026-12-22) (Q-19):** historical branch notes, merged to main and shipped in later releases; do not read "local only / no push" below as current state.
+
+
 Base `origin/main` d8023b1. Audit first: several items were already
 partly done in earlier batches (one merged CSS layer, `player.js`
 deferred, soft network bind, empty-IP shared bucket, per-response

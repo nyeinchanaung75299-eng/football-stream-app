@@ -153,7 +153,7 @@ test('scheduler rejects unauthorized requests before sending any reminder',async
 test('scheduler claims a due reminder, sends a match link, then records delivery',async()=>{
  const {features,calls,key}=featuresFixture({due:[{chat_id:42,match_id:id}],kickoff:'2026-11-06T12:05:00Z'});
  const response=await features.pulse(new Request('https://edge.example',{headers:{'x-nca-viewer-pulse-key':key}}));
- assert.deepEqual(await response.json(),{ok:true,delivered:1});
+ assert.deepEqual(await response.json(),{ok:true,delivered:1,failed:0});
  const sent=calls.find(c=>c.url.host==='api.telegram.org');
  assert.equal(sent.body.reply_markup.inline_keyboard[0][0].url,'https://viewer.example/?match='+id);
  assert.ok(calls.some(c=>c.method==='PATCH'&&c.body.delivered_at));
@@ -162,7 +162,7 @@ test('scheduler claims a due reminder, sends a match link, then records delivery
 test('a postponed kickoff reschedules the reminder instead of sending it early',async()=>{
  const {features,calls,key}=featuresFixture({due:[{chat_id:42,match_id:id}]});
  const response=await features.pulse(new Request('https://edge.example',{headers:{'x-nca-viewer-pulse-key':key}}));
- assert.deepEqual(await response.json(),{ok:true,delivered:0});
+ assert.deepEqual(await response.json(),{ok:true,delivered:0,failed:0});
  assert.equal(calls.some(c=>c.url.host==='api.telegram.org'),false);
  assert.ok(calls.some(c=>c.body?.due_at==='2026-11-06T12:50:00.000Z'));
 });

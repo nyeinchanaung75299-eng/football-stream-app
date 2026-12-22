@@ -42,11 +42,25 @@ String redactedErrorDetails(Object error) {
       RegExp(r'([?&](?:token|key|sig|signature|auth|expires|exp)=)[^&\s]+',
           caseSensitive: false),
       (m) => '${m[1]}•••');
+  // Bearer first: otherwise the authorization pattern eats only the
+  // word 'Bearer' and leaves the token behind.
+  text = text.replaceAllMapped(
+      RegExp(r'(bearer\s+)[A-Za-z0-9._~+/-]+=*', caseSensitive: false),
+      (m) => '${m[1]}•••');
   text = text.replaceAllMapped(
       RegExp(
           r'((?:key_id|key_data|authorization|password|secret|refresh_token)["\s:=]+)[^",\s}]+',
           caseSensitive: false),
       (m) => '${m[1]}•••');
+  // A2-34: cookie/api-key headers and 32-hex ClearKey values.
+  text = text.replaceAllMapped(
+      RegExp(
+          r'((?:cookie|set-cookie|x-api-key|api[-_]?key|access_token|'
+          r'id_token|client_secret|private_key|referer|origin)'
+          r'["\s:=]+)[^",\s}]+',
+          caseSensitive: false),
+      (m) => '${m[1]}•••');
+  text = text.replaceAll(RegExp(r'\b[0-9a-fA-F]{32}\b'), '•••');
   text = text.replaceAll(RegExp(r'[A-Za-z0-9+/=_-]{40,}'), '•••');
   return text;
 }

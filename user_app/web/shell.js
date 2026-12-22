@@ -34,11 +34,38 @@
     }
     initAnalytics();
     // Dart bridge (analytics_bridge_web.dart): capture + live opt-out toggle.
+    // W2-20: captures before array.js loads sit in OUR queue, not the
+    // PostHog stub queue, so opting out can actually discard them
+    // instead of the stub replaying them after the toggle.
+    let analyticsQueue=[];
+    let analyticsFlushTimer=null;
+    function flushAnalyticsQueue(){
+      if(window.ncaAnalyticsOptedOut){analyticsQueue=[];return;}
+      if(!window.posthog?.__loaded)return;
+      const queued=analyticsQueue;analyticsQueue=[];
+      for(const [name,properties] of queued){
+        try{window.posthog.capture(name,properties);}catch(_){}
+      }
+    }
+    function scheduleAnalyticsFlush(tries=0){
+      if(analyticsFlushTimer||!analyticsQueue.length)return;
+      analyticsFlushTimer=setTimeout(()=>{
+        analyticsFlushTimer=null;
+        flushAnalyticsQueue();
+        if(analyticsQueue.length&&tries<30)scheduleAnalyticsFlush(tries+1);
+        else analyticsQueue=[];
+      },1000);
+    }
     window.ncaCaptureAnalytics=(name,propertiesJson)=>{
       if(window.ncaAnalyticsOptedOut)return;
       try{
         const properties=JSON.parse(String(propertiesJson||'{}'));
-        window.posthog?.capture?.(String(name),properties);
+        if(window.posthog?.__loaded){
+          window.posthog.capture(String(name),properties);
+        }else if(analyticsQueue.length<100){
+          analyticsQueue.push([String(name),properties]);
+          scheduleAnalyticsFlush();
+        }
       }catch(_){}
     };
     window.ncaSetAnalyticsOptOut=(value)=>{
@@ -48,6 +75,16 @@
         else localStorage.removeItem('nca_analytics_opt_out');
       }catch(_){}
       if(window.ncaAnalyticsOptedOut){
+        analyticsQueue=[];
+        // Also drop any capture-shaped entries an older shell queued
+        // into the stub itself.
+        try{
+          if(Array.isArray(window.posthog)){
+            for(let i=window.posthog.length-1;i>=0;i--){
+              if(window.posthog[i]?.[0]==='capture')window.posthog.splice(i,1);
+            }
+          }
+        }catch(_){}
         try{window.posthog?.opt_out_capturing?.();}catch(_){}
       }else{
         initAnalytics();
@@ -69,19 +106,29 @@
       if(!window.ncaAnalyticsOptedOut)loadAnalyticsAfterPaint();
     },{once:true});
   // B27 PWA install + F100 announcement banner + F99 kill-switch (web
-  // consumer). All idle-time, same-origin/CDN-cached only: no Vercel
-  // function, no polling. The server producer contract is status.json
-  // (already mirrored beside the shell): optional
-  // {announcement:{id,text_my|text,expires_at}, disabled_sources:[...]}.
+  // consumer). All idle-time after first frame; no polling.
+  // W-5: the producer is the Worker /app-config (kill_switches +
+  // banner from get_app_controls), not status.json, whose producer
+  // only ever wrote {ok,updated_at}. Cloudflare origins only: the
+  // banner is non-critical and kill switches are enforced server-side
+  // anyway, so this never spends Vercel quota as a fallback.
   (() => {
     const burmese = window.ncaShellBurmese;
     let deferredInstall = null;
+    let firstFrameSeen = false;
+    window.addEventListener('flutter-first-frame', () => {
+      firstFrameSeen = true;
+    }, { once: true });
     window.addEventListener('beforeinstallprompt', event => {
       event.preventDefault();
       deferredInstall = event;
       let dismissed = 0;
       try { dismissed = Number(localStorage.getItem('nca_install_dismissed') || 0); } catch (_) {}
       if (Date.now() - dismissed < 30 * 86400000) return;
+      // W-8: one bar only, and a prompt arriving after first frame
+      // (the usual engagement timing) shows immediately instead of
+      // waiting for a first-frame event that already fired.
+      if (document.getElementById('nca-install')) return;
       const bar = document.createElement('div');
       bar.id = 'nca-install';
       const label = document.createElement('span');
@@ -104,45 +151,73 @@
       });
       close.addEventListener('click', dismiss);
       bar.append(label, go, close);
-      window.addEventListener('flutter-first-frame',
-        () => document.body.appendChild(bar), { once: true });
+      if (firstFrameSeen) document.body.appendChild(bar);
+      else window.addEventListener('flutter-first-frame',
+        () => { if (!document.getElementById('nca-install')) document.body.appendChild(bar); },
+        { once: true });
     });
     window.addEventListener('appinstalled', () => {
       document.getElementById('nca-install')?.remove();
     });
+    window.ncaDisabledSourcesJson = () =>
+      JSON.stringify(window.ncaDisabledSources || []);
+    window.ncaOnDisabledSources = (cb) => {
+      (window.ncaDisabledSourcesCallbacks ||= []).push(cb);
+    };
     const loadStatus = async () => {
+      const origins = [
+        'https://football-api.nyeinchanaung.us.ci',
+        'https://football-api.nyeinchanaung.ccwu.cc',
+      ];
+      let status = null;
+      for (const origin of origins) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 4000);
+          try {
+            const response = await fetch(origin + '/app-config',
+              { credentials: 'omit', signal: controller.signal });
+            if (!response.ok) continue;
+            status = await response.json();
+          } finally { clearTimeout(timer); }
+          if (status) break;
+        } catch (_) {}
+      }
+      if (!status) return;
       try {
-        const response = await fetch('status.json', { credentials: 'omit' });
-        if (!response.ok) return;
-        const status = await response.json();
-        const disabled = Array.isArray(status?.disabled_sources)
-          ? status.disabled_sources.filter(x => typeof x === 'string').slice(0, 32)
-          : [];
-        // F99: expose for the Dart shell / lite page; no source is
-        // hidden by this script alone (viewer consumption is separate).
+        const switches = status.kill_switches || {};
+        const disabled = Object.keys(switches)
+          .filter(name => switches[name]?.disabled === true).slice(0, 32);
         window.ncaDisabledSources = disabled;
         window.dispatchEvent(new CustomEvent('nca-disabled-sources',
           { detail: disabled }));
-        const note = status?.announcement;
-        const text = String((burmese ? note?.text_my : note?.text) ||
-          note?.text_my || note?.text || '').trim().slice(0, 300);
+        for (const cb of (window.ncaDisabledSourcesCallbacks || [])) {
+          try { cb(JSON.stringify(disabled)); } catch (_) {}
+        }
+        const note = status.banner;
+        const text = String((burmese ? note?.message_my : note?.message_en) ||
+          note?.message_my || note?.message_en || '').trim().slice(0, 300);
         if (!note?.id || !text) return;
-        if (note.expires_at && Date.parse(note.expires_at) < Date.now()) return;
+        if (note.ends_at && Date.parse(note.ends_at) < Date.now()) return;
+        if (document.getElementById('nca-banner')) return;
         let seen = '';
         try { seen = localStorage.getItem('nca_banner_seen') || ''; } catch (_) {}
-        if (seen === String(note.id)) return;
+        if (note.dismissible !== false && seen === String(note.id)) return;
         const bar = document.createElement('div');
         bar.id = 'nca-banner';
         bar.setAttribute('role', 'status');
         const label = document.createElement('span');
         label.textContent = text;
-        const close = document.createElement('button');
-        close.textContent = burmese ? 'ပိတ်မယ်' : 'Dismiss';
-        close.addEventListener('click', () => {
-          try { localStorage.setItem('nca_banner_seen', String(note.id)); } catch (_) {}
-          bar.remove();
-        });
-        bar.append(label, close);
+        bar.appendChild(label);
+        if (note.dismissible !== false) {
+          const close = document.createElement('button');
+          close.textContent = burmese ? 'ပိတ်မယ်' : 'Dismiss';
+          close.addEventListener('click', () => {
+            try { localStorage.setItem('nca_banner_seen', String(note.id)); } catch (_) {}
+            bar.remove();
+          });
+          bar.appendChild(close);
+        }
         document.body.appendChild(bar);
       } catch (_) {}
     };
@@ -176,25 +251,30 @@
         resolve(JSON.stringify({ error: 'insecure' }));
         return;
       }
+      // W2-19: a second call settles the first promise as aborted and
+      // only ever clears its OWN active slot, so the first session's
+      // late onend cannot orphan the second.
       if (active) {
-        try { active.abort(); } catch (_) {}
+        const previous = active;
         active = null;
+        try { previous.recognition.abort(); } catch (_) {}
+        previous.settle({ error: 'aborted' });
       }
       let settled = false;
+      let recognition;
       const done = (payload) => {
         if (settled) return;
         settled = true;
-        active = null;
+        if (active && active.recognition === recognition) active = null;
         resolve(JSON.stringify(payload));
       };
-      let recognition;
       try {
         recognition = new Recognition();
       } catch (_) {
         done({ error: 'unsupported' });
         return;
       }
-      active = recognition;
+      active = { recognition, settle: done };
       recognition.lang = String(locale || 'en-US');
       recognition.interimResults = false;
       recognition.continuous = false;

@@ -858,25 +858,44 @@ class _EditMatchPageState extends State<_EditMatchPage> {
     }
     setState(() => saving = true);
     try {
+      // A2-3: null/unknown stored state must not be rewritten by an
+      // unrelated edit. A field is only sent when it held a valid
+      // value or the admin actually changed its switch.
+      final m = widget.match;
+      final payload = <String, dynamic>{
+        'league': league.text.trim(),
+        'home_team': home.text.trim(),
+        'away_team': away.text.trim(),
+        'kickoff_at': myanmarWallToUtc(kickoff).toIso8601String(),
+        if (m['sort_order'] is num || order.text.trim() != '0')
+          'sort_order': int.parse(order.text.trim()),
+        if (m['is_featured'] is bool || featured != (m['is_featured'] != false))
+          'is_featured': featured,
+        if (const {'published', 'draft'}.contains(m['publish_state']) ||
+            published != ((m['publish_state'] ?? 'published') == 'published'))
+          'publish_state': published ? 'published' : 'draft',
+        if (m['is_live'] is bool || live != (m['is_live'] == true))
+          'is_live': live,
+        if (m['is_active'] is bool || active != (m['is_active'] == true))
+          'is_active': active,
+      };
+      // Logo fields: omit when untouched so URL normalisation cannot
+      // rewrite a stored logo the admin never edited.
+      if (homeLogo.text !=
+          originalRepositoryLogoUrl('${m['home_logo_url'] ?? ''}')) {
+        payload['home_logo_url'] = homeLogo.text.trim().isEmpty
+            ? null
+            : originalRepositoryLogoUrl(homeLogo.text.trim());
+      }
+      if (awayLogo.text !=
+          originalRepositoryLogoUrl('${m['away_logo_url'] ?? ''}')) {
+        payload['away_logo_url'] = awayLogo.text.trim().isEmpty
+            ? null
+            : originalRepositoryLogoUrl(awayLogo.text.trim());
+      }
       var update = Supabase.instance.client
           .from('matches')
-          .update({
-            'league': league.text.trim(),
-            'home_team': home.text.trim(),
-            'away_team': away.text.trim(),
-            'home_logo_url': homeLogo.text.trim().isEmpty
-                ? null
-                : originalRepositoryLogoUrl(homeLogo.text.trim()),
-            'away_logo_url': awayLogo.text.trim().isEmpty
-                ? null
-                : originalRepositoryLogoUrl(awayLogo.text.trim()),
-            'kickoff_at': myanmarWallToUtc(kickoff).toIso8601String(),
-            'sort_order': int.parse(order.text.trim()),
-            'is_featured': featured,
-            'publish_state': published ? 'published' : 'draft',
-            'is_live': live,
-            'is_active': active,
-          })
+          .update(payload)
           .eq('id', widget.match['id']);
       // Optimistic concurrency: refuse to overwrite a newer edit (A-19).
       final expectedUpdatedAt = widget.match['updated_at']?.toString();

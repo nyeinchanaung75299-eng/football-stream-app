@@ -135,6 +135,7 @@ def prepare(profile,output,root=ROOT):
  files=subprocess.check_output(['git','ls-files','-z'],cwd=root).decode().split('\0')
  selected=[f for f in files if f and (f.startswith(ALLOWED) or f in ('admin_app/pubspec.yaml','admin_app/pubspec.lock','user_app/pubspec.yaml','user_app/pubspec.lock'))
            and not f.startswith(('scripts/test_', 'supabase/.temp/')) and not f.endswith('nca_icon.webp')
+           and not re.search(r'(^|/)(test_[^/]*|[^/]*_test\.[^/]*|test_[^/]*\.[^/]*)$', f)
            and not any(x in Path(f).parts for x in ('node_modules','build','.dart_tool'))
            and not re.search(r'(\.env(?:\.|$)|\.(?:jks|keystore|pem|p12|pfx)$)',f)]
  rendered={}

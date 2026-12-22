@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -62,19 +63,31 @@ class VoiceSearch {
   /// All cleaned recognition alternatives, best first. Empty when
   /// recognition is unavailable / cancelled / produced nothing usable;
   /// [lastStatus] says why.
-  static Future<List<String>> recognizeAlternatives() async {
+  static Future<List<String>>? _inFlight;
+
+  static Future<List<String>> recognizeAlternatives() {
+    // V2-34: single-flight; concurrent taps share one recognition.
+    return _inFlight ??= _recognizeAlternatives().whenComplete(() {
+      _inFlight = null;
+    });
+  }
+
+  static Future<List<String>> _recognizeAlternatives() async {
     lastStatus = VoiceSearchStatus.unavailable;
     try {
       Object? raw;
-      if (debugRecognizer != null) {
-        raw = await debugRecognizer!(recognitionLocale);
-      } else if (kIsWeb) {
-        raw = _parseWebResult(await recognizeSpeechWeb(recognitionLocale));
-      } else {
-        raw = await _channel.invokeMethod<Object?>('recognize', {
-          'locale': recognitionLocale,
-        });
-      }
+      final future = () async {
+        if (debugRecognizer != null) {
+          return debugRecognizer!(recognitionLocale);
+        } else if (kIsWeb) {
+          return _parseWebResult(await recognizeSpeechWeb(recognitionLocale));
+        } else {
+          return _channel.invokeMethod<Object?>('recognize', {
+            'locale': recognitionLocale,
+          });
+        }
+      }();
+      raw = await future.timeout(const Duration(seconds: 30));
       final values = switch (raw) {
         String text => [text],
         List list => list.map((e) => e?.toString()),
@@ -91,6 +104,9 @@ class VoiceSearch {
         lastStatus = VoiceSearchStatus.noSpeech;
       }
       return cleaned;
+    } on TimeoutException {
+      lastStatus = VoiceSearchStatus.noSpeech;
+      return const [];
     } on PlatformException {
       lastStatus = VoiceSearchStatus.unavailable;
       return const [];

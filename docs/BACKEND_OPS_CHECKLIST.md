@@ -334,3 +334,37 @@ No APK change and no new secrets. Notes:
 - Telegram: probe waves widen to 24 for large catalogs (2400 lines
   rotate inside 30 minutes even if every line times out); reminder
   pulse sends 16-wide so a popular-match backlog drains in one pulse.
+
+## Next-audit backend batch (B/B2, local, not yet deployed)
+
+Deploy order: apply `20261222150000_next_backend_audit.sql` first
+(it grants `submit_line_report` to anon/authenticated — the function
+verifies the gateway write secret itself — and adds the health
+fencing / auto-match / playback / lease-consume RPCs the functions
+call with pre-migration fallbacks), then Edge Functions, then the
+Workers (`public-api`, `viewer-proxy`, `network-backup`). No APK
+change; no KV-write or Vercel increase. `wrangler.toml` gains exact-
+tier rate-limit bindings `RL_90/RL_180/RL_900` (namespaces
+1006/1007/1008); `RL_3000` is now unused and can be removed from the
+dashboard later.
+
+B-43 maintenance cron: the migration schedules
+`nca-football-score-sync` (`*/5`) and `nca-auto-match-channels`
+(`*/15`), but each job is a no-op until its Vault secret exists.
+Seed once (values must match the Edge secrets):
+
+```sql
+select vault.create_secret('<SCORE_SYNC_CRON_SECRET value>',
+  'nca_score_sync_cron', 'football-score-sync cron header');
+select vault.create_secret('<64-hex auto-map pulse value>',
+  'nca_auto_match_pulse', 'auto-match-channels pulse header');
+```
+
+The auto-match pulse value's SHA-256 must be the row in
+`nca_epg_auto_sync_auth` (existing setup). After seeding, unschedule
+any dashboard-created duplicates for these two functions; the
+in-function leases prevent double maintenance meanwhile. Verify:
+`select jobname, schedule, active from cron.job
+where jobname like 'nca-%';` and one manual report from the app
+(Admin line-report inbox shows it), one Channel Health scan, and
+`/matches` freshness (`mirror_stale` absent when the feed is fresh).

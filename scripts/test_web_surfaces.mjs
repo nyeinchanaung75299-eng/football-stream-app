@@ -82,7 +82,8 @@ test("W-58 channel-logo handles HEAD without a body", () => {
 });
 
 test("W-26/W-58 credentialed CORS origins cover web entrypoints", () => {
-  const proxy = read("vercel/network-backup/api/proxy.js");
+  const proxy = read("vercel/network-backup/api/proxy.js") +
+    read("vercel/network-backup/api/_relay_helpers.js");
   for (const origin of [
     "https://nyeinchanaung75299-eng.github.io",
     "https://nca25-web.vercel.app",
@@ -122,17 +123,20 @@ test("#10 three-layer CSS, external deferred player/shell, ClearKey gate", () =>
     "only the critical shell layer stays inline");
   assert.ok(html.length < 30000,
     "index.html must stay small; player CSS is external (W3-7)");
-  assert.ok(html.includes(
-    '<link rel="preload" href="player.css" as="style"'));
-  assert.ok(html.includes(
-    '<noscript><link rel="stylesheet" href="player.css"></noscript>'));
+  // W-7: player assets are lazy-loaded on first Watch/prewarm.
+  assert.ok(!html.includes('rel="preload" href="player.css"'),
+    "browse-only visits must not download player.css");
+  assert.ok(html.includes('id="nca-player-loader"'));
+  assert.ok(html.includes("css.href = 'player.css'"));
+  assert.ok(html.includes("script.src = 'player.js'"));
   const css = read("user_app/web/player.css");
   assert.ok(css.includes("#football-player-overlay.open"),
     "full player layer must live in player.css");
   assert.ok(html.includes('<script src="shell.js" defer></script>'),
     "analytics/PWA deferred");
   assert.ok(!html.includes("posthog.init"), "no inline analytics");
-  assert.ok(html.includes('<script src="player.js" defer></script>'));
+  assert.ok(!html.includes('<script src="player.js"'),
+    "player.js must not load on cold browse-only visits (W-7)");
   const player = read("user_app/web/player.js");
   assert.ok(player.includes("!licenseUrl&&inlineValid"),
     "inline ClearKey must be ignored when a license URL exists");
@@ -149,7 +153,7 @@ test("B27/F95/F96/F99/F100 PWA install, lite, OG, banner/kill-switch", () => {
   const html = read("user_app/web/index.html");
   const shell = read("user_app/web/shell.js");
   for (const marker of ["beforeinstallprompt", "ncaDisabledSources",
-      "announcement"]) {
+      "kill_switches", "/app-config"]) {
     assert.ok(shell.includes(marker), marker + " missing from shell.js");
   }
   for (const marker of ["og:image", "twitter:card", "lite.html"]) {
@@ -162,8 +166,10 @@ test("B27/F95/F96/F99/F100 PWA install, lite, OG, banner/kill-switch", () => {
   assert.ok(!lite.includes("canvaskit") && !lite.includes("flutter"),
     "lite page must stay CanvasKit-free");
   assert.ok(lite.indexOf("football-api.nyeinchanaung.us.ci") <
+    lite.indexOf("football-api.nyeinchanaung.ccwu.cc") &&
+    lite.indexOf("football-api.nyeinchanaung.ccwu.cc") <
     lite.indexOf("nca25-live-relay.vercel.app"),
-    "lite must try Cloudflare before the Vercel relay");
+    "lite must try both Cloudflare hosts before the Vercel relay (W-4)");
 });
 
 test("W3-17/C4 admin frame: no srcdoc, no embedded key on web", () => {
@@ -175,4 +181,164 @@ test("W3-17/C4 admin frame: no srcdoc, no embedded key on web", () => {
   const doc = read("admin_app/lib/services/channel_playback_document.dart");
   assert.ok(doc.includes("embedConfig"));
   assert.ok(doc.includes("nca-probe-config"));
+});
+
+test("W-3/W-9/W2-31 web-entry mic, root HTML cache, CSP, share URL", () => {
+  const config = readJson("vercel/web-entry/vercel.json");
+  const all = JSON.stringify(config.headers);
+  assert.ok(all.includes("microphone=(self)"),
+    "voice search mic must be allowed on the Vercel entry");
+  assert.ok(!all.includes("microphone=()"));
+  for (const source of ["/", "/football-stream-app", "/:path([^.]*)"]) {
+    const rule = config.headers.find(h => h.source === source);
+    assert.ok(rule?.headers.some(h => h.key === "Cache-Control" &&
+      h.value.includes("s-maxage=60")), source + " HTML cache rule missing");
+  }
+  assert.ok(all.includes("object-src 'none'") &&
+    all.includes("base-uri 'self'"));
+  const html = read("user_app/web/index.html");
+  assert.ok(!html.includes('rel="canonical"') &&
+    !html.includes('property="og:url"'),
+    "each entry self-identifies for shares (W2-31)");
+  assert.ok(html.includes("prefers-color-scheme:dark"),
+    "dark loading shell (W-15)");
+  assert.ok(html.includes('role="dialog" aria-modal="true"'),
+    "player overlay is a modal dialog (W2-6)");
+});
+
+test("W-15/W-17/W2-24 admin i18n, dead CSS/docs, safe-area", () => {
+  const admin = read("admin_app/web/index.html");
+  assert.ok((admin.match(/burmese/g) || []).length >= 8,
+    "admin warn paths must be Burmese-aware");
+  assert.ok(!admin.includes("warn('Still loading"));
+  const css = read("user_app/web/player.css");
+  for (const dead of [".nca-transport", "football-line-chip-format",
+      "football-line-chip-mark"])
+    assert.ok(!css.includes(dead), dead + " is dead CSS (W-17)");
+  assert.ok(css.includes("env(safe-area-inset-bottom)") &&
+    css.includes('"Noto Sans Myanmar"'));
+  for (const doc of ["docs/PARTIAL_WEB.md", "docs/REMAIN_WEB_BACKEND.md"])
+    assert.ok(read(doc).includes("Archived (2026-12-22)"), doc);
+  const lite = read("user_app/web/lite.html");
+  assert.ok(lite.includes("(Yangon)"), "lite times labelled Yangon");
+  const net = read("user_app/web/network-check.html");
+  assert.ok(net.includes("cache:'no-store'") && net.includes("$Number$") &&
+    net.includes("cancelRequested)throw"));
+});
+
+// W2-31 behaviour tests without a jsdom dependency: run shell.js in a
+// vm with a minimal DOM stub (same approach as test_web_player.mjs).
+import vm from "node:vm";
+
+function shellHarness({ fetchImpl } = {}) {
+  const handlers = new Map();
+  const timers = [];
+  const storage = new Map();
+  class El {
+    constructor(tag = "div") {
+      this.tagName = tag.toUpperCase(); this.children = [];
+      this.id = ""; this.className = ""; this.textContent = "";
+      this.listeners = new Map();
+    }
+    append(...kids) { this.children.push(...kids); }
+    appendChild(kid) { this.children.push(kid); return kid; }
+    remove() { this.removed = true; }
+    setAttribute() {}
+    addEventListener(type, fn) {
+      this.listeners.set(type, [...(this.listeners.get(type) || []), fn]);
+    }
+  }
+  const body = new El("body");
+  const document = {
+    body,
+    head: new El("head"),
+    createElement: tag => new El(tag),
+    getElementById: id => body.children.find(el => el.id === id) || null,
+  };
+  const recognitions = [];
+  class Recognition {
+    constructor() { recognitions.push(this); }
+    start() {}
+    abort() { this.aborted = true; }
+  }
+  const window = {
+    isSecureContext: true,
+    webkitSpeechRecognition: Recognition,
+    ncaShellBurmese: true,
+    addEventListener(type, fn) {
+      handlers.set(type, [...(handlers.get(type) || []), fn]);
+    },
+    dispatchEvent() { return true; },
+    requestIdleCallback(fn) { timers.push(fn); },
+  };
+  window.window = window;
+  Object.assign(window, {
+    document,
+    navigator: { language: "my" },
+    localStorage: {
+      getItem: key => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, String(value)),
+      removeItem: key => storage.delete(key),
+    },
+    fetch: fetchImpl || (async () => ({ ok: false })),
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+    AbortController,
+    setTimeout(fn) { timers.push(fn); return timers.length; },
+    clearTimeout() {},
+    console,
+  });
+  const context = vm.createContext(window);
+  vm.runInContext(read("user_app/web/shell.js"), context);
+  return {
+    window, body, recognitions, storage,
+    fire(type, event = {}) {
+      for (const fn of handlers.get(type) || []) fn(event);
+    },
+    runTimers() { for (const fn of timers.splice(0)) fn(); },
+  };
+}
+
+test("W-8/W-5 install bar after first frame; app-config banner/kill-switch", async () => {
+  const h = shellHarness({
+    fetchImpl: async url => {
+      assert.ok(String(url).endsWith("/app-config"));
+      return { ok: true, json: async () => ({
+        kill_switches: { soco: { disabled: true }, cola: { disabled: false } },
+        banner: { id: "b1", message_my: "သတိပေးချက်", dismissible: true },
+      }) };
+    },
+  });
+  h.fire("flutter-first-frame");
+  h.runTimers(); // idle loadStatus
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.window.ncaDisabledSources.join(","), "soco");
+  assert.ok(h.body.children.some(el => el.id === "nca-banner"));
+  // Prompt arrives after first frame: bar shows at once, once only.
+  h.fire("beforeinstallprompt", { preventDefault() {} });
+  h.fire("beforeinstallprompt", { preventDefault() {} });
+  assert.equal(h.body.children.filter(el => el.id === "nca-install").length, 1);
+});
+
+test("W2-19/W2-20 voice second call settles first; opt-out clears queue", async () => {
+  const h = shellHarness();
+  const first = h.window.ncaVoiceSearch("en-US");
+  const second = h.window.ncaVoiceSearch("en-US");
+  assert.equal(JSON.parse(await first).error, "aborted");
+  // Late onend from the first session must not orphan the second.
+  h.recognitions[0].onend?.();
+  const third = h.window.ncaVoiceSearch("en-US");
+  assert.equal(JSON.parse(await second).error, "aborted");
+  h.recognitions[2].onresult({ results: [[{ transcript: "Arsenal" }]] });
+  assert.equal(JSON.parse(await third).alternatives.join(","), "Arsenal");
+
+  const captured = [];
+  h.window.ncaCaptureAnalytics("queued_event", "{}");
+  h.window.ncaSetAnalyticsOptOut(true);
+  h.window.posthog.__loaded = true;
+  h.window.posthog.capture = name => captured.push(name);
+  h.window.ncaSetAnalyticsOptOut(false);
+  h.runTimers(); // flush attempt: the opted-out queue is gone
+  assert.deepEqual(captured, []);
+  h.window.ncaCaptureAnalytics("live_event", "{}");
+  assert.deepEqual(captured, ["live_event"]);
 });

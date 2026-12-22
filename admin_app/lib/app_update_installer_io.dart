@@ -48,8 +48,15 @@ Future<void> downloadAndInstallApk(
     received = 0;
   }
   int? total;
+  // A2-33: overall deadline; cancellation is terminal, never retried.
+  final deadline = DateTime.now().add(const Duration(minutes: 10));
+  bool cancelled() => isCancelled?.call() == true;
   try {
     for (var attempt = 0; attempt < 3; attempt++) {
+      if (cancelled()) throw StateError('APK download cancelled.');
+      if (DateTime.now().isAfter(deadline)) {
+        throw StateError('APK download timed out. Try again.');
+      }
       try {
         final request = http.Request('GET', uri);
         request.headers['Accept'] = 'application/vnd.android.package-archive';
@@ -96,8 +103,11 @@ Future<void> downloadAndInstallApk(
           await for (final chunk in response.stream.timeout(
             const Duration(seconds: 20),
           )) {
-            if (isCancelled?.call() == true) {
+            if (cancelled()) {
               throw StateError('APK download cancelled.');
+            }
+            if (DateTime.now().isAfter(deadline)) {
+              throw StateError('APK download timed out. Try again.');
             }
             sink.add(chunk);
             received += chunk.length;
@@ -118,6 +128,8 @@ Future<void> downloadAndInstallApk(
         break;
       } catch (error, stack) {
         logCaughtError('app update installer io', error, stack);
+        // A2-33: cancel/deadline are terminal.
+        if (cancelled() || DateTime.now().isAfter(deadline)) rethrow;
         // Transient network/idle failure: keep received bytes and retry with
         // a matching Content-Range. A hash mismatch never starts an install.
         if (attempt == 2) rethrow;

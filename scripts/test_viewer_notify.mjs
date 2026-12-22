@@ -169,7 +169,8 @@ test('every Admin gateway function is allowlisted on Cloudflare and Vercel', () 
     .map((match) => match[1]);
   assert.ok(invoked.includes('viewer-notify'));
   const worker = readFileSync(new URL('cloudflare/public-api/src/index.js', root), 'utf8');
-  const relay = readFileSync(new URL('vercel/network-backup/api/proxy.js', root), 'utf8');
+  const relay = readFileSync(new URL('vercel/network-backup/api/proxy.js', root), 'utf8') +
+    readFileSync(new URL('vercel/network-backup/api/_relay_helpers.js', root), 'utf8');
   for (const name of new Set(invoked)) {
     assert.ok(worker.includes(name), `Cloudflare gateway missing ${name}`);
     assert.ok(relay.includes(name), `Vercel relay missing ${name}`);

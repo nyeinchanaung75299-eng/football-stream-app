@@ -55,7 +55,11 @@ export default {
     // vendor), not just HTML, so a deploy never mixes old/new bundles.
     // All other query params are stripped (no cache pollution).
     const version = incoming.searchParams.get("v");
-    const stamped = Boolean(version && /^[A-Za-z0-9._-]{1,64}$/.test(version));
+    // B2-11: build stamp only on static assets (never HTML/JSON/shell),
+    // short stamp charset; arbitrary ?v= cannot fork the edge cache.
+    const stampable = /\.(?:js|css|wasm|png|jpe?g|webp|gif|svg|woff2?|ttf|otf)$/i.test(path);
+    const stamped = Boolean(stampable && version &&
+      /^[A-Za-z0-9._-]{1,32}$/.test(version));
     if (stamped) origin.search = "?v=" + version;
 
     const isHtml = Boolean(shellPath);
@@ -64,6 +68,9 @@ export default {
     const ttl = isServiceWorker ? 0 : isHtml || isJson ? 60 : stamped ? 2592000 : 86400;
 
     const forwardHeaders = { Accept: (request.headers.get("Accept") || "*/*").slice(0, 256) };
+    // B2-12: Range requests bypass the shared edge cache (a cached 206
+    // must never answer a full GET); conditional headers still forward.
+    const hasRange = request.headers.has("Range");
     for (const name of ["Range", "If-None-Match", "If-Modified-Since", "If-Range"]) {
       if (request.headers.has(name)) forwardHeaders[name] = request.headers.get(name);
     }
@@ -78,7 +85,8 @@ export default {
           method: request.method,
           headers: forwardHeaders,
           redirect: "manual",
-          cf: {
+          cf: hasRange ? { cacheEverything: false,
+            cacheTtlByStatus: { "200-299": 0, "300-399": 0, "400-499": 0, "500-599": 0 } } : {
             cacheEverything: true,
             cacheTtl: ttl,
             // Never cache errors: a 404 asset may appear in the next deploy.
@@ -98,6 +106,14 @@ export default {
         target = next.toString();
       }
       const headers = new Headers(upstream.headers);
+      // B2-35: never leak an upstream redirect Location; a redirect we
+      // did not follow (hop limit / no Location) is a no-store 502.
+      if (upstream.status >= 300 && upstream.status < 400) {
+        await upstream.body?.cancel().catch(() => {});
+        return new Response("Upstream redirect refused.", { status: 502,
+          headers: { "cache-control": "no-store", "Access-Control-Allow-Origin": "*" } });
+      }
+      headers.delete("Location");
       headers.delete("Set-Cookie");
       headers.set("Access-Control-Allow-Origin", "*");
       headers.set("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length, ETag");
@@ -120,7 +136,13 @@ export default {
       } else {
         headers.set("Cache-Control", "no-store");
       }
-      return new Response(request.method === "HEAD" ? null : upstream.body, {
+      if (request.method === "HEAD" || upstream.status === 304) {
+        await upstream.body?.cancel().catch(() => {});
+        return new Response(null, {
+          status: upstream.status, statusText: upstream.statusText, headers,
+        });
+      }
+      return new Response(upstream.body, {
         status: upstream.status,
         statusText: upstream.statusText,
         headers,

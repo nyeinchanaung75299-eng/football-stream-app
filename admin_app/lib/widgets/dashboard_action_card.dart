@@ -121,8 +121,31 @@ class DashboardCardSearch extends StatefulWidget {
 
 class _DashboardCardSearchState extends State<DashboardCardSearch> {
   final _controller = TextEditingController();
+
+  // A-5: both tab fields share one query, so keep every field's text
+  // in sync with it — otherwise cards stay filtered behind an empty
+  // field with no clear button.
+  void _syncFromQuery() {
+    final query = dashboardCardQuery.value;
+    if (_controller.text.trim().toLowerCase() != query) {
+      _controller.value = TextEditingValue(
+        text: query,
+        selection: TextSelection.collapsed(offset: query.length),
+      );
+    }
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.text = dashboardCardQuery.value;
+    dashboardCardQuery.addListener(_syncFromQuery);
+  }
+
   @override
   void dispose() {
+    dashboardCardQuery.removeListener(_syncFromQuery);
     _controller.dispose();
     super.dispose();
   }
@@ -135,7 +158,7 @@ class _DashboardCardSearchState extends State<DashboardCardSearch> {
           prefixIcon: const Icon(Icons.search, size: 18),
           hintText: 'Search tools',
           border: const OutlineInputBorder(),
-          suffixIcon: _controller.text.isEmpty
+          suffixIcon: dashboardCardQuery.value.isEmpty
               ? null
               : IconButton(
                   tooltip: 'Clear search',
@@ -150,6 +173,58 @@ class _DashboardCardSearchState extends State<DashboardCardSearch> {
         onChanged: (v) {
           dashboardCardQuery.value = v.trim().toLowerCase();
           setState(() {}); // show/hide the clear button
+        },
+      );
+}
+
+
+/// Section heading that hides while a search filters out every card
+/// under it (A-5), instead of leaving an orphan heading + gap.
+class DashboardSectionHeading extends StatelessWidget {
+  const DashboardSectionHeading({
+    super.key,
+    required this.title,
+    required this.cardTitles,
+    this.style,
+  });
+  final String title;
+  final List<String> cardTitles;
+  final TextStyle? style;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<String>(
+        valueListenable: dashboardCardQuery,
+        builder: (_, query, __) {
+          if (query.isNotEmpty &&
+              !cardTitles.any((t) => dashboardCardMatches(t, null, query))) {
+            return const SizedBox.shrink();
+          }
+          return Text(title, style: style);
+        },
+      );
+}
+
+/// "No results" line shown when a search matches no card (A-5).
+class DashboardNoResults extends StatelessWidget {
+  const DashboardNoResults({super.key, required this.cardTitles});
+  final List<String> cardTitles;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<String>(
+        valueListenable: dashboardCardQuery,
+        builder: (_, query, __) {
+          if (query.isEmpty ||
+              cardTitles.any((t) => dashboardCardMatches(t, null, query))) {
+            return const SizedBox.shrink();
+          }
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: Text(
+              'No tools match "$query". Clear the search to see all tools.',
+              style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant),
+            ),
+          );
         },
       );
 }

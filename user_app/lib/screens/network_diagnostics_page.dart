@@ -70,12 +70,20 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
   // Vercel invocations or stream bandwidth. Generation cancels on dispose.
   int _generation = 0;
   int _activeGeneration = -1;
+  final Set<http.Client> _activeClients = {};
 
   @override
   void dispose() {
     _generation++;
+    // V2-33: closing clients cancels in-flight probes (incl. Vercel).
+    for (final client in _activeClients.toList()) {
+      client.close();
+    }
+    _activeClients.clear();
     super.dispose();
   }
+
+  bool get _cancelled => _activeGeneration != _generation;
 
   Future<void> _run() async {
     if (_running) return;
@@ -89,7 +97,12 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
       await Future.wait([_checkSupabase(), _checkSoco(), _checkStreams()])
           .timeout(const Duration(seconds: 25));
     } on TimeoutException {
-      if (mounted && generation == _generation) {
+      _generation++; // stop remaining probes after timeout
+      for (final client in _activeClients.toList()) {
+        client.close();
+      }
+      _activeClients.clear();
+      if (mounted) {
         _add(const _DiagResult(
           title: 'Connection check',
           detail: 'Checks timed out on this connection.',
@@ -97,9 +110,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
         ));
       }
     } finally {
-      if (mounted && generation == _generation) {
-        setState(() => _running = false);
-      }
+      if (mounted) setState(() => _running = false);
     }
   }
 
@@ -149,7 +160,9 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     Object? lastError;
     for (final base in _publicApiUrls) {
       final started = DateTime.now();
+      if (_cancelled) break;
       final client = http.Client();
+      _activeClients.add(client);
       try {
         final response = await client
             .get(
@@ -176,6 +189,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
       } catch (e) {
         lastError = e;
       } finally {
+        _activeClients.remove(client);
         client.close();
       }
     }
@@ -194,6 +208,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
   Future<List> _checkMirror() async {
     final started = DateTime.now();
     final client = http.Client();
+    _activeClients.add(client);
     try {
       final response = await client
           .get(
@@ -242,14 +257,17 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
         ),
       );
     } finally {
+      _activeClients.remove(client);
       client.close();
     }
     return const [];
   }
 
   Future<void> _checkSoco() async {
+    if (_cancelled) return;
     final started = DateTime.now();
     final client = http.Client();
+    _activeClients.add(client);
     try {
       // V39: range request only; do not download the full HTML page, and
       // label it direct-only (the app normally uses its API route, so a
@@ -294,6 +312,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
         ),
       );
     } finally {
+      _activeClients.remove(client);
       client.close();
     }
   }
@@ -344,7 +363,9 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
       if (winning != vercelBackupBase) vercelBackupBase,
     ];
     for (final base in streamBases) {
+      if (_cancelled) return;
       final api = http.Client();
+      _activeClients.add(api);
       try {
         final response = await api
             .get(
@@ -389,6 +410,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
       } catch (e) {
         lastError = e;
       } finally {
+        _activeClients.remove(api);
         api.close();
       }
     }
@@ -429,8 +451,10 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
       (sample['label'] ?? 'Line').toString(),
     );
     const host = 'Stream host'; // V3-46: never show upstream hosts
+    if (_cancelled) return;
     final started = DateTime.now();
     final client = http.Client();
+    _activeClients.add(client);
 
     try {
       final request = http.Request('GET', uri)
@@ -491,6 +515,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
         ),
       );
     } finally {
+      _activeClients.remove(client);
       client.close();
     }
   }

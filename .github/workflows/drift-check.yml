@@ -51,7 +51,16 @@ jobs:
           python3 scripts/check_deployed_drift.py \
             https://football-api.nyeinchanaung.us.ci/health \
             --expected "$EXPECTED_SHA" --require-sha \
-            --surface-path cloudflare/public-api
+            --surface-path cloudflare/public-api \
+            --surface-path supabase/functions/_shared
+          # Q-1: surfaces without a deployed-SHA endpoint are listed
+          # explicitly in every run summary -- never silently assumed
+          # current. Registry: docs/QUALITY_GATES.md (drift surfaces).
+          {
+            echo "### Drift coverage (Q-1)"
+            echo "- Checked with deployed SHA: Cloudflare public-api"
+            echo "- NOT drift-checked (no SHA endpoint yet): Supabase Edge Functions, Vercel relay/web-entry, Cloudflare viewer-proxy, Cloudflare network-backup, tools/altare-channels"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Open or update alert issue on failure
         if: failure()
         env:

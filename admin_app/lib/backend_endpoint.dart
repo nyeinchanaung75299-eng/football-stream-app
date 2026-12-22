@@ -68,13 +68,21 @@ Future<String> resolveSupabaseUrl({
     if (await vercelOk()) return choose(vercelBackupBase);
     return choose(direct);
   }
-  // Direct still pending after the head start: race the relay against it.
-  final winner = await Future.any<String?>([
-    directFuture.then<String?>((ok) => ok ? direct : null),
-    vercelOk().then<String?>((ok) => ok ? vercelBackupBase : null),
-  ]);
-  if (winner != null) return choose(winner);
-  // One side failed fast; wait for the other before giving up.
-  if (await directFuture) return choose(direct);
-  return choose(direct);
+  // Direct still pending after the head start: first VERIFIED success
+  // wins (A2-21). A fast failure (null) must not end the race before
+  // the slower route's success arrives.
+  final winner = Completer<String?>();
+  var pending = 2;
+  void settle(String? value) {
+    if (value != null && !winner.isCompleted) {
+      winner.complete(value);
+    } else if (--pending == 0 && !winner.isCompleted) {
+      winner.complete(null);
+    }
+  }
+
+  unawaited(directFuture.then((ok) => settle(ok ? direct : null)));
+  unawaited(vercelOk().then((ok) => settle(ok ? vercelBackupBase : null)));
+  final chosen = await winner.future;
+  return choose(chosen ?? direct);
 }

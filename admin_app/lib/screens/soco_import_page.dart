@@ -187,7 +187,6 @@ class _SocoImportPageState extends State<SocoImportPage> {
   late final SourceImportService _importer =
       SourceImportService(Supabase.instance.client);
   Map<String, dynamic>? _destinationSourceMatch;
-  Map<String, dynamic> _importRoom = const {};
   int _extractionGeneration = 0;
   String? targetMatchId;
   bool loading = false;
@@ -918,12 +917,6 @@ Uri.parse(base + '/' + provider + '.json'),
       _anchorLineCounts[key] = lines.length;
       _anchorStatuses[key] = 'detected';
     });
-    _importRoom = {
-      'room_num': anchor['room_num'],
-      'schedule_id': match['schedule_id'],
-      'page_url': anchor['page_url'] ?? match['page_url'],
-      'watch_url': anchor['watch_url']
-    };
     await _showQualityPicker(match: match, anchor: anchor, lines: lines);
   }
 
@@ -967,14 +960,16 @@ Uri.parse(base + '/' + provider + '.json'),
     setState(() => _extractingAnchorKey = extractingKey);
 
     try {
-      _importRoom = {
+      // A2-8: room provenance is a local value for this anchor, never
+      // shared mutable state another anchor can overwrite.
+      final importRoom = {
         'room_num': room,
         'schedule_id': match['schedule_id'],
         'page_url': anchor['page_url'] ?? match['page_url'],
         'watch_url': anchor['watch_url']
       };
       final dynamic data =
-          await SourceResolutionCache.load(provider, _importRoom, () async {
+          await SourceResolutionCache.load(provider, importRoom, () async {
         final resolved = await FunctionGateway.invoke(
           'soco-links',
           body: {
@@ -1195,6 +1190,12 @@ Uri.parse(base + '/' + provider + '.json'),
     dynamic sourceLiveStatus,
   }) async {
     final provider = source;
+    final room = <String, dynamic>{
+      'room_num': anchor['room_num'],
+      'schedule_id': match['schedule_id'],
+      'page_url': anchor['page_url'] ?? match['page_url'],
+      'watch_url': anchor['watch_url'],
+    };
     final anchorName = source == 'yyzb'
         ? _anchorImportName(anchor)
         : (anchor['nick_name'] ?? 'Streamer').toString();
@@ -1211,7 +1212,7 @@ Uri.parse(base + '/' + provider + '.json'),
               lines: lines,
               onAdd: (selected) async {
                 if (!_currentSession || source != provider) return null;
-                return _addLines(selected, anchorName);
+                return _addLines(selected, anchorName, room: room);
               },
               onRefresh: () {
                 Navigator.pop(sheet);
@@ -1235,11 +1236,12 @@ Uri.parse(base + '/' + provider + '.json'),
   }
 
   Future<Map<String, dynamic>?> _addLines(
-      List<Map<String, dynamic>> lines, String anchorName) async {
+      List<Map<String, dynamic>> lines, String anchorName,
+      {Map<String, dynamic> room = const {}}) async {
     if (_addingLine || !_currentSession) return null;
     setState(() => _addingLine = true);
     final provider = source;
-    final room = Map<String, dynamic>.from(_importRoom);
+    room = Map<String, dynamic>.from(room);
     try {
       final target = await _chooseDestination();
       if (target == null || !mounted || !_currentSession || source != provider)

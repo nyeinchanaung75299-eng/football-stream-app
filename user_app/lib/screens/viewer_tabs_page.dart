@@ -3,6 +3,7 @@ import '../viewer_notifications.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../error_logging.dart';
+import '../disabled_sources_bridge.dart';
 import '../viewer_navigation.dart';
 import '../widgets/premium_bottom_nav.dart';
 import '../widgets/tab_swipe_region.dart';
@@ -35,12 +36,21 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    initDisabledSources();
+    disabledSources.addListener(_onDisabledSources);
     _notifications.destination.addListener(_openNotification);
     WidgetsBinding.instance.addPostFrameCallback((_) => _openNotification());
     // V31: restore the last tab across process death (not when a deep
     // link or notification destination is taking the user somewhere).
     if (widget.initialMatchId == null) unawaited(_restoreTab());
 
+  }
+
+  bool _isDisabled(int index) =>
+      index != 0 && disabledSources.value.contains(viewerSourceTabs[index]);
+
+  void _onDisabledSources() {
+    if (mounted && _isDisabled(_index)) _select(0);
   }
 
   void _openNotification() {
@@ -68,6 +78,7 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    disabledSources.removeListener(_onDisabledSources);
     _notifications.destination.removeListener(_openNotification);
     super.dispose();
   }
@@ -91,7 +102,12 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
 
   void _select(int index, {bool fromRestore = false}) {
     if (!fromRestore) _userSelected = true;
-    if (index == _index || index < 0 || index >= viewerSourceTabs.length) return;
+    if (index < 0 || index >= viewerSourceTabs.length) return;
+    if (_isDisabled(index)) {
+      // Swipe/restore/notification onto a kill-switched tab lands on Live.
+      index = 0;
+    }
+    if (index == _index) return;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _slideDirection = index > _index ? 1 : -1;

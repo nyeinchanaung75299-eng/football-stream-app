@@ -23,6 +23,11 @@ class SourceScheduleCache {
     'away_team_name', 'home_team_logo', 'away_team_logo', 'team1', 'team2',
     'match_time', 'kickoff_at', 'start_time', 'is_live', 'status',
     'stream_count', 'anchor_count', 'anchors',
+    // V-26 safe display fields so restored rows keep logos/labels.
+    'home_logo', 'away_logo', 'logo', 'logo_url', 'home_team_logo_url',
+    'away_team_logo_url', 'source_id', 'original_home_team',
+    'original_away_team', 'civil_date', 'time_label', 'kickoff_label',
+    'date_label', 'score', 'home_score', 'away_score',
   };
   static const _allowedAnchorFields = <String>{
     'room_num', 'nick_name', 'name', 'label',
@@ -62,7 +67,28 @@ class SourceScheduleCache {
       // (fetched_at alone must not churn SharedPreferences every load).
       final matches = _safeSourceCacheValue(rows.take(500).toList());
       final contentKey = jsonEncode(matches);
-      if (_lastEncoded[source] == contentKey) return;
+      if (_lastEncoded[source] == contentKey) {
+        // V-26: unchanged content still refreshes fetched_at (throttled)
+        // so a long-running app does not let last-good cache expire.
+        final prefs = await SharedPreferences.getInstance();
+        final raw = prefs.getString(_cacheKey(source));
+        final decoded = raw == null ? null : jsonDecode(raw);
+        final fetched = decoded is Map
+            ? DateTime.tryParse(decoded['fetched_at']?.toString() ?? '')
+            : null;
+        if (fetched == null ||
+            DateTime.now().toUtc().difference(fetched.toUtc()) >
+                const Duration(hours: 1)) {
+          await prefs.setString(
+            _cacheKey(source),
+            jsonEncode({
+              'fetched_at': fetchedAt.toIso8601String(),
+              'matches': matches,
+            }),
+          );
+        }
+        return;
+      }
       final encoded = jsonEncode({
         'fetched_at': fetchedAt.toIso8601String(),
         'matches': matches,

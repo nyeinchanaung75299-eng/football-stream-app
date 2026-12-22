@@ -38,10 +38,15 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
   );
   late final initialKickoff = kickoff;
   final _formExit = FormExitHandle();
-  final _matchId = const Uuid().v4();
+  // A2-4: regenerated after success, and after an uncertain attempt
+  // whose form content has since changed, so a retry can never
+  // overwrite the previously created match.
+  String _matchId = const Uuid().v4();
+  String? _uncertainPayload;
   bool isLive = false;
   bool saveAsDraft = false; // #93 draft / #82 prepare ahead, publish later
   bool notifyViewers = false;
+  bool isFeatured = true;
   bool loading = false;
 
   @override
@@ -124,7 +129,11 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
           ),
         const SizedBox(height: 12),
         Text(DateFormat('dd MMM • h:mm a', 'en_US').format(kickoff) + ' MMT'),
-        Text(isLive ? 'LIVE' : 'Scheduled'),
+        Text(saveAsDraft
+            ? 'Draft (not visible to viewers)'
+            : isLive
+                ? 'LIVE'
+                : 'Scheduled'),
         const Text('0 lines · Add playback links after publishing.'),
         ],
       ),
@@ -182,7 +191,9 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
     DateTime startsAt,
   ) async {
     // #23: fuzzy duplicate check (name variants, swapped sides, ±3h).
-    final rows = await Supabase.instance.client
+    final List<dynamic> rows;
+    try {
+      rows = await Supabase.instance.client
         .from('matches')
         .select('home_team,away_team,kickoff_at')
         .gte(
@@ -194,15 +205,42 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
           startsAt.add(const Duration(hours: 3)).toIso8601String(),
         )
         .isFilter('deleted_at', null)
-        .neq('id', _matchId)
-        .timeout(const Duration(seconds: 8));
+          .neq('id', _matchId)
+          .timeout(const Duration(seconds: 8));
+    } catch (error, stack) {
+      // A-11: a failed duplicate check must not block saving outright.
+      logCaughtError('live upload duplicate check', error, stack);
+      if (!mounted) return false;
+      return await showDialog<bool>(
+            context: context,
+            builder: (dialog) => AlertDialog(
+              title: const Text('Duplicate check unavailable'),
+              content: const Text(
+                'Could not check for a similar match (network problem). '
+                'Save anyway?',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialog, false),
+                  child: const Text('Keep editing'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialog, true),
+                  child: const Text('Save anyway'),
+                ),
+              ],
+            ),
+          ) ==
+          true;
+    }
     final duplicate = isDuplicateMatch(
       home: home,
       away: away,
       kickoff: startsAt,
       existing: List<Map<String, dynamic>>.from(rows),
     );
-    final futureLive = isLive && startsAt.isAfter(DateTime.now());
+    final futureLive =
+        !saveAsDraft && isLive && startsAt.isAfter(DateTime.now());
     if (!mounted) return false;
     if (!duplicate && !futureLive) return true;
     return await showDialog<bool>(
@@ -235,6 +273,15 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
     final home = homeTeam.text.trim();
     final away = awayTeam.text.trim();
     final startsAt = myanmarWallToUtc(kickoff);
+    final payloadIdentity = [
+      home, away, league.text.trim(), startsAt.toIso8601String(),
+      saveAsDraft, isLive, isFeatured, order.text.trim(),
+      homeLogo.text.trim(), awayLogo.text.trim(),
+    ].join('|');
+    if (_uncertainPayload != null && _uncertainPayload != payloadIdentity) {
+      _matchId = const Uuid().v4();
+      _uncertainPayload = null;
+    }
     setState(() => loading = true);
     try {
       if (!await _confirmPublish(home, away, startsAt) || !mounted) return;
@@ -255,7 +302,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
             'sort_order': int.parse(order.text.trim()),
             'is_live': saveAsDraft ? false : isLive,
             'is_active': true,
-            'is_featured': true,
+            'is_featured': saveAsDraft ? false : isFeatured,
             'publish_state': saveAsDraft ? 'draft' : 'published',
             'source': 'manual',
             'status_short': (!saveAsDraft && isLive) ? 'LIVE' : 'NS',
@@ -274,11 +321,17 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
         },
         ),
       );
+      _matchId = const Uuid().v4(); // A2-4: next save is a new match
+      _uncertainPayload = null;
       if (!mounted) return;
       (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
-        const SnackBar(content: Text('Live match uploaded.')),
+        SnackBar(
+          content: Text(saveAsDraft
+              ? 'Draft match saved. Publish it from Edit & Delete Live.'
+              : 'Live match uploaded.'),
+        ),
       );
-      if (isLive && notifyViewers) {
+      if (!saveAsDraft && isLive && notifyViewers) {
         await Navigator.of(context).push<void>(
           MaterialPageRoute(
             builder: (_) => ViewerNotificationsPage(
@@ -290,6 +343,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
       }
       if (mounted) _formExit.savedPop(context);
     } on TimeoutException {
+      _uncertainPayload = payloadIdentity;
       if (!mounted) return;
       (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
         const SnackBar(
@@ -326,7 +380,7 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
         controllers: [league, homeTeam, awayTeam, homeLogo, awayLogo, order],
         busy: loading,
       dirty: () =>
-          isLive || saveAsDraft || notifyViewers || kickoff != initialKickoff,
+          isLive || saveAsDraft || notifyViewers || !isFeatured || kickoff != initialKickoff,
         child: Scaffold(
           appBar: AppBar(title: const Text('Upload Live Match')),
           bottomNavigationBar: SafeArea(
@@ -339,7 +393,11 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                   : const Icon(Icons.cloud_upload_rounded),
-              label: Text(loading ? 'Uploading…' : 'Upload live match'),
+              label: Text(loading
+                  ? 'Uploading…'
+                  : saveAsDraft
+                      ? 'Save draft match'
+                      : 'Upload live match'),
             ),
           ),
         body: AdminMaxWidth(
@@ -532,7 +590,10 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                         value: saveAsDraft,
                         onChanged: loading
                             ? null
-                            : (v) => setState(() => saveAsDraft = v),
+                            : (v) => setState(() {
+                                  saveAsDraft = v;
+                                  if (v) notifyViewers = false;
+                                }),
                       ),
                       SwitchListTile.adaptive(
                         contentPadding: const EdgeInsets.symmetric(
@@ -549,14 +610,26 @@ class _LiveUploadPageState extends State<LiveUploadPage> {
                         style: TextStyle(color: colors.onSurfaceVariant),
                       ),
                       value: isLive,
-                        onChanged: loading
+                        onChanged: loading || saveAsDraft
                             ? null
                             : (v) => setState(() => isLive = v),
                     ),
                   ],
                 ),
               ),
-              if (isLive)
+              SwitchListTile.adaptive(
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 4),
+                title: const Text('Featured match'),
+                subtitle: Text(saveAsDraft
+                    ? 'Drafts are not featured until published.'
+                    : 'Shown in the featured list for viewers.'),
+                value: isFeatured,
+                onChanged: loading || saveAsDraft
+                    ? null
+                    : (value) => setState(() => isFeatured = value),
+              ),
+              if (isLive && !saveAsDraft)
                 SwitchListTile(
                   title: const Text('Notify viewers after publish'),
                   value: notifyViewers,

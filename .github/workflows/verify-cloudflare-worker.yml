@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "cloudflare/**"
+      - "supabase/functions/_shared/**" # Q2-3 shared imports
       - "scripts/test_web_workers.mjs"
       - "scripts/test_protected_dash_proxy.mjs"
       - "scripts/test_supabase_relay.mjs"

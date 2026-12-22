@@ -92,8 +92,7 @@ class ViewerTabCache {
 
   static List<Map<String, dynamic>>? get freshHomeMatches {
     final entry = _homeMatches;
-    if (entry == null ||
-        DateTime.now().difference(entry.fetchedAt) >= sourceTtl) {
+    if (entry == null || !_fresh(entry.fetchedAt, sourceTtl)) {
       return null;
     }
     return entry.rows;

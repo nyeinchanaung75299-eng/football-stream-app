@@ -15,7 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 MATCH_SELECT = """
 id,source,league,home_team,away_team,home_logo_url,away_logo_url,
@@ -109,7 +109,7 @@ def get_json(stage, url, headers, opener=None, sleep=time.sleep):
         except urllib.error.HTTPError as error:
             # 4xx will not fix itself; 5xx may be transient.
             if error.code < 500:
-                raise SystemExit(f"Public feed: {stage} HTTP {error.code}")
+                raise SystemExit(f"Public feed: {stage} HTTP {error.code}") from error
             last_reason = f"HTTP {error.code}"
         except urllib.error.URLError as error:
             last_reason = "timed out" if isinstance(error.reason, TimeoutError) else "connection failed"
@@ -243,6 +243,8 @@ def validate_backup_lines(backup_lines):
 
 
 def main(argv=None, environ=None, opener=None):
+    global DEADLINE
+    DEADLINE = time.monotonic() + 240  # B-39 deadline covers OIDC fetch too
     environ = os.environ if environ is None else environ
     argv = sys.argv if argv is None else argv
     supabase_url = validate_supabase_url(environ.get("SUPABASE_URL", ""), environ)
@@ -273,33 +275,35 @@ def main(argv=None, environ=None, opener=None):
         "is_featured": "eq.true",
         "order": "kickoff_at.asc,sort_order.asc,id.asc",
     }
-    match_url = supabase_url + "/rest/v1/matches?" + urllib.parse.urlencode(match_params)
-    counts_url = supabase_url + "/rest/v1/match_stream_counts?" + urllib.parse.urlencode(
-        {"select": "match_id,stream_count", "order": "match_id.asc"}
-    )
 
-    global DEADLINE
-    DEADLINE = time.monotonic() + 240  # B3-43: whole sync < 5-min cadence
     # Kickoff window (live rows always stay).
     from datetime import timedelta
-    now_dt = datetime.now(timezone.utc)
+    now_dt = datetime.now(UTC)
     match_params["or"] = (
         "(is_live.eq.true,and(kickoff_at.gte."
         + (now_dt - timedelta(hours=12)).isoformat()
         + ",kickoff_at.lte." + (now_dt + timedelta(days=7)).isoformat() + "))"
     )
     match_url = supabase_url + "/rest/v1/matches?" + urllib.parse.urlencode(match_params)
-    # B3-43: independent fetches in parallel.
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    # B3-43: independent fetches in parallel. B-39: counts only for
+    # the window match ids (chunked), never the whole counts table.
+    with ThreadPoolExecutor(max_workers=2) as pool:
         futures = {
             "data": pool.submit(get_rows, "featured matches", match_url, headers, opener),
-            "counts": pool.submit(get_rows, "stream counts", counts_url, headers, opener),
             "backup": pool.submit(get_json, "public-feed-lines",
                                   supabase_url + "/functions/v1/public-feed-lines", backup_headers, opener),
         }
         data = futures["data"].result()
-        counts = futures["counts"].result()
         backup_lines = futures["backup"].result()
+    counts = []
+    match_ids = [str(row.get("id")) for row in data
+                 if isinstance(row, dict) and row.get("id")]
+    for start in range(0, len(match_ids), 100):
+        chunk = match_ids[start:start + 100]
+        chunk_url = supabase_url + "/rest/v1/match_stream_counts?" + urllib.parse.urlencode(
+            {"select": "match_id,stream_count", "order": "match_id.asc",
+             "match_id": "in.(" + ",".join(chunk) + ")"})
+        counts.extend(get_rows("stream counts", chunk_url, headers, opener))
     raw_backup_lines = validate_backup_lines(backup_lines)
 
     count_by_match = {}
@@ -337,8 +341,15 @@ def main(argv=None, environ=None, opener=None):
     if not isinstance(combat_schedule, list):
         raise SystemExit("Combat schedule unavailable")
     # B3-43: combat rows allowlisted, never published as-is.
+    # B-39: dedupe combat rows against match rows (and each other) by id.
+    seen_match_ids = {str(row.get("id")) for row in safe_data if row.get("id")}
     for row in combat_schedule:
         if isinstance(row, dict):
+            row_id = str(row.get("id") or "")
+            if row_id and row_id in seen_match_ids:
+                continue
+            if row_id:
+                seen_match_ids.add(row_id)
             safe_data.append({k: v for k, v in row.items() if k in COMBAT_FIELDS})
 
     out = argv[1] if len(argv) > 1 else "matches.json"
@@ -364,7 +375,7 @@ def main(argv=None, environ=None, opener=None):
             {
                 "ok": True,
                 "matches": len(safe_data),
-                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "updated_at": datetime.now(UTC).isoformat(),
                 "output": out,
                 "public_feed": "metadata-plus-safe-non-keyed-direct-backups",
                 "backup_lines": sum(len(v) for v in backup_by_match.values()),

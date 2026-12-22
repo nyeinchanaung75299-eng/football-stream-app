@@ -1,15 +1,17 @@
 import { pathToFileURL } from "node:url";
 import { BOT_COMMANDS, BOT_COMMANDS_MY } from "../supabase/functions/_shared/telegram_bot_commands.mjs";
 import { telegramApiFetch } from "../supabase/functions/_shared/telegram_api.mjs";
+import { parseAdminIds, mapBounded } from "../supabase/functions/_shared/telegram_shared.mjs";
 // Register only after deploying both Supabase Edge Functions.
 // Set tokens and webhook secrets via your PRIVATE shell environment.
 // Never commit bot tokens, webhook secrets or the Telegram API URL with token.
 // T13: same validation as the connect endpoint. Host derives from
 // SUPABASE_URL when set (staging/customer projects); the production
 // default is kept for the existing operator workflow.
-const settings = [
-  ["Viewer", "telegram-viewer", "TG_VIEWER_BOT_TOKEN", "TG_VIEWER_WEBHOOK_SECRET", "NCAFootballViewer_bot"],
-  ["Admin", "telegram-admin", "TG_ADMIN_BOT_TOKEN", "TG_ADMIN_WEBHOOK_SECRET", "NCAPrivate_bot"],
+// T-13: expected usernames follow env overrides (BotFather rename).
+const settingsFor = (env) => [
+  ["Viewer", "telegram-viewer", "TG_VIEWER_BOT_TOKEN", "TG_VIEWER_WEBHOOK_SECRET", env.TG_VIEWER_BOT_USERNAME || "NCAFootballViewer_bot"],
+  ["Admin", "telegram-admin", "TG_ADMIN_BOT_TOKEN", "TG_ADMIN_WEBHOOK_SECRET", env.TG_ADMIN_BOT_USERNAME || "NCAPrivate_bot"],
 ];
 export const validWebhookSecret = v =>
   typeof v === "string" && /^[A-Za-z0-9_-]{32,128}$/.test(v);
@@ -74,6 +76,7 @@ export async function telegramCall(token, method, body, { fetcher = fetch } = {}
 }
 
 export async function registerWebhooks({ env = process.env, fetcher = fetch, log = console, prod = false } = {}) {
+  const settings = settingsFor(env);
   const host = functionsHost(env, { prod });
   if (!host) {
     log.error("Set SUPABASE_URL (or pass --prod for production). Nothing registered.");
@@ -106,8 +109,14 @@ export async function registerWebhooks({ env = process.env, fetcher = fetch, log
     }
     prepared.push({ label, path, token, secret });
   }
-  const adminIds = (env.TG_ADMIN_USER_IDS || "").split(",")
-    .map((x) => x.trim()).filter((x) => /^\d+$/.test(x));
+  const parsedAdmin = parseAdminIds(env.TG_ADMIN_USER_IDS);
+  const adminIds = parsedAdmin.ids;
+  // T-21: empty/invalid allowlist is a FAILURE (matches Connect), not
+  // a log line with exit 0. Nothing is registered half-configured.
+  if (!parsedAdmin.valid) {
+    log.error("Admin: TG_ADMIN_USER_IDS empty/non-numeric. Nothing registered.");
+    return settings.length;
+  }
   let failures = 0;
   for (const { label, path, token, secret } of prepared) {
     try {
@@ -118,7 +127,7 @@ export async function registerWebhooks({ env = process.env, fetcher = fetch, log
       // (broad scopes + language variants), then scoped commands.
       const deleteScopes = async (scopes) => {
         await Promise.all(scopes.flatMap(scope =>
-          [undefined, "my", "en"].map(language_code =>
+          [undefined, "my", "en", "en-GB", "en-US"].map(language_code =>
             telegramCall(token, "deleteMyCommands",
               { scope, ...(language_code ? { language_code } : {}) },
               { fetcher }).catch(() => {}))));
@@ -129,7 +138,7 @@ export async function registerWebhooks({ env = process.env, fetcher = fetch, log
           { type: "all_group_chats" },
           { type: "all_chat_administrators" },
         ]);
-        for (const id of adminIds.slice(0, 20)) {
+        await mapBounded(adminIds.slice(0, 20), 4, async (id) => {
           await deleteScopes([
             { type: "chat_administrators", chat_id: Number(id) }]);
           for (const language_code of ["my", "en"])
@@ -140,9 +149,7 @@ export async function registerWebhooks({ env = process.env, fetcher = fetch, log
             commands: BOT_COMMANDS.admin,
             scope: { type: "chat", chat_id: Number(id) },
           }, { fetcher });
-        }
-        if (!adminIds.length)
-          log.error("Admin: TG_ADMIN_USER_IDS empty/non-numeric; commands not advertised to any chat.");
+        });
         if (adminIds.length > 20)
           log.error("Admin: more than 20 allowlisted IDs; command menu scoped to the first 20 only.");
       } else {
@@ -168,7 +175,7 @@ export async function registerWebhooks({ env = process.env, fetcher = fetch, log
         allowed_updates: label === "Viewer"
           ? ["message", "callback_query", "my_chat_member", "inline_query"]
           : ["message", "callback_query", "my_chat_member"],
-        max_connections: 4, drop_pending_updates: false,
+        max_connections: 10, drop_pending_updates: false,
       }, { fetcher });
       if (result.result !== true) throw new Error("Bot webhook setup failed");
       // T3-19: final verification of the registered webhook.

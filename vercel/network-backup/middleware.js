@@ -62,7 +62,10 @@ const logoParams = new Set(["id", "team", "url", "v"]);
 
 function allowedParams(pathname) {
   if (pathname === "/api/channel-logo") return logoParams;
-  if (/^\/(team-logos|channel-logos)\//.test(pathname)) return new Set(["v"]);
+  // W-6: the team branch ignores ?v= entirely, so it must not fork the
+  // cache key there; only channel-logos (id) may carry a version.
+  if (/^\/team-logos\//.test(pathname)) return new Set();
+  if (/^\/channel-logos\//.test(pathname)) return new Set(["v"]);
   if (pathname === "/service-health" || pathname === "/app-config") return new Set();
   if (pathname === "/highlights") return highlightsParams;
   if (pathname === "/tv-schedule") return new Set(["fresh", "date", "days"]);
@@ -73,13 +76,88 @@ function allowedParams(pathname) {
   return new Set(["fresh"]);
 }
 
+// W-1: a direct /api/proxy?route=... request used to bypass every
+// canonicalisation below and fork the CDN cache key with junk params.
+// Redirect it (308 keeps method/body, incl. the ClearKey POST) to the
+// canonical path, where the rewrites + this middleware take over.
+// Unknown routes are refused at the edge instead of spending a
+// function invocation on the proxy's own 404.
+const directRoutePattern = new RegExp(
+  "^(?:health|matches|channels|tv-schedule|highlights|backend-health|" +
+  "app-config|reports|service-health" +
+  "|matches/[A-Za-z0-9_-]+/streams|channels/[A-Za-z0-9_-]+/streams" +
+  "|team-logos/\\d{1,12}|channel-logos/[0-9a-fA-F-]{36}" +
+  "|sources/(?:soco|yyzb|fawa|cola|arena|repository)/(?:matches|streams)" +
+  "|admin/stream-detect(?:-browser)?" +
+  "|admin/functions/[a-z-]+" +
+  "|p/[A-Za-z0-9_-]+(?:/[^\\s]*)?" +
+  "|auth/v1/(?:token|signup|otp|verify|recover|resend|logout|user|health|settings|callback)" +
+  "|rest/v1/[A-Za-z0-9_]+(?:/[^\\s]*)?" +
+  "|functions/v1/[a-z-]+" +
+  "|storage/v1/object(?:/[^\\s]*)?)$");
+function redirectCacheControl() {
+  // W2-7: a cached canonicalisation redirect must not survive the UTC
+  // date change it may depend on (tv date=today stripping): cap the
+  // lifetime at the next UTC midnight, and at one hour.
+  const now = new Date();
+  const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(),
+    now.getUTCDate() + 1);
+  const seconds = Math.max(1,
+    Math.min(3600, Math.floor((midnight - now.getTime()) / 1000)));
+  return "public, max-age=" + seconds;
+}
+function directProxyRedirect(request, url) {
+  if (request.method === "OPTIONS") return; // preflight: no cache key
+  const routes = url.searchParams.getAll("route");
+  const route = routes.length === 1
+    ? routes[0].replace(/^\/+/, "") : "";
+  const segments = route.split("/");
+  const safe = route && !route.includes("\\") &&
+    segments.every((segment) => {
+      try {
+        const decoded = decodeURIComponent(segment);
+        return decoded && decoded !== "." && decoded !== ".." &&
+          !decoded.includes("/") && !/[\u0000-\u001f\u007f]/.test(decoded);
+      } catch { return false; }
+    });
+  if (!safe || !directRoutePattern.test(route)) {
+    return new Response(JSON.stringify({ error: "Not found." }),
+      { status: 404, headers: { "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff" } });
+  }
+  const target = new URL(url.href);
+  target.pathname = "/" + segments
+    .map((segment) => encodeURIComponent(decodeURIComponent(segment)))
+    .join("/");
+  target.searchParams.delete("route");
+  for (const name of ["ncaPath", "ncaId", "ncaSource", "ncaAction",
+    "ncaFunction"]) target.searchParams.delete(name);
+  const cacheable = ["GET", "HEAD"].includes(request.method);
+  return new Response(null, { status: 308, headers: {
+    Location: target.href,
+    "Cache-Control": cacheable ? redirectCacheControl() : "no-store" } });
+}
+
 export default function middleware(request) {
-  if (!["GET", "HEAD"].includes(request.method)) return;
   const url = new URL(request.url);
+  if (url.pathname === "/api/proxy") return directProxyRedirect(request, url);
+  if (!["GET", "HEAD"].includes(request.method)) return;
   if (!url.search) return;
   const allowed = allowedParams(url.pathname);
   const today = new Date().toISOString().slice(0, 10);
   let changed = false;
+  // W-6: logo identity params are mutually exclusive in the function
+  // (team > id > url; v only beside id). Extra identity params only
+  // fork the CDN cache key, so keep the winning one and strip the rest.
+  if (url.pathname === "/api/channel-logo") {
+    const keep = url.searchParams.has("team") ? new Set(["team"])
+      : url.searchParams.has("id") ? new Set(["id", "v"])
+      : url.searchParams.has("url") ? new Set(["url"]) : new Set();
+    for (const name of [...new Set(url.searchParams.keys())]) {
+      if (!keep.has(name)) { url.searchParams.delete(name); changed = true; }
+    }
+  }
   for (const name of [...new Set(url.searchParams.keys())]) {
     const values = url.searchParams.getAll(name);
     // Repository paging accepts any real date; tv-guide only -2..+7.
@@ -89,11 +167,15 @@ export default function middleware(request) {
           !Number.isNaN(Date.parse(value)) &&
           new Date(value + "T00:00:00Z").toISOString().slice(0, 10) === value
       : valueRules[name];
-    if (!allowed.has(name) || values.length !== 1 || !rule?.(values[0])) {
+    // W-13: a duplicated param keeps its first value (the proxy/Worker
+    // first-wins reading) instead of being deleted outright, which
+    // silently turned ?fresh=1&fresh=1 into a cached response.
+    if (!allowed.has(name) || !rule?.(values[0])) {
       url.searchParams.delete(name);
       changed = true;
       continue;
     }
+    if (values.length !== 1) changed = true;
     // Canonical spellings share one cache entry: offset=007 -> offset=7,
     // query case/space variants collapse like the Worker normalizes.
     let canonical = values[0];
@@ -101,7 +183,7 @@ export default function middleware(request) {
       canonical = String(Number(values[0]));
     if (name === "query")
       canonical = values[0].trim().replace(/\s+/g, " ").toLowerCase();
-    if (name === "action" && !["catalog", "details"].includes(values[0]))
+    if (name === "action" && ![ "catalog", "details"].includes(values[0]))
       canonical = "catalog";
     // Default-valued params return the identical upstream result.
     if (url.pathname === "/tv-schedule" &&
@@ -112,25 +194,24 @@ export default function middleware(request) {
          (name === "offset" && Number(values[0]) === 0) ||
          (name === "entry_id" &&
           url.searchParams.get("action") !== "details"))) canonical = "";
-    if (canonical !== values[0]) {
+    if (canonical !== values[0] || values.length !== 1) {
       if (canonical) url.searchParams.set(name, canonical);
       else url.searchParams.delete(name);
       changed = true;
     }
   }
-  // Parameter order must not fork the cache key either.
-  const entries = [...url.searchParams.entries()];
-  const sorted = [...entries].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-  if (entries.some(([name], i) => name !== sorted[i][0])) {
-    url.search = "";
-    for (const [name, value] of sorted) url.searchParams.append(name, value);
+  // Parameter order and encoding spelling must not fork the cache key
+  // either (W-13: query=a%20b vs query=a+b). Compare the raw query
+  // with the one canonical serialisation and redirect on any drift.
+  const entries = [...url.searchParams.entries()]
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  const canonicalSearch = new URLSearchParams(entries).toString();
+  if (url.search !== (canonicalSearch ? "?" + canonicalSearch : ""))
     changed = true;
-  }
   if (!changed) return;
-  // Canonicalisation is stable, so let browsers/CDN reuse the redirect
-  // instead of paying an edge request for every junk-query repeat.
+  url.search = canonicalSearch;
   return new Response(null, { status: 308, headers: {
-    Location: url.href, "Cache-Control": "public, max-age=3600" } });
+    Location: url.href, "Cache-Control": redirectCacheControl() } });
 }
 
 export const config = {
@@ -145,6 +226,7 @@ export const config = {
     "/app-config",
     "/sources/:source/matches",
     "/api/channel-logo",
+    "/api/proxy",
     "/team-logos/:path*",
     "/channel-logos/:path*",
   ],

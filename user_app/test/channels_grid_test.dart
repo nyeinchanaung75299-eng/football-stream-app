@@ -298,6 +298,10 @@ void main() {
           );
           expect(
             lines[1]['routeFallbackUrl'],
+            'https://football-api.nyeinchanaung.ccwu.cc/p/drm-token',
+          );
+          expect(
+            lines[1]['routeFallback2Url'],
             'https://nca25-live-relay.vercel.app/p/drm-token',
           );
           expect(lines[1]['keyId'], '');

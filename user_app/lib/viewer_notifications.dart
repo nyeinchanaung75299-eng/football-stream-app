@@ -159,9 +159,18 @@ class ViewerNotifications {
     if (data != null) _open(data);
   }
 
+  final Set<String> _shownForegroundIds = {};
+
   Future<void> _show(RemoteMessage message) async {
     final notification = message.notification;
     if (notification == null) return;
+    // V2-30: foreground dedupe by campaign/message id.
+    final dedupeId =
+        message.data['campaign_id']?.toString() ?? message.messageId;
+    if (dedupeId != null && !_shownForegroundIds.add(dedupeId)) return;
+    if (_shownForegroundIds.length > 50) {
+      _shownForegroundIds.remove(_shownForegroundIds.first);
+    }
     // F4#73 quiet hours: suppress foreground alerts at night. (System
     // tray delivery while the app is killed is OS/FCM-controlled.)
     final prefs = ViewerPreferences.instance;
@@ -175,6 +184,11 @@ class ViewerNotifications {
       final image = await _loadImage(
         notification.android?.imageUrl ?? message.data['image_url']?.toString(),
       );
+      // V2-30: recheck quiet hours after the image load.
+      if (prefs.quietHours &&
+          inQuietHours(DateTime.now(), prefs.quietStartHour, prefs.quietEndHour)) {
+        return;
+      }
       await _system.invokeMethod<void>('show', {
         'id': id ?? const Uuid().v4(),
         'title': notification.title ?? 'NCA',
@@ -226,21 +240,59 @@ class ViewerNotifications {
   /// loopback/private-network hosts from it. (A full host allowlist needs
   /// the operator's image host list, which is not in the repo.)
   static bool _isPrivateHost(String host) {
-    final h = host.toLowerCase();
-    if (h == 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) {
+    var h = host.toLowerCase().trim();
+    if (h.startsWith('[') && h.endsWith(']')) h = h.substring(1, h.length - 1);
+    if (h.endsWith('.')) h = h.substring(0, h.length - 1); // trailing dot
+    if (h == 'localhost' ||
+        h.endsWith('.local') ||
+        h.endsWith('.internal') ||
+        h.endsWith('.home.arpa')) {
       return true;
     }
-    final parts = h.split('.').map(int.tryParse).toList();
-    if (parts.length == 4 && parts.every((part) => part != null)) {
-      final a = parts[0]!, b = parts[1]!;
-      return a == 10 ||
-          a == 127 ||
-          (a == 172 && b >= 16 && b <= 31) ||
-          (a == 192 && b == 168) ||
-          (a == 169 && b == 254) ||
-          a == 0;
+    // Integer / hex / octal IPv4 forms (2130706433, 0x7f000001, 0177.0.0.1).
+    int? parsePart(String p) {
+      if (p.startsWith('0x')) return int.tryParse(p.substring(2), radix: 16);
+      if (p.length > 1 && p.startsWith('0')) {
+        return int.tryParse(p, radix: 8);
+      }
+      return int.tryParse(p);
     }
-    return h == '::1' || h.startsWith('fe80:') || h.startsWith('fc') && h.contains(':');
+    bool privateV4(int a, int b) =>
+        a == 10 ||
+        a == 127 ||
+        (a == 172 && b >= 16 && b <= 31) ||
+        (a == 192 && b == 168) ||
+        (a == 169 && b == 254) ||
+        (a == 100 && b >= 64 && b <= 127) ||
+        (a == 192 && b == 0) ||
+        (a == 198 && (b == 18 || b == 19)) ||
+        a == 0 ||
+        a >= 240;
+    final single = parsePart(h);
+    if (single != null && !h.contains('.') && !h.contains(':')) {
+      return privateV4((single >> 24) & 0xff, (single >> 16) & 0xff);
+    }
+    final parts = h.split('.').map(parsePart).toList();
+    if (parts.length == 4 && parts.every((part) => part != null)) {
+      return privateV4(parts[0]!, parts[1]!);
+    }
+    if (h.contains(':')) {
+      // IPv6: loopback, unspecified, link-local fe80::/10,
+      // unique-local fc00::/7 (incl. fd00::/8), v4-mapped private.
+      if (h == '::1' || h == '::') return true;
+      final first = int.tryParse(h.split(':').first, radix: 16) ?? 0;
+      if ((first & 0xffc0) == 0xfe80) return true;
+      if ((first & 0xfe00) == 0xfc00) return true;
+      if (h.startsWith('::ffff:')) {
+        final tail = h.substring(7).split('.').map(parsePart).toList();
+        if (tail.length == 4 && tail.every((p) => p != null)) {
+          return privateV4(tail[0]!, tail[1]!);
+        }
+        return true;
+      }
+      return false;
+    }
+    return false;
   }
 
   void _enableCrashReporting() {

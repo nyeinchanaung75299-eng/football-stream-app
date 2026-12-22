@@ -104,11 +104,14 @@ jobs:
               }
             }
 
+            // Q2-2: delete oldest-first so the cap cannot starve the
+            // oldest runs forever (keep-set computed newest-first above).
+            const deletionOrder = [...runs].reverse();
             let deleted = 0;
             let kept = 0;
             let failed = 0;
             const deletedByReason = { old: 0, failed: 0, unneeded: 0 };
-            for (const run of runs) {
+            for (const run of deletionOrder) {
               const created = new Date(run.created_at).getTime();
               const isProtected = PROTECTED_PATHS.has(run.path);
               const superseded =
@@ -159,3 +162,7 @@ jobs:
                 `failed/unneeded ${FAILED_RETAIN_DAYS} days (protected ${FAILED_RETAIN_DAYS * 2})\n`,
               )
               .write();
+            // Q2-2: delete failures are a failed cleanup, not green.
+            if (failed > 0) {
+              core.setFailed(`Workflow run cleanup: ${failed} delete failure(s)`);
+            }

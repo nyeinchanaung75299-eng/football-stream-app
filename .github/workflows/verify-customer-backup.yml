@@ -1,7 +1,7 @@
 name: Verify Customer Profiles and Project Backups
 on:
   pull_request:
-    paths: ['customer_profiles/**', 'packages/**', 'user_app/android_patch/**', 'user_app/pubspec.yaml', 'user_app/pubspec.lock', 'admin_app/pubspec.yaml', 'admin_app/pubspec.lock', 'scripts/configure_*.py', 'scripts/platform_versions.py', 'scripts/customer_*.py', 'scripts/test_customer_update_feed.py', 'scripts/project_backup.py', 'scripts/verify_project_backup.py', 'scripts/test_customer_profile.py', 'scripts/test_project_backup.py', 'supabase/functions/_shared/telegram_project_backup.mjs', 'scripts/test_telegram_project_backup.mjs', 'supabase/functions/_shared/repository_snapshot_removals.mjs', 'scripts/test_repository_snapshot_removals.*', '.github/workflows/verify-customer-backup.yml']
+    paths: ['customer_profiles/**', 'admin_app/lib/**', 'user_app/lib/**', 'scripts/verify_generated_platform.py', 'scripts/generate_embedded_player.py', 'packages/**', 'user_app/android_patch/**', 'user_app/pubspec.yaml', 'user_app/pubspec.lock', 'admin_app/pubspec.yaml', 'admin_app/pubspec.lock', 'scripts/configure_*.py', 'scripts/platform_versions.py', 'scripts/customer_*.py', 'scripts/test_customer_update_feed.py', 'scripts/project_backup.py', 'scripts/verify_project_backup.py', 'scripts/test_customer_profile.py', 'scripts/test_project_backup.py', 'supabase/functions/_shared/telegram_project_backup.mjs', 'scripts/test_telegram_project_backup.mjs', 'supabase/functions/_shared/repository_snapshot_removals.mjs', 'scripts/test_repository_snapshot_removals.*', '.github/workflows/verify-customer-backup.yml']
   workflow_dispatch:
   # Q3-7: no weekly schedule (4 debug APKs); PR paths + manual only.
 concurrency:

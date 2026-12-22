@@ -566,8 +566,16 @@ do $$ declare payload jsonb; begin
  if payload->'kill_switches'->'cola'->>'reason_en'<>'Paused' then raise exception 'Anon controls missing kill reason'; end if;
  if has_function_privilege('anon','public.set_source_kill_switch(text,boolean,text,text,timestamptz)','execute')
   or has_function_privilege('anon','public.verify_gateway_secret(text,text)','execute')
-  or has_function_privilege('anon','public.submit_line_report(text,text,text,text,text,uuid,uuid,uuid,uuid,text,text)','execute')
  then raise exception 'Improvements mutation exposed to anon'; end if;
+ -- B-1: Worker calls submit_line_report with publishable key only;
+ -- anon execute is required and the gateway secret is checked inside.
+ if not has_function_privilege('anon','public.submit_line_report(text,text,text,text,text,uuid,uuid,uuid,uuid,text,text)','execute')
+ then raise exception 'Line report not callable by Worker key'; end if;
+ begin
+  perform public.submit_line_report('wrong-secret',repeat('b',64),'cola:fixture-2','buffering','cola',null,null,null,null,'9.8.38','cloudflare');
+  raise exception 'Line report accepted wrong gateway secret';
+ exception when insufficient_privilege then null;
+ end;
 end $$;
 reset role;
 set local role service_role;

@@ -1,11 +1,7 @@
-import 'highlight_matches_page.dart';
-import '../services/error_logging.dart';
-import '../widgets/admin_feedback.dart';
-import '../widgets/secret_text.dart';
-import 'dart:async';
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:intl/intl.dart';
+import 'highlight_matches_page.dart'; import '../services/error_logging.dart';
+import '../widgets/admin_feedback.dart'; import '../widgets/secret_text.dart';
+import 'dart:async'; import 'package:flutter/material.dart';
+import 'package:flutter/services.dart'; import 'package:intl/intl.dart';
 import '../services/highlights_service.dart';
 
 /// Session-scoped, lazy direct-link catalogue. No media is downloaded until
@@ -128,8 +124,9 @@ class _HighlightsPageState extends State<HighlightsPage> {
               row['id'].toString(): row,
           };
           _data = {...data, 'entries': entries.values.toList()};
-          _hasMore = data['has_more'] == true;
+          // A2-12: non-advancing offset ends pagination (no loop).
           _nextOffset = (data['next_offset'] as num?)?.toInt() ?? offset;
+          _hasMore = data['has_more'] == true && _nextOffset > offset;
           _loadedQuery = query;
         }
         if (data['unavailable'] == true || data['stale'] == true) {
@@ -628,6 +625,7 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
   final items = <Map<String, dynamic>>[];
   String? deleting, error;
   bool loading = false, hasMore = true;
+  int _nextOffset = 0; // A2-12
   int pageSize = 50;
   int _visibleSaved = 50;
   @override
@@ -643,14 +641,16 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
       error = null;
     });
     try {
-      final next = await widget.service
-          .saved(offset: more ? items.length : 0, limit: pageSize);
+      final offset = more ? _nextOffset : 0;
+      final next = await widget.service.saved(offset: offset, limit: pageSize);
       if (!mounted) return;
       setState(() {
         if (!more) items.clear();
         final ids = items.map((r) => r['id']).toSet();
+        final before = items.length;
         items.addAll(next.where((r) => ids.add(r['id'])));
-        hasMore = next.length == pageSize;
+        _nextOffset = offset + next.length;
+        hasMore = next.length == pageSize && items.length > before; // A2-12
       });
     } catch (loadError) {
       debugPrint('[highlights] load highlights failed: $loadError');
@@ -780,7 +780,7 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
                 for (final row in items.take(_visibleSaved))
                   ListTile(
                       title: Text(row['title']?.toString() ?? 'Highlight'),
-                      subtitle: Text(row['video_url']?.toString() ?? '',
+                      subtitle: Text(maskedUrlLabel(row['video_url']),
                           maxLines: 1, overflow: TextOverflow.ellipsis),
                       trailing: IconButton(
                           tooltip: 'Delete highlight',

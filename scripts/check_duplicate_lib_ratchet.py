@@ -20,9 +20,12 @@ def diverged_duplicates(root: pathlib.Path = ROOT) -> list[str]:
         return {p.name: p for p in (root / app / "lib").rglob("*.dart")}
 
     admin, viewer = by_name("admin_app"), by_name("user_app")
+    # Q-10: main/channels_page are app entry/screen files, not
+    # shared-module candidates; counting them inflated the ceiling.
+    excluded = {"main.dart", "channels_page.dart"}
     return sorted(
         name
-        for name in set(admin) & set(viewer)
+        for name in set(admin) & set(viewer) - excluded
         if admin[name].read_bytes() != viewer[name].read_bytes()
     )
 

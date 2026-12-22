@@ -62,7 +62,7 @@ class StampFlutterWebTests(unittest.TestCase):
                 '<script src="flutter_bootstrap.js" async></script>\n'
                 "<script>const x = 1;  // keep  spacing</script>"
                 "<style>/* dead */ .a .b { padding: calc(7px + 2px);"
-                ' font-family: "Noto Sans Myanmar", sans-serif; }</style>', 
+                ' font-family: "Noto Sans Myanmar", sans-serif; }</style>',
                 encoding="utf-8",
             )
             (base / "flutter_bootstrap.js").write_text(
@@ -137,6 +137,42 @@ class StampFlutterWebTests(unittest.TestCase):
             self.assertEqual(len(renamed), 1)
             self.assertTrue((renamed[0] / "canvaskit.wasm").is_file())
             self.assertFalse((base / "canvaskit").exists())
+
+
+    def test_minifies_js_and_preserves_css_strings(self):
+        # W-7 JS minify + W2-30 CSS quoted-string preservation.
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            (base / "index.html").write_text(
+                '<script src="flutter_bootstrap.js" async></script>',
+                encoding="utf-8",
+            )
+            (base / "flutter_bootstrap.js").write_text(
+                '_flutter.buildConfig={"builds":[{"mainJsPath":"main.dart.js"}]};',
+                encoding="utf-8",
+            )
+            (base / "main.dart.js").write_text("bundle-v1", encoding="utf-8")
+            (base / "player.js").write_text(
+                "// full-line comment\n"
+                "  const url = 'https://example.com/a'; // trailing kept\n"
+                "\n"
+                "  const re = /\\/\\/not-a-comment/;\n",
+                encoding="utf-8",
+            )
+            (base / "player.css").write_text(
+                '.a{content:"/* keep  me */";'
+                'font-family:"Noto Sans Myanmar",sans-serif} /* gone */',
+                encoding="utf-8",
+            )
+            stamp_flutter_web(base, "abc123-5")
+            js = (base / "player.js").read_text()
+            self.assertNotIn("full-line comment", js)
+            self.assertIn("const url = 'https://example.com/a';", js)
+            self.assertIn(r"/\/\/not-a-comment/", js)
+            css = (base / "player.css").read_text()
+            self.assertIn('"/* keep  me */"', css)
+            self.assertIn('"Noto Sans Myanmar"', css)
+            self.assertNotIn("gone", css)
 
 
 if __name__ == "__main__":

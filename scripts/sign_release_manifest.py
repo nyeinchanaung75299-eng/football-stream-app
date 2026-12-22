@@ -89,5 +89,9 @@ if __name__ == "__main__":
         )
         raise SystemExit(1 if required else 0)
     for manifest in manifests:
-        if manifest.is_file():
-            print(f"signed {manifest} -> {sign(manifest, private)}")
+        # Q2-1: a missing manifest or signing failure must fail the
+        # publish, never leave a stale .sig beside a new manifest.
+        if not manifest.is_file():
+            print(f"::error::manifest to sign does not exist: {manifest}")
+            raise SystemExit(1)
+        print(f"signed {manifest} -> {sign(manifest, private)}")

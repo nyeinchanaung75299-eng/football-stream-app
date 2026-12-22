@@ -1,5 +1,8 @@
 # Web partials (Audit3 W3-1/2/7/11/13/14/16/17) — partial-web2
 
+> **Archived (2026-12-22) (Q-19):** historical branch notes, merged to main and shipped in later releases; do not read "local only / no push" below as current state.
+
+
 Base `origin/main` 0416254 (Viewer 9.8.42 / Admin 2.5.60). Local commit
 only; no push, no deploy. No new Vercel routes/invocations and no new
 Cloudflare KV writes. Most of each item was already done in earlier

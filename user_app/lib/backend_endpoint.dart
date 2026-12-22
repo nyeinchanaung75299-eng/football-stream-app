@@ -63,7 +63,12 @@ Future<String?> _restorePersistedSelection(String direct) async {
     final ttl = base == vercelBackupBase
         ? const Duration(minutes: 30)
         : const Duration(hours: 12);
-    if (DateTime.now().difference(when) > ttl) return null;
+    final age = DateTime.now().difference(when);
+    if (age.isNegative || age > ttl) {
+      await prefs.remove('nca_backend_base_v1');
+      await prefs.remove('nca_backend_at_v1');
+      return null;
+    }
     final savedVpn = prefs.getBool('nca_backend_vpn_v1');
     final currentVpn = VpnRoute.active;
     if (savedVpn != null && currentVpn != null && savedVpn != currentVpn) {
@@ -98,6 +103,7 @@ Future<String> resolveSupabaseUrl({
       cachedAt != null &&
       _selectedForDirect == normalizedDirect &&
       _selectedVpn == VpnRoute.active &&
+      !DateTime.now().difference(cachedAt).isNegative &&
       DateTime.now().difference(cachedAt) < _selectionTtl) {
     return cached;
   }

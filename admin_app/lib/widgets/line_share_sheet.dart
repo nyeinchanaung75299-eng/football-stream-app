@@ -187,13 +187,13 @@ class _LineShareSheetState extends State<LineShareSheet> {
                   }),
                   icon: Icon(
                       _reveal ? Icons.visibility_off : Icons.visibility),
-                  label: Text(_reveal ? 'Hide keys' : 'Show keys'),
+                  label: Text(_reveal ? 'Hide secrets' : 'Show secrets'),
                 ),
               ),
             const SizedBox(height: 12),
             if (payload.containsSecrets)
               const Text(
-                'Contains stream keys: shared as a .txt file only, '
+                'Contains stream secrets: shared as a .txt file only, '
                 'never as a Telegram link.',
                 style: TextStyle(fontWeight: FontWeight.w700),
               ),

@@ -85,7 +85,8 @@ bool routeKnownUnavailable(String base) {
 /// actually delivered metadata (V1/V8) instead of guessing from VPN state.
 String? get lastVerifiedPublicApiBase {
   final at = _lastVerifiedAt;
-  if (at == null || DateTime.now().difference(at) > _publicRouteTtl) {
+  final age = at == null ? null : DateTime.now().difference(at);
+  if (age == null || age.isNegative || age > _publicRouteTtl) {
     return null;
   }
   return _lastVerifiedPublicBase;
@@ -152,8 +153,11 @@ Future<void> restorePersistedPublicApiBase() async {
     final ttl = base == vercelBackupBase
         ? _persistedVercelRouteTtl
         : _persistedRouteTtl;
-    if (!_knownPublicApiBases().contains(base) ||
-        DateTime.now().difference(when) > ttl) {
+    final age = DateTime.now().difference(when);
+    if (!_knownPublicApiBases().contains(base) || age.isNegative || age > ttl) {
+      // V-28: future-dated persisted route is invalid; clear it.
+      await prefs.remove(_routeBaseKey);
+      await prefs.remove(_routeAtKey);
       return;
     }
     // A route verified under a different VPN state must not lead now:
@@ -202,10 +206,13 @@ List<String> publicApiBases({String? primary}) {
   final candidates = available.isEmpty ? known : available;
   final last = _lastVerifiedPublicBase;
   final at = _lastVerifiedAt;
+  final lastAge = at == null ? null : DateTime.now().difference(at);
   if (last == null ||
       at == null ||
       !candidates.contains(last) ||
-      DateTime.now().difference(at) > _publicRouteTtl) {
+      lastAge == null ||
+      lastAge.isNegative ||
+      lastAge > _publicRouteTtl) {
     return candidates;
   }
   return [last, ...candidates.where((base) => base != last)];
@@ -254,8 +261,10 @@ List<Future<T> Function()> publicApiRequests<T>(
 String? recentCloudflareApiBase() {
   final base = _lastVerifiedPublicBase;
   final at = _lastVerifiedAt;
-  return at != null &&
-          DateTime.now().difference(at) < _publicRouteTtl &&
+  final age = at == null ? null : DateTime.now().difference(at);
+  return age != null &&
+          !age.isNegative &&
+          age < _publicRouteTtl &&
           const {
             cloudflarePublicBase,
             cloudflarePublicBaseAlt,

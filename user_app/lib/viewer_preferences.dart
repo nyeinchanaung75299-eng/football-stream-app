@@ -85,19 +85,34 @@ class ViewerPreferences extends ChangeNotifier {
     showRoutePill = b('showRoutePill', showRoutePill);
     quietHours = b('quietHours', quietHours);
     onboardingSeen = b('onboardingSeen', onboardingSeen);
-    fontScale = (m['fontScale'] as num?)?.toDouble().clamp(0.85, 1.4) ?? 1.0;
-    sleepTimerMinutes = (m['sleepTimerMinutes'] as num?)?.toInt() ?? 0;
-    quietStartHour = (m['quietStartHour'] as num?)?.toInt() ?? 23;
-    quietEndHour = (m['quietEndHour'] as num?)?.toInt() ?? 7;
-    whatsNewSeenVersion = (m['whatsNewSeenVersion'] ?? '').toString();
+    // V2-1: field-wise type checks — one corrupt field must not abort
+    // the whole load (which then overwrote good data with defaults).
+    double numField(String k, double d, double lo, double hi) {
+      final v = m[k];
+      if (v is! num || !v.isFinite) return d;
+      return v.toDouble().clamp(lo, hi);
+    }
+    int intField(String k, int d, int lo, int hi) {
+      final v = m[k];
+      if (v is! num || !v.isFinite) return d;
+      return v.toInt().clamp(lo, hi);
+    }
+    fontScale = numField('fontScale', 1.0, 0.85, 1.4);
+    sleepTimerMinutes = intField('sleepTimerMinutes', 0, 0, 720);
+    quietStartHour = intField('quietStartHour', 23, 0, 23);
+    quietEndHour = intField('quietEndHour', 7, 0, 23);
+    whatsNewSeenVersion =
+        m['whatsNewSeenVersion'] is String ? m['whatsNewSeenVersion'] as String : '';
     List<String> strings(String k) => [
-      for (final v in (m[k] as List? ?? const []))
-        if (v.toString().trim().isNotEmpty) v.toString(),
+      if (m[k] is List)
+        for (final v in m[k] as List)
+          if (v is String && v.trim().isNotEmpty) v,
     ];
+    List<dynamic> listField(String k) => m[k] is List ? m[k] as List : const [];
     favoriteTeams.addAll(strings('favoriteTeams').take(50));
     favoriteLeagues.addAll(strings('favoriteLeagues').take(30));
     searchHistory.addAll(strings('searchHistory').take(12));
-    for (final v in (m['recentMatches'] as List? ?? const []).take(20)) {
+    for (final v in listField('recentMatches').take(20)) {
       if (v is Map) {
         recentMatches.add({
           for (final e in v.entries) e.key.toString(): e.value.toString(),
@@ -113,7 +128,7 @@ class ViewerPreferences extends ChangeNotifier {
     final positions = m['highlightPositions'];
     if (positions is Map) {
       for (final e in positions.entries.take(100)) {
-        final seconds = (e.value as num?)?.toInt();
+        final seconds = e.value is num ? (e.value as num).toInt() : null;
         if (seconds != null && seconds > 0) {
           highlightPositions[e.key.toString()] = seconds;
         }
@@ -122,12 +137,12 @@ class ViewerPreferences extends ChangeNotifier {
     final aspects = m['channelAspect'];
     if (aspects is Map) {
       for (final e in aspects.entries.take(100)) {
-        if (e.value == 'fit' || e.value == 'fill') {
+        if (e.value == 'fit' || e.value == 'fill' || e.value == 'zoom') {
           channelAspect[e.key.toString()] = e.value.toString();
         }
       }
     }
-    for (final v in (m['reportQueue'] as List? ?? const []).take(50)) {
+    for (final v in listField('reportQueue').take(50)) {
       if (v is Map) {
         reportQueue.add({
           for (final e in v.entries) e.key.toString(): e.value.toString(),
@@ -247,13 +262,29 @@ class ViewerPreferences extends ChangeNotifier {
     if (seconds < 10) {
       highlightPositions.remove(id);
     } else {
+      highlightPositions.remove(id); // V2-2 LRU re-insert
       highlightPositions[id] = seconds;
+      while (highlightPositions.length > 100) {
+        highlightPositions.remove(highlightPositions.keys.first);
+      }
     }
   });
 
+  Future<void> clearHighlightPosition(String id) => update(() {
+    highlightPositions.remove(id);
+  });
+
   Future<void> saveChannelAspect(String id, String aspect) => update(() {
-    if (id.isEmpty || (aspect != 'fit' && aspect != 'fill')) return;
+    if (id.isEmpty ||
+        (aspect != 'fit' && aspect != 'fill' && aspect != 'zoom')) {
+      return;
+    }
+    // V2-2: LRU — re-insert so eviction drops the least recent.
+    channelAspect.remove(id);
     channelAspect[id] = aspect;
+    while (channelAspect.length > 100) {
+      channelAspect.remove(channelAspect.keys.first);
+    }
   });
 
   Future<void> queueReport(Map<String, String> report) => update(() {

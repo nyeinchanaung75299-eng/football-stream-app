@@ -200,9 +200,11 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   }
 
   bool _forceSourceRefresh = false;
+  int _forceGeneration = 0;
 
   Future<List<Map<String, dynamic>>> _loadRemembered() {
     final requestedSource = source;
+    final force = _forceSourceRefresh;
     return ViewerTabCache.loadSource(requestedSource, () async {
       final rows = await _loadMatches();
       if (source != requestedSource) {
@@ -210,7 +212,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
         throw StateError('Source tab was changed during refresh');
       }
       return rows;
-    }, force: _forceSourceRefresh);
+    }, force: force);
   }
 
   void _cancelSourceOperation() {
@@ -256,13 +258,11 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     Object? error;
     StackTrace? stack;
     Timer? timer;
-    Timer? emptyTimer;
     var sawEmpty = false;
 
     void finishIfDone() {
       if (c.isCompleted || next < jobs.length || running > 0) return;
       timer?.cancel();
-      emptyTimer?.cancel();
       if (sawEmpty) {
         // Every route answered and the best answer was empty: that empty
         // is authoritative (do not resurrect rows from a stale mirror).
@@ -293,18 +293,13 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
               // routes a short grace window before accepting empty.
               sawEmpty = true;
               if (next < jobs.length) start();
-              emptyTimer ??= Timer(const Duration(milliseconds: 900), () {
-                if (!c.isCompleted) {
-                  timer?.cancel();
-                  c.complete(const <Map<String, dynamic>>[]);
-                }
-              });
+              // V-4: empty is authoritative only when no route is still
+              // running; a slow fresh route must not lose to a fast empty.
               finishIfDone();
               return;
             }
             timer?.cancel();
-            emptyTimer?.cancel();
-            c.complete(value);
+                  c.complete(value);
           })
           .catchError((Object e, StackTrace s) {
             running--;
@@ -446,12 +441,13 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     return rows;
   }
 
-  Future<List<Map<String, dynamic>>> _loadFromMirror([
+  Future<List<Map<String, dynamic>>> _loadFromMirror(
+    String requestedSource, [
     String base = _sourceMirrorBase,
   ]) async {
     final response = await http
         .get(
-          Uri.parse('$base/$source.json'),
+          Uri.parse('$base/$requestedSource.json'),
           headers: const {'Accept': 'application/json'},
         )
         .timeout(const Duration(seconds: 18));
@@ -473,21 +469,21 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     final rows = raw
         .whereType<Map>()
         .map((x) => Map<String, dynamic>.from(x))
-        .map((row) => englishSourceMatch(row, source))
+        .map((row) => englishSourceMatch(row, requestedSource))
         .where((row) => !_stale(row))
         .toList();
     _sortRows(rows);
     return rows;
   }
 
-  Future<List<Map<String, dynamic>>> _loadFromSupabase() async {
+  Future<List<Map<String, dynamic>>> _loadFromSupabase(String requestedSource) async {
     final response = await http
         .get(
           Uri.parse(_supabaseFunction).replace(
             queryParameters: {
               'viewer_public': '1',
               'action': 'matches',
-              'source': source,
+              'source': requestedSource,
             },
           ),
           headers: const {'Accept': 'application/json'},
@@ -499,7 +495,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
       );
     }
     final decoded = jsonDecode(response.body);
-    if (source == 'soco' && decoded is Map && decoded['ok'] == false) {
+    if (requestedSource == 'soco' && decoded is Map && decoded['ok'] == false) {
       // An unavailable provider is not an authoritative empty schedule.
       throw const FormatException('Soco source temporarily unavailable.');
     }
@@ -510,7 +506,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     final rows = raw
         .whereType<Map>()
         .map((x) => Map<String, dynamic>.from(x))
-        .map((row) => englishSourceMatch(row, source))
+        .map((row) => englishSourceMatch(row, requestedSource))
         .where((row) => !_stale(row))
         .toList();
     _sortRows(rows);
@@ -553,7 +549,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     } catch (error, stack) {
       // IMP-A7: non-Vercel fallbacks only after every gated live route
       // failed (direct Supabase, then the GitHub mirror, then last-good).
-      for (final fallback in [_loadFromSupabase, _loadFromMirror]) {
+      for (final fallback in <Future<List<Map<String, dynamic>>> Function()>[() => _loadFromSupabase(requestedSource), () => _loadFromMirror(requestedSource)]) {
         try {
           final rows = await fallback();
           unawaited(SourceScheduleCache.save(requestedSource, rows));
@@ -573,11 +569,16 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     if (!mounted) return;
     // V24: manual refresh forces both the feed and the tab cache; the
     // flag stays set until the (possibly queued) load has run.
-    _forceSourceRefresh = !silent;
+    // V2-13: per-request generation; a silent refresh must not clear
+    // a manual force flag, and vice versa.
+    final generation = ++_forceGeneration;
+    if (!silent) _forceSourceRefresh = true;
     try {
       await _feed.refresh(force: !silent);
     } finally {
-      if (!silent) _forceSourceRefresh = false;
+      if (!silent && generation == _forceGeneration) {
+        _forceSourceRefresh = false;
+      }
     }
     if (!silent && mounted && _feed.hasData && _feed.error != null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -653,38 +654,22 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   ) => sourceRoutePolicy.read((base) => _anchorFrom(base, m, anchor));
 
   int _compareLines(Map<String, dynamic> a, Map<String, dynamic> b) {
-    int rank(Map<String, dynamic> x) {
-      final t = (x['stream_type'] ?? 'auto').toString().toLowerCase();
-      if (t == 'hls' || t == 'm3u8') return 0;
-      // Web FLV can begin without waiting for a DASH manifest/segment set.
-      if (kIsWeb && t == 'flv') return 1;
-      if (t == 'dash' || t == 'mpd') return 2;
-      if (t == 'mp4') return 3;
-      if (t == 'auto') return 4;
-      if (t == 'flv') return 5;
-      return 6;
-    }
-
-    int healthRank(Map<String, dynamic> x) {
-      return switch ((x['health_status'] ?? 'unknown')
-          .toString()
-          .toLowerCase()) {
-        'healthy' => 0,
-        'unknown' => 1,
-        'slow' => 2,
-        'failed' => 3,
-        _ => 2,
-      };
-    }
-
-    final health = healthRank(a).compareTo(healthRank(b));
-    if (health != 0) return health;
-    final format = rank(a).compareTo(rank(b));
-    if (format != 0) return format;
-    return ((a['priority'] as num?)?.toInt() ?? 100).compareTo(
-      (b['priority'] as num?)?.toInt() ?? 100,
-    );
+    // V-6: same ranking as Home incl. data-saver / metered-HD preference.
+    // Batch-local sort keeps append-only order for late backups (V-13).
+    final prefs = ViewerPreferences.instance;
+    final preferLowData = prefs.dataSaver ||
+        (prefs.wifiOnlyHd && viewerConnectivityCached().metered);
+    final ranked = compareLineQuality(a, b, preferLowData: preferLowData);
+    if (ranked != 0) return ranked;
+    int priority(Map<String, dynamic> x) =>
+        x['priority'] is num ? (x['priority'] as num).toInt() : 100;
+    return priority(a).compareTo(priority(b));
   }
+
+  String _lineIdentity(Map<String, dynamic> x) =>
+      '${x['id'] ?? ''}|${x['url'] ?? x['stream_url'] ?? ''}|${x['label'] ?? ''}'
+      '|${x['referer'] ?? ''}|${x['origin'] ?? ''}|${x['userAgent'] ?? x['user_agent'] ?? ''}'
+      '|${x['keyId'] ?? x['key_id'] ?? ''}|${x['clearkeyLicenseUrl'] ?? x['clearkey_license_url'] ?? ''}';
 
   SourceLineLoader _streams(Map<String, dynamic> match) => SourceLineLoader(
     anchors: _anchors(match)
@@ -716,7 +701,9 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                 'healthStatus': (x['health_status'] ?? 'unknown').toString(),
                 'healthHttpStatus': x['health_http_status'],
                 'playbackStatus': x['playback_status'],
-                'priority': (x['priority'] as num?)?.toInt() ?? 100,
+                'priority': x['priority'] is num ? (x['priority'] as num).toInt() : 100,
+                'userAgent': (x['user_agent'] ?? x['userAgent'] ?? '').toString(),
+                'blockedReason': (x['blocked_reason'] ?? '').toString(),
               },
             )
             .toList(),
@@ -870,10 +857,15 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
       final initialSources = _playerSources(rows);
       final initialVisible = List<int>.generate(initialSources.length, (i) => i);
       int? picked;
-      if (!operation.loading &&
-          lineNotes.isEmpty &&
-          initialVisible.length == 1) {
-        picked = initialVisible.first;
+      final prefs = ViewerPreferences.instance;
+      final unblocked = initialVisible.where((i) =>
+          (initialSources[i]['blockedReason'] ?? '').toString().trim().isEmpty &&
+          (initialSources[i]['healthStatus'] ?? '').toString() != 'failed').toList();
+      if (lineNotes.isEmpty &&
+          ((prefs.autoBestLine && unblocked.isNotEmpty) ||
+              (!operation.loading && initialVisible.length == 1))) {
+        // V-6: auto best line opens first ranked unblocked line directly.
+        picked = unblocked.isNotEmpty ? unblocked.first : initialVisible.first;
       } else {
         final pickedKey = await showModalBottomSheet<String>(
         context: context,
@@ -975,8 +967,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                           ),
                           subtitle:
                               statusLabel == null ? null : Text(statusLabel),
-                          onTap: () => Navigator.pop(sheet,
-                              '${x['url'] ?? x['stream_url'] ?? ''}|${x['label'] ?? ''}'),
+                          onTap: () => Navigator.pop(sheet, _lineIdentity(x)),
                         );
                       },
                     ),
@@ -990,10 +981,20 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
         // V3-23: resolve the picked line by identity in the latest rows,
         // not by a stale index late anchors may have shifted.
         final latest = _playerSources(operation.rows);
-        final found = latest.indexWhere((row) =>
-            '${row['url'] ?? row['stream_url'] ?? ''}|${row['label'] ?? ''}' ==
-            pickedKey);
-        picked = pickedKey == null ? null : (found >= 0 ? found : 0);
+        final found =
+            latest.indexWhere((row) => _lineIdentity(row) == pickedKey);
+        if (pickedKey != null && found < 0) {
+          // V-5: never silently open index 0 when the picked line changed.
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(viewerText(context,
+                  'That line changed. Please choose again.',
+                  'ထိုလိုင်း ပြောင်းသွားသည်။ ပြန်ရွေးပါ။')),
+            ));
+          }
+          return;
+        }
+        picked = pickedKey == null ? null : found;
       }
       if (!current()) return;
       if (picked == null) return;
@@ -1085,7 +1086,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
             // A failed refresh may retain the last visible feed. Do not show
             // fixtures that became stale while the source was unreachable.
             final allMatches = (_feed.data ?? const <Map<String, dynamic>>[])
-                .where((row) => source != 'soco' || !_stale(row))
+                .where((row) => !_stale(row))
                 .toList();
             if (allMatches.isEmpty) {
               final hasFilters = _query.trim().isNotEmpty || _league != null;
@@ -1138,7 +1139,9 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                 : allMatches;
             // V3-21: memoise filter+leagues across rebuilds.
             final memoKey =
-                '$source|$_query|$_league|$_todayOnly|${availableMatches.length}';
+                '$source|$_query|$_league|$_todayOnly|${availableMatches.length}'
+                '|${DateTime.now().millisecondsSinceEpoch ~/ 60000}'
+                '|${availableMatches.firstOrNull?['id']}|${availableMatches.lastOrNull?['id']}';
             final List<Map<String, dynamic>> matches;
             final List<String> leagues;
             if (identical(_memoData, _feed.data) &&

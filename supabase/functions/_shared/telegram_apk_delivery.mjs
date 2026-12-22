@@ -1,7 +1,7 @@
 // Deliver only the published, signed ARM64 NCA release from our fixed GitHub feed.
 // This never accepts arbitrary URLs from a Telegram message or callback.
 import { readLimitedBytes, readLimitedJson, readLimitedText } from "./limited_body.mjs";
-import { telegramApiFetch } from "./telegram_api.mjs";
+import { telegramApiFetch, isStaleFileIdError } from "./telegram_api.mjs";
 const RELEASE_BASE =
   "https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public/releases/";
 const MAX_APK_BYTES = 45 * 1024 * 1024; // Below Telegram's 50 MB Bot API upload limit.
@@ -163,7 +163,63 @@ export async function verifyManifestSignature(env, fetcher, release, manifestByt
   return true;
 }
 
-export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fetch, now = Date.now, env = null }) {
+// T2-5: cross-isolate single-flight lease (DB RPC, migration
+// next_telegram). Returns claim id, false=busy, null=unavailable
+// (pre-migration: caller falls back to the in-isolate guard).
+export async function claimDeliveryLease(env, fetcher, kind, seconds = 180) {
+  if (!env?.SUPABASE_URL || !env?.SUPABASE_SERVICE_ROLE_KEY) return null;
+  const claim = crypto.randomUUID();
+  try {
+    const response = await fetcher(
+      env.SUPABASE_URL.replace(/\/+$/, "") + "/rest/v1/rpc/claim_bot_delivery_lease", {
+        method: "POST",
+        headers: { "Content-Type": "application/json",
+          apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+          Authorization: "Bearer " + env.SUPABASE_SERVICE_ROLE_KEY },
+        body: JSON.stringify({ p_kind: kind, p_claim: claim, p_seconds: seconds }),
+        signal: AbortSignal.timeout(8000),
+      });
+    if (!response.ok) { await response.body?.cancel().catch(() => {}); return null; }
+    const body = (await readLimitedText(response, { limit: 4096 })).trim();
+    return body === "true" ? claim : body === "false" ? false : null;
+  } catch (_) { return null; }
+}
+export async function releaseDeliveryLease(env, fetcher, kind, claim) {
+  if (!claim || !env?.SUPABASE_URL || !env?.SUPABASE_SERVICE_ROLE_KEY) return;
+  try {
+    const response = await fetcher(
+      env.SUPABASE_URL.replace(/\/+$/, "") + "/rest/v1/rpc/release_bot_delivery_lease", {
+        method: "POST",
+        headers: { "Content-Type": "application/json",
+          apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+          Authorization: "Bearer " + env.SUPABASE_SERVICE_ROLE_KEY },
+        body: JSON.stringify({ p_kind: kind, p_claim: claim }),
+        signal: AbortSignal.timeout(8000),
+      });
+    await response.body?.cancel().catch(() => {});
+  } catch (_) { /* lease expiry is the fallback */ }
+}
+// T-33: audit APK/backup downloads (success + failure), no secrets.
+export async function auditDelivery(env, fetcher, chatId, action, target) {
+  if (!env?.SUPABASE_URL || !env?.SUPABASE_SERVICE_ROLE_KEY) return;
+  try {
+    const response = await fetcher(
+      env.SUPABASE_URL.replace(/\/+$/, "") + "/rest/v1/nca_bot_audit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json",
+          apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+          Authorization: "Bearer " + env.SUPABASE_SERVICE_ROLE_KEY,
+          Prefer: "return=minimal" },
+        body: JSON.stringify({ chat_id: chatId, actor_id: chatId,
+          action: String(action).slice(0, 64),
+          target_id: String(target || "").slice(0, 150) }),
+        signal: AbortSignal.timeout(8000),
+      });
+    await response.body?.cancel().catch(() => {});
+  } catch (_) { /* audit never blocks delivery */ }
+}
+
+export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fetch, now = Date.now, env = null, lang = 'en' }) {
   const release = RELEASES[kind];
   if (!release || !Number.isSafeInteger(chatId) || !token)
     throw new ReleaseDeliveryError("invalid_request");
@@ -176,9 +232,20 @@ export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fe
   // Claim the in-isolate cooldown BEFORE any fetch (T7) so parallel
   // same-chat requests cannot all pass; released on failure below.
   apkLastSent.set(chatKey, now());
+  const lease = await claimDeliveryLease(env, fetcher, "apk_" + kind);
+  if (lease === false) {
+    apkLastSent.delete(chatKey);
+    await releaseDurableClaim(env, fetcher, "apk_" + kind, chatId);
+    throw new ReleaseDeliveryError("busy");
+  }
   try {
-    return await deliverApk({ kind, chatId, token, fetcher, now, env, release, chatKey });
+    const result = await deliverApk({ kind, chatId, token, fetcher, now, env, release, chatKey, lang });
+    await auditDelivery(env, fetcher, chatId, "apk_download_" + kind,
+      "v" + result.version + " build " + result.build);
+    return result;
   } catch (error) {
+    await auditDelivery(env, fetcher, chatId, "apk_download_failed_" + kind,
+      error instanceof ReleaseDeliveryError ? error.code : "error");
     if (apkLastSent.get(chatKey) !== undefined &&
         !(error instanceof ReleaseDeliveryError && error.code === "cooldown"))
       apkLastSent.delete(chatKey);
@@ -186,10 +253,12 @@ export async function sendTelegramReleaseApk({ kind, chatId, token, fetcher = fe
     if (!(error instanceof ReleaseDeliveryError && error.code === "cooldown"))
       await releaseDurableClaim(env, fetcher, "apk_" + kind, chatId);
     throw error;
+  } finally {
+    await releaseDeliveryLease(env, fetcher, "apk_" + kind, lease);
   }
 }
 
-async function deliverApk({ kind, chatId, token, fetcher, now, env, release, chatKey }) {
+async function deliverApk({ kind, chatId, token, fetcher, now, env, release, chatKey, lang = 'en' }) {
 
   const manifestResponse = await fetcher(RELEASE_BASE + release.manifest, {
     headers: { Accept: "application/json" },
@@ -229,13 +298,21 @@ async function deliverApk({ kind, chatId, token, fetcher, now, env, release, cha
   if (manifest.published_at && (!Number.isFinite(publishedAt) ||
       publishedAt > now() + 86400000))
     throw new ReleaseDeliveryError("invalid_release");
-  highestBuildSeen.set(kind, Math.max(highestBuildSeen.get(kind) || 0, manifest.build_number));
+  // T2-4: highestBuildSeen advances only after successful delivery
+  // (below), so a failed attempt cannot poison the rollback guard.
+  const ageDays = Number.isFinite(publishedAt)
+    ? Math.max(0, Math.floor((now() - publishedAt) / 86400000)) : null;
   const caption = "📦 " + release.label + " v" + manifest.version_name +
     "\nARM64 • Build " + manifest.build_number +
     (manifestVerified
       ? "\nRelease manifest signature verified; SHA-256 matches.\n"
       : "\nSHA-256 matches the NCA release feed manifest.\n") +
-    "Install over an existing app only when its signing certificate matches.";
+    // T2-18: stale-release warning in the caption.
+    (ageDays === null ? "" : "Published " + ageDays + " day(s) ago" +
+      (ageDays > 7 ? " ⚠️ stale — a newer build may exist" : "") + ".\n") +
+    (lang === 'my'
+      ? "လက်ရှိ app ပေါ် install လုပ်လျှင် signing certificate တူမှသာ ရပါမည်။"
+      : "Install over an existing app only when its signing certificate matches.");
   // Reuse Telegram's stored copy for this exact verified release instead
   // of downloading and re-uploading up to 45MB per request.
   const cacheKind = botCacheKind("apk_" + kind, token);
@@ -250,15 +327,16 @@ async function deliverApk({ kind, chatId, token, fetcher, now, env, release, cha
     });
     const resentBody = await readLimitedJson(resent, { limit: 262144, fallback: null });
     if (resent.ok && resentBody?.ok === true) {
+      highestBuildSeen.set(kind, Math.max(highestBuildSeen.get(kind) || 0, manifest.build_number));
       apkFileIds.set(cacheKind + ":" + manifest.sha256.toLowerCase(), cachedFileId);
       apkLastSent.set(chatKey, now());
       return { version: manifest.version_name, build: manifest.build_number, reused: true };
     }
-    // T3-2: a chat that blocked the bot (403) does not invalidate the
-    // file_id; anything else means the cached id is stale, so evict it
-    // everywhere and fall through to one fresh verified upload.
     if (resent.status === 403 || resentBody?.error_code === 403)
       throw new ReleaseDeliveryError("chat_blocked");
+    // T-6: evict ONLY on definitive stale-file_id; 429/5xx keep cache.
+    if (!isStaleFileIdError(resent.status, resentBody))
+      throw new ReleaseDeliveryError("telegram_upload_failed");
     apkFileIds.delete(cacheKind + ":" + manifest.sha256.toLowerCase());
     await durableFileId(env, fetcher, cacheKind, manifest.sha256.toLowerCase(), false);
   }
@@ -309,6 +387,7 @@ async function deliverApk({ kind, chatId, token, fetcher, now, env, release, cha
     apkFileIds.set(cacheKind + ":" + manifest.sha256.toLowerCase(), fileId);
     await durableFileId(env, fetcher, cacheKind, manifest.sha256.toLowerCase(), fileId);
   }
+  highestBuildSeen.set(kind, Math.max(highestBuildSeen.get(kind) || 0, manifest.build_number));
   apkLastSent.set(chatKey, now());
   return { version: manifest.version_name, build: manifest.build_number, reused: false };
   } finally {

@@ -1,5 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { createClient } from "jsr:@supabase/supabase-js@2";
+import { createClient } from "jsr:@supabase/supabase-js@2.49.1";
 import { sameSecret, secretAttemptAllowed, noteSecretFailure } from "../_shared/secret_compare.mjs";
 import { verifyFeedSyncOidc } from "../_shared/github_oidc.mjs";
 
@@ -93,7 +93,21 @@ Deno.serve(async (req) => {
     const matches: MatchRow[] = [];
     let matchesTruncated = false;
     for (let offset = 0; ; offset += 500) {
-      if (offset >= 2000) { matchesTruncated = true; break; }
+      if (offset >= 2000) {
+        // B-38 exact-boundary probe.
+        const { data: extra, error: extraError } = await admin
+          .from("matches").select("id")
+          .eq("is_active", true).eq("is_featured", true)
+          .eq("publish_state", "published").is("deleted_at", null)
+          .or("is_live.eq.true,and(kickoff_at.gte." +
+            new Date(Date.now() - 12 * 3600000).toISOString() + ",kickoff_at.lte." +
+            new Date(Date.now() + 7 * 86400000).toISOString() + ")")
+          .order("kickoff_at", { ascending: true }).order("id", { ascending: true })
+          .range(2000, 2000);
+        if (extraError) throw extraError;
+        matchesTruncated = (extra ?? []).length > 0;
+        break;
+      }
       const { data: page, error: pageError } = await admin
         .from("matches").select("id")
         .eq("is_active", true).eq("is_featured", true)
@@ -127,7 +141,17 @@ Deno.serve(async (req) => {
     const settled = await Promise.all(chunks.map(async (chunk) => {
       const rows: StreamRow[] = [];
       for (let offset = 0; ; offset += 1000) {
-        if (offset >= 5000) { streamsTruncated = true; break; }
+        if (offset >= 5000) {
+          const { data: extra, error: extraError } = await admin
+            .from("stream_links").select("id")
+            .in("match_id", chunk).eq("is_active", true).eq("use_webview", false)
+            .order("match_id", { ascending: true })
+            .order("priority", { ascending: true }).order("id", { ascending: true })
+            .range(5000, 5000);
+          if (extraError) throw extraError;
+          if ((extra ?? []).length) streamsTruncated = true;
+          break;
+        }
         const { data: page, error: pageError } = await admin
           .from("stream_links")
           .select("id,match_id,label,resolution,stream_type,stream_url,referer,origin,use_webview,is_active,priority,available_from,expires_at,health_status,key_id,key_data")
@@ -141,17 +165,9 @@ Deno.serve(async (req) => {
       }
       return rows;
     }));
-    const perMatch = new Map<string, number>();
-    for (const row of settled.flat()) {
-      const count = perMatch.get(row.match_id) || 0;
-      if (count >= 20) { streamsTruncated = true; continue; }
-      perMatch.set(row.match_id, count + 1);
-      streams.push(row);
-    }
-
     const now = Date.now();
-    const lines = streams
-      .filter((row) => {
+    // B2-13: validity first, then 20-per-match cap.
+    const validStreams = settled.flat().filter((row) => {
         if (!row.stream_url?.trim()) return false;
 
         const availableFrom = Date.parse(row.available_from ?? "");
@@ -161,8 +177,15 @@ Deno.serve(async (req) => {
         if (Number.isFinite(expiresAt) && now >= expiresAt) return false;
 
         return true;
-      })
-      .map((row) => {
+      });
+    const perMatch = new Map<string, number>();
+    for (const row of validStreams) {
+      const count = perMatch.get(row.match_id) || 0;
+      if (count >= 20) { streamsTruncated = true; continue; }
+      perMatch.set(row.match_id, count + 1);
+      streams.push(row);
+    }
+    const lines = streams.map((row) => {
         const protectedLine =
           Boolean(row.key_id?.trim()) || Boolean(row.key_data?.trim());
 
@@ -235,7 +258,8 @@ function normalizeType(type: string | null, url: string | null) {
   const declared = (type ?? "auto").trim().toLowerCase();
   if (declared === "m3u8") return "hls";
   if (declared === "mpd") return "dash";
-  if (declared !== "auto") return declared;
+  // B-38: type allowlist, never passthrough.
+  if (["hls", "dash", "mp4", "flv"].includes(declared)) return declared;
 
   const lower = (url ?? "").toLowerCase();
   if (lower.includes(".m3u8")) return "hls";

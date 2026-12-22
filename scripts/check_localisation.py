@@ -42,8 +42,17 @@ def problems() -> list[str]:
             f"only {with_myanmar} Viewer Dart files contain Myanmar strings; "
             "localisation may have been stripped"
         )
-    # Q3-33: Admin has no bundled font; at minimum its theme fallback
-    # must name Noto Sans Myanmar and Myanmar strings must survive.
+    # Q2-17: Admin bundles the same Myanmar font as Viewer; check
+    # declaration + files + licence, not only the theme fallback.
+    admin_pubspec = (ROOT / "admin_app/pubspec.yaml").read_text(encoding="utf-8")
+    if "family: Noto Sans Myanmar" not in admin_pubspec:
+        found.append("admin_app/pubspec.yaml does not declare Noto Sans Myanmar")
+    for name in ("NotoSansMyanmar-Regular.ttf", "NotoSansMyanmar-Bold.ttf", "OFL.txt"):
+        path = ROOT / "admin_app/assets/fonts" / name
+        if not path.is_file() or path.stat().st_size == 0:
+            found.append(f"admin_app/assets/fonts/{name} missing/empty")
+        if name.endswith(".ttf") and name not in admin_pubspec:
+            found.append(f"{name} is not referenced in admin pubspec.yaml")
     admin_theme = (ROOT / "admin_app/lib/app_theme.dart").read_text(encoding="utf-8")
     if "'Noto Sans Myanmar'" not in admin_theme:
         found.append("admin app_theme.dart fontFamilyFallback lost Noto Sans Myanmar")

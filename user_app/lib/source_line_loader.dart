@@ -94,7 +94,19 @@ class SourceLineLoader extends ChangeNotifier {
                 .toString()
                 .trim()
                 .toLowerCase();
-        if (_seen.add('url:$normalised|$quality')) additions.add(row);
+        // V2-10: header/key/language differences are distinct lines.
+        final headers = row['headers'];
+        String hv(String n) => headers is Map
+            ? (headers[n] ?? headers[n.toLowerCase()] ?? '').toString()
+            : '';
+        final identity = 'url:$normalised|$quality'
+            '|${hv('Referer')}${row['referer'] ?? ''}'
+            '|${hv('Origin')}${row['origin'] ?? ''}'
+            '|${hv('User-Agent')}${row['userAgent'] ?? row['user_agent'] ?? ''}'
+            '|${row['keyId'] ?? row['key_id'] ?? ''}'
+            '|${row['clearkeyLicenseUrl'] ?? row['clearkey_license_url'] ?? ''}'
+            '|${row['language'] ?? row['audioLanguage'] ?? ''}';
+        if (_seen.add(identity)) additions.add(row);
       }
       additions.sort(_compare);
       _rows.addAll(additions);

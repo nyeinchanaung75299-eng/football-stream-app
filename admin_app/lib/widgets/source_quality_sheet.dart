@@ -193,9 +193,17 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
                           onPressed: working
                               ? null
                               : () => setState(() {
+                                    // A2-24: only visible (first 50),
+                                    // not-yet-added, non-DRM lines.
                                     selected.clear();
-                                    selected.addAll(List.generate(
-                                        widget.lines.length, (i) => i));
+                                    for (var i = 0;
+                                        i < widget.lines.length && i < 50;
+                                        i++) {
+                                      if (!added.contains(i) &&
+                                          !_requiresDrm(widget.lines[i])) {
+                                        selected.add(i);
+                                      }
+                                    }
                                   }),
                           child: const Text('Select all')),
                       TextButton.icon(
@@ -203,6 +211,9 @@ class _SourceQualitySheetState extends State<SourceQualitySheet> {
                           icon: const Icon(Icons.refresh),
                           label: const Text('Refresh links'))
                     ]),
+                    if (widget.lines.length > 50)
+                      Text('Showing first 50 of ${widget.lines.length} lines',
+                          style: const TextStyle(fontSize: 12)),
                     if (working) const LinearProgressIndicator(),
                     if (message != null)
                       Padding(

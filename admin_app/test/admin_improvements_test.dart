@@ -120,14 +120,13 @@ void main() {
     );
   });
 
-  test('logo problem, quota, sparkline, badge (#87/#90/#91/#25)', () {
-    expect(logoProblem(''), 'No logo');
+  test('logo problem, quota, badge (#87/#90/#25)', () {
+    expect(logoProblem(''), isNull); // A-24: no logo is normal
     expect(logoProblem('http://a/logo.png'), 'Logo is not HTTPS');
     expect(logoProblem('https://a/logo.png'), isNull);
     expect(quotaLevel(950, 1000), QuotaLevel.critical);
     expect(quotaLevel(750, 1000), QuotaLevel.warn);
     expect(quotaLevel(10, 1000), QuotaLevel.ok);
-    expect(sparklineBars([0, 5, 10]), [0.0, 0.5, 1.0]);
     expect(sourceBadgeLabel('ok'), 'OK');
     expect(sourceBadgeLabel('unavailable'), 'Down');
   });
@@ -152,7 +151,7 @@ void main() {
   test('dashboard summary is one compact line (#24)', () {
     expect(
       dashboardSummaryLine(todayMatches: 3, liveMatches: 1, brokenLines: 2),
-      'Today 3 · Live 1 · Broken lines 2',
+      'Today 3 · Live 1 · Broken channel lines 2',
     );
   });
 

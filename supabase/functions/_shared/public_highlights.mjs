@@ -44,7 +44,12 @@ export async function publicHighlightsRequest(request,{fetcher=fetch,trusted=fal
  const wantRefresh=params.get('refresh')==='1';
  const force=wantRefresh&&allowRate('public-highlights-refresh',clientIp(request),2)&&
    Date.now()-(cache.get('force:'+key)?.until||0)>60000;
- if(force)cache.set('force:'+key,{until:Date.now(),body:null});
+ if(force){
+  // B-27: force markers expire and the map is swept/capped.
+  if(cache.size>128)for(const [k,v] of cache)
+   if(v.until<=Date.now()-60000)cache.delete(k);
+  if(cache.size<256)cache.set('force:'+key,{until:Date.now(),body:null});
+ }
  const hit=force?null:cache.get(key);
  if(hit?.body&&hit.until>Date.now())return reply(hit.body,200,action==='catalog'?catalogCache:'no-store');
  const negative=cache.get('neg:'+key);

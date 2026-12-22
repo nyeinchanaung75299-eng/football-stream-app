@@ -17,10 +17,15 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false # Q-7
       - name: Test EPG identity and freshness checks
         run: python3 -m unittest discover -s scripts -p 'test_channel_epg.py'
       - name: Read public channel bindings
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           # A paused Vercel team must not stop GitHub's scheduled EPG refresh.
           # Only public station bindings are read; no playback configuration.
           catalog_ready=false

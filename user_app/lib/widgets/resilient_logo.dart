@@ -85,16 +85,22 @@ class _ResilientLogoState extends State<ResilientLogo> {
   void _armTimeout() {
     _timeout?.cancel();
     if (_index >= _urls.length) return;
-    _timeout = Timer(const Duration(seconds: 3), () => _advance(failed: true));
+    _timeout =
+        Timer(const Duration(seconds: 3), () => _advance(failed: true, timedOut: true));
   }
 
-  void _advance({required bool failed, bool notFound = false}) {
+  void _advance({required bool failed, bool notFound = false, bool timedOut = false}) {
     if (!mounted || _index >= _urls.length) return;
     if (failed) {
       final url = _urls[_index];
       final host = Uri.tryParse(url)?.host;
-      if (notFound) {
-        // A 404 says nothing about the host; remember only this URL.
+      // V-31: cancel/evict the abandoned download.
+      unawaited(NetworkImage(url).evict());
+      if (timedOut) {
+        // A timeout is not host poisoning: remember only this URL briefly.
+        ResilientLogo._failedUntil[url] =
+            DateTime.now().add(const Duration(seconds: 60));
+      } else if (notFound) {
         ResilientLogo._failedUntil[url] =
             DateTime.now().add(const Duration(minutes: 10));
       } else if (host != null && host.isNotEmpty) {
@@ -127,10 +133,15 @@ class _ResilientLogoState extends State<ResilientLogo> {
     if (_index >= _urls.length) {
       return ExcludeSemantics(child: widget.fallback);
     }
+    var displayUrl = _urls[_index];
+    if (ViewerPreferences.instance.dataSaver &&
+        displayUrl.contains('img.sofascore.com')) {
+      displayUrl = '$displayUrl${displayUrl.contains('?') ? '&' : '?'}w=128';
+    }
     return ExcludeSemantics(
       child: Image.network(
-        _urls[_index],
-        key: ValueKey(_urls[_index]),
+        displayUrl,
+        key: ValueKey(displayUrl),
         width: widget.width,
         height: widget.height,
         fit: widget.fit,

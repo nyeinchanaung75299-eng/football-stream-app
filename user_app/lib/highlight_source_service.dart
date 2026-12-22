@@ -25,9 +25,9 @@ class PublicHighlightsService {
   List<String> get _bases {
     final verified = lastVerifiedPublicApiBase;
     return <String>{
-      if (verified == cloudflarePublicBase ||
-          verified == cloudflarePublicBaseAlt)
-        verified!,
+      // V-11: verified route leads regardless of transport (incl. Vercel
+      // when it is the proven no-VPN route); unverified Vercel stays last.
+      if (verified != null) verified,
       cloudflarePublicBase,
       cloudflarePublicBaseAlt,
       Uri.parse(independentPublicBase).origin,
@@ -64,7 +64,7 @@ class PublicHighlightsService {
             ? remaining
             : const Duration(seconds: 4));
     if (response.statusCode != 200) {
-      throw _RpcStatus(response.statusCode);
+      throw _RpcStatus(response.statusCode, response.body);
     }
     final data = jsonDecode(response.body);
     if (data is! List) throw StateError('Highlights unavailable');
@@ -112,8 +112,9 @@ class PublicHighlightsService {
     String query = '',
     String? league,
     bool todayOnly = false,
+    DateTime? deadlineOverride,
   }) async {
-    final deadline = DateTime.now().add(overallDeadline);
+    final deadline = deadlineOverride ?? DateTime.now().add(overallDeadline);
     if (query.trim().isEmpty && league == null && !todayOnly) {
       return (rows: await _list(offset, deadline), serverFiltered: true);
     }
@@ -139,8 +140,7 @@ class PublicHighlightsService {
           return (rows: rows, serverFiltered: true);
         } catch (error) {
           lastError = error;
-          if (error is _RpcStatus &&
-              (error.status == 404 || error.status == 400)) {
+          if (error is _RpcStatus && error.notDeployed) {
             notDeployed = true;
             break; // same RPC missing on every route; stop multiplying
           }
@@ -171,10 +171,10 @@ class PublicHighlightsService {
           final rows = await _rpc(transport, base, 'viewer_highlight_by_id',
               {'p_id': id}, deadline: deadline);
           if (rows.isNotEmpty) return rows.first;
-          return null;
+          // V2-20: empty on one base may be stale; try the next base.
+          continue;
         } catch (error) {
-          if (error is _RpcStatus &&
-              (error.status == 404 || error.status == 400)) {
+          if (error is _RpcStatus && error.notDeployed) {
             break; // not deployed; use paged search fallback below
           }
         }
@@ -182,9 +182,12 @@ class PublicHighlightsService {
     } finally {
       if (client == null) transport.close();
     }
+    // V-11: one deadline for the whole byId fallback, not per page.
     for (var page = 0; page < 4; page++) {
-      final rows =
-          (await search(page * pageSize, query: query)).rows;
+      if (DateTime.now().isAfter(deadline)) break;
+      final rows = (await search(page * pageSize,
+              query: query, deadlineOverride: deadline))
+          .rows;
       for (final row in rows) {
         if (row['id']?.toString() == id) return row;
       }
@@ -195,6 +198,16 @@ class PublicHighlightsService {
 }
 
 class _RpcStatus implements Exception {
-  const _RpcStatus(this.status);
+  const _RpcStatus(this.status, [this.body = '']);
   final int status;
+  final String body;
+  // V-11: 400 is not-deployed only when the body says so (PGRST202 /
+  // function-not-found); other 400s are real bad-request errors.
+  bool get notDeployed =>
+      status == 404 ||
+      (status == 400 &&
+          (body.contains('PGRST202') ||
+              body.toLowerCase().contains('could not find the function') ||
+              body.toLowerCase().contains('function') &&
+                  body.toLowerCase().contains('does not exist')));
 }

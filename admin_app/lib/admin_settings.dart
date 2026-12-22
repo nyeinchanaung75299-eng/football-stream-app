@@ -66,67 +66,91 @@ class AdminSettings {
     return fallback;
   }
 
+  // A2-34: writes are serialised so rapid chip taps cannot persist
+  // out of order; each setter returns whether the write landed.
+  Future<bool> _writeChain = Future<bool>.value(true);
+  Future<bool> _persist(Future<void> Function(SharedPreferences) write) {
+    final next = _writeChain.then((_) async {
+      try {
+        await write(await SharedPreferences.getInstance());
+        return true;
+      } catch (error, stack) {
+        logCaughtError('admin settings save', error, stack);
+        return false;
+      }
+    });
+    _writeChain = next;
+    return next;
+  }
+
   Future<void> load() async {
-    final SharedPreferences prefs;
+    // A-14: a wrong-typed stored value throws on read; that must set
+    // loadFailed too, not escape to main with no banner.
     try {
-      prefs = await SharedPreferences.getInstance();
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getDouble(_fontKey);
+      if (saved != null) fontScale.value = saved.clamp(0.85, 1.25);
+      compact.value = prefs.getBool(_compactKey) ?? true;
+      detectorFilter.value =
+          _valid(prefs.getString(_detectorKey), detectorChoices, 'all');
+      copyFormat.value =
+          _valid(prefs.getString(_copyKey), copyChoices, 'url');
+      timeZone.value = _valid(prefs.getString(_zoneKey), zoneChoices, 'mmt');
+      loadFailed.value = false;
     } catch (error, stack) {
       logCaughtError('admin settings load', error, stack);
       loadFailed.value = true;
-      return;
     }
-    loadFailed.value = false;
-    final saved = prefs.getDouble(_fontKey);
-    if (saved != null) fontScale.value = saved.clamp(0.85, 1.25);
-    compact.value = prefs.getBool(_compactKey) ?? true;
-    detectorFilter.value =
-        _valid(prefs.getString(_detectorKey), detectorChoices, 'all');
-    copyFormat.value = _valid(prefs.getString(_copyKey), copyChoices, 'url');
-    timeZone.value = _valid(prefs.getString(_zoneKey), zoneChoices, 'mmt');
   }
 
-  Future<void> setFontScale(double value) async {
+  Future<bool> setFontScale(double value) {
     fontScale.value = value.clamp(0.85, 1.25);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setDouble(_fontKey, fontScale.value);
+    final v = fontScale.value;
+    return _persist((prefs) => prefs.setDouble(_fontKey, v));
   }
 
-  Future<void> setCompact(bool value) async {
+  Future<bool> setCompact(bool value) {
     compact.value = value;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_compactKey, value);
+    return _persist((prefs) => prefs.setBool(_compactKey, value));
   }
 
-  Future<void> setDetectorFilter(String value) async {
+  Future<bool> setDetectorFilter(String value) {
     detectorFilter.value = _valid(value, detectorChoices, 'all');
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_detectorKey, detectorFilter.value);
+    final v = detectorFilter.value;
+    return _persist((prefs) => prefs.setString(_detectorKey, v));
   }
 
-  Future<void> setCopyFormat(String value) async {
+  Future<bool> setCopyFormat(String value) {
     copyFormat.value = _valid(value, copyChoices, 'url');
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_copyKey, copyFormat.value);
+    final v = copyFormat.value;
+    return _persist((prefs) => prefs.setString(_copyKey, v));
   }
 
-  Future<void> setTimeZone(String value) async {
+  Future<bool> setTimeZone(String value) {
     timeZone.value = _valid(value, zoneChoices, 'mmt');
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_zoneKey, timeZone.value);
+    final v = timeZone.value;
+    return _persist((prefs) => prefs.setString(_zoneKey, v));
   }
 
   /// Restore every setting above to its default and persist that.
   /// Theme/analytics are separate stores and are not touched.
-  Future<void> resetToDefaults() async {
+  Future<bool> resetToDefaults() {
     fontScale.value = 1.0;
     compact.value = true;
     detectorFilter.value = 'all';
     copyFormat.value = 'url';
     timeZone.value = 'mmt';
-    final prefs = await SharedPreferences.getInstance();
-    for (final key in [_fontKey, _compactKey, _detectorKey, _copyKey, _zoneKey]) {
-      await prefs.remove(key);
-    }
+    return _persist((prefs) async {
+      for (final key in [
+        _fontKey,
+        _compactKey,
+        _detectorKey,
+        _copyKey,
+        _zoneKey
+      ]) {
+        await prefs.remove(key);
+      }
+    });
   }
 
   /// Wall-clock fields for [instant] in [zone], ready for DateFormat.

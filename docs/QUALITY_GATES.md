@@ -121,3 +121,41 @@ into fiction again.
   last-test diagnostics (Q3-15), backup still public until the owner
   sets the private-storage secrets + `PROJECT_BACKUP_PRIVATE_ONLY=1`
   (Q3-27, workflow summary says so on every run).
+
+## Next-audit quality batch (2026-12-22, Q/Q2)
+
+- **Drift surfaces (Q-1):** checked with deployed SHA — Cloudflare
+  public-api only. NOT drift-checked (no SHA endpoint yet): Supabase
+  Edge Functions, Vercel relay/web-entry (never probed: free plan),
+  Cloudflare viewer-proxy, Cloudflare network-backup,
+  tools/altare-channels. Each needs a health endpoint publishing its
+  build SHA before drift-check can require it; the daily run summary
+  lists this explicitly.
+- **Signing keys (Q-2):** workflows now prefer per-app secrets
+  (`NCA_ADMIN_*` / `NCA_VIEWER_*`) and fall back to the legacy shared
+  `NCA_*` set. Separation completes only when the owner provisions
+  distinct keystores at rotation; until then one leak still hits both.
+- **Source backup (Q-12): STILL PUBLIC** until the owner configures
+  private Supabase storage secrets, verifies one private publish, and
+  sets `PROJECT_BACKUP_PRIVATE_ONLY=1`; the workflow summary warns on
+  every public publish.
+- **Ratchet targets (Q-11):** silent_catch_web 67 -> 0 by logging in
+  player.js/shell.js best-effort catches; dart_source_text_asserts
+  186 and source_text_asserts 96 shrink as behaviour tests replace
+  them; https_literals_js 90 / https_literals_outside_endpoints 43
+  shrink into endpoint tables. Ceilings may not rise in a PR
+  (check_ratchet_base.py vs PR base, Q2-7).
+- **Admin tester segfault (Q-9):** chunked coverage runner remains
+  (root cause not isolated; last checked 2026-12-22). Diagnostics name
+  the last-started test per crash; remove chunking only after a CI run
+  proves the full suite stable unchunked.
+- **Tool pins (Q-20/Q2-21):** deno 2.1.4, ruff 0.8.4, ktlint 1.3.1,
+  Flutter 3.50.3, Node 24.22.3 are workflow pins Dependabot cannot
+  see; re-check quarterly. No Gradle/Docker files are checked in
+  (platform trees are generated), so gradle/docker Dependabot
+  ecosystems have nothing to scan until trees are checked in.
+- **Gradle locking (Q2-6):** `flutter pub get --enforce-lockfile`
+  everywhere; Gradle dependency locking needs committed lockfiles in
+  checked-in platform trees, so it waits for that (Q2-11).
+- Inline workflow Python ceiling is 4 (Q-13); artifact retention
+  ceiling 14 days (Q-22); coverage floors 47/47 (Q-8).

@@ -6,6 +6,7 @@ class SourceResolutionCache {
   static final _values =
       <String, ({Map<String, dynamic> value, DateTime at})>{};
   static final _inFlight = <String, Future<Map<String, dynamic>>>{};
+  static final _sequences = <String, int>{};
   static String? _owner;
   static int _epoch = 0;
   static void bind(String? owner) {
@@ -19,6 +20,7 @@ class SourceResolutionCache {
     _epoch++;
     _values.clear();
     _inFlight.clear();
+    _sequences.clear();
     _owner = null;
   }
 
@@ -56,10 +58,14 @@ class SourceResolutionCache {
     final pending = _inFlight[key];
     if (!force && pending != null) return pending.then(copy);
     final epoch = _epoch;
+    // A2-20: only the newest load for a key may populate the cache;
+    // a slower stale force-refresh cannot overwrite fresher data.
+    final sequence = (_sequences[key] ?? 0) + 1;
+    _sequences[key] = sequence;
     final result = Future<Map<String, dynamic>>.sync(fetch);
     _inFlight[key] = result;
     unawaited(result.then((value) {
-      if (epoch == _epoch && unexpired(value)) {
+      if (epoch == _epoch && _sequences[key] == sequence && unexpired(value)) {
         if (_values.length >= 100) _values.remove(_values.keys.first);
         _values[key] = (value: value, at: DateTime.now());
       }

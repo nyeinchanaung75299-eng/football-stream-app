@@ -64,25 +64,36 @@ Future<T?> loadPlayerSources<T>(
     );
     unawaited(navigator.push(route));
     var loadFinished = false;
+    final popped = Completer<void>();
     unawaited(
       route.popped.then((_) {
         if (!loadFinished) onCancelled?.call();
+        if (!popped.isCompleted) popped.complete();
       }),
     );
     T? result;
     Object? failure;
     var cancelled = false;
     try {
-      // V3-44: retry after timeout reuses the in-flight load instead of
-      // starting a second extraction; cancel still fires onCancelled.
+      // V-12: timeout cancels the source operation, so Retry must start
+      // a fresh load — never await the cancelled in-flight future.
       inFlight ??= load();
-      result = await inFlight.timeout(const Duration(seconds: 9));
+      result = await Future.any<T?>([
+        inFlight.then<T?>((v) => v),
+        // V2-11: Cancel returns immediately, not after load/timeout.
+        popped.future.then<T?>((_) => null),
+      ]).timeout(const Duration(seconds: 9));
+      if (result == null && !route.isActive) {
+        inFlight = null;
+        return null;
+      }
     } on TimeoutException catch (error) {
       onCancelled?.call();
+      inFlight = null;
       failure = error;
     } catch (error) {
       failure = error;
-      if (error is! TimeoutException) inFlight = null;
+      inFlight = null;
     } finally {
       loadFinished = true;
       cancelled = !route.isActive;

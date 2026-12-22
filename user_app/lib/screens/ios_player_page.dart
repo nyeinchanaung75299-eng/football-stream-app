@@ -8,6 +8,7 @@ import '../viewer_language.dart';
 import '../network_endpoints.dart';
 import '../viewer_helpers.dart';
 import '../viewer_preferences.dart';
+import '../viewer_connectivity.dart';
 import '../widgets/viewer_settings_section.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/semantics.dart';
@@ -90,10 +91,16 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
   // License JWK key (hex) by license URL, for this player session
   // only. Never persisted and never logged.
   final Map<String, String> _licenseKeyCache = {};
+  final Map<int, int> _routeStage = {};
+  String? _pendingRouteUrl(int index) {
+    final stage = _routeStage[index] ?? 0;
+    final field = stage == 0 ? 'routeFallbackUrl' : 'routeFallback2Url';
+    final value = (widget.sources[index][field] ?? '').toString().trim();
+    return value.isEmpty ? null : value;
+  }
+
   bool _hasPendingRoute(int index) {
-    if (_routeOverrides.containsKey(index)) return false;
-    final uri = Uri.tryParse(
-        (widget.sources[index]['routeFallbackUrl'] ?? '').toString());
+    final uri = Uri.tryParse(_pendingRouteUrl(index) ?? '');
     return uri != null &&
         uri.scheme == 'https' &&
         const {
@@ -217,21 +224,17 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     final savedAspect =
         ViewerPreferences.instance.channelAspect[widget.matchId];
     if (savedAspect == 'fill') _fitMode = BoxFit.fill;
+    if (savedAspect == 'zoom') _fitMode = BoxFit.cover;
     // B1#15 sleep timer from settings.
-    final sleepMinutes = ViewerPreferences.instance.sleepTimerMinutes;
-    if (sleepMinutes > 0) {
-      _sleepTimer = Timer(Duration(minutes: sleepMinutes), () {
-        if (!_disposed) {
-          _userPaused = true;
-          unawaited(_player.pause());
-          _announce('Sleep timer: playback paused.');
-        }
-      });
-    }
+    _armSleepTimer();
     // F1#32 save highlight position periodically (local only).
     _positionSaveTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       final seconds = _player.state.position.inSeconds;
-      if (seconds > 10 && widget.matchId.isNotEmpty) {
+      final isHighlight = widget.sources.isNotEmpty &&
+          widget.sources[_selectedIndex.clamp(0, widget.sources.length - 1)]
+                  ['viewerTab'] ==
+              'hl';
+      if (seconds > 10 && widget.matchId.isNotEmpty && isHighlight) {
         unawaited(ViewerPreferences.instance
             .saveHighlightPosition(widget.matchId, seconds));
       }
@@ -249,6 +252,22 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     } else {
       unawaited(_openLine(_selectedIndex, userSelected: true));
     }
+  }
+
+  void _armSleepTimer() {
+    // V2-22: interaction resets the sleep timer.
+    _sleepTimer?.cancel();
+    final sleepMinutes = ViewerPreferences.instance.sleepTimerMinutes;
+    if (sleepMinutes <= 0) return;
+    _sleepTimer = Timer(Duration(minutes: sleepMinutes), () {
+      if (!_disposed) {
+        _userPaused = true;
+        unawaited(_player.pause());
+        _announce(ViewerLanguageController.instance.choice == 'my'
+            ? 'Sleep timer: playback paused. (အိပ်ချိန် timer ကြောင့် ရပ်ထားသည်)'
+            : 'Sleep timer: playback paused.');
+      }
+    });
   }
 
   void _onSourcesUpdated() {
@@ -272,8 +291,18 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
           unawaited(_player.setRate(_userPlaybackRate));
           if (!_seekedToStart && widget.startPositionSeconds > 0) {
             _seekedToStart = true;
-            unawaited(_player
-                .seek(Duration(seconds: widget.startPositionSeconds)));
+            // V2-23: only initial finite content, never live/line switch.
+            final source = widget.sources[_selectedIndex];
+            final finite = source['viewerTab'] == 'hl' ||
+                _sourceType(source) == 'mp4';
+            final duration = _player.state.duration;
+            if (finite &&
+                _selectedIndex == widget.selectedIndex &&
+                (duration == Duration.zero ||
+                    duration.inSeconds > widget.startPositionSeconds)) {
+              unawaited(_player
+                  .seek(Duration(seconds: widget.startPositionSeconds)));
+            }
           }
         }
         if (mounted) {
@@ -568,8 +597,9 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       if (response.statusCode != 200) return '';
       final decoded = jsonDecode(response.body);
       final keys = decoded is Map ? decoded['keys'] : null;
-      if (keys is! List || keys.isEmpty || keys.first is! Map) return '';
-      final jwk = Map<String, dynamic>.from(keys.first as Map);
+      if (keys is! List || keys.isEmpty) return '';
+      final candidates = keys.whereType<Map>().toList();
+      if (candidates.isEmpty) return '';
       String hexOf(Object? value) {
         var encoded = (value ?? '').toString().trim();
         if (encoded.isEmpty) return '';
@@ -584,18 +614,21 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
             .join();
       }
 
-      final key = hexOf(jwk['k']);
-      if (key.isEmpty) return '';
-      // Refuse a license whose key id does not match the line's
-      // advertised key id (when that id is a plain 16-byte hex value).
+      // V2-21: select the JWK whose kid matches the advertised key id.
       final advertisedKid =
           decodeIosCencKey(source['keyId'] ?? source['key_id']);
-      final licenseKid = hexOf(jwk['kid']);
-      if (advertisedKid.length == 32 &&
-          licenseKid.isNotEmpty &&
-          licenseKid != advertisedKid) {
-        return '';
+      Map<String, dynamic>? chosen;
+      for (final candidate in candidates) {
+        final map = Map<String, dynamic>.from(candidate);
+        if (advertisedKid.length != 32 ||
+            hexOf(map['kid']) == advertisedKid) {
+          chosen = map;
+          break;
+        }
       }
+      if (chosen == null) return '';
+      final key = hexOf(chosen['k']);
+      if (key.isEmpty) return '';
       _licenseKeyCache[rawUrl] = key;
       return key;
     } catch (error) {
@@ -660,8 +693,11 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       // Prefer a stable live rendition over immediately pulling the heaviest
       // variant through a VPN. Users can still choose another server/line.
       // Data-saver default caps HLS near 1.2 Mbps; otherwise 3 Mbps.
-      if (!await property('hls-bitrate',
-          ViewerPreferences.instance.dataSaver ? '1200000' : '3000000')) {
+      final lowData = ViewerPreferences.instance.dataSaver ||
+          (ViewerPreferences.instance.wifiOnlyHd &&
+              viewerConnectivityCached().metered);
+      if (!await property(
+          'hls-bitrate', lowData ? '1200000' : '3000000')) {
         return false;
       }
     } else if (type == 'dash') {
@@ -676,6 +712,8 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
         }
       }
     }
+    // V-15: audio-only disables the video track (real data saving).
+    if (!await property('vid', _audioOnly ? 'no' : 'auto')) return false;
     // V20: preserve the user's chosen rate across lines.
     await _player.setRate(_userPlaybackRate);
     return current();
@@ -791,11 +829,13 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     _recoveryRequestedFor = _playbackToken;
 
     if (_hasPendingRoute(_selectedIndex)) {
-      _routeOverrides[_selectedIndex] = widget
-          .sources[_selectedIndex]['routeFallbackUrl']
-          .toString();
-      final fallbackLicense = (widget
-                  .sources[_selectedIndex]['routeFallbackLicenseUrl'] ??
+      final stage = _routeStage[_selectedIndex] ?? 0;
+      _routeStage[_selectedIndex] = stage + 1;
+      _routeOverrides[_selectedIndex] = _pendingRouteUrl(_selectedIndex)!;
+      final fallbackLicense = (widget.sources[_selectedIndex][
+                  stage == 0
+                      ? 'routeFallbackLicenseUrl'
+                      : 'routeFallback2LicenseUrl'] ??
               '')
           .toString()
           .trim();
@@ -995,6 +1035,41 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
   }
 
   Future<void> _playerMenuAction(String action) async {
+    if (action == 'share_tv' || action == 'external') {
+      if (widget.sources.isEmpty) return;
+      final source = widget.sources[_selectedIndex];
+      // V-34: current playable route; protected/header/license lines
+      // are not shared raw to other apps.
+      final url = (_routeOverrides[_selectedIndex] ??
+              source['url'] ??
+              source['stream_url'] ??
+              '')
+          .toString()
+          .trim();
+      final uri = Uri.tryParse(url);
+      final protected = url.contains('/p/') ||
+          (source['referer'] ?? '').toString().trim().isNotEmpty ||
+          (source['origin'] ?? '').toString().trim().isNotEmpty ||
+          source['hasClearKey'] == true ||
+          (source['clearkeyLicenseUrl'] ?? '').toString().trim().isNotEmpty;
+      if (uri == null || uri.scheme != 'https' || protected) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(viewerText(context,
+                'This protected line cannot be shared or opened in another app.',
+                'ဒီ protected line ကို share / အခြား app တွင် ဖွင့်မရပါ။')),
+          ));
+        }
+        return;
+      }
+      if (action == 'share_tv') {
+        await SharePlus.instance.share(ShareParams(
+            text: url, title: widget.title, subject: widget.title));
+      } else {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+      }
+      return;
+    }
     if (action == 'share_tv') {
       // Cast fallback: iOS AirPlay mirroring is system-level; in-app we
       // hand the current line to the share sheet (TV apps / VLC / etc).
@@ -1068,7 +1143,11 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     _sleepTimer?.cancel();
     _positionSaveTimer?.cancel();
     final endSeconds = _player.state.position.inSeconds;
-    if (endSeconds > 10 && widget.matchId.isNotEmpty) {
+    final endIsHighlight = widget.sources.isNotEmpty &&
+        widget.sources[_selectedIndex.clamp(0, widget.sources.length - 1)]
+                ['viewerTab'] ==
+            'hl';
+    if (endSeconds > 10 && widget.matchId.isNotEmpty && endIsHighlight) {
       unawaited(ViewerPreferences.instance
           .saveHighlightPosition(widget.matchId, endSeconds));
     }
@@ -1157,7 +1236,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
               });
               unawaited(ViewerPreferences.instance.saveChannelAspect(
                   widget.matchId,
-                  _fitMode == BoxFit.contain ? 'fit' : 'fill'));
+                  _fitMode == BoxFit.contain ? 'fit' : _fitMode == BoxFit.fill ? 'fill' : 'zoom'));
             },
             child: Text(
               _fitLabel,
@@ -1189,7 +1268,11 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                 padding: EdgeInsets.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap),
             constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-            onPressed: () => setState(() => _audioOnly = !_audioOnly),
+            onPressed: () async {
+              setState(() => _audioOnly = !_audioOnly);
+              final native = await _nativePlayer();
+              await native?.setProperty('vid', _audioOnly ? 'no' : 'auto');
+            },
           ),
           IconButton(
             tooltip: viewerText(context, 'Report line', 'Line တိုင်ကြားရန်'),
@@ -1281,7 +1364,14 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                   // (chrome/safe-area aware), not the raw screen aspect.
                   aspectRatio:
                       MediaQuery.orientationOf(context) == Orientation.portrait
-                      ? 16 / 9
+                      ? ((_player.state.width ?? 0) > 0 &&
+                                  (_player.state.height ?? 0) > 0 &&
+                                  _player.state.height! >
+                                      _player.state.width!
+                              ? (_player.state.width! /
+                                      _player.state.height!)
+                                  .clamp(0.4, 1.0)
+                              : 16 / 9)
                       : (box.maxWidth / box.maxHeight).clamp(1.2, 2.6),
                   child: Stack(
                     fit: StackFit.expand,
@@ -1347,7 +1437,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                             child: Text(
                               '${_player.state.width ?? '-'}x${_player.state.height ?? '-'} · '
                               'line ${_selectedIndex + 1}/${widget.sources.length} · '
-                              '${lastVerifiedPublicApiBase == vercelBackupBase ? 'backup route' : 'direct route'}',
+                              '${Uri.tryParse(_routeOverrides[_selectedIndex] ?? (widget.sources.isEmpty ? '' : (widget.sources[_selectedIndex]['url'] ?? '').toString()))?.host == vercelBackupHost ? 'backup route' : 'direct route'}',
                               style: const TextStyle(
                                   color: Colors.white, fontSize: 11),
                             ),
@@ -1357,6 +1447,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                         child: GestureDetector(
                           behavior: HitTestBehavior.translucent,
                           onTap: () {
+                            _armSleepTimer();
                             if (_controlsLocked) return;
                             setState(
                                 () => _controlsVisible = !_controlsVisible);

@@ -63,6 +63,13 @@ Uri? _derivedLicenseUri(Uri? streamUri) {
 /// stream URL (and paired with the fallback route), so a route switch
 /// never sends the license request to the route that just failed and
 /// never adds traffic to the other transport.
+String _licenseIdentity(Map<String, dynamic> row) {
+  final raw = '${row['clearkeyLicenseUrl'] ?? row['clearkey_license_url'] ?? ''}';
+  final uri = Uri.tryParse(raw);
+  // Same token on another route host is the same license.
+  return uri != null && uri.path.startsWith('/p/') ? uri.path : raw;
+}
+
 List<Map<String, dynamic>> playbackSources(
   List<Map<String, dynamic>> sources, {
   bool? useVercel,
@@ -128,8 +135,17 @@ List<Map<String, dynamic>> playbackSources(
     final identity =
         '${protected ? uri.replace(host: Uri.parse(cloudflarePublicBase).host).toString() : url}'
         '|${headerValue('Referer')}${row['referer'] ?? ''}|${headerValue('Origin')}${row['origin'] ?? ''}'
+        '|${headerValue('User-Agent')}${row['userAgent'] ?? row['user_agent'] ?? ''}'
         '|${row['keyId'] ?? row['key_id'] ?? ''}'
-        '|${row['resolution'] ?? row['quality'] ?? ''}';
+        '|${row['resolution'] ?? row['quality'] ?? ''}'
+        // V-27: UA/type/license/blocked/label differences must not collapse.
+        '|${row['streamType'] ?? row['stream_type'] ?? ''}'
+        '|${_licenseIdentity(row)}'
+        '|${row['hasClearKey'] ?? row['has_clearkey'] ?? ''}'
+        '|${row['blockedReason'] ?? row['blocked_reason'] ?? ''}'
+        // Protected aliases of one token are one line whatever the
+        // label; direct lines keep label in identity.
+        '|${protected ? '' : row['label'] ?? ''}';
     if (!seen.add(identity)) continue;
     if (row.containsKey('url')) row['url'] = url;
     if (row.containsKey('stream_url')) row['stream_url'] = url;
@@ -149,6 +165,8 @@ List<Map<String, dynamic>> playbackSources(
     // solely from our fixed protected hosts, retaining the opaque token.
     row.remove('routeFallbackUrl');
     row.remove('routeFallbackLicenseUrl');
+    row.remove('routeFallback2Url');
+    row.remove('routeFallback2LicenseUrl');
 
     // Backend-3 ClearKey normalization (camelCase for every player).
     // Accept both the new additive fields and a legacy inline pair.
@@ -167,6 +185,15 @@ List<Map<String, dynamic>> playbackSources(
     var licenseUri = _trustedLicenseUri(
       row['clearkeyLicenseUrl'] ?? row['clearkey_license_url'],
     );
+    // V2-9: license token must be the stream's own /p/<token>/ segment;
+    // a mismatched token is dropped (derived below only if flagged).
+    if (licenseUri != null && protected) {
+      final streamSeg = uri.pathSegments;
+      if (streamSeg.length < 2 ||
+          licenseUri.pathSegments[1] != streamSeg[1]) {
+        licenseUri = null;
+      }
+    }
     if (licenseUri == null && flaggedClearKey && protected) {
       licenseUri = _derivedLicenseUri(uri);
     }
@@ -191,28 +218,33 @@ List<Map<String, dynamic>> playbackSources(
                   : licenseUri)
               .toString();
 
-    // V3-1: alt leads -> primary is the recovery route (Vercel only when
-    // primary is already known-unavailable); primary leads -> gated Vercel.
-    final fallbackBase = relay
-        ? cloudflareLead
-        : (leadBase == cloudflarePublicBaseAlt &&
-                  !routeKnownUnavailable(cloudflarePublicBase)
-              ? cloudflarePublicBase
-              : vercelBackupBase);
-    if (protected &&
-        useVercel == null &&
-        // V8: never attach a fallback route already known to be blocked
-        // this session; it only adds a watchdog delay per line.
-        !routeKnownUnavailable(fallbackBase) &&
-        (!fallbackForDrmOnly || hasClearKey)) {
-      final fallbackUri = uri.replace(
-        host: Uri.parse(fallbackBase).host,
-      );
-      row['routeFallbackUrl'] = fallbackUri.toString();
-      if (licenseUri != null) {
-        row['routeFallbackLicenseUrl'] = licenseUri
-            .replace(host: fallbackUri.host)
-            .toString();
+    // V-27: full chain Cloudflare primary -> alt -> gated Vercel (or
+    // Vercel -> Cloudflare lead -> other Cloudflare when Vercel leads).
+    // Explicit useVercel still gets a Cloudflare recovery route; an
+    // explicit no-Vercel choice never gains a Vercel fallback.
+    final otherCloudflare = cloudflareLead == cloudflarePublicBaseAlt
+        ? cloudflarePublicBase
+        : cloudflarePublicBaseAlt;
+    final chain = relay
+        ? [cloudflareLead, otherCloudflare]
+        : [
+            otherCloudflare,
+            if (useVercel != false) vercelBackupBase,
+          ];
+    if (protected && (!fallbackForDrmOnly || hasClearKey)) {
+      var slot = 0;
+      for (final base in chain) {
+        if (base == leadBase || routeKnownUnavailable(base)) continue;
+        slot++;
+        final fallbackUri = uri.replace(host: Uri.parse(base).host);
+        final suffix = slot == 1 ? '' : '2';
+        row['routeFallback${suffix}Url'] = fallbackUri.toString();
+        if (licenseUri != null) {
+          row['routeFallback${suffix}LicenseUrl'] = licenseUri
+              .replace(host: fallbackUri.host)
+              .toString();
+        }
+        if (slot == 2) break;
       }
     }
     output.add(row);

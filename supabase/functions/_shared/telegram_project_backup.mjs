@@ -1,6 +1,7 @@
 import { readLimitedBytes, readLimitedJson, readLimitedText } from './limited_body.mjs';
-import { telegramApiFetch } from './telegram_api.mjs';
-import { botCacheKind, releaseDurableClaim } from './telegram_apk_delivery.mjs';
+import { telegramApiFetch, isStaleFileIdError } from './telegram_api.mjs';
+import { botCacheKind, releaseDurableClaim, claimDeliveryLease,
+  releaseDeliveryLease, auditDelivery } from './telegram_apk_delivery.mjs';
 
 const base = 'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public/project-backup/';
 // T10 owner decision (2026-12-21): the source backup is PRIVATE. The bot
@@ -10,7 +11,7 @@ const base = 'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-
 // storage has not been seeded yet; set PROJECT_BACKUP_PRIVATE_ONLY=1
 // (and delete the feed copy) once it is. See
 // docs/AUDIT2_OWNER_DECISIONS.md.
-export function backupSource(env) {
+function backupSource(env) { // T-32: not exported (unused outside)
   const bucket = String(env?.PROJECT_BACKUP_BUCKET || 'project-backups');
   const privateOnly = env?.PROJECT_BACKUP_PRIVATE_ONLY === '1';
   const canPrivate = Boolean(env?.SUPABASE_URL && env?.SUPABASE_SERVICE_ROLE_KEY &&
@@ -32,7 +33,7 @@ const max = 45 * 1024 * 1024;
 // T8: cooldown (claimed before any fetch), single-flight concurrency and
 // Telegram file_id reuse keyed by manifest SHA, mirroring APK delivery.
 // Durable via DB when env is passed; in-isolate fallback pre-migration.
-export const BACKUP_COOLDOWN_MS = 10 * 60 * 1000;
+const BACKUP_COOLDOWN_MS = 10 * 60 * 1000;
 const backupLastSent = new Map(); // chatId -> timestamp
 const backupFileIds = new Map(); // sha256 -> file_id
 let backupInFlight = false;
@@ -67,14 +68,22 @@ export async function sendProjectBackup({ chatId, token, fetcher = fetch, env = 
   if (now() - (backupLastSent.get(chatId) || 0) < BACKUP_COOLDOWN_MS)
     throw new BackupDeliveryError('cooldown');
   if (backupInFlight) throw new BackupDeliveryError('busy'); // before claim (T3-3)
+  backupInFlight = true; // T-33: set BEFORE any await (race fix)
+  const lease = await claimDeliveryLease(env, fetcher, 'backup');
+  if (lease === false) {
+    backupInFlight = false;
+    throw new BackupDeliveryError('busy');
+  }
   const claim = await durable(env, fetcher, 'rpc/claim_bot_delivery', {
     method: 'POST',
     body: JSON.stringify({ p_kind: 'backup', p_chat_id: chatId,
       p_cooldown_seconds: BACKUP_COOLDOWN_MS / 1000 }),
   });
-  if (claim?.ok && (await readLimitedText(claim, { limit: 4096 })).trim() === 'false')
+  if (claim?.ok && (await readLimitedText(claim, { limit: 4096 })).trim() === 'false') {
+    backupInFlight = false;
+    await releaseDeliveryLease(env, fetcher, 'backup', lease);
     throw new BackupDeliveryError('cooldown');
-  backupInFlight = true;
+  }
   backupLastSent.set(chatId, now());
   try {
     const source = backupSource(env);
@@ -94,6 +103,23 @@ export async function sendProjectBackup({ chatId, token, fetcher = fetch, env = 
     if (!data) {
       data = await read(await fetcher(base + 'source-latest.json',
         { redirect: 'error', signal: AbortSignal.timeout(15000) }), 8192);
+    } else if (!source.privateOnly && (() => {
+      try {
+        const at = Date.parse(JSON.parse(new TextDecoder().decode(data)).generated_at || '');
+        return Number.isFinite(at) && now() - at > 7 * 86400000;
+      } catch (_) { return true; }
+    })()) {
+      // T2-17: a stale private copy must not hide a fresher public one
+      // (fresh private copy: public feed is not touched at all).
+      try {
+        const publicData = await read(await fetcher(base + 'source-latest.json',
+          { redirect: 'error', signal: AbortSignal.timeout(15000) }), 8192);
+        const privAt = Date.parse(JSON.parse(new TextDecoder().decode(data)).generated_at || '');
+        const pubAt = Date.parse(JSON.parse(new TextDecoder().decode(publicData)).generated_at || '');
+        if (Number.isFinite(pubAt) && (!Number.isFinite(privAt) || pubAt > privAt)) {
+          data = publicData; fromPrivate = false;
+        }
+      } catch (_) { /* private copy still usable */ }
     }
     const manifest = JSON.parse(new TextDecoder().decode(data));
     if (!/^NCA-project-source(?:-[a-f0-9]{7,40})?\.zip$/.test(manifest.filename || '') ||
@@ -131,24 +157,36 @@ export async function sendProjectBackup({ chatId, token, fetcher = fetch, env = 
       const resentBody = await readLimitedJson(resent, { limit: 262144, fallback: null });
       if (resent.ok && resentBody?.ok === true) {
         backupFileIds.set(cacheKind + ':' + manifest.sha256, fileId);
+        await auditDelivery(env, fetcher, chatId, 'backup_download',
+          manifest.source_commit);
         return manifest;
       }
-      // T3-2: blocked chat keeps the cache; a stale id is evicted and
-      // delivery falls through to one fresh verified upload.
       if (resent.status === 403 || resentBody?.error_code === 403)
         throw new BackupDeliveryError('chat_blocked');
+      if (!isStaleFileIdError(resent.status, resentBody))
+        throw new BackupDeliveryError('telegram_upload_failed'); // T-6
       backupFileIds.delete(cacheKind + ':' + manifest.sha256);
       await durable(env, fetcher,
         'nca_bot_file_cache?kind=eq.' + cacheKind + '&sha256=eq.' + manifest.sha256,
         { method: 'DELETE' });
       fileId = null;
     }
-    const bytes = fromPrivate
-      ? await fetchPrivateBackup(env, fetcher, source.bucket,
-          manifest.filename, manifest.size_bytes, 60000)
-      : await read(await fetcher(base + manifest.filename,
-          { redirect: 'error', signal: AbortSignal.timeout(60000) }),
-          manifest.size_bytes);
+    let bytes;
+    try {
+      bytes = fromPrivate
+        ? await fetchPrivateBackup(env, fetcher, source.bucket,
+            manifest.filename, manifest.size_bytes, 60000)
+        : await read(await fetcher(base + manifest.filename,
+            { redirect: 'error', signal: AbortSignal.timeout(60000) }),
+            manifest.size_bytes);
+    } catch (error) {
+      // T2-17: private ZIP missing/corrupt -> public fallback (unless
+      // the owner set private-only, which stays fail-closed).
+      if (!fromPrivate || source.privateOnly) throw error;
+      bytes = await read(await fetcher(base + manifest.filename,
+        { redirect: 'error', signal: AbortSignal.timeout(60000) }),
+        manifest.size_bytes);
+    }
     const digest = Array.from(new Uint8Array(
       await crypto.subtle.digest('SHA-256', bytes)),
       x => x.toString(16).padStart(2, '0')).join('');
@@ -173,8 +211,12 @@ export async function sendProjectBackup({ chatId, token, fetcher = fetch, env = 
           file_id: newFileId, updated_at: new Date().toISOString() }),
       });
     }
+    await auditDelivery(env, fetcher, chatId, 'backup_download',
+      manifest.source_commit);
     return manifest;
   } catch (error) {
+    await auditDelivery(env, fetcher, chatId, 'backup_download_failed',
+      error instanceof BackupDeliveryError ? error.code : 'error');
     if (!(error instanceof BackupDeliveryError && error.code === 'cooldown')) {
       backupLastSent.delete(chatId);
       await releaseDurableClaim(env, fetcher, 'backup', chatId); // T3-3
@@ -182,5 +224,6 @@ export async function sendProjectBackup({ chatId, token, fetcher = fetch, env = 
     throw error;
   } finally {
     backupInFlight = false;
+    await releaseDeliveryLease(env, fetcher, 'backup', lease);
   }
 }

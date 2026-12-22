@@ -81,6 +81,24 @@ def main() -> int:
                     parts += sorted(engine_dir.glob("*.wasm"))
                     parts += sorted(engine_dir.glob("*.js"))
             parts += sorted(app_dir.glob("assets/**/*.ttf"))
+            # Q-16: vendor player engines + manifest/icons are real
+            # first-load bytes; a missing required part FAILS instead
+            # of being silently skipped.
+            required = [app_dir / "index.html", app_dir / "flutter_bootstrap.js",
+                        app_dir / "main.dart.js"]
+            if label.startswith("viewer"):
+                required += [app_dir / "player.js", app_dir / "shell.js",
+                             app_dir / "vendor/shaka-player.compiled.js",
+                             app_dir / "vendor/mpegts.js",
+                             app_dir / "manifest.json"]
+                parts += [app_dir / "vendor/shaka-player.compiled.js",
+                          app_dir / "vendor/mpegts.js",
+                          app_dir / "manifest.json"]
+                parts += sorted(app_dir.glob("icons/*.png"))
+            for part in required:
+                if not part.is_file():
+                    print(f"FAIL: {label}: required part missing: {part}")
+                    ok = False
             total_gz = sum(
                 len(gzip.compress(part.read_bytes(), compresslevel=6))
                 for part in parts
@@ -103,6 +121,11 @@ def main() -> int:
         ):
             path = ROOT / pattern
             ok &= check(pattern, path.stat().st_size, ceiling)
+        # Q-16: channel-logo total budget (166 files, ~0.77MB measured).
+        logos = [p for p in (ROOT / "public/channel-logos").rglob("*") if p.is_file()]
+        ok &= check("public/channel-logos total",
+                    sum(p.stat().st_size for p in logos),
+                    BUDGETS.get("channel_logos_total_bytes", 1572864))
         for font in sorted(ROOT.glob("*_app/assets/fonts/*.ttf")):
             ok &= check(
                 str(font.relative_to(ROOT)),

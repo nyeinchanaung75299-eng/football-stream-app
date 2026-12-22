@@ -108,7 +108,11 @@ export default {
         // blocked host. No total timeout on continuous media.
         response = await env.PUBLIC_API.fetch(request);
       } else {
-        const timed = new Request(request, { signal: AbortSignal.timeout(20000) });
+        // B-32: source-streams (Cola upstream 30s) gets 35s; other
+        // metadata keeps 20s so a hung catalogue fails fast.
+        const timeoutMs = /^\/sources\/(soco|yyzb|fawa|cola|arena|repository)\/streams$/.test(path)
+          ? 35000 : 20000;
+        const timed = new Request(request, { signal: AbortSignal.timeout(timeoutMs) });
         response = await env.PUBLIC_API.fetch(timed);
       }
       // Guarantee CORS on success too, not just errors/preflight.

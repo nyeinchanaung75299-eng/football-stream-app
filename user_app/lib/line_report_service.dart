@@ -54,11 +54,17 @@ Map<String, dynamic>? lineReportPayload(Map<String, String> report) {
 }
 
 bool _flushing = false;
+DateTime? _flushBackoffUntil;
 
 /// Send up to 5 queued reports; delivered (or permanently capped)
 /// reports leave the queue, failures stay for the next attempt.
 Future<void> flushLineReports({http.Client? client}) async {
   if (_flushing) return;
+  // V-9: 429 is not delivery — keep queued with backoff.
+  if (_flushBackoffUntil != null &&
+      DateTime.now().isBefore(_flushBackoffUntil!)) {
+    return;
+  }
   _flushing = true;
   final ownClient = client == null;
   final httpClient = client ?? http.Client();
@@ -95,9 +101,13 @@ Future<void> flushLineReports({http.Client? client}) async {
                 body: jsonEncode(payload),
               )
               .timeout(const Duration(seconds: 6));
-          // 429 = server cap reached; retrying this report cannot help.
-          if (response.statusCode == 200 || response.statusCode == 429) {
+          if (response.statusCode == 200) {
             delivered = true;
+            break;
+          }
+          if (response.statusCode == 429) {
+            _flushBackoffUntil =
+                DateTime.now().add(const Duration(minutes: 30));
             break;
           }
         } catch (error, stack) {

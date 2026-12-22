@@ -54,3 +54,19 @@ simple = { limit = 360, period = 60 }
 name = "RL_3000"
 namespace_id = "1005"
 simple = { limit = 3000, period = 60 }
+
+# B-13 exact tiers for common scope limits (90/180/900).
+[[ratelimits]]
+name = "RL_90"
+namespace_id = "1006"
+simple = { limit = 90, period = 60 }
+
+[[ratelimits]]
+name = "RL_180"
+namespace_id = "1007"
+simple = { limit = 180, period = 60 }
+
+[[ratelimits]]
+name = "RL_900"
+namespace_id = "1008"
+simple = { limit = 900, period = 60 }

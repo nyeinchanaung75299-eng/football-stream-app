@@ -15,6 +15,23 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Viewer 9.8.46 / Admin 2.5.64
+
+- Next-audit 387-finding batch (351 done, 36 partial, 0 blocked):
+  Viewer, Admin, Web+Vercel, Backend, Telegram and Quality/CI fixes
+  integrated in one release. Playback/session state no longer leaks
+  between matches, stale async player closes cannot tear down a new
+  session, FLV reconnect respects pause/background, the web shell
+  banner/kill-switch reads the Worker /app-config contract, and the
+  lite page keeps a last-good cache with finished matches filtered.
+- Backend/Telegram: rate-limit flood cap, Supabase migrations
+  20261222150000_next_backend_audit and
+  20261222151000_next_telegram, Edge Function hardening. Cloudflare
+  stays preferred; Vercel remains the gated no-VPN fallback with no
+  added KV writes or Vercel traffic.
+- Quality/CI: signing fail-closed, coverage/size/ratchet gates and
+  workflow-gate checks strengthened.
+
 ## Viewer 9.8.45
 
 - Voice search accuracy: recognition always runs in en-US (team and

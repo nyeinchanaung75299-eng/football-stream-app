@@ -1,5 +1,8 @@
 # Next-batch checklist — gap notes (items 1-36, 37-40, 46-52, 54-62, 64-72)
 
+> **ARCHIVED (Q-19):** merged to main; status lines below are historical, not current.
+
+
 Local-only audit of `next-viewer` (82c4b21) + `next-admin` (250daf7) on
 top of d8a7779. Most items were already implemented in earlier batches;
 this note records what was still missing, what this branch changed, and

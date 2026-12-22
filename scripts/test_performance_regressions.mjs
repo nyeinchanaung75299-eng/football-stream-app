@@ -36,9 +36,8 @@ const region = (name) => {
   return web.slice(web.indexOf(start) + start.length, web.indexOf(end)).trim();
 };
 const styleRegion = region('style');
-assert.ok(styleRegion.includes('<style id="nca-critical-style">') &&
-  styleRegion.includes('href="player.css"'),
-  '#10: critical layer inline, player CSS external');
+assert.ok(styleRegion.includes('<style id="nca-critical-style">'),
+  '#10: critical layer inline, player CSS lazy external (W-7)');
 assert.ok(web.includes('<script src="shell.js" defer></script>'),
   '#10: analytics/PWA deferred, not parser-blocking inline');
 assert.ok(!web.includes('posthog.init') && !web.includes('beforeinstallprompt'),
@@ -50,8 +49,9 @@ const style = '<style id="nca-reference-player-style">\n' +
   playerCss.trim().split('\n').filter(line =>
     !line.includes('#nca-install') && !line.includes('#nca-banner')).join('\n') +
   '\n  </style>';
-const body = region('body').replace('<script src="player.js" defer></script>',
-  '<script>\n' + playerJs.trim() + '\n</script>');
+const body = region('body').replace(
+  /<script id="nca-player-loader">[\s\S]*?<\/script>/,
+  () => '<script>\n' + playerJs.trim() + '\n</script>');
 assert.ok(style.startsWith('<style id="nca-reference-player-style">'),
   'shared player extraction markers');
 const playerBody = (body.slice(0, body.indexOf('<!-- Web shell start -->')) +

@@ -1,6 +1,6 @@
 # Viewer: Cast, live replay/DVR, voice search, home widget
 
-Status after the remain-viewer batch (base Viewer 9.8.42). No new
+Status updated for Viewer 9.8.45 (voice search en-US + web speech). No new
 network traffic: nothing here adds Vercel or Cloudflare KV usage, and
 old APKs are unaffected (all changes are client/native, no API change).
 
@@ -49,20 +49,21 @@ reads that properly instead of treating live like VOD:
   accessibility label saying replay is unavailable — never a fake
   seek that stalls playback.
 
-## Voice search — done on Android, honest fallback elsewhere
+## Voice search — done on Android and web (9.8.45)
 
 - Android: system `RecognizerIntent` from `MainActivity` — no speech
   plugin, no `RECORD_AUDIO` permission in our manifest (the system
-  recognizer owns the mic). Locale follows the in-app language
-  (`my-MM` / `en-US`); devices without a recognizer or language pack
-  get a plain "not available" message.
+  recognizer owns the mic). Recognition is always en-US (team/channel
+  names are English) with up to 5 alternatives, resolved through
+  aliases + fuzzy matching; devices without a recognizer get a plain
+  "not available" message.
+- Web/iOS Safari: `webkitSpeechRecognition` in the web shell with the
+  same alias/fuzzy resolution and feature detection.
 - Mic buttons in match search and channel search; the transcript is
   cleaned (punctuation/whitespace) and applied to the existing local
   search — no network request.
-- iOS/web: no native bridge in this build; the mic reports
-  unavailable instead of pretending to listen. (iOS would need
-  `SFSpeechRecognizer` + mic/speech usage strings in the generated
-  iOS tree.)
+- Native iOS app: no speech bridge; the mic reports unavailable
+  instead of pretending to listen.
 
 ## Home-screen widget — done on Android
 

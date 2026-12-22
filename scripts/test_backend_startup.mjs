@@ -258,7 +258,7 @@ test('manual and scheduled checks persist a stalled first byte as failed without
   const client = {
     from(table) {
       assert.equal(table, 'stream_links');
-      return { update(row) { updates.push(row); return { async eq() { return {}; } }; } };
+      return { update(row) { updates.push(row); const q={eq(){return q;},then(r){r({});}}; return q; } };
     },
   };
   const line = { id: 'test-line', match_id: matchId, stream_url: 'https://media.example.com/live.mpd' };

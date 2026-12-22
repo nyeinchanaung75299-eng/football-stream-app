@@ -20,6 +20,8 @@ import android.os.Bundle
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONObject
+import java.util.Calendar
 
 class MainActivity : FlutterActivity() {
     private var viewerNotifications: ViewerSystemNotifications? = null
@@ -222,11 +224,21 @@ class MainActivity : FlutterActivity() {
                     putExtra("kickoff", kickoff)
                     putExtra("matchId", id)
                     putExtra("language", language)
+                    putExtra("quietHours", call.argument<Boolean>("quietHours") ?: false)
+                    putExtra("quietStartHour", call.argument<Number>("quietStartHour")?.toInt() ?: 23)
+                    putExtra("quietEndHour", call.argument<Number>("quietEndHour")?.toInt() ?: 7)
                 }
-                // V3-18: persist for boot reschedule.
+                // V-3: JSON persistence (title may contain newlines).
+                val stored = JSONObject()
+                    .put("kickoff", kickoff)
+                    .put("language", language)
+                    .put("title", title)
+                    .put("quietHours", call.argument<Boolean>("quietHours") ?: false)
+                    .put("quietStartHour", call.argument<Number>("quietStartHour")?.toInt() ?: 23)
+                    .put("quietEndHour", call.argument<Number>("quietEndHour")?.toInt() ?: 7)
                 getSharedPreferences("kickoff_reminders", Context.MODE_PRIVATE)
                     .edit()
-                    .putString(id, "$kickoff\n$language\n$title")
+                    .putString(id, stored.toString())
                     .apply()
                 val pending = PendingIntent.getBroadcast(this, 0, alarm,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -321,6 +333,22 @@ class MainActivity : FlutterActivity() {
 
 class KickoffReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val matchIdEarly = intent.getStringExtra("matchId").orEmpty()
+        // V-3: fired reminder is removed so reboot cannot re-send it.
+        if (matchIdEarly.isNotBlank()) {
+            context.getSharedPreferences("kickoff_reminders", Context.MODE_PRIVATE)
+                .edit().remove(matchIdEarly).apply()
+        }
+        // V-20: quiet hours also cover kickoff reminders.
+        if (intent.getBooleanExtra("quietHours", false)) {
+            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            val start = intent.getIntExtra("quietStartHour", 23)
+            val end = intent.getIntExtra("quietEndHour", 7)
+            val quiet = if (start == end) false
+                else if (start < end) hour in start until end
+                else hour >= start || hour < end
+            if (quiet) return
+        }
         val kickoff = intent.getLongExtra("kickoff", 0L)
         // Doze may deliver late; still show within 30 min of kickoff
         // (as "started") instead of silently dropping the reminder.
@@ -369,8 +397,12 @@ class KickoffBootReceiver : BroadcastReceiver() {
         val alarmManager = context.getSystemService(AlarmManager::class.java)
         val now = System.currentTimeMillis()
         for ((id, raw) in prefs.all) {
-            val parts = (raw as? String)?.split("\n", limit = 3) ?: continue
-            val kickoff = parts.getOrNull(0)?.toLongOrNull() ?: continue
+            val text = raw as? String ?: continue
+            // V-3: JSON format; legacy newline format still readable.
+            val json = runCatching { JSONObject(text) }.getOrNull()
+            val parts = if (json == null) text.split("\n", limit = 3) else emptyList()
+            val kickoff = json?.optLong("kickoff")
+                ?: parts.getOrNull(0)?.toLongOrNull() ?: continue
             if (kickoff <= now) {
                 prefs.edit().remove(id).apply()
                 continue
@@ -378,10 +410,13 @@ class KickoffBootReceiver : BroadcastReceiver() {
             val alarm = Intent(context, KickoffReminderReceiver::class.java).apply {
                 data = Uri.Builder().scheme("nca-reminder").authority("match")
                     .appendPath(id).build()
-                putExtra("title", parts.getOrNull(2).orEmpty())
+                putExtra("title", json?.optString("title") ?: parts.getOrNull(2).orEmpty())
                 putExtra("kickoff", kickoff)
                 putExtra("matchId", id)
-                putExtra("language", parts.getOrNull(1).orEmpty())
+                putExtra("language", json?.optString("language") ?: parts.getOrNull(1).orEmpty())
+                putExtra("quietHours", json?.optBoolean("quietHours") ?: false)
+                putExtra("quietStartHour", json?.optInt("quietStartHour", 23) ?: 23)
+                putExtra("quietEndHour", json?.optInt("quietEndHour", 7) ?: 7)
             }
             val pending = PendingIntent.getBroadcast(context, 0, alarm,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)

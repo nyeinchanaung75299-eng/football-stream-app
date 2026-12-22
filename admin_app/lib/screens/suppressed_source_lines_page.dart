@@ -30,14 +30,21 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
   }
 
   Future<List<Map<String, dynamic>>> _load() async {
-    final rows = await Supabase.instance.client
+    var query = Supabase.instance.client
         .from('channel_source_line_suppressions')
         .select(
           'entry_id,channel_id,source_line_id,deleted_at,'
           'channels(name),channel_source_catalog(name)',
-        )
+        );
+    // A-18: search the server by line id, not only loaded rows.
+    final term = _query.replaceAll(RegExp(r'[%_,()]'), '');
+    if (term.isNotEmpty) {
+      query = query.or('source_line_id.ilike.%$term%,entry_id.ilike.%$term%');
+    }
+    final rows = await query
         .order('deleted_at', ascending: false)
-        .limit(_limit);
+        .limit(_limit)
+        .timeout(const Duration(seconds: 15));
     return List<Map<String, dynamic>>.from(rows);
   }
 
@@ -86,7 +93,8 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
           .eq('entry_id', entry)
           .eq('channel_id', channel)
           .eq('source_line_id', sourceLine)
-          .select('source_line_id');
+          .select('source_line_id')
+          .timeout(const Duration(seconds: 15));
       if (!mounted) return;
       if (deleted.isEmpty) {
         showAdminMessage(
@@ -108,7 +116,7 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
                 'source_line_id': sourceLine,
                 if (line['deleted_at'] != null)
                   'deleted_at': line['deleted_at'],
-              });
+              }).timeout(const Duration(seconds: 15));
               if (mounted) {
                 showAdminMessage(context, 'Deletion block restored.');
                 _refresh();
@@ -206,7 +214,7 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
                   enableSuggestions: false,
                 textInputAction: TextInputAction.search,
                 decoration: InputDecoration(
-                    hintText: 'Search deleted lines',
+                    hintText: 'Search line ID (Enter) or loaded names',
                     isDense: true,
                   prefixIcon: const Icon(Icons.search),
                     suffixIcon: _query.isEmpty
@@ -221,6 +229,11 @@ class _SuppressedSourceLinesPageState extends State<SuppressedSourceLinesPage> {
                             }),
                           ),
                   ),
+                  onSubmitted: (v) => setState(() {
+                    _query = v.trim().toLowerCase();
+                    _shown = 50;
+                    _rows = _load();
+                  }),
                   onChanged: (v) => setState(() {
                     _query = v.trim().toLowerCase();
                     _shown = 50;

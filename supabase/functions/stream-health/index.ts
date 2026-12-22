@@ -3,12 +3,12 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 // Provided by the Supabase Edge Runtime; not in the JSR type package.
 declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
-import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
+import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2.49.1";
 import { probeStreamFirstChunk } from "../_shared/stream_probe.mjs";
 import { probeChannelMedia } from "../_shared/channel_media_probe.mjs";
-import { sourceHash } from "../_shared/darkbyte_catalog.mjs";
 import { readLimitedJson } from "../_shared/limited_body.mjs";
 import { sameSecret, sameSecretDigest, secretAttemptAllowed, noteSecretFailure } from "../_shared/secret_compare.mjs";
+import { allowRate } from "../_shared/rate_limit.mjs";
 
 type LinkRow = {
   id: string;
@@ -68,6 +68,7 @@ Deno.serve(async (req) => {
       cronAuthorized ||= healthWorker;
     }
     let adminAuthorized = false;
+    let adminActor = "admin";
 
     if (!cronAuthorized && anonKey) {
       const authHeader = req.headers.get("Authorization") ?? "";
@@ -76,6 +77,7 @@ Deno.serve(async (req) => {
           authorization: authHeader, base: supabaseUrl, key: anonKey,
         });
         adminAuthorized = verified.ok;
+        if (verified.actorId) adminActor = verified.actorId;
       }
     }
 
@@ -86,6 +88,11 @@ Deno.serve(async (req) => {
     let body;
     try { body = await readLimitedJson(req, { limit: 16384, strict: true, allowEmpty: true, fallback: {} }); }
     catch (error: any) { return json({ error: "Invalid health request." }, error?.status || 400); }
+    // B-23: direct admin calls rate-limited per actor; all=true tighter.
+    if (adminAuthorized && !cronAuthorized &&
+        !allowRate("stream-health-admin", adminActor, body?.all === true ? 4 : 20)) {
+      return json({ error: "Too many health requests. Try again shortly." }, 429);
+    }
     const linkId = body?.link_id?.toString();
     const matchId = body?.match_id?.toString();
     const channelLineId = body?.channel_line_id?.toString();
@@ -109,6 +116,17 @@ Deno.serve(async (req) => {
     if (healthWorker && action !== 'work') return json({error:'Worker access only'},403);
     if (action === 'work') {
       if (!cronAuthorized) return json({error:'Worker authorization required'},403);
+      // B2-17: one global work chain at a time (DB lease cap).
+      const workOwner = crypto.randomUUID();
+      const workClaim = await admin.rpc('claim_maintenance_lease',
+        {p_name:'stream-health-work',p_owner:workOwner,p_ttl_seconds:120});
+      if (workClaim.error || workClaim.data !== true)
+        return json({ok:true,skipped:true,reason:'work_already_running'});
+      const releaseWork = async () => {
+        await admin.rpc('release_maintenance_lease',
+          {p_name:'stream-health-work',p_owner:workOwner}).then(()=>{},()=>{});
+      };
+      try {
       const items = await rpc('claim_channel_health_items',{p_limit:24}) || [];
       // Per-item isolation: one probe/finish failure must not abandon
       // the rest of the claimed batch (they would sit in 'checking'
@@ -129,7 +147,17 @@ Deno.serve(async (req) => {
               manifest_status:'unavailable',segment_status:'not_tested',
               drm_status:'unknown',detail:'Media check error'};
           }
-          await rpc('finish_channel_health_item',{p_item:item.item_id,p_hash:item.config_hash,p_result:result});
+          // B2-3: fencing token = claim attempts.
+          const finish = await admin.rpc('finish_channel_health_item',
+            {p_item:item.item_id,p_hash:item.config_hash,p_result:result,
+             p_attempts:item.attempts ?? null});
+          if (finish.error && ['PGRST202','42883'].includes(finish.error.code || '')) {
+            await rpc('finish_channel_health_item',{p_item:item.item_id,p_hash:item.config_hash,p_result:result});
+          } else if (finish.error) {
+            const failure = new Error('Health operation failed: finish');
+            (failure as any).code = finish.error.code || null;
+            throw failure;
+          }
           processed++;
         } catch (itemError) {
           failedItems++;
@@ -147,6 +175,7 @@ Deno.serve(async (req) => {
       const deadline=Number(body.deadline)||0;
       const chainDeadline=deadline>Date.now()&&deadline<Date.now()+10*60000
         ?deadline:Date.now()+10*60000;
+      await releaseWork();
       if(items.length && job.status==='running' && chain<40 && Date.now()<chainDeadline){
         const next=fetch(supabaseUrl+'/functions/v1/stream-health',{method:'POST',
           headers:{'Content-Type':'application/json',...(pulse?{'x-nca-channel-source-key':pulse}:{'x-cron-secret':cronSecret||''})},
@@ -156,6 +185,7 @@ Deno.serve(async (req) => {
         EdgeRuntime.waitUntil(next);
       }
       return json({ok:true,processed,failed:failedItems,claimed:items.length,job});
+      } finally { await releaseWork(); }
     }
     if (action) {
       if(!adminAuthorized)return json({error:'Admin access required'},403);
@@ -202,6 +232,17 @@ Deno.serve(async (req) => {
             Number(body.width)>=16 && Number(body.width)<=7680 && Number(body.height)>=16 &&
             Number(body.height)<=4320 && Number(body.advanced)>0.2 && Number(body.advanced)<=86400))
           return json({error:'Decoded video frames required'},400);
+        // B-23: atomic check+write RPC; pre-migration fallback.
+        const recorded=await admin.rpc('record_channel_playback',
+          {p_id:id,p_version:version,p_status:status,
+           p_device:String(body.device||'Admin').slice(0,30)});
+        if(!recorded.error){
+          if(recorded.data!==true)
+            return json({error:'Source changed; test the current line'},409);
+          return json({ok:true});
+        }
+        if(!['PGRST202','42883'].includes(recorded.error.code||''))
+          throw new Error('Could not store playback result');
         const {error:updateError}=await admin.from('channel_lines').update({playback_status:status,playback_device:String(body.device||'Admin').slice(0,30),last_playback_checked_at:new Date().toISOString()}).eq('id',id);
         if(updateError)throw new Error('Could not store playback result');
         return json({ok:true});

@@ -3,6 +3,10 @@ version: 2
 # few reviewable PRs instead of flooding CI (batch-push constraint).
 # Major updates stay individual. Patch groups may auto-merge once the
 # owner enables DEPENDABOT_AUTOMERGE with required checks (Q2-24).
+# Q2-21: no gradle/docker ecosystem -- no Gradle/Docker files are
+# checked in (platform trees are generated in CI); add those
+# ecosystems when trees land. Workflow tool pins (deno/ruff/ktlint/
+# Flutter/Node) are re-checked quarterly (docs/QUALITY_GATES.md).
 updates:
   - package-ecosystem: github-actions
     directory: /

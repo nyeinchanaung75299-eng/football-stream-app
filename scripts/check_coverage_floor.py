@@ -63,7 +63,7 @@ def line_coverage(lcov: pathlib.Path) -> float:
 # Q3-16: committed minimums. coverage_floors.json may raise floors
 # above these as measured coverage grows, but lowering the JSON below
 # a minimum fails instead of quietly weakening the gate.
-MINIMUM_FLOORS = {"admin_app": 46.0, "user_app": 46.0, "nca_shared": 20.0}
+MINIMUM_FLOORS = {"admin_app": 47.0, "user_app": 47.0, "nca_shared": 20.0}
 
 
 def validate_floors(floors: dict) -> None:
@@ -112,6 +112,21 @@ def main(argv: list[str]) -> int:
         print(f"FAIL: {error}")
         return 1
     print(f"{label} line coverage: {pct:.2f}% (floor {floor:.2f}%)")
+    # Q-8: report branch coverage (BRF/BRH); enforce only a measured
+    # committed "branch_floor", never a guessed one.
+    brf = brh = 0
+    for line in lcov.read_text(errors="ignore").splitlines():
+        if line.startswith("BRF:"):
+            brf += int(line[4:] or 0)
+        elif line.startswith("BRH:"):
+            brh += int(line[4:] or 0)
+    if brf:
+        branch_pct = 100.0 * brh / brf
+        print(f"{label} branch coverage: {branch_pct:.2f}% ({brh}/{brf})")
+        branch_floor = json.loads(FLOORS.read_text()).get("branch_floor")
+        if branch_floor is not None and branch_pct < float(branch_floor):
+            print("Below branch floor (Q-8).")
+            return 1
     # Q3-16: optional per-file floors for critical files, scoped per
     # app ({"admin_app": {"lib/x.dart": pct}}) so an Admin floor never
     # fails the Viewer run (both apps have same-basename lib files).

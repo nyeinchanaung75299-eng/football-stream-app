@@ -11,14 +11,12 @@
   <meta property="og:title" content="NCA — Football Live">
   <meta property="og:description" content="ဘောလုံးပွဲစဉ်များ တိုက်ရိုက်ကြည့်ရှုရန် NCA live viewer">
   <meta property="og:type" content="website">
-  <meta property="og:url" content="https://nyeinchanaung75299-eng.github.io/football-stream-app/">
   <meta property="og:image" content="https://nyeinchanaung75299-eng.github.io/football-stream-app/icons/Icon-512.png">
   <meta property="og:locale" content="my_MM">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="NCA — Football Live">
   <meta name="twitter:description" content="ဘောလုံးပွဲစဉ်များ တိုက်ရိုက်ကြည့်ရှုရန် NCA live viewer">
   <meta name="twitter:image" content="https://nyeinchanaung75299-eng.github.io/football-stream-app/icons/Icon-512.png">
-  <link rel="canonical" href="https://nyeinchanaung75299-eng.github.io/football-stream-app/">
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/png" href="icons/Icon-512.png">
   <link rel="apple-touch-icon" href="icons/Icon-512.png">
@@ -47,9 +45,14 @@
     #nca-app-loading button{border:0;border-radius:10px;padding:12px 24px;color:white;background:#167449;font:600 15px system-ui;cursor:pointer}
     @keyframes nca-loading-spin{to{transform:rotate(360deg)}}
     @media(prefers-reduced-motion:reduce){#nca-app-loading .nca-spinner{animation:none}}
+    @media(prefers-color-scheme:dark){
+      html,body{background:#0b3d2e}
+      #nca-app-loading{background:#0b3d2e;color:#e8f7f2}
+      #nca-app-loading .nca-spinner{border-color:#234f48;border-top-color:#54e6c1}
+    }
   </style>
-  <link rel="preload" href="player.css" as="style" onload="this.onload=null;this.rel='stylesheet'">
-  <noscript><link rel="stylesheet" href="player.css"></noscript>
+  <!-- W-7: player.css/player.js load lazily on first Watch/prewarm
+       (loader stub below), not on every cold browse-only visit. -->
   <!-- nca-embedded:style-end -->
 </head>
 <body>
@@ -140,7 +143,7 @@
   })();
   </script>
   <!-- Web shell end -->
-  <div id="football-player-overlay" aria-hidden="true">
+  <div id="football-player-overlay" role="dialog" aria-modal="true" aria-label="Football player" aria-hidden="true">
     <div id="football-player-topbar">
       <button id="football-player-close" class="football-control" type="button" aria-label="Back">←</button>
       <div id="football-player-title">Football Live</div>
@@ -197,7 +200,60 @@
       </div>
     </div>
   </div>
-  <script src="player.js" defer></script>
+  <script id="nca-player-loader">
+  // W-7 lazy player loader: Dart calls the same three globals; the
+  // first call (Watch tap or line-chooser prewarm) downloads
+  // player.css + player.js once, then replays queued calls in order.
+  // Quoted asset names are build-stamped by stamp_flutter_web_cache.py.
+  (() => {
+    let loading = null;
+    let chain = Promise.resolve();
+    const ensurePlayer = () => {
+      if (window.__ncaPlayerReady) return Promise.resolve();
+      if (loading) return loading;
+      loading = new Promise((resolve, reject) => {
+        const css = document.createElement('link');
+        css.rel = 'stylesheet';
+        css.href = 'player.css';
+        const cssDone = new Promise(done => {
+          css.onload = done; css.onerror = done;
+        });
+        document.head.appendChild(css);
+        const script = document.createElement('script');
+        script.src = 'player.js';
+        script.onload = () => cssDone.then(() => {
+          window.__ncaPlayerReady = true;
+          resolve();
+        });
+        script.onerror = () => {
+          loading = null;
+          script.remove(); css.remove();
+          reject(new Error('player load failed'));
+        };
+        document.head.appendChild(script);
+      });
+      return loading;
+    };
+    const queue = (name, args) => {
+      chain = chain.then(async () => {
+        await ensurePlayer();
+        const real = window[name];
+        if (typeof real !== 'function' || real.__ncaLazyStub) return;
+        const result = real(...args);
+        // Open runs its synchronous setup before returning its
+        // promise; queued source updates must not wait for playback.
+        if (name !== 'openFootballPlayer') await result;
+      }).catch(() => {});
+      return chain;
+    };
+    for (const name of ['openFootballPlayer', 'prewarmFootballPlayer',
+        'updateFootballPlayerSources']) {
+      const stub = (...args) => queue(name, args);
+      stub.__ncaLazyStub = true;
+      window[name] = stub;
+    }
+  })();
+  </script>
   <!-- nca-embedded:body-end -->
   <script src="flutter_bootstrap.js" async onerror="window.ncaAppBoot?.fail()"></script>
 </body>

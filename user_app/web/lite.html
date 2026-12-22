@@ -21,6 +21,11 @@
   .live{color:#c81e1e;font-weight:900}
   #state{text-align:center;color:#4c6659;padding:24px 12px}
   button{border:0;border-radius:10px;padding:10px 20px;background:#167449;color:#fff;font:700 15px system-ui;cursor:pointer}
+  @media (prefers-color-scheme:dark){
+    body{background:#071510;color:#edf6f1}
+    .match{background:#102219;border-color:#294032}
+    .meta,#state{color:#bcc8c1}
+  }
 </style>
 </head>
 <body>
@@ -41,34 +46,62 @@
       day: 'numeric', month: 'short',
     });
     async function fetchMatches() {
+      // W-4: both Cloudflare hosts before the Vercel relay (the alt
+      // host is exactly the route that works when us.ci is blocked),
+      // and the deadline covers the body, not only the headers.
       const origins = [
-        'https://football-api.nyeinchanaung.us.ci',
-        'https://nca25-live-relay.vercel.app',
+        ['https://football-api.nyeinchanaung.us.ci', 8000],
+        ['https://football-api.nyeinchanaung.ccwu.cc', 4000],
+        ['https://nca25-live-relay.vercel.app', 8000],
       ];
       let lastError = null;
-      for (const origin of origins) {
+      for (const [origin, timeoutMs] of origins) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 8000);
           const response = await fetch(origin + '/matches', {
             signal: controller.signal, credentials: 'omit',
           });
-          clearTimeout(timer);
           if (!response.ok) throw new Error('HTTP ' + response.status);
           return await response.json();
         } catch (error) { lastError = error; }
+        finally { clearTimeout(timer); }
       }
       throw lastError || new Error('unreachable');
     }
-    function render(data) {
+    function render(data, cached) {
+      const now = Date.now();
+      const kickoffOf = row => Date.parse(row.kickoff_at || row.kickoffAt ||
+        row.starts_at || row.start_time || '');
+      const isLive = row => String(row.status || '').toLowerCase() === 'live' ||
+        row.is_live === true;
+      // W2-21: one malformed row must not blank the whole list.
       const rows = (Array.isArray(data?.matches) ? data.matches
-        : Array.isArray(data) ? data : []).slice(0, 100);
+        : Array.isArray(data) ? data : [])
+        .filter(row => row && typeof row === 'object' &&
+          (row.home_team || row.homeTeam || row.title || row.name))
+        .filter(row => {
+          const status = String(row.status || '').toLowerCase();
+          if (['finished','ft','completed','ended'].includes(status)) return false;
+          const kickoff = kickoffOf(row);
+          return isLive(row) || !Number.isFinite(kickoff) ||
+            kickoff > now - 3 * 3600000;
+        })
+        .sort((a, b) => (isLive(b) - isLive(a)) ||
+          ((kickoffOf(a) || Infinity) - (kickoffOf(b) || Infinity)))
+        .slice(0, 100);
       list.replaceChildren();
+      state.replaceChildren();
+      const note = document.createElement('span');
+      note.textContent = cached ? 'နောက်ဆုံးရထားတဲ့ ပွဲစဉ်များ ' : '';
+      const refresh = document.createElement('button');
+      refresh.textContent = 'Refresh';
+      refresh.addEventListener('click', () => load());
+      state.append(note, refresh);
       if (!rows.length) {
-        state.textContent = 'လက်ရှိ ပွဲစဉ်မရှိပါ။';
+        note.textContent = 'လက်ရှိ ပွဲစဉ်မရှိပါ။ ';
         return;
       }
-      state.remove();
       for (const row of rows) {
         const card = document.createElement('div');
         card.className = 'match';
@@ -83,7 +116,7 @@
         const kickoff = Date.parse(row.kickoff_at || row.kickoffAt ||
           row.starts_at || row.start_time || '');
         const parts = [];
-        if (Number.isFinite(kickoff)) parts.push(timeFmt.format(kickoff));
+        if (Number.isFinite(kickoff)) parts.push(timeFmt.format(kickoff) + ' (Yangon)');
         if (row.league) parts.push(String(row.league));
         meta.textContent = parts.join(' · ');
         const status = String(row.status || '').toLowerCase();
@@ -97,15 +130,27 @@
         list.appendChild(card);
       }
     }
-    fetchMatches().then(render).catch(() => {
-      state.replaceChildren();
-      const text = document.createElement('p');
-      text.textContent = 'ပွဲစဉ်များ မရပါ။ အင်တာနက်စစ်ပြီး ပြန်စမ်းပါ။';
-      const retry = document.createElement('button');
-      retry.textContent = 'ပြန်စမ်းမယ်';
-      retry.addEventListener('click', () => location.reload());
-      state.append(text, retry);
-    });
+    function load() {
+      // Last-good cache paints instantly; network refresh replaces it.
+      try {
+        const cached = JSON.parse(localStorage.getItem('nca_lite_matches') || 'null');
+        if (cached) render(cached, true);
+      } catch (_) {}
+      fetchMatches().then(data => {
+        try { localStorage.setItem('nca_lite_matches', JSON.stringify(data)); } catch (_) {}
+        render(data, false);
+      }).catch(() => {
+        if (list.children.length) return;
+        state.replaceChildren();
+        const text = document.createElement('p');
+        text.textContent = 'ပွဲစဉ်များ မရပါ။ အင်တာနက်စစ်ပြီး ပြန်စမ်းပါ။';
+        const retry = document.createElement('button');
+        retry.textContent = 'ပြန်စမ်းမယ်';
+        retry.addEventListener('click', load);
+        state.append(text, retry);
+      });
+    }
+    load();
   })();
 </script>
 </body>
