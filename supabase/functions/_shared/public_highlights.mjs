@@ -58,7 +58,10 @@ export async function publicHighlightsRequest(request,{fetcher=fetch,trusted=fal
  if(pending){try{return reply(await pending,200,action==='catalog'?catalogCache:'no-store');}catch{/* own fill below */}}
  if(inflight.size>=64)return reply({error:'Highlights temporarily unavailable'},503);
  const fill=(async()=>{
-  const data=await footballHighlights({action,provider:'dasfootball',offset,query,entry_id:entryId||null,force},{fetcher});
+  // includeNormal: when the legacy homepage feed is stale (>=36h, seen
+  // stuck at 2026-11-21), discover current Normal HL match pages so the
+  // public catalogue still shows the latest highlights.
+  const data=await footballHighlights({action,provider:'dasfootball',offset,query,entry_id:entryId||null,force},{fetcher,includeNormal:true});
   return {ok:true,source:'highlights',provider:'dasfootball',
    ...pick(data,['has_more','next_offset','total','updated_at','stale','unavailable','warnings']),
    ...(action==='catalog'?{entries:(data.entries||[]).map(row=>publicEntry(row))}:{entry:publicEntry(data.entry,true,trusted)})};
