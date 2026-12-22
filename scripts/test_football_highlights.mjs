@@ -120,3 +120,23 @@ test('highlight requests remain behind existing Admin authentication and role ch
     const response=await handler(request());assert.equal(response.status,200);assert.equal((await response.json()).source,'highlights');
   } finally {globalThis.Deno=before;delete globalThis.__highlightTestRole;}
 });
+test('recent date page without ItemList still lists its Normal HL fixture',async()=>{
+  // Regression 2026-12-22: DasFootball Dec 21/22 date pages linked
+  // Chelsea vs Aston Villa but carried no ItemList, so the catalogue
+  // stopped at Dec 20 matches and Chelsea disappeared.
+  const match='https://dasfootball.com/match/chelsea-vs-aston-villa-2026-12-21-209689/';
+  const fetcher=async url=>{
+    if(url.includes('/api/homepage-posts/'))
+      return Response.json({cards:[],hasMore:false});
+    if(url==='https://dasfootball.com/?date=2026-12-21')
+      return response('<a href="/match/chelsea-vs-aston-villa-2026-12-21-209689/">Chelsea</a>');
+    if(url===match)
+      return response('<title>Chelsea vs Aston Villa Highlights</title><button>Highlights</button>');
+    return response('<html></html>');
+  };
+  const data=await footballHighlights(
+    {provider:'dasfootball',action:'catalog',offset:0,query:'',force:true},
+    {fetcher,includeDateCatalogue:true,now:Date.parse('2026-12-22T16:00:00Z')});
+  assert.equal(data.entries[0].title,'Chelsea vs Aston Villa');
+  assert.equal(data.entries[0].match_date,'2026-12-21');
+});

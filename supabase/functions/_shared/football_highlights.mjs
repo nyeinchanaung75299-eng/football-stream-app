@@ -377,9 +377,26 @@ export function publicNormalMatchMetadata(html,page,options){
 async function discoverNormalMatchPages(fetcher,query='',deadline=Date.now()+5500){
   const remaining=()=>Math.max(0,deadline-Date.now());
   if(remaining()<100)return [];
-  const {text}=await readPublicSource('https://dasfootball.com/',{fetcher,kind:'html',timeoutMs:Math.min(1800,remaining()),allowedHosts:['dasfootball.com']});
+  // Homepage alone can link only today's unfinished fixture; recent
+  // date pages link the latest finished matches with Normal HL tabs.
+  const day=offset=>new Date(Date.now()+390*60000-offset*86400000)
+    .toISOString().slice(0,10);
+  const base=highlightSources[0].url;
+  const sources=[base,base+'?date='+day(0),base+'?date='+day(1),
+    base+'?date='+day(2)];
+  const texts=await Promise.all(sources.map(async url=>{
+    try{
+      const {text}=await readPublicSource(url,{fetcher,kind:'html',
+        timeoutMs:Math.min(1800,remaining()),allowedHosts:['dasfootball.com']});
+      return text;
+    }catch{return '';}
+  }));
   const words=query.toLowerCase().split(/\s+/).filter(Boolean);
-  const pages=publicNormalMatchCandidates(text).filter(page=>words.every(word=>page.toLowerCase().includes(word))).slice(0,6);
+  const pages=[...new Set(texts.flatMap(text=>publicNormalMatchCandidates(text)))]
+    .filter(page=>words.every(word=>page.toLowerCase().includes(word)))
+    .sort((a,b)=>(b.match(/-(\d{4}-\d{2}-\d{2})-\d+\/$/)?.[1]||'')
+      .localeCompare(a.match(/-(\d{4}-\d{2}-\d{2})-\d+\/$/)?.[1]||''))
+    .slice(0,6);
   if(remaining()<100)return [];
   const rows=await Promise.all(pages.map(async page=>{
     try{
@@ -434,6 +451,7 @@ export function parseDateHighlightMetadata(html,{now=Date.now()}={}){
   return [...rows.values()].sort((a,b)=>b.published_at.localeCompare(a.published_at));
 }
 const dailyMetadataCache=new Map(),dailyMetadataFlights=new Map();
+const candidateMetadataCache=new Map();
 const myanmarDay=time=>new Date(time+390*60000).toISOString().slice(0,10);
 function recentAdminHighlights(data,dates,now,query){
  const entries=data.entries.filter(row=>{
@@ -454,12 +472,20 @@ async function dateMetadataPage(date,fetcher,force,now){
       const {text}=await readPublicSource('https://dasfootball.com/?date='+date,
         {fetcher,kind:'html',timeoutMs:3000,allowedHosts:['dasfootball.com']});
       const rows=parseDateHighlightMetadata(text,{now});
-      if(!rows.length&&previous?.rows.length)return {...previous,stale:true};
-      const result={rows,time:now,stale:false};
+      // Recent date pages can omit the ItemList entirely while still
+      // linking the fixtures (seen 2026-12-21/22: Chelsea vs Aston Villa
+      // linked, no ItemList, so the catalogue stopped at Dec 20 matches).
+      // Keep those match links as candidates; adminDateCatalogue verifies
+      // Normal HL availability on each page before listing it.
+      const candidates=publicNormalMatchCandidates(text)
+        .filter(page=>page.includes('-'+date+'-'));
+      if(!rows.length&&!candidates.length&&previous?.rows.length)
+        return {...previous,stale:true};
+      const result={rows,candidates,time:now,stale:false};
       dailyMetadataCache.set(date,result);
       while(dailyMetadataCache.size>8)dailyMetadataCache.delete(dailyMetadataCache.keys().next().value);
       return result;
-    }catch{return previous?{...previous,stale:true}:{rows:[],stale:true};}
+    }catch{return previous?{...previous,stale:true}:{rows:[],candidates:[],stale:true};}
   })();
   dailyMetadataFlights.set(date,task);
   try{return await task;}finally{if(dailyMetadataFlights.get(date)===task)dailyMetadataFlights.delete(date);}
@@ -485,7 +511,34 @@ async function adminDateCatalogue(fetcher,force,{offset,query,now}){
     const old=matches.get(row.match_id);
     if(!old||old.published_at<row.published_at)matches.set(row.match_id,row);
   }
-  const modern=[...matches.values()].sort((a,b)=>b.published_at.localeCompare(a.published_at));
+  // Verify candidate fixtures from recent date pages that the ItemList
+  // omitted. Only pages that plainly show a Normal Highlights tab are
+  // listed; metadata is cached 5 minutes like the date pages.
+  const known=new Set([...matches.values()].map(row=>row.id));
+  const candidatePages=[...new Set(pages.flatMap(page=>page.candidates||[]))]
+    .filter(page=>!known.has('dasfootball:'+page))
+    .filter(page=>words.every(word=>page.toLowerCase().includes(word)))
+    .slice(0,6);
+  const candidateRows=(await Promise.all(candidatePages.map(async page=>{
+    const hit=candidateMetadataCache.get(page);
+    if(!force&&hit&&now-hit.time<300000)return hit.row;
+    try{
+      const {text}=await readPublicSource(page,
+        {fetcher,kind:'html',timeoutMs:2500,allowedHosts:['dasfootball.com']});
+      const row=publicNormalMatchMetadata(text,page);
+      candidateMetadataCache.set(page,{row,time:now});
+      while(candidateMetadataCache.size>32)
+        candidateMetadataCache.delete(candidateMetadataCache.keys().next().value);
+      return row;
+    }catch{return hit?.row||null;}
+  }))).filter(row=>row&&dates.includes(row.match_date));
+  for(const row of candidateRows){
+    const matchId=new URL(row.source_page_url).pathname.match(/-(\d+)\/$/)?.[1];
+    if(matchId&&!matches.has(matchId))matches.set(matchId,row);
+  }
+  const stamp=row=>Date.parse(row.published_at||'')||
+    Date.parse((row.match_date||'')+'T23:59:59Z')||0;
+  const modern=[...matches.values()].sort((a,b)=>stamp(b)-stamp(a));
   if(!modern.length){
     if (offset === 0 && (legacy.unavailable || !legacy.entries.length ||
         (!query && (legacy.publisher_age_hours === null || legacy.publisher_age_hours >= 36)))) {
@@ -503,7 +556,7 @@ async function adminDateCatalogue(fetcher,force,{offset,query,now}){
     return key(row.title,date||'');
   }));
   const entries=[...modern.filter(row=>!oldFixtures.has(key(row.title,row.match_date))),...legacy.entries]
-    .sort((a,b)=>(Date.parse(b.published_at||'')||0)-(Date.parse(a.published_at||'')||0));
+    .sort((a,b)=>stamp(b)-stamp(a));
   const freshness=highlightCatalogueFreshness(entries,now);
   const warnings=[...freshness.warnings];
   if(legacy.unavailable||legacy.stale)warnings.push('Legacy catalogue refresh incomplete.');
