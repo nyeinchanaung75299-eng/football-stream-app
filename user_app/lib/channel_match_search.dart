@@ -1,3 +1,5 @@
+import 'search_fuzzy.dart';
+
 String _words(Object? value) => (value ?? '').toString().toLowerCase()
     .replaceAllMapped(RegExp(r'([a-z])([0-9])'), (m) => '${m[1]} ${m[2]}')
     .replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true), ' ')
@@ -86,7 +88,9 @@ const burmeseTeamAliases = <String, String>{
 };
 
 bool channelMatchesProgrammeQuery(Map channel, List<Map<String, dynamic>> programmes, String query) {
-  final original = _words(query);
+  // Voice mishearings typed/heard as-is ("bay in", "bn sports") resolve
+  // through the same aliases voice search uses.
+  final original = _words(expandVoiceAliases(query));
   if (original.isEmpty) return true;
   final terms = original.split(' ');
   final expanded = terms.map((term) {
@@ -104,5 +108,12 @@ bool channelMatchesProgrammeQuery(Map channel, List<Map<String, dynamic>> progra
   bool matches(String text) =>
       terms.every((term) => termMatches(text, term)) ||
       expanded.every((term) => termMatches(text, term));
-  return matches(metadata) || programmes.any((p) => matches('$metadata ${_words(programmeSearchText(p))}'));
+  if (matches(metadata) ||
+      programmes.any((p) => matches('$metadata ${_words(programmeSearchText(p))}'))) {
+    return true;
+  }
+  // Nearest channel name for a misheard query that alias expansion did
+  // not already fix. Metadata only: programme text is too broad and
+  // would fuzzy-match half the guide.
+  return fuzzySearchScore(original, metadata) >= fuzzySearchThreshold;
 }

@@ -929,19 +929,29 @@ class _ChannelsPageState extends State<ChannelsPage>
                           context, 'Voice search', 'အသံဖြင့် ရှာရန်'),
                       icon: const Icon(Icons.mic_rounded),
                       onPressed: () async {
-                        final burmese = Localizations.localeOf(context)
-                                .languageCode ==
-                            'my';
+                        final candidates = <String>{
+                          for (final row in _lastChannels ??
+                              const <Map<String, dynamic>>[]) ...[
+                            '${row['name'] ?? ''}',
+                            '${row['category'] ?? ''}',
+                          ],
+                          // Team names from the guide, so a misheard
+                          // club resolves here too, not only channels.
+                          for (final programmes
+                              in footballProgrammes.values)
+                            for (final programme in programmes.take(4))
+                              '${programme['title'] ?? ''}',
+                        };
                         final heard =
-                            await VoiceSearch.recognize(burmese: burmese);
+                            await VoiceSearch.recognizeQuery(candidates);
                         if (!context.mounted) return;
                         if (heard == null) {
                           ScaffoldMessenger.of(context)
                               .showSnackBar(SnackBar(
-                            content: Text(viewerText(
-                                context,
-                                'Voice search is not available on this device.',
-                                'ဒီဖုန်းတွင် အသံဖြင့် ရှာမရပါ။')),
+                            content: Text(VoiceSearch.failureMessage(
+                                burmese: Localizations.localeOf(context)
+                                        .languageCode ==
+                                    'my')),
                           ));
                           return;
                         }
