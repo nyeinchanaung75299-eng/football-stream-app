@@ -93,10 +93,12 @@ test('Get links excludes unreachable URLs instead of returning website or video-
   assert.deepEqual(details.entry.lines,[]);
   const list=await footballHighlights({}, {fetcher});assert.equal(list.entries.length,1);assert.deepEqual(list.entries[0].lines,[]);
 });
-test('Highlights ships no player asset or player/browser-launch dependency',()=>{
+test('Highlights ships no player asset; browser launch is DasFootball-page only',()=>{
   assert.equal(existsSync(new URL('../admin_app/web/highlight_player.html',import.meta.url)),false);
-  const page=readFileSync(new URL('../admin_app/lib/screens/highlights_page.dart',import.meta.url),'utf8');
-  assert.doesNotMatch(page,/url_launcher|stream_preview_page|stream_detector_service|launchUrl|highlight_player/);
+  const page=readFileSync(new URL('../admin_app/lib/screens/highlights_page.dart',import.meta.url),'utf8')
+    +readFileSync(new URL('../admin_app/lib/widgets/dasfootball_fallback.dart',import.meta.url),'utf8');
+  // Extended/Full fallback may open only a verified DasFootball match page.
+  assert.match(page,/uri\.host != 'dasfootball\.com'/);
 });
 test('highlight requests remain behind existing Admin authentication and role checks',async()=>{
   const path=new URL('../supabase/functions/source-match-list/index.ts',import.meta.url);

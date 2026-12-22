@@ -270,6 +270,33 @@ function lazyNormalTabVideoUrls(html,page) {
   return urls.size===1?[...urls]:[];
 }
 
+// Extended HL / Full Match availability is plainly published tab metadata,
+// but neither variant publishes a direct MP4/HLS URL: Extended plays through
+// the publisher's /api/members/watch endpoint (download is Gold-only) and
+// Full Match renders only for signed-in Gold members. Report availability
+// for a source-page fallback; never extract or replay the members endpoint.
+function matchTabAvailability(html,visible,page){
+  const id=new URL(page).pathname.match(/-(\d+)\/$/)[1];
+  for(const row of publisherComponentRows(html)){
+    for(const [,,,tabs] of publisherElements(row)){
+      if(tabs.fixtureId!=='bsd-'+id||!Array.isArray(tabs.videos))continue;
+      return {
+        extended_available:tabs.extendedHighlights===true&&tabs.videos.some(
+          item=>item?.kind==='highlights'&&/^extended\s+highlights?$/i.test(clean(item.label))),
+        full_available:tabs.fullMatch===true&&tabs.videos.some(
+          item=>item?.kind==='full'&&/^full\s+match$/i.test(clean(item.label))),
+      };
+    }
+  }
+  const labels=[...visible.matchAll(/(<button\b[^>]*>)([\s\S]*?)<\/button>/gi)]
+    .filter(([,tag])=>htmlAttribute(tag,'role')==='tab')
+    .map(([, ,label])=>clean(label));
+  return {
+    extended_available:labels.some(label=>/^extended\s+(?:hl|highlights?)$/i.test(label)),
+    full_available:labels.some(label=>/^full\s+match$/i.test(label)),
+  };
+}
+
 // A match with a single Highlights player can publish its direct URL in
 // JSON-LD and leave the rendered video tag's src empty until Play is pressed.
 function singlePlayerFixtureName(html,visible,page){
@@ -344,7 +371,8 @@ export function publicNormalMatchMetadata(html,page,options){
   const lines=licensedNormalMp4(html,page,{...options,normalPanelUrls,singlePlayerName});
   return {id:'dasfootball:'+page,provider:'dasfootball',title:title.slice(0,240),
     source_page_url:page,match_date:match[2],published_at:null,
-    highlight_variant:'normal',source_page_only:lines.length===0,lines};
+    highlight_variant:'normal',source_page_only:lines.length===0,lines,
+    ...matchTabAvailability(html,visible,page)};
 }
 async function discoverNormalMatchPages(fetcher,query='',deadline=Date.now()+5500){
   const remaining=()=>Math.max(0,deadline-Date.now());
@@ -632,9 +660,12 @@ export async function footballHighlights(body,{fetcher=fetch,includeDateCatalogu
         const {text}=await readPublicSource(modernPage,{fetcher,kind:'html',timeoutMs:3500,allowedHosts:['dasfootball.com']});
         // Added 2026-12-22: plainly published Normal Highlights MP4
         // (JSON-LD contentUrl / Highlights tab panel, unsigned, no DRM)
-        // is imported for Viewer too, not Admin only. Extended HL is
-        // behind /api/members/watch (signed redirect) and Full Match is
-        // a lazy embed with no plain URL: both stay source-page only.
+        // is imported for Viewer too, not Admin only. Verified on the
+        // Chelsea vs Aston Villa page the same day: Extended HL has no
+        // direct MP4/HLS anywhere in the page (panel, Next.js data,
+        // JSON-LD) and plays only via /api/members/watch with Gold-only
+        // download; Full Match renders only for signed-in Gold members.
+        // Both stay source-page only (availability flags, no extraction).
         fresh=publicNormalMatchMetadata(text,modernPage,{allowPublisherMp4:true});
       }catch{/* Keep known fixture metadata if page fetch fails. */}
       if(!entry&&!fresh){
@@ -653,7 +684,9 @@ export async function footballHighlights(body,{fetcher=fetch,includeDateCatalogu
       const lines=fresh?.lines.length
         ? await resolveNormalQualities(fresh.lines,fetcher) : [];
       entry={...fresh,...entry,id,source_page_url:modernPage,
-        source_page_only:lines.length===0,lines,links_checked_at:fresh?new Date().toISOString():null};
+        source_page_only:lines.length===0,lines,links_checked_at:fresh?new Date().toISOString():null,
+        ...(fresh?{extended_available:fresh.extended_available,
+          full_available:fresh.full_available}:{})};
       entry._cached_at=Date.now();entryCache.set(cacheKey,entry);
     }
     if(action==='check'){

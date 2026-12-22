@@ -133,20 +133,21 @@ class _SystemHealthPageState extends State<SystemHealthPage>
         (_data?['services'] is List ? _data!['services'] as List : const [])
             .whereType<Map>()
             .toList();
-    return AdminMaxWidth(
+    // Own Scaffold/AppBar/SafeArea: this page is pushed bare from Admin
+    // settings, and without a Material ancestor every Text fell back to
+    // Flutter's giant red underlined monospace default style.
+    return Scaffold(
+      appBar: AppBar(title: const Text('System Health')),
+      body: SafeArea(
+        child: AdminMaxWidth(
       child: ListView(
       key: const PageStorageKey('system-health'),
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
       children: [
           Text(
-            'System Health',
-            style: Theme.of(context).textTheme.headlineSmall
-                ?.copyWith(fontWeight: FontWeight.w900),
-          ),
-        const SizedBox(height: 8),
-          const Text(
             'App errors, affected users, stream checks and deployments. '
             'Refreshes every 5 minutes while this page is open.',
+            style: Theme.of(context).textTheme.bodyMedium,
           ),
         const SizedBox(height: 12),
           Wrap(
@@ -169,10 +170,7 @@ class _SystemHealthPageState extends State<SystemHealthPage>
                     settings: const RouteSettings(
                       name: '/admin/connection-checks',
                     ),
-                  builder: (_) => const Scaffold(
-                      appBar: _ChecksAppBar(),
-                      body: DiagnosticsPage(),
-                    ),
+                  builder: (_) => const DiagnosticsPage(),
                   ),
                 ),
               icon: const Icon(Icons.network_check),
@@ -240,17 +238,10 @@ class _SystemHealthPageState extends State<SystemHealthPage>
           _StreamsCard(data: Map<String, dynamic>.from(_data!['streams'])),
       ],
       ),
+        ),
+      ),
     );
   }
-}
-
-class _ChecksAppBar extends StatelessWidget implements PreferredSizeWidget {
-  const _ChecksAppBar();
-  @override
-  Size get preferredSize => const Size.fromHeight(kToolbarHeight);
-  @override
-  Widget build(BuildContext context) =>
-      AppBar(title: const Text('Connection checks'));
 }
 
 String _time(Object? value) {

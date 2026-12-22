@@ -3,7 +3,7 @@ import {allowRequestRate,allowRate,clientIp} from './rate_limit.mjs';
 const cors={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET, OPTIONS','Access-Control-Allow-Headers':'apikey, content-type'};
 const pick=(row,fields)=>Object.fromEntries(fields.filter(key=>row[key]!==undefined).map(key=>[key,row[key]]));
 function publicEntry(entry,details=false,trusted=false){
- const row=pick(entry,['id','title','provider','league','thumbnail_url','published_at','duration']);
+ const row=pick(entry,['id','title','provider','league','thumbnail_url','published_at','duration','source_page_url','extended_available','full_available']);
  row.link_count=entry.lines?.length||0;
  // B3-25: raw stream_url/referer/origin/user_agent leave this function
  // only on the gateway-verified Worker path, which re-wraps them in

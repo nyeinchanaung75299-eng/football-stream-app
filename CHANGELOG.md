@@ -15,6 +15,37 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Viewer 9.8.47 / Admin 2.5.65
+
+- DasFootball Extended HL / Full Match: verified neither publishes a
+  direct MP4/HLS link (Extended plays via the members endpoint with
+  Gold-only download; Full Match is Gold sign-in only), so they still
+  cannot be imported as lines. Admin highlight details now report
+  Extended/Full availability and offer an "Open DasFootball page"
+  fallback (the page opens on the Extended HL tab; Full Match sign-in
+  happens there) instead of silently showing only the Normal line.
+- System Health opened from Admin settings rendered giant red underlined
+  monospace text overflowing the screen: the page was pushed without a
+  Scaffold/Material ancestor, so every Text used Flutter's fallback
+  style and the title overlapped the status bar. System Health (and
+  Connection checks, same pattern) now own their Scaffold/AppBar/
+  SafeArea; regression test pumps the bare route.
+- YYZB Chinese team/league names now display in English in Admin and
+  Viewer: 224 curated exact aliases added server-side and mirrored in
+  both apps (e.g. 越南联 -> Vietnam V.League 1, 黄安嘉莱 -> Hoang Anh
+  Gia Lai, 河静红林 -> Hong Linh Ha Tinh, 伊朗甲 -> Iran Azadegan
+  League, 克尔曼 -> Mes Kerman, 帕尔斯布什尔 -> Pars Jonoubi Jam
+  Bushehr). Live-catalogue English coverage rose from 56/351 to
+  329/351 name fields; uncertain phonetic names stay original rather
+  than guessed. No added Vercel/KV usage.
+- Combat Sports screen no longer sticks on the loading spinner: the
+  server combat catalogue now reads light hub rows, fetches streams only
+  for combat events, and caches the grouped result per hub revision
+  (previously every search/filter/page re-read all hub event rows with
+  stream payloads and exceeded the gateway route timeout). Admin also
+  gets a longer combat read budget and a hard load timeout that shows
+  error + retry instead of spinning forever.
+
 ## Viewer 9.8.46 / Admin 2.5.64
 
 - Next-audit 387-finding batch (351 done, 36 partial, 0 blocked):
