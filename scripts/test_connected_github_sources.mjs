@@ -55,7 +55,7 @@ test('DudeTV reads reviewed referenced channel JSONs and verifies each Git blob 
 });
 test('unchanged source rows are reused and unavailable source rows are retained without re-downloading channels',async()=>{
  const repositories=['darkbyteprojects/iptv_png',...HUB_GITHUB_SOURCES.map(x=>x.repository)];
- const previous=repositories.map((repository,i)=>({id:'cached-'+i,streams:[],event_meta:{source_repository:repository,source_revision:sha,catalog_schema_version:3,source_parser_version:6}}));
+ const previous=repositories.map((repository,i)=>({id:'cached-'+i,streams:[],event_meta:{source_repository:repository,source_revision:sha,catalog_schema_version:3,source_parser_version:repository==='sportlive18/NNN'?6:1}}));
  for(const missing of [false,true]){
   _resetRepositoryTreesCache(); // each fixture is a fresh mirror scenario
   let calls=0;
@@ -69,7 +69,7 @@ test('unchanged source rows are reused and unavailable source rows are retained 
 });
 test('one failed file leaves its last catalog while a healthy changed repository still updates',async()=>{
  const repos=['darkbyteprojects/iptv_png',...HUB_GITHUB_SOURCES.map(x=>x.repository)];
- const previous=repos.map((repository,i)=>({id:'saved-'+i,streams:[],event_meta:{source_repository:repository,source_revision:sha,catalog_schema_version:3,source_parser_version:6}}));
+ const previous=repos.map((repository,i)=>({id:'saved-'+i,streams:[],event_meta:{source_repository:repository,source_revision:sha,catalog_schema_version:3,source_parser_version:repository==='sportlive18/NNN'?6:1}}));
  const payload=JSON.stringify({matches:[{event_name:'Newcastle vs Arsenal',Category:'Football',eventInfo,streams:[{stream_url:url}]}]});
  const blob={type:'blob',path:'Sports_data.json',size:Buffer.byteLength(payload),sha:createHash('sha1').update('blob '+Buffer.byteLength(payload)+'\0').update(payload).digest('hex')};
  const trees=Object.fromEntries(repos.map((r,i)=>[r,{sha:i===1?'b'.repeat(40):i===3?'c'.repeat(40):sha,truncated:false,
@@ -95,8 +95,8 @@ test('published combat event titles survive Hub without inventing a fighter pair
 
 test('retired Stream Hub highlights are excluded from cached snapshots during source outages',async()=>{
  const repositories=['darkbyteprojects/iptv_png',...HUB_GITHUB_SOURCES.map(x=>x.repository)];
- const previous=repositories.map((repository,i)=>({id:'scope-cache-'+i,kind:'channel',source_file:'channels.json',streams:[],event_meta:{source_repository:repository,source_revision:sha,catalog_schema_version:3,source_parser_version:6}}));
- previous.push({id:'unused-hl',kind:'video',source_file:'provider_6/highlights.json',streams:[],event_meta:{source_repository:repositories[0],source_revision:sha,catalog_schema_version:3,source_parser_version:6}});
+ const previous=repositories.map((repository,i)=>({id:'scope-cache-'+i,kind:'channel',source_file:'channels.json',streams:[],event_meta:{source_repository:repository,source_revision:sha,catalog_schema_version:3,source_parser_version:repository==='sportlive18/NNN'?6:1}}));
+ previous.push({id:'unused-hl',kind:'video',source_file:'provider_6/highlights.json',streams:[],event_meta:{source_repository:repositories[0],source_revision:sha,catalog_schema_version:3,source_parser_version:1}});
  const result=await fetchConnectedGithubCatalog({previous,fetcher:async address=>{
   assert(address.endsWith('/repository-trees.json'));
   return Response.json({fetched_at:new Date().toISOString(),repositories:Object.fromEntries(repositories.map((r,i)=>[r,i===0?{status:404}:{sha,truncated:false,tree:[]}]))});
@@ -195,7 +195,7 @@ test('mapping supports explicit logo fields and refuses ambiguous fixture arrays
 test('disabled origins are excluded even when their previous rows are cached',async()=>{
  const active=HUB_GITHUB_SOURCES.find(row=>row.key==='nnn');
  const disabled=HUB_GITHUB_SOURCES.find(row=>row.key==='cfy');
- const cached=row=>({id:row.key,kind:'event',streams:[],event_meta:{source_repository:row.repository,source_revision:sha,catalog_schema_version:3,source_parser_version:6}});
+ const cached=row=>({id:row.key,kind:'event',streams:[],event_meta:{source_repository:row.repository,source_revision:sha,catalog_schema_version:3,source_parser_version:row.repository==='sportlive18/NNN'?6:1}});
  const result=await fetchConnectedGithubCatalog({
   settings:[{...active,enabled:true},{...disabled,enabled:false}],previous:[cached(active),cached(disabled)],
   fetcher:async address=>{

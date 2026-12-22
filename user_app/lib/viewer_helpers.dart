@@ -225,7 +225,7 @@ String matchShareText({
   final cleanBase = base.replaceAll(RegExp(r'/+$'), '');
   final link = (matchId == null || matchId.isEmpty)
       ? cleanBase
-      : '$cleanBase/?match=$matchId';
+      : '$cleanBase/?match=${Uri.encodeQueryComponent(matchId)}';
   return '$title\n$link';
 }
 
@@ -235,19 +235,59 @@ String matchIcs({
   required String title,
   required DateTime kickoffUtc,
   String? league,
+  String? matchId,
 }) {
+  // V-18: RFC 5545 TEXT escaping + 75-octet line folding (UTF-8 aware).
+  String esc(String v) => v
+      .replaceAll('\\', '\\\\')
+      .replaceAll(';', '\\;')
+      .replaceAll(',', '\\,')
+      .replaceAll('\r\n', '\\n')
+      .replaceAll('\n', '\\n')
+      .replaceAll('\r', '\\n');
+  String fold(String line) {
+    final out = StringBuffer();
+    var col = 0;
+    for (final rune in line.runes) {
+      final ch = String.fromCharCode(rune);
+      final bytes = ch.codeUnits.length > 1 || rune > 127
+          ? (rune > 0xffff ? 4 : rune > 0x7ff ? 3 : 2)
+          : 1;
+      if (col + bytes > 73) {
+        out.write('\r\n ');
+        col = 1;
+      }
+      out.write(ch);
+      col += bytes;
+    }
+    return out.toString();
+  }
   String stamp(DateTime t) =>
       '${t.year.toString().padLeft(4, '0')}${t.month.toString().padLeft(2, '0')}${t.day.toString().padLeft(2, '0')}'
       'T${t.hour.toString().padLeft(2, '0')}${t.minute.toString().padLeft(2, '0')}00Z';
   final end = kickoffUtc.add(const Duration(hours: 2));
-  return 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//NCA//Viewer//EN\r\n'
-      'BEGIN:VEVENT\r\nUID:${kickoffUtc.millisecondsSinceEpoch}@nca\r\n'
-      'DTSTAMP:${stamp(DateTime.now().toUtc())}\r\n'
-      'DTSTART:${stamp(kickoffUtc.toUtc())}\r\nDTEND:${stamp(end.toUtc())}\r\n'
-      'SUMMARY:${title.replaceAll('\n', ' ')}\r\n'
-      '${league == null || league.isEmpty ? '' : 'DESCRIPTION:${league.replaceAll('\n', ' ')}\r\n'}'
-      'BEGIN:VALARM\r\nTRIGGER:-PT15M\r\nACTION:DISPLAY\r\nEND:VALARM\r\n'
-      'END:VEVENT\r\nEND:VCALENDAR\r\n';
+  final uid = (matchId == null || matchId.isEmpty)
+      ? '${kickoffUtc.millisecondsSinceEpoch}-${title.hashCode}@nca'
+      : '${esc(matchId)}@nca';
+  final lines = <String>[
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//NCA//Viewer//EN',
+    'BEGIN:VEVENT',
+    'UID:$uid',
+    'DTSTAMP:${stamp(DateTime.now().toUtc())}',
+    'DTSTART:${stamp(kickoffUtc.toUtc())}',
+    'DTEND:${stamp(end.toUtc())}',
+    'SUMMARY:${esc(title)}',
+    if (league != null && league.isNotEmpty) 'DESCRIPTION:${esc(league)}',
+    'BEGIN:VALARM',
+    'TRIGGER:-PT15M',
+    'ACTION:DISPLAY',
+    'END:VALARM',
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ];
+  return '${lines.map(fold).join('\r\n')}\r\n';
 }
 
 

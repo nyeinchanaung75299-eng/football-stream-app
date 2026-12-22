@@ -12,6 +12,15 @@ class ActiveViewersPage extends StatefulWidget {
   State<ActiveViewersPage> createState() => _ActiveViewersPageState();
 }
 
+int _viewerCount(Object? value) {
+  final parsed = switch (value) {
+    num v => v.toInt(),
+    String v => int.tryParse(v.trim()),
+    _ => null,
+  };
+  return parsed == null || parsed < 0 ? 0 : parsed;
+}
+
 class _ActiveViewersPageState extends State<ActiveViewersPage> {
   late Future<Map<String, dynamic>> _report = _load();
 
@@ -62,7 +71,7 @@ class _ActiveViewersPageState extends State<ActiveViewersPage> {
               retryLabel: 'Retry loading activity',
             );
           }
-          final total = (report['month'] as num?) ?? 0;
+          final total = _viewerCount(report['month']);
           final lastSeen =
               DateTime.tryParse(report['last_seen_at']?.toString() ?? '');
           final versions = (report['versions'] as List? ?? const []).whereType<Map>();
@@ -103,7 +112,7 @@ class _ActiveViewersPageState extends State<ActiveViewersPage> {
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(format.format((report[key] as num?) ?? 0),
+                                  Text(format.format(_viewerCount(report[key])),
                                       style: theme.textTheme.headlineSmall
                                           ?.copyWith(
                                               fontWeight: FontWeight.w800)),
@@ -138,18 +147,18 @@ class _ActiveViewersPageState extends State<ActiveViewersPage> {
                               children: [
                                 Expanded(
                                     child: Text(
-                                  row['version'] as String? ?? 'Unknown',
+                                  row['version']?.toString() ?? 'Unknown',
                                   style: theme.textTheme.titleMedium,
                                 )),
                                 Text(
-                                    '${format.format((row['count'] as num?) ?? 0)} · ${total == 0 ? '0.0' : (((row['count'] as num?) ?? 0) * 100 / total).toStringAsFixed(1)}%'),
+                                    '${format.format(_viewerCount(row['count']))} · ${total == 0 ? '0.0' : (_viewerCount(row['count']) * 100 / total).toStringAsFixed(1)}%'),
                               ],
                             ),
                             const SizedBox(height: 8),
                             LinearProgressIndicator(
                               value: total == 0
                                   ? 0
-                                  : (((row['count'] as num?) ?? 0) / total)
+                                  : (_viewerCount(row['count']) / total)
                                       .clamp(0.0, 1.0)
                                       .toDouble(),
                               borderRadius: BorderRadius.circular(6),

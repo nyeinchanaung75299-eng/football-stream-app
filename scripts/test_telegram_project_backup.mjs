@@ -60,11 +60,11 @@ test('the private Admin start menu responds when the update store is unavailable
 
   assert.equal((await handler(request('/start@NCAPrivate_bot'))).status, 200);
   assert.ok(sent.some(message => message.reply_markup?.inline_keyboard && /NCA PRIVATE ADMIN/.test(message.text)));
-  assert.equal(databaseCalls, 0);
+  assert.ok(databaseCalls <= 1, "at most the one-time menu-cleanup flag check (T-29)");
   assert.equal((await handler(request('/start', 'wrong'))).status, 401);
   assert.equal((await handler(request('/tools'))).status, 200);
   assert.equal((await handler(request('/downloads'))).status, 200);
-  assert.equal(databaseCalls, 0);
+  assert.ok(databaseCalls <= 1);
   assert.equal((await handler(request('/channels'))).status, 200);
   assert.match(sent.at(-1).text, /temporarily unavailable/);
   const replies = sent.length;

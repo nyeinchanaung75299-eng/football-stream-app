@@ -78,8 +78,8 @@ class ViewerSettingsSection extends StatelessWidget {
             ),
             toggle(
               Icons.phone_android_outlined,
-              'Low-end mode',
-              'ဖုန်းအဟောင်း mode',
+              'Low-end mode (less animation)',
+              'ဖုန်းအဟောင်း mode (animation လျှော့)',
               prefs.lowEndMode,
               (v) => prefs.update(() => prefs.lowEndMode = v),
             ),
@@ -113,8 +113,8 @@ class ViewerSettingsSection extends StatelessWidget {
             ),
             toggle(
               Icons.do_not_disturb_on_outlined,
-              'Quiet hours (23:00-07:00)',
-              'ည တိတ်ဆိတ်ချိန်',
+              'Quiet hours (${prefs.quietStartHour.toString().padLeft(2, '0')}:00-${prefs.quietEndHour.toString().padLeft(2, '0')}:00, in-app + reminders)',
+              'ည တိတ်ဆိတ်ချိန် (app အတွင်း + သတိပေးချက်)',
               prefs.quietHours,
               (v) => prefs.update(() => prefs.quietHours = v),
             ),
@@ -240,8 +240,8 @@ Future<void> showWhatsNew(BuildContext context) => showDialog<void>(
     content: Text(
       viewerText(
         dialog,
-        '• Favorite teams pinned first\n• Kickoff countdown\n• Data saver, font size, sleep timer\n• Report a broken line\n• Share match / add to calendar',
-        '• ကြိုက်သောအသင်း အပေါ်ဆုံးပြ\n• ပွဲစရန် ကျန်ချိန်\n• Data saver, စာလုံးအရွယ်, sleep timer\n• ပျက်နေသော line တိုင်ကြားရန်\n• ပွဲ share / calendar ထည့်ရန်',
+        '• Faster loading and more reliable lines\n• Voice search for teams and channels\n• Data saver, font size, sleep timer\n• Report a broken line\n• Share match / add to calendar',
+        '• ပိုမြန်ပြီး လိုင်းများ ပိုတည်ငြိမ်\n• အသင်း/ချန်နယ် အသံဖြင့် ရှာရန်\n• Data saver, စာလုံးအရွယ်, sleep timer\n• ပျက်နေသော line တိုင်ကြားရန်\n• ပွဲ share / calendar ထည့်ရန်',
       ),
     ),
     actions: [

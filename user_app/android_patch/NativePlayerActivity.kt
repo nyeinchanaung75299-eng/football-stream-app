@@ -2,6 +2,9 @@ package com.example.football_viewer
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
@@ -220,6 +223,10 @@ class NativePlayerActivity : Activity() {
     private var controlsLocked = false
     private var audioOnly = false
     private var sleepRunnable: Runnable? = null
+    private var playerListener: Player.Listener? = null
+    private var activeGeneration = 0
+    private val routeStage = mutableMapOf<Int, Int>()
+    private var backgroundReceiver: BroadcastReceiver? = null
 
     private data class QualityOption(
         val label: String,
@@ -342,7 +349,12 @@ class NativePlayerActivity : Activity() {
         sessionId = intent.getStringExtra("sessionId").orEmpty()
         // V3-35: sources arrive via a session file, not an Intent extra.
         val json = intent.getStringExtra("sourcesFile")
-            ?.let { path -> runCatching { java.io.File(path).readText() }.getOrNull() }
+            ?.let { path ->
+                val text = runCatching { java.io.File(path).readText() }.getOrNull()
+                // V-33: token-bearing temp file deleted after read.
+                runCatching { java.io.File(path).delete() }
+                text
+            }
             ?: intent.getStringExtra("sourcesJson").orEmpty()
         if (json.isBlank()) {
             showFatalError("No stream source")
@@ -607,7 +619,17 @@ class NativePlayerActivity : Activity() {
                     // Viewer-25: scrub preview; seek happens on release.
                     if (!fromUser) return
                     val exo = player ?: return
-                    val state = dvrState(exo)
+                    if (intent.getBooleanExtra("statsForNerds", false)) {
+            val routeHost = runCatching {
+                URI(routeOverrides[selectedServerIndex]
+                    ?: sources.optJSONObject(selectedServerIndex)?.optString("url").orEmpty()).host
+            }.getOrNull().orEmpty()
+            val route = if (routeHost.contains("vercel")) "backup" else "direct"
+            showStatus("line ${selectedServerIndex + 1}/${sources.length()} · $route · " +
+                "${exo.videoSize.width}x${exo.videoSize.height} · " +
+                "${bandwidthMeter.bitrateEstimate / 1000} kbps")
+        }
+        val state = dvrState(exo)
                     if (state.seekable) {
                         val target = state.durationMs * value / 1000L
                         compactTime.text = if (state.isLive)
@@ -1002,9 +1024,25 @@ class NativePlayerActivity : Activity() {
     // receiver would fail even with the SDK. The working path is the
     // system chooser: TV/vendor players, VLC/MX and share targets that
     // can open the line directly. User-initiated only.
+    private fun protectedLine(): Boolean {
+        val source = sources.optJSONObject(selectedServerIndex)
+        val url = routeOverrides[selectedServerIndex]
+            ?: source?.optString("url").orEmpty()
+        return url.contains("/p/") ||
+            !source?.optString("referer").isNullOrBlank() ||
+            !source?.optString("origin").isNullOrBlank() ||
+            source?.optBoolean("hasClearKey") == true ||
+            !source?.optString("clearkeyLicenseUrl").isNullOrBlank()
+    }
+
     private fun openOnTvOrExternal() {
         val url = routeOverrides[selectedServerIndex]
             ?: sources.optJSONObject(selectedServerIndex)?.optString("url").orEmpty()
+        if (!url.startsWith("https://") || protectedLine()) {
+            showStatus(playerText("This protected line cannot be opened in another app",
+                "ဒီ protected line ကို အခြား app တွင် ဖွင့်မရပါ"))
+            return
+        }
         if (!url.startsWith("https://")) {
             showStatus(playerText("This line cannot be opened on a TV app",
                 "ဒီလိုင်းကို TV app တွင် ဖွင့်မရပါ"))
@@ -1029,6 +1067,11 @@ class NativePlayerActivity : Activity() {
     private fun shareStreamLink() {
         val url = routeOverrides[selectedServerIndex]
             ?: sources.optJSONObject(selectedServerIndex)?.optString("url").orEmpty()
+        if (!url.startsWith("https://") || protectedLine()) {
+            showStatus(playerText("This protected line cannot be shared",
+                "ဒီ protected line ကို share မရပါ"))
+            return
+        }
         if (!url.startsWith("https://")) {
             showStatus(playerText("This line cannot be shared",
                 "ဒီလိုင်းကို မျှဝေမရပါ"))
@@ -1191,10 +1234,13 @@ class NativePlayerActivity : Activity() {
             trackSelector = selector
             // Data-saver counts as metered for buffering and caps the
             // adaptive rendition unless the user picks a quality manually.
-            if (dataSaver && forcedQualityHeight == null) {
+            if (forcedQualityHeight == null) {
+                // V2-37: Auto keeps the data-saver cap; only an explicit
+                // manual quality choice lifts it.
                 selector.parameters = selector.buildUponParameters()
-                    .setMaxVideoSize(854, 480)
-                    .setMaxVideoBitrate(1_200_000)
+                    .setMaxVideoSize(if (dataSaver) 854 else Int.MAX_VALUE,
+                        if (dataSaver) 480 else Int.MAX_VALUE)
+                    .setMaxVideoBitrate(if (dataSaver) 1_200_000 else Int.MAX_VALUE)
                     .build()
             }
             val metered = dataSaver || runCatching {
@@ -1218,10 +1264,14 @@ class NativePlayerActivity : Activity() {
             player = exo
 
             val generation = playbackGeneration
-            fun currentPlayback() = generation == playbackGeneration && player === exo && pendingFallback == null &&
-                !isFinishing && !isDestroyed
+            activeGeneration = generation
+            // V-33/V2-36: one listener for the reused player, ever.
+            if (playerListener == null) {
+                val listener = object : Player.Listener {
+                    fun currentPlayback(): Boolean =
+                        activeGeneration == playbackGeneration && player != null &&
+                            pendingFallback == null && !isFinishing && !isDestroyed
 
-            exo.addListener(object : Player.Listener {
                 override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                     if (currentPlayback()) updatePipParams()
                 }
@@ -1233,8 +1283,8 @@ class NativePlayerActivity : Activity() {
 
                 override fun onRenderedFirstFrame() {
                     if (!currentPlayback()) return
-                    val active = activityResumed && exo.playWhenReady &&
-                        exo.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+                    val active = activityResumed && (player?.playWhenReady == true) &&
+                        (player?.playbackSuppressionReason ?: Player.PLAYBACK_SUPPRESSION_REASON_NONE) == Player.PLAYBACK_SUPPRESSION_REASON_NONE
                     updatePlaybackTiming(active)
                     if (!firstFrameReported) {
                         firstFrameReported = true
@@ -1243,7 +1293,7 @@ class NativePlayerActivity : Activity() {
                             emitPlaybackEvent("playback first frame", mapOf("tap_to_first_frame_ms" to elapsed))
                         }
                     }
-                    progressWatchdog.rendered(SystemClock.elapsedRealtime(), exo.currentPosition)
+                    progressWatchdog.rendered(SystemClock.elapsedRealtime(), (player?.currentPosition ?: 0L))
                     if (active) reportPlaybackProgress()
                 }
 
@@ -1253,15 +1303,15 @@ class NativePlayerActivity : Activity() {
                     reason: Int
                 ) {
                     if (!currentPlayback()) return
-                    progressWatchdog.resetBaseline(SystemClock.elapsedRealtime(), exo.currentPosition)
-                    lastSamplePosition = exo.currentPosition
+                    progressWatchdog.resetBaseline(SystemClock.elapsedRealtime(), (player?.currentPosition ?: 0L))
+                    lastSamplePosition = (player?.currentPosition ?: 0L)
                 }
 
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                     if (!currentPlayback()) return
                     updatePipParams()
                     updatePlaybackTiming(activityResumed && playWhenReady)
-                    progressWatchdog.resetBaseline(SystemClock.elapsedRealtime(), exo.currentPosition)
+                    progressWatchdog.resetBaseline(SystemClock.elapsedRealtime(), (player?.currentPosition ?: 0L))
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
@@ -1280,7 +1330,7 @@ class NativePlayerActivity : Activity() {
                             stopProgressCheck()
                             // Finite videos may end normally. Only a confirmed
                             // live timeline is recovered automatically.
-                            if (activityResumed && exo.playWhenReady && exo.isCurrentMediaItemLive) {
+                            if (activityResumed && (player?.playWhenReady == true) && (player?.isCurrentMediaItemLive == true)) {
                                 recoverOrFallback("Live stream ended")
                             }
                         }
@@ -1293,9 +1343,13 @@ class NativePlayerActivity : Activity() {
                         "playback line failed",
                         mapOf("error_code" to error.errorCode)
                     )
-                    tryNextServer("Server unavailable")
+                    // V-14: recoverable error gets same-line retry first.
+                    recoverOrFallback("Server unavailable")
                 }
-            })
+                }
+                playerListener = listener
+                exo.addListener(listener)
+            }
 
             player = exo
             playerView.player = exo
@@ -1334,23 +1388,25 @@ class NativePlayerActivity : Activity() {
 
     private fun appendSessionSources(json: String) {
         val updated = try { JSONArray(json) } catch (_: Exception) { return }
-        if (updated.length() <= sources.length()) return
-        // Late backups can extend the chooser only. Keep the current player,
-        // selection and existing source credentials unchanged.
-        val identityFields = arrayOf("id", "lineId", "linkId", "url", "streamType", "referer", "origin", "keyId", "keyData", "clearkeyLicenseUrl", "routeFallbackLicenseUrl")
+        // V-13: identity-set merge; reordered prefix no longer rejects
+        // late backups. Existing selection/order/credentials preserved.
+        val identityFields = arrayOf("id", "lineId", "linkId", "url", "streamType", "referer", "origin", "userAgent", "keyId", "keyData", "clearkeyLicenseUrl", "routeFallbackUrl", "routeFallbackLicenseUrl", "routeFallback2Url", "routeFallback2LicenseUrl")
+        fun identity(source: org.json.JSONObject): String =
+            identityFields.joinToString("\u0001") { source.optString(it) }
+        val known = mutableSetOf<String>()
         for (i in 0 until sources.length()) {
-            val before = sources.optJSONObject(i) ?: return
-            val after = updated.optJSONObject(i) ?: return
-            if (identityFields.any { before.optString(it) != after.optString(it) }) return
+            sources.optJSONObject(i)?.let { known.add(identity(it)) }
         }
-        val additions = mutableListOf<org.json.JSONObject>()
-        for (i in sources.length() until updated.length()) {
-            val source = updated.optJSONObject(i) ?: return
-            if (source.optString("url").isBlank()) return
-            additions.add(source)
+        var changed = false
+        for (i in 0 until updated.length()) {
+            val source = updated.optJSONObject(i) ?: continue
+            if (source.optString("url").isBlank()) continue
+            if (known.add(identity(source))) {
+                sources.put(source)
+                changed = true
+            }
         }
-        additions.forEach { sources.put(it) }
-        renderServerRail()
+        if (changed) renderServerRail()
     }
 
     private fun reportPlaybackProgress() {
@@ -1433,14 +1489,22 @@ class NativePlayerActivity : Activity() {
 
     // A route is not a second line. Try it once for this line and session,
     // before marking the real stream failed or changing the chooser selection.
-    private fun hasPendingRoute(index: Int): Boolean =
-        !routeOverrides.containsKey(index) &&
-            !sources.optJSONObject(index)?.optString("routeFallbackUrl").isNullOrBlank()
+    private fun hasPendingRoute(index: Int): Boolean {
+        val source = sources.optJSONObject(index) ?: return false
+        return when (routeStage[index] ?: 0) {
+            0 -> !source.optString("routeFallbackUrl").isBlank()
+            1 -> !source.optString("routeFallback2Url").isBlank()
+            else -> false
+        }
+    }
 
     private fun tryPlaybackRoute(): Boolean {
         val index = selectedServerIndex
         if (!hasPendingRoute(index)) return false
-        val fallback = sources.optJSONObject(index)?.optString("routeFallbackUrl") ?: return false
+        val stage = routeStage[index] ?: 0
+        val fallback = sources.optJSONObject(index)
+            ?.optString(if (stage == 0) "routeFallbackUrl" else "routeFallback2Url")
+            ?: return false
         // V19: fallback route must stay on a fixed protected host.
         val fallbackHost = runCatching { URI(fallback).host }.getOrNull()
         if (fallbackHost !in setOf(
@@ -1450,10 +1514,12 @@ class NativePlayerActivity : Activity() {
                 "nca25-live-relay.vercel.app",
                 "nca-network-backup-test.vercel.app"
             )) return false
+        routeStage[index] = stage + 1
         routeOverrides[index] = fallback
         // Backend-3: keep the license request on the fallback route.
         val fallbackLicense = sources.optJSONObject(index)
-            ?.optString("routeFallbackLicenseUrl")?.trim().orEmpty()
+            ?.optString(if (stage == 0) "routeFallbackLicenseUrl" else "routeFallback2LicenseUrl")
+            ?.trim().orEmpty()
         if (fallbackLicense.isNotBlank()) {
             routeLicenseOverrides[index] = fallbackLicense
         } else {
@@ -1491,9 +1557,23 @@ class NativePlayerActivity : Activity() {
         if (tryPlaybackRoute()) return
         autoFallbackTried.add(selectedServerIndex)
         renderServerRail()
-        // V36: auto-fallback continues after the selected line, wrapping.
-        val order = (selectedServerIndex + 1 until sources.length()) +
-            (0..selectedServerIndex)
+        // V-14: ranked fallback health -> format -> data-saver -> priority.
+        fun rank(i: Int): Long {
+            val source = sources.optJSONObject(i)
+            val health = source?.optInt("healthScore", 50) ?: 50
+            val format = when (source?.optString("streamType")) {
+                "hls" -> 3; "dash" -> 2; else -> 1
+            }
+            val height = source?.optInt("height", 0) ?: 0
+            val resolution = if (dataSaver && height in 1..480) 2
+                else if (!dataSaver && height >= 720) 2 else 1
+            val priority = source?.optInt("priority", 999) ?: 999
+            return health * 1000000L + format * 10000L +
+                resolution * 1000L - priority
+        }
+        val order = (0 until sources.length())
+            .filter { it != selectedServerIndex }
+            .sortedByDescending { rank(it) }
         for (i in order) {
             if (!autoFallbackTried.contains(i)) {
                 val from = selectedServerIndex
@@ -1942,8 +2022,9 @@ class NativePlayerActivity : Activity() {
                     if (generation != playbackGeneration || selector == null) return@choice
                     selector.parameters = selector.buildUponParameters()
                         .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                        .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
-                        .setMaxVideoBitrate(Int.MAX_VALUE).build()
+                        .setMaxVideoSize(if (dataSaver) 854 else Int.MAX_VALUE,
+                            if (dataSaver) 480 else Int.MAX_VALUE)
+                        .setMaxVideoBitrate(if (dataSaver) 1_200_000 else Int.MAX_VALUE).build()
                     forcedQualityLabel = null
                     forcedQualityHeight = null
                     emitPlaybackEvent("playback quality selected", mapOf("quality" to "auto"))
@@ -2154,6 +2235,10 @@ class NativePlayerActivity : Activity() {
     }
 
     private fun showFatalError(text: String) {
+        // V-33: no audio continuing behind the fatal screen.
+        emitSessionEnd()
+        runCatching { player?.pause() }
+        runCatching { player?.stop() }
         sourceSessions.close(sessionId)
         if (activePlayer.get() === this) activePlayer.clear()
         MainActivity.emitPlayerEvent(
@@ -2323,7 +2408,27 @@ class NativePlayerActivity : Activity() {
         outState.putInt("nca_quality_height", forcedQualityHeight ?: 0)
     }
 
+    private var sessionEndEmitted = false
+    private fun emitSessionEnd() {
+        if (sessionEndEmitted) return
+        sessionEndEmitted = true
+        val watched = if (openingStartedAt > 0L)
+            ((SystemClock.elapsedRealtime() - openingStartedAt) / 1000L)
+                .coerceIn(0L, 86400L) else 0L
+        emitPlaybackEvent("playback session ended", mapOf(
+            "watched_seconds" to watched,
+            "resolution" to "${player?.videoSize?.height ?: 0}p"
+        ))
+    }
+
     override fun onDestroy() {
+        emitSessionEnd()
+        backgroundReceiver?.let { try { unregisterReceiver(it) } catch (_: Throwable) {} }
+        backgroundReceiver = null
+        runCatching {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
+                ?.cancel(4101)
+        }
         pipReceiver?.let {
             try { unregisterReceiver(it) } catch (_: Throwable) {}
         }
@@ -2355,8 +2460,10 @@ class NativePlayerActivity : Activity() {
             return
         }
         activityResumed = false
-        // F1#37 background play: keep audio playing when enabled.
+        // F1#37 background play: keep audio playing when enabled, with a
+        // media notification so it can be paused/stopped (V-33).
         if (intent.getBooleanExtra("backgroundPlay", false)) {
+            if (player?.isPlaying == true) showBackgroundNotification()
             super.onPause()
             return
         }
@@ -2371,9 +2478,66 @@ class NativePlayerActivity : Activity() {
         super.onPause()
     }
 
+    private fun showBackgroundNotification() {
+        runCatching {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE)
+                as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                manager.createNotificationChannel(NotificationChannel(
+                    "nca_playback", "Playback",
+                    NotificationManager.IMPORTANCE_LOW))
+            }
+            if (backgroundReceiver == null) {
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(context: Context?, intent: Intent?) {
+                        if (intent?.action == "nca.player.PAUSE") {
+                            player?.pause()
+                            manager.cancel(4101)
+                        }
+                    }
+                }
+                backgroundReceiver = receiver
+                val filter = IntentFilter("nca.player.PAUSE")
+                if (Build.VERSION.SDK_INT >= 33) {
+                    registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    @Suppress("UnspecifiedRegisterReceiverFlag")
+                    registerReceiver(receiver, filter)
+                }
+            }
+            val openIntent = PendingIntent.getActivity(
+                this, 4101,
+                Intent(this, NativePlayerActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val pauseIntent = PendingIntent.getBroadcast(
+                this, 4102, Intent("nca.player.PAUSE").setPackage(packageName),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                Notification.Builder(this, "nca_playback")
+            else @Suppress("DEPRECATION") Notification.Builder(this)
+            val notification = builder
+                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentTitle(intent.getStringExtra("title")
+                    ?: playerText("Playing", "ဖွင့်ထားသည်"))
+                .setContentText(playerText("Background play", "နောက်ခံတွင် ဖွင့်ထားသည်"))
+                .setContentIntent(openIntent)
+                .setOngoing(true)
+                .addAction(Notification.Action.Builder(
+                    android.R.drawable.ic_media_pause,
+                    playerText("Pause", "ခဏရပ်"), pauseIntent).build())
+                .build()
+            manager.notify(4101, notification)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         activityResumed = true
+        runCatching {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
+                ?.cancel(4101)
+        }
         if (pausedForBackground) {
             pausedForBackground = false
             showStatus(playerText(

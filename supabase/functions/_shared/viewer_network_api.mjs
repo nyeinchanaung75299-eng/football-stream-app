@@ -8,11 +8,14 @@ const SOURCE='(?:soco|yyzb|cola|fawa|arena|repository)';
 function route(path, method) {
  if (['GET','HEAD'].includes(method)) {
   if (['/matches','/channels','/tv-schedule','/app-config'].includes(path))return {ttl:path==='/matches'||path==='/channels'?15:30,image:false};
+  if (path==='/highlights')return {ttl:30,image:false}; // B-26 parity
   if (/^\/team-logos\/\d{1,12}$/.test(path)||new RegExp('^/channel-logos/'+UUID+'$').test(path))return {ttl:3600,image:true};
   if (new RegExp('^/sources/'+SOURCE+'/matches$').test(path))return {ttl:15,image:false};
-  if (new RegExp('^/(?:matches|channels)/'+UUID+'/streams$').test(path))return {ttl:0,image:false};
+  // B-26: combat match ids are 28 hex chars, not UUIDs.
+  if (new RegExp('^/(?:matches|channels)/(?:'+UUID+'|[0-9a-fA-F]{28})/streams$').test(path))return {ttl:0,image:false};
  }
  if (method==='POST'&&new RegExp('^/sources/'+SOURCE+'/streams$').test(path))return {ttl:0,image:false};
+ if (method==='POST'&&path==='/reports')return {ttl:0,image:false}; // B-26
  return null;
 }
 async function readBounded(body, limit) {
@@ -56,6 +59,7 @@ export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date
   // B3-26 per-route param allowlist + value validation for cache key.
   const allowed=spec.image?[]
    :path==='/tv-schedule'?['date','days','fresh']
+   :path==='/highlights'?['action','offset','query','entry_id']
    :path.startsWith('/sources/')&&path.endsWith('/matches')?['date','limit','offset','fresh']
    :['fresh'];
   for(const name of allowed){
@@ -63,6 +67,9 @@ export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date
    if(name==='date'&&!/^\d{4}-\d{2}-\d{2}$/.test(value))continue;
    if(name==='days'&&!['1','3','7','8'].includes(value))continue;
    if(name==='fresh'&&value!=='1')continue;
+   if(name==='action'&&!['catalog','details'].includes(value))continue;
+   if(name==='query'&&value.length>80)continue;
+   if(name==='entry_id'&&value.length>128)continue;
    if(['limit','offset'].includes(name)&&(!/^\d{1,5}$/.test(value)||Number(value)>15000))continue;
    upstream.searchParams.set(name,value);
   }
@@ -91,10 +98,13 @@ export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date
    limits.set(freshKey,freshBudget);
    if(++freshBudget.count>12)return json({error:'Please retry shortly.'},429);
   }
-  if(limits.size>1000){let scanned=0;for(const [key,value] of limits){if(value.until<=now())limits.delete(key);if(++scanned>=256)break;}}
+  // B-26: hard cap + sweep for the limits map.
+  if(limits.size>1000){let scanned=0;for(const [key,value] of limits){if(value.until<=now())limits.delete(key);if(++scanned>=512)break;}
+   while(limits.size>4096)limits.delete(limits.keys().next().value);}
   // B3-26 joiners counted above before awaiting the shared fill.
   const pending=inflight.get(cacheKey);
-  if(pending&&spec.ttl){try{return reply(await pending);}catch(_){/* fall through to own fill */}}
+  // B-26: a fresh request never joins a non-fresh in-flight fill.
+  if(pending&&spec.ttl&&!fresh){try{return reply(await pending);}catch(_){/* fall through to own fill */}}
   const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),spec.image?8000:15000);
   const fill=(async()=>{
   try {
@@ -156,7 +166,7 @@ export function createViewerNetworkApi({apiKey,fetcher=globalThis.fetch,now=Date
    return entry;
   }finally {clearTimeout(timer);}
   })();
-  if(spec.ttl){
+  if(spec.ttl&&!fresh){
    inflight.set(cacheKey,fill);
    fill.finally(()=>{if(inflight.get(cacheKey)===fill)inflight.delete(cacheKey);}).catch(()=>{});
   }

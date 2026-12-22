@@ -9,7 +9,7 @@ const source=fs.readFileSync(new URL('../admin_app/lib/services/detector_resourc
 function document(url,top) {
  const events={},observers=[],resources=[],videos=[],reports=[];
  const win={frames:[],addEventListener:(name,callback)=>events[name]=callback};
- win.top=top ? {postMessage:data=>top.events.message({source:win,data})} : win;
+ win.top=top ? {postMessage:data=>top.events.message({source:win,data,origin:(()=>{try{return new URL(url).origin}catch{return 'null'}})()})} : win;
  if(!top)win.flutter_inappwebview={callHandler:(name,data)=>{reports.push({name,data});return Promise.resolve();}};
  const context={window:win,document:{baseURI:url,querySelectorAll:()=>videos,addEventListener:()=>{}},location:{href:url},
   performance:{getEntriesByType:()=>resources},URL,Date,Math,Set,
@@ -52,7 +52,7 @@ test('explicit video source association is retained but script cannot trigger a 
  top.videos.push({currentSrc:'https://cdn.example/current.m3u8',src:''});
  top.win.__ncaDetectorScan();
  assert.deepEqual(Array.from(top.reports[0].data.mediaUrls),['https://cdn.example/current.m3u8']);
- assert.deepEqual(Object.keys(top.reports[0].data).sort(),['documentId','frameUrl','mediaUrls','pageUrl','urls']);
+ assert.deepEqual(Object.keys(top.reports[0].data).sort(),['documentId','frameUrl','mediaUrls','origin','pageUrl','urls']);
 });
 
 test('srcdoc/blank player documents retain media using the public parent fallback',()=>{

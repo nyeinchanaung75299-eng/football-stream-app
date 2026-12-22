@@ -250,7 +250,9 @@ test("T26/T30 forgetme deletes reminders+reports; Myanmar help", async () => {
     } });
   const reply = await features.handle("/forgetme", 42, "my");
   assert.match(reply.text, /ဖျက်ပြီးပါပြီ/);
-  assert.deepEqual(calls.map(c => c.method), ["DELETE", "DELETE", "DELETE"]); // + favorites (#29)
+  assert.deepEqual(calls.map(c => c.method),
+    ["DELETE","DELETE","DELETE","DELETE","DELETE","DELETE"]); // favorites, reminders, reports, cooldown, sweep (T-11/T2-8)
+  assert.match(calls[0].url, /nca_viewer_favorites/); // favorites first
   _resetRateLimits();
   const sent = [];
   const handler = createViewer({ mode: "viewer", env,

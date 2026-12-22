@@ -60,6 +60,16 @@ Future<void> _loadTheme() async {
   }
 }
 
+class _ScaledTextScaler extends TextScaler {
+  const _ScaledTextScaler(this._base, this._factor);
+  final TextScaler _base;
+  final double _factor;
+  @override
+  double scale(double fontSize) => _base.scale(fontSize) * _factor;
+  @override
+  double get textScaleFactor => _base.textScaleFactor * _factor;
+}
+
 class FootballViewerApp extends StatelessWidget {
   const FootballViewerApp({super.key, this.backendReady});
 
@@ -87,8 +97,9 @@ class FootballViewerApp extends StatelessWidget {
             final media = MediaQuery.of(context);
             return MediaQuery(
               data: media.copyWith(
-                textScaler: TextScaler.linear(
-                    media.textScaler.scale(1) * prefs.fontScale),
+                // V2-3: wrap the system scaler so nonlinear (Android 14+)
+                // scaling is preserved instead of collapsing to linear.
+                textScaler: _ScaledTextScaler(media.textScaler, prefs.fontScale),
                 disableAnimations: media.disableAnimations ||
                     prefs.reducedMotion ||
                     prefs.lowEndMode,

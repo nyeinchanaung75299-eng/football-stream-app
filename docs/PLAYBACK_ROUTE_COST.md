@@ -1,6 +1,6 @@
 # Failure-only video relay
 
-Viewer (current 9.8.38; originally 9.8.10) starts protected event video on the owned Cloudflare route. Original
+Viewer (originally 9.8.10; route policy unchanged through 9.8.45) starts protected event video on the owned Cloudflare route. Original
 direct provider URLs remain unchanged. Only a real player failure or an eight
 second initial no-progress deadline switches that same line to the nca25 Vercel
 relay. The normal Vercel startup and recovery deadlines then apply.

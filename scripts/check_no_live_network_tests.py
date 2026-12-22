@@ -17,7 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # Bare fetch( not preceded by `.` (worker.fetch) or a word character,
 # and not an assignment `globalThis.fetch =` / `fetch =` stub.
-BARE_FETCH = re.compile(r"(?<![\w$.])fetch\s*\(")
+BARE_FETCH = re.compile(r"(?<![\w$.])fetch\s*\(|globalThis\.fetch\s*\(")
 STUB_ASSIGN = re.compile(r"(?:globalThis\.)?fetch\s*=(?!=)")
 LIVE_REQUEST = re.compile(
     r"\b(?:https?|net)\.(?:get|request|connect)\s*\("
@@ -43,16 +43,21 @@ def problems_in(text: str) -> list[int]:
 
 def main() -> int:
     failed = False
-    for path in sorted((ROOT / "scripts").glob("test_*.mjs")):
+    # Q2-16: every Node test surface, not only scripts/test_*.mjs.
+    test_paths = sorted((ROOT / "scripts").glob("test_*.mjs"))
+    test_paths += sorted((ROOT / "supabase/functions/_shared").glob("*.test.mjs"))
+    test_paths += sorted((ROOT / "vercel").rglob("test_*.mjs"))
+    test_paths += sorted((ROOT / "cloudflare").rglob("test_*.mjs"))
+    for path in test_paths:
         for lineno in problems_in(path.read_text(errors="ignore")):
             print(
-                f"FAIL: scripts/{path.name}:{lineno}: live-network call "
+                f"FAIL: {path.relative_to(ROOT)}:{lineno}: live-network call "
                 "in a test suite (Q2-17). Stub globalThis.fetch or move "
                 "the check to a diagnose_*.mjs smoke."
             )
             failed = True
     if not failed:
-        print("OK: no live-network calls in scripts/test_*.mjs.")
+        print("OK: no live-network calls in Node test suites.")
     return 1 if failed else 0
 
 

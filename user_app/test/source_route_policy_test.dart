@@ -78,7 +78,7 @@ void main() {
         }),
         7,
       );
-      expect(calls, [cloudflarePublicBase, vercelBackupBase]);
+      expect(calls, [cloudflarePublicBase, cloudflarePublicBaseAlt, vercelBackupBase]);
       expect(probes, 0);
       expect(await policy.preferred(), vercelBackupBase);
     },

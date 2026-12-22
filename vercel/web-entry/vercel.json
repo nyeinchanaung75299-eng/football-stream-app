@@ -72,7 +72,7 @@
         },
         {
           "key": "Permissions-Policy",
-          "value": "camera=(), microphone=(), geolocation=(), fullscreen=(self), picture-in-picture=(self), autoplay=(self)"
+          "value": "camera=(), microphone=(self), geolocation=(), fullscreen=(self), picture-in-picture=(self), autoplay=(self)"
         },
         {
           "key": "x-vercel-enable-rewrite-caching",
@@ -84,7 +84,7 @@
         },
         {
           "key": "Content-Security-Policy",
-          "value": "frame-ancestors 'self'"
+          "value": "frame-ancestors 'self'; base-uri 'self'; object-src 'none'; form-action 'self'"
         }
       ]
     },
@@ -207,6 +207,33 @@
         {
           "key": "Cache-Control",
           "value": "public, max-age=31536000, s-maxage=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, s-maxage=60, stale-while-revalidate=300, stale-if-error=3600"
+        }
+      ]
+    },
+    {
+      "source": "/football-stream-app",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, s-maxage=60, stale-while-revalidate=300, stale-if-error=3600"
+        }
+      ]
+    },
+    {
+      "source": "/:path([^.]*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, s-maxage=60, stale-while-revalidate=300, stale-if-error=3600"
         }
       ]
     },

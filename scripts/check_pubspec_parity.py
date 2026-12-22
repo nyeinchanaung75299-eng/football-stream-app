@@ -60,6 +60,21 @@ def problems(root: pathlib.Path = ROOT) -> list[str]:
                 f"shared dependency {name}: admin {admin_deps[name]!r} "
                 f"!= viewer {viewer_deps[name]!r} (Q3-19)"
             )
+    # Q-18: unused direct dependency guard. Native/plugin packages
+    # that register without a Dart import are allowlisted explicitly.
+    native_only = {"media_kit_libs_ios_video", "flutter", "flutter_lints", "flutter_test"}  # analysis_options/sdk
+    for name, app_dir in (("admin_app", "admin_app"), ("user_app", "user_app")):
+        sources = ""
+        for sub in ("lib", "test"):
+            for dart in sorted((root / app_dir / sub).rglob("*.dart")):
+                sources += dart.read_text(errors="ignore")
+        for dep in parsed[name][1]:
+            if dep in native_only:
+                continue
+            if f"package:{dep}/" not in sources:
+                found.append(
+                    f"{app_dir}: direct dependency {dep} is never imported (Q-18)"
+                )
     return found
 
 

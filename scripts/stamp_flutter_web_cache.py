@@ -18,13 +18,40 @@ def _minify_css(css: str) -> str:
     # W3-7: the inline player styles are ~36KB of every cold load. Strip
     # comments and redundant whitespace only: descendant-selector spaces,
     # calc() operator spaces and quoted strings are preserved.
+    # W2-30: quoted strings are stashed first so a content:"/*" or a
+    # font name with significant spaces survives minification intact.
+    protected: list[str] = []
+
+    def stash(match: re.Match[str]) -> str:
+        protected.append(match.group(0))
+        return f"\x00{len(protected) - 1}\x00"
+
+    css = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', stash, css)
     css = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
     css = re.sub(r"\s+", " ", css)
     css = re.sub(r"\s*([{};,>])\s*", r"\1", css)
     css = re.sub(r":\s+", ":", css)
     css = re.sub(r"\s+(!important)", r"\1", css)
     css = css.replace(";}", "}")
-    return css.strip()
+    css = css.strip()
+    for index, value in enumerate(protected):
+        css = css.replace(f"\x00{index}\x00", value, 1)
+    return css
+
+
+def _minify_js(js: str) -> str:
+    # W-7: conservative deploy-time JS minification for player.js /
+    # shell.js (source stays readable): drop blank lines, full-line
+    # comments and leading indentation only. Newlines are preserved,
+    # so ASI, regex literals and string contents are untouched; the
+    # shell/player sources carry no template literals spanning lines.
+    lines = []
+    for line in js.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("//"):
+            continue
+        lines.append(stripped)
+    return "\n".join(lines) + "\n"
 
 
 def _minify_html(html: str) -> str:
@@ -36,7 +63,7 @@ def _minify_html(html: str) -> str:
     )
     protected: list[str] = []
 
-    def stash(match: "re.Match[str]") -> str:
+    def stash(match: re.Match[str]) -> str:
         protected.append(match.group(0))
         return f"\x00{len(protected) - 1}\x00"
 
@@ -106,7 +133,7 @@ def stamp_flutter_web(build_dir: Path, build_id: str) -> None:
     # W-47: stamp the other entry assets the shell references directly
     # (vendor player JS, CanvasKit, manifest, icons) so a release cannot
     # mix new HTML with a cached old engine/font/icon.
-    def stamp_asset(match: "re.Match[str]") -> str:
+    def stamp_asset(match: re.Match[str]) -> str:
         quote_char, asset = match.group("q"), match.group("asset")
         if "?v=" in asset:
             return match.group(0)
@@ -162,6 +189,14 @@ def stamp_flutter_web(build_dir: Path, build_id: str) -> None:
             _minify_css(player_css.read_text(encoding="utf-8")) + "\n",
             encoding="utf-8",
         )
+    # W-7: same for the player/shell scripts (built copies only).
+    for script_name in ("player.js", "shell.js"):
+        script = build_dir / script_name
+        if script.is_file():
+            script.write_text(
+                _minify_js(script.read_text(encoding="utf-8")),
+                encoding="utf-8",
+            )
 
     # W3-7: deploy-time HTML minification (comments + inter-tag whitespace
     # outside script/style) so the large inline player shell costs fewer
@@ -179,7 +214,7 @@ def stamp_flutter_web(build_dir: Path, build_id: str) -> None:
         shim = (
             "<script>(function(){var p=location.pathname;"
             "var i=p.indexOf('/admin/');"
-            "if(i>=0&&!/\.[a-z0-9]+$/i.test(p)){"
+            r"if(i>=0&&!/\.[a-z0-9]+$/i.test(p)){"
             "location.replace(p.slice(0,i+7)+location.search+location.hash);"
             "}})();</script>"
         )

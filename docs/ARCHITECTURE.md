@@ -16,19 +16,13 @@
 
 ## Incremental target (no big-bang rewrite)
 
-1. **Shared package** `packages/nca_shared` exists (error_logging,
-   vpn_route; own analysis_options + tests; CI triggers both apps on
-   `packages/**`). Continue moving duplicated modules into it:
-   `network_endpoints`/`backend_endpoint`, theme, and
-   `error_logging`; app-specific deltas become parameters. (Quality-16)
-   Blockers to handle in the same PR, found 2026-12-19: the customer
-   export allowlist (`scripts/customer_profile.py` `ALLOWED`) only ships
-   `admin_app/`/`user_app/` subtrees, so `packages/` must be added there
-   (with its tests) or customer builds break; and workflow `paths:`
-   filters do not include `packages/**`, so a shared-only PR would skip
-   Verify Apps. Until then the duplicated files keep identical public
-   APIs (endpoint constants, `logCaughtError`) to make extraction
-   mechanical.
+1. **Shared package** `packages/nca_shared` exists with 8 lib files
+   (apk_action, error_logging, myanmar_time, network_endpoints,
+   tab_swipe_region, theme_controller, theme_mode_button, vpn_route);
+   CI triggers both apps on `packages/**` and the customer export
+   allowlist ships `packages/` (both 2026-12-19 blockers are done).
+   Continue moving the 10 remaining diverged duplicates into it
+   (duplicate-lib ratchet, Q-10).
 2. **Typed models + repositories** per domain (matches, channels,
    highlights): screens consume models, repositories own Supabase/HTTP
    and JSON parsing. Add one domain at a time when touching it.
@@ -41,11 +35,11 @@
    >800-line Dart files; lower it as splits land. (Quality-15) Done
    2026-12-19: `my_channels_guide_page.dart` 825 -> 471 lines
    (widgets in `widgets/my_channels_guide_widgets.dart`, with tests);
-   9 giant files remain, largest `user_app` `home_page.dart`.
+   10 giant Dart files remain (18 all-surface), largest `user_app` `home_page.dart`.
 4. **Check in platform trees** with CI patches applied as real files, or
    keep generation but move every inline patch into versioned, tested
-   scripts under `scripts/`. (Quality-3) Still 17 inline Python
-   heredocs across workflows (8 in `build-apks.yml`); extract them one
+   scripts under `scripts/`. (Quality-3) 4 inline Python
+   heredocs remain across workflows (ratchet ceiling 4, Q-13); extract them one
    workflow at a time with a CI run per extraction -- they patch
    generated Gradle/manifest files, so a silent anchor break only shows
    up in a real build.

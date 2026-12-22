@@ -11,6 +11,9 @@ import 'error_logging.dart';
 import 'screens/ios_player_page.dart';
 import 'viewer_language.dart';
 import 'viewer_preferences.dart';
+import 'line_report_service.dart';
+import 'viewer_connectivity.dart';
+import 'viewer_helpers.dart';
 
 class NativePlayer {
   static void openExternalPage(String url) {
@@ -40,14 +43,21 @@ class NativePlayer {
   static List<Map<String, dynamic>>? _iosSources;
   static ValueNotifier<int>? _iosSourceUpdates;
 
-  static final Set<String> _prewarmedHosts = <String>{};
+  static final Map<String, DateTime> _prewarmedHosts = {};
 
   // Warm DNS for the first line hosts while the picker is shown, so the
   // tap-to-first-frame path skips one lookup. DNS only: no manifest or
   // segment fetch (no token burn, no Vercel traffic), skipped entirely
   // under data-saver.
   static void prewarm({required List<Map<String, dynamic>> sources}) {
-    if (ViewerPreferences.instance.dataSaver) return;
+    // V2-27: bounded TTL host set; skip on metered/data-saver.
+    if (ViewerPreferences.instance.dataSaver ||
+        viewerConnectivityCached().metered) {
+      return;
+    }
+    final now = DateTime.now();
+    _prewarmedHosts.removeWhere(
+        (_, at) => now.difference(at) > const Duration(minutes: 10));
     var warmed = 0;
     for (final source in sources) {
       if (warmed >= 2) break;
@@ -55,7 +65,11 @@ class NativePlayer {
           (source['url'] ?? source['stream_url'] ?? '').toString().trim());
       if (uri == null || uri.host.isEmpty) continue;
       if (uri.host.endsWith('.vercel.app')) continue;
-      if (!_prewarmedHosts.add(uri.host)) continue;
+      if (_prewarmedHosts.containsKey(uri.host)) continue;
+      if (_prewarmedHosts.length >= 32) {
+        _prewarmedHosts.remove(_prewarmedHosts.keys.first);
+      }
+      _prewarmedHosts[uri.host] = now;
       warmed++;
       unawaited(InternetAddress.lookup(uri.host)
           .timeout(const Duration(seconds: 3))
@@ -86,6 +100,26 @@ class NativePlayer {
         });
       }
 
+      // V-9: Android player report goes to the Dart report queue + flush,
+      // not analytics only. V-25: session data estimate from playback.
+      if (event == 'broken line reported') {
+        final matchId = properties['match_id']?.toString();
+        final lineId = properties['line_id']?.toString();
+        await ViewerPreferences.instance.queueReport({
+          'category': 'not_opening',
+          if (matchId != null && matchId.isNotEmpty) 'matchId': matchId,
+          if (lineId != null && lineId.isNotEmpty) 'lineId': lineId,
+          'at': DateTime.now().toUtc().toIso8601String(),
+        });
+        unawaited(flushLineReports());
+      }
+      final watchedSeconds = properties['watched_seconds'];
+      if (watchedSeconds is num && watchedSeconds > 0) {
+        ViewerPreferences.instance.addSessionDataMb(estimateDataMb(
+          seconds: watchedSeconds.toInt(),
+          height: lineHeight(properties['resolution']),
+        ));
+      }
       await AnalyticsService.capture(event, properties: properties);
     });
   }
@@ -165,6 +199,23 @@ class NativePlayer {
     final file = File(
         '${Directory.systemTemp.path}/nca_sources_${DateTime.now().microsecondsSinceEpoch}.json');
     await file.writeAsString(jsonEncode(sources), flush: true);
+    // V-33: prune old token-bearing source files (keep the newest) in
+    // the background; scanning the temp dir must not delay playback.
+    unawaited(() async {
+      try {
+        final cutoff = DateTime.now().subtract(const Duration(hours: 1));
+        await for (final entity in Directory.systemTemp.list()) {
+          if (entity is File &&
+              entity.path != file.path &&
+              entity.path.contains('nca_sources_') &&
+              (await entity.stat()).modified.isBefore(cutoff)) {
+            await entity.delete();
+          }
+        }
+      } catch (error, stack) {
+        logCaughtError('sources file prune', error, stack);
+      }
+    }());
     return file.path;
   }
 
@@ -176,21 +227,20 @@ class NativePlayer {
     if (Platform.isIOS) {
       final active = _iosSources;
       final updates = _iosSourceUpdates;
-      if (_iosSessionId != sessionId ||
-          active == null ||
-          updates == null ||
-          sources.length <= active.length) {
+      if (_iosSessionId != sessionId || active == null || updates == null) {
         return;
       }
-      for (var i = 0; i < active.length; i++) {
-        final old = active[i], next = sources[i];
-        if (old['id'] != null && next['id'] != null
-            ? old['id'].toString() != next['id'].toString()
-            : old['url'] != next['url']) {
-          return;
-        }
-      }
-      active.addAll(sources.skip(active.length));
+      // V-13: identity-set merge — reordered prefix still merges new
+      // rows, existing selection/order is preserved.
+      String identity(Map<String, dynamic> row) =>
+          '${row['id'] ?? ''}|${row['url'] ?? row['stream_url'] ?? ''}'
+          '|${row['referer'] ?? ''}|${row['origin'] ?? ''}'
+          '|${row['keyId'] ?? ''}|${row['clearkeyLicenseUrl'] ?? ''}';
+      final known = active.map(identity).toSet();
+      final additions =
+          sources.where((row) => known.add(identity(row))).toList();
+      if (additions.isEmpty) return;
+      active.addAll(additions);
       updates.value += 1;
       return;
     }

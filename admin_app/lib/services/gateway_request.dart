@@ -201,6 +201,17 @@ class GatewayRequest {
         continue;
       }
 
+      // A2-19: cap response size before decoding.
+      if (response.bodyBytes.length > 32 * 1024 * 1024) {
+        if (!repeatable) {
+          throw StateError(
+            'Could not confirm the result. Refresh before trying again.',
+          );
+        }
+        onFallback?.call('gateway_response_too_large');
+        remaining();
+        continue;
+      }
       dynamic decoded;
       if (response.body.trim().isNotEmpty) {
         try {

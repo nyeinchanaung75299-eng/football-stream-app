@@ -173,6 +173,7 @@ export async function publishRepositoryTrees({
       if (!validTree(data)) throw Error('Incomplete repository metadata');
       repositories[repo] = {
         sha: data.sha,
+        fetched_at: new Date(now).toISOString(), // B2-22 per-repo stamp
         truncated: false,
         tree: data.tree
           .filter(row => row && row.type === 'blob' && typeof row.path === 'string')

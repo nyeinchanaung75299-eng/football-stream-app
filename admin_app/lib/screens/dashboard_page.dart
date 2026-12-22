@@ -1,6 +1,5 @@
 import '../theme_controller.dart';
 import 'viewer_notifications_page.dart';
-import 'active_viewers_page.dart';
 import '../services/admin_identity.dart';
 import 'highlight_matches_page.dart';
 
@@ -14,14 +13,12 @@ import '../app_theme.dart';
 import '../widgets/admin_settings_section.dart';
 import '../services/error_logging.dart';
 import '../widgets/dashboard_action_card.dart';
+import '../widgets/dashboard_tools_tab.dart';
 import '../admin_update_service.dart';
 import '../widgets/tab_swipe_region.dart';
 import '../widgets/admin_version_dialog.dart';
 import '../widgets/admin_feedback.dart';
 import 'channels_page.dart';
-import 'connected_channels_page.dart';
-import 'github_sources_page.dart';
-import 'combat_sports_page.dart';
 import 'channel_health_page.dart';
 import 'edit_live_page.dart';
 import 'fixture_import_page.dart';
@@ -33,8 +30,6 @@ import '../services/admin_web_source_cache.dart';
 import 'stream_source_picker_page.dart';
 import 'tv_schedules_page.dart';
 import 'telegram_setup_page.dart';
-import 'repository_matches_page.dart';
-import 'stream_detector_page.dart';
 import 'suppressed_source_lines_page.dart';
 import 'system_health_page.dart';
 
@@ -43,9 +38,6 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/admin_improvements.dart';
 import '../services/myanmar_time.dart';
 import 'backup_restore_page.dart';
-import 'channel_reports_page.dart';
-import 'admin_activity_page.dart';
-import 'source_sync_health_page.dart';
 
 class DashboardPage extends StatefulWidget {
   const DashboardPage({super.key});
@@ -61,6 +53,8 @@ class _DashboardPageState extends State<DashboardPage> {
   final Set<int> _visitedTabs = {0};
   int _guideRevision = 0;
   String? _summaryLine; // #24 compact one-line summary (not a Counts card)
+  // A2-9: every section that can mutate fixtures/channels/guides,
+  // so returning from it invalidates the retained guide tabs.
   static const _mutatingSections = <String>{
     'manual-match',
     'stream-servers',
@@ -72,6 +66,14 @@ class _DashboardPageState extends State<DashboardPage> {
     'livetv-sports',
     'deleted-source-lines',
     'stream-sources',
+    'pick-big-matches',
+    'highlight-matches',
+    'repository-matches',
+    'combat-sports',
+    'github-sources',
+    'backup-restore',
+    'viewer-notifications',
+    'telegram-bots',
   };
 
   @override
@@ -156,9 +158,18 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   bool _pushing = false;
-  void open(BuildContext context, Widget page, String section) {
-    if (_pushing) return; // double-tap guard (A-39)
-    _pushing = true;
+  bool _pushingNested = false;
+  void open(BuildContext context, Widget page, String section,
+      {bool allowNested = false}) {
+    // A-1: Settings is itself pushed under _pushing; its cards must
+    // still open, guarded by their own flag so double-taps are safe.
+    if (allowNested) {
+      if (_pushingNested) return;
+      _pushingNested = true;
+    } else {
+      if (_pushing) return; // double-tap guard (A-39)
+      _pushing = true;
+    }
     AnalyticsService.capture(
       'admin section opened',
       properties: {'section': section},
@@ -172,8 +183,9 @@ class _DashboardPageState extends State<DashboardPage> {
       ),
     )
         .then((_) {
-      _pushing = false;
       if (!mounted) return;
+      // A-6: summary counts may have changed on any pushed page.
+      _loadSummary();
       if (!_mutatingSections.contains(section)) return;
       // Web has explicit success callbacks for the source picker. Do not
       // evict guides simply because an Admin previewed a provider.
@@ -181,7 +193,18 @@ class _DashboardPageState extends State<DashboardPage> {
       // The editing route may have changed fixtures or channels. Evict only
       // dependent guide screens, never hold a deleted row in an Admin cache.
       _invalidateGuidesAfterEdit();
-          }),
+          })
+        // A-28: a failed push must not leave navigation locked.
+        .catchError((Object error, StackTrace stack) {
+          logCaughtError('dashboard navigation', error, stack);
+        })
+        .whenComplete(() {
+          if (allowNested) {
+            _pushingNested = false;
+          } else {
+            _pushing = false;
+          }
+        }),
     );
   }
 
@@ -200,10 +223,11 @@ class _DashboardPageState extends State<DashboardPage> {
         child: switch (index) {
           0 => _controls(context, colors),
           1 => StreamSourcePickerPage(
+              key: ValueKey('admin-sources-$_guideRevision'),
               embedded: true,
               onSourceMutated: _invalidateGuidesAfterEdit,
             ),
-          2 => _tools(context, colors),
+          2 => DashboardToolsTab(open: open, onMutated: _invalidateGuidesAfterEdit),
           3 => TvSchedulesPage(
               key: ValueKey('admin-tv-$_guideRevision'),
               embedded: true,
@@ -235,6 +259,7 @@ class _DashboardPageState extends State<DashboardPage> {
       _tab = index;
       _visitedTabs.add(index);
     });
+    if (index == 0) _loadSummary(); // A-6: fresh counts, no polling
   }
 
   static const _tabTitles = [
@@ -312,10 +337,20 @@ class _DashboardPageState extends State<DashboardPage> {
                 AdminWebSourceCache.clear();
                 TvScheduleService.invalidateShared();
               }
-              await AdminIdentity.signOut();
+              try {
+                await AdminIdentity.signOut();
+              } catch (error) {
+                // A-28: surface the failure instead of a dead tap.
+                if (mounted) {
+                  showAdminError(
+                      context, 'Sign out failed. Please retry.', error);
+                }
+                return;
+              }
               if (mounted)
                 setState(() {
                   _visitedTabs.clear();
+                  _visitedTabs.add(0);
                   _tab = 0;
                 });
             },
@@ -407,9 +442,16 @@ class _DashboardPageState extends State<DashboardPage> {
         key: const PageStorageKey('admin-controls'),
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 22),
         children: [
-          Text(
-            'Live Management',
-          style: Theme.of(context).textTheme.titleLarge
+          DashboardSectionHeading(
+            title: 'Live Management',
+            cardTitles: const [
+              'Pick Big Matches',
+              'Upload live match',
+              'Add live stream lines',
+              'Edit & Delete Live',
+              'Highlights edit & delete',
+            ],
+            style: Theme.of(context).textTheme.titleLarge
                 ?.copyWith(fontWeight: FontWeight.w900, letterSpacing: -.4),
           ),
         if (_summaryLine != null) ...[
@@ -516,6 +558,17 @@ class _DashboardPageState extends State<DashboardPage> {
             'deleted-source-lines',
           ),
           ),
+          const DashboardNoResults(cardTitles: [
+            'Pick Big Matches',
+            'Upload live match',
+            'Add live stream lines',
+            'Edit & Delete Live',
+            'Highlights edit & delete',
+            'Upload Channels',
+            'Edit & Delete Channels',
+            'Channel Health',
+            'Deleted source lines · Allow again',
+          ]),
         ],
     ),
   );
@@ -536,20 +589,27 @@ class _DashboardPageState extends State<DashboardPage> {
                   padding: const EdgeInsets.all(12),
                   children: [
           AdminSettingsSection(
+            onCacheCleared: () {
+              // A-19: remount retained tabs so they load fresh.
+              if (mounted) setState(() => _guideRevision++);
+            },
             onSystemHealth: () => open(
               settingsContext,
               const SystemHealthPage(active: true),
               'system-health',
+              allowNested: true,
             ),
             onBackupRestore: () => open(
               settingsContext,
               const BackupRestorePage(),
               'backup-restore',
+              allowNested: true,
             ),
             onNotifications: () => open(
               settingsContext,
               const ViewerNotificationsPage(),
               'viewer-notifications',
+              allowNested: true,
             ),
           ),
           DashboardActionCard(
@@ -561,6 +621,7 @@ class _DashboardPageState extends State<DashboardPage> {
                         settingsContext,
                         const TelegramSetupPage(),
                         'telegram-bots',
+                        allowNested: true,
                       ),
           ),
           const Card(
@@ -641,157 +702,10 @@ class _DashboardPageState extends State<DashboardPage> {
             ),
           ),
         )
+        .catchError((Object error, StackTrace stack) {
+          logCaughtError('dashboard settings navigation', error, stack);
+        })
         .whenComplete(() => _pushing = false);
   }
 
-  Widget _tools(BuildContext context, ColorScheme colors) => AdminMaxWidth(
-      child: ListView(
-        key: const PageStorageKey('admin-tools'),
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 22),
-        children: [
-          Text(
-            'Tools',
-          style: Theme.of(context).textTheme.titleLarge
-                ?.copyWith(fontWeight: FontWeight.w900, letterSpacing: -.4),
-          ),
-          const SizedBox(height: 8),
-          const DashboardCardSearch(),
-          const SizedBox(height: 8),
-          DashboardActionCard(
-            icon: Icons.sports_soccer_rounded,
-            title: 'Source repository matches',
-            subtitle: 'Football fixtures from source repositories (Live 2 list)',
-            iconColor: colors.primary,
-            onTap: () => open(
-              context,
-            RepositoryMatchesPage(onMutated: _invalidateGuidesAfterEdit),
-              'repository-matches',
-            ),
-          ),
-          const SizedBox(height: 8),
-          DashboardActionCard(
-            icon: Icons.sports_martial_arts_rounded,
-            title: 'Combat Sports',
-            subtitle: 'UFC, MMA, boxing and ONE events from connected sources',
-            iconColor: AppTheme.accentTeal(Theme.of(context).brightness),
-            onTap: () => open(context,const CombatSportsPage(),'combat-sports'),
-          ),
-          const SizedBox(height:8),
-          DashboardActionCard(
-            icon: Icons.hub_outlined,
-            title: 'Connected channels',
-            subtitle: 'Connected source channels (Stream Hub) to import or link',
-            iconColor: AppTheme.accentTeal(Theme.of(context).brightness),
-            onTap: () => open(
-            context,
-            const ConnectedChannelsPage(),
-            'connected-channels',
-          ),
-          ),
-          const SizedBox(height: 8),
-          DashboardActionCard(
-            icon: Icons.source_outlined,
-            title: 'GitHub Sources',
-            subtitle: 'Manage GitHub playlist repositories',
-            iconColor: colors.primary,
-            onTap: () =>
-                open(context, const GithubSourcesPage(), 'github-sources'),
-          ),
-          const SizedBox(height: 8),
-          DashboardActionCard(
-            icon: Icons.live_tv_rounded,
-            title: 'Live TV Sports',
-            subtitle: 'Sports TV channels only, from connected sources',
-            iconColor: colors.primary,
-          onTap: () => open(
-            context,
-            const ConnectedChannelsPage(sportsOnly: true),
-            'livetv-sports',
-          ),
-          ),
-          const SizedBox(height: 8),
-          DashboardActionCard(
-            icon: Icons.link_rounded,
-            title: 'Stream Detector',
-            subtitle: 'Find a playable stream URL on a web page',
-            iconColor: AppTheme.accentLime(Theme.of(context).brightness),
-          onTap: () =>
-              open(context, const StreamDetectorPage(), 'stream-detector'),
-          ),
-          const SizedBox(height: 8),
-          DashboardActionCard(
-            icon: Icons.groups_rounded,
-            title: 'Active Viewers',
-            subtitle: 'How many viewer devices were active recently',
-            iconColor: colors.primary,
-            onTap: () =>
-                open(context, const ActiveViewersPage(), 'active-viewers'),
-          ),
-          const SizedBox(height: 8),
-          DashboardActionCard(
-            icon: Icons.campaign_outlined,
-            title: 'Viewer Notifications',
-            subtitle: 'Send an announcement to viewer devices',
-            iconColor: colors.primary,
-          onTap: () => open(
-            context,
-            const ViewerNotificationsPage(),
-            'viewer-notifications',
-          ),
-          ),
-          const SizedBox(height: 8),
-          DashboardActionCard(
-            icon: Icons.monitor_heart_outlined,
-            title: 'System Health',
-            subtitle: 'Backend, source sync and delivery status',
-            iconColor: colors.primary,
-          onTap: () => open(
-            context,
-            Scaffold(
-              appBar: AppBar(title: const Text('System Health')),
-              body: const SafeArea(child: SystemHealthPage(active: true)),
-            ),
-            'system-health',
-          ),
-        ),
-        const SizedBox(height: 8),
-        DashboardActionCard(
-          icon: Icons.flag_outlined,
-          title: 'Viewer line reports',
-          subtitle: 'Most-reported broken lines first',
-          iconColor: colors.primary,
-          onTap: () =>
-              open(context, const ChannelReportsPage(), 'line-reports'),
-        ),
-        const SizedBox(height: 8),
-        DashboardActionCard(
-          icon: Icons.sync_problem_outlined,
-          title: 'Source status',
-          subtitle: 'Which sources are OK, partial or down',
-          iconColor: colors.primary,
-          onTap: () =>
-              open(context, const SourceSyncHealthPage(), 'source-status'),
-        ),
-        const SizedBox(height: 8),
-        DashboardActionCard(
-          icon: Icons.history_rounded,
-          title: 'Admin activity',
-          subtitle: 'Who changed what, most recent first',
-          iconColor: colors.primary,
-          onTap: () =>
-              open(context, const AdminActivityPage(), 'admin-activity'),
-        ),
-        const SizedBox(height: 8),
-        DashboardActionCard(
-          icon: Icons.backup_outlined,
-          title: 'Backup / Restore',
-          subtitle: 'Export channels & matches, restore as drafts',
-          iconColor: colors.primary,
-          onTap: () =>
-              open(context, const BackupRestorePage(), 'backup-restore'),
-          ),
-        ],
-    ),
-  );
 }
-

@@ -47,24 +47,38 @@ class FunctionGateway {
     _lastHealthyReadBase = null;
     _lastHealthyReadAt = null;
     _persistedLoad = null;
+    _persistedForKey = null;
   }
 
   static Future<void>? _persistedLoad;
+  static String? _persistedForKey;
   static String get _persistKey =>
       'nca_admin_gateway_route_${VpnRoute.active}';
-  static Future<void> _loadPersistedRoute() =>
-      _persistedLoad ??= () async {
-        try {
-          final prefs = await SharedPreferences.getInstance();
-          final saved = prefs.getString(_persistKey);
-          if (saved != null && _gatewayBases.contains(saved)) {
-            _lastHealthyReadBase = saved;
-            _lastHealthyReadAt = DateTime.now();
-          }
-        } catch (error) {
-          debugPrint('[gateway] persisted route load failed (${error.runtimeType})');
+  static Future<void> _loadPersistedRoute() {
+    // A2-19: reload when the VPN state (persist key) changes; a route
+    // remembered under VPN must not steer no-VPN traffic (or reverse).
+    final key = _persistKey;
+    if (_persistedLoad != null && _persistedForKey == key) {
+      return _persistedLoad!;
+    }
+    _persistedForKey = key;
+    _lastHealthyReadBase = null;
+    _lastHealthyReadAt = null;
+    return _persistedLoad = () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final saved = prefs.getString(key);
+        if (_persistedForKey == key &&
+            saved != null &&
+            _gatewayBases.contains(saved)) {
+          _lastHealthyReadBase = saved;
+          _lastHealthyReadAt = DateTime.now();
         }
-      }();
+      } catch (error) {
+        debugPrint('[gateway] persisted route load failed (${error.runtimeType})');
+      }
+    }();
+  }
   static void _persistRoute(String base) {
     unawaited(() async {
       try {
@@ -94,6 +108,10 @@ class FunctionGateway {
 
   static Future<dynamic> invoke(String functionName,
       {Object? body, bool avoidVercel = false}) async {
+    // A2-19: refuse oversized request bodies before spending a route.
+    if (body != null && utf8.encode(jsonEncode(body)).length > 4 * 1024 * 1024) {
+      throw StateError('Request is too large to send.');
+    }
     final client = Supabase.instance.client;
     final token = await AdminIdentity.accessToken();
     final elapsed = Stopwatch()..start();

@@ -39,6 +39,21 @@ def check(apps: list[str], notes_env: str | None, version_overrides: dict | None
             )
         else:
             print(f"OK: {app} {version} has a CHANGELOG entry")
+            # Q2-22: the entry must be the newest for that app and
+            # greater than the previous entry -- an old version's
+            # changelog heading must not pass a stale publish.
+            headings = re.findall(
+                rf"^## .*\b{app.capitalize()}\s+(\d+\.\d+\.\d+)",
+                changelog, re.M | re.I)
+            def key(v): return tuple(int(x) for x in v.split("."))
+            if headings and key(headings[0]) != key(version):
+                problems.append(
+                    f"CHANGELOG newest {app} entry is {headings[0]}, "
+                    f"not publishing version {version} (Q2-22)")
+            elif len(headings) > 1 and key(version) <= key(headings[1]):
+                problems.append(
+                    f"{app} version {version} does not increase over "
+                    f"previous CHANGELOG entry {headings[1]} (Q2-22)")
     if notes_env:
         notes = os.environ.get(notes_env, "").strip()
         if len(notes) < 10:

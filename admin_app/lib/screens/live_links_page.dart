@@ -3,6 +3,8 @@ import 'bulk_match_lines_page.dart';
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
+
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
@@ -66,6 +68,11 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
       keyId.text.trim().isNotEmpty ||
       keyData.text.trim().isNotEmpty ||
       serverName.text != 'Server 1';
+  // A2-11: ClearKey secrets are never kept in the per-match draft
+  // cache; switching matches drops them and they must be re-entered.
+  Map<String, String> _draftWithoutSecrets(Map<String, String> draft) =>
+      {...draft, 'kid': '', 'key': ''};
+
   void _restoreDraft(Map<String, String> value) {
     serverName.text = value['name'] ?? 'Server 1';
     link.text = value['url'] ?? '';
@@ -156,6 +163,8 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
 
   @override
   void dispose() {
+    _drafts.clear();
+    _pendingLineIds.clear();
     for (final controller in [
       serverName,
       link,
@@ -188,14 +197,21 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
 
   void selectMatch(String? value) {
     setState(() {
-      final unassigned = matchId == null && _hasDraft ? _draft : null;
+      final unassigned =
+          matchId == null && _hasDraft ? _draftWithoutSecrets(_draft) : null;
       final channel = matchId == null ? selectedChannel : null;
-      if (matchId != null) _drafts[matchId!] = _draft;
+      if (matchId != null) {
+        _drafts[matchId!] = _draftWithoutSecrets(_draft);
+      }
       matchId = value;
       _restoreDraft(value == null ? {} : (_drafts[value] ?? unassigned ?? {}));
       if (channel != null && value != null) {
         selectedChannel = channel;
         selectedChannelName = channel.displayLabel;
+        // Draft restore strips secrets; reapply the channel's own
+        // ClearKey pair so Add-to-match does not save a keyless DASH.
+        keyId.text = channel.keyId;
+        keyData.text = channel.keyData;
       }
       _linksFuture = value == null ? null : _startLinksLoad();
       _epgFuture = value == null ? null : _loadEpg(value);
@@ -546,7 +562,9 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
         'send_notification': false,
         'is_active': true,
       };
-      final identity = jsonEncode(payload);
+      // Hash the identity: the map key must not retain key_data.
+      final identity =
+          sha256.convert(utf8.encode(jsonEncode(payload))).toString();
       final requestId = _pendingLineIds.putIfAbsent(identity, () => const Uuid().v4());
       await Supabase.instance.client.from('stream_links').upsert(
         {...payload, 'id': requestId}, onConflict: 'id', ignoreDuplicates: true,

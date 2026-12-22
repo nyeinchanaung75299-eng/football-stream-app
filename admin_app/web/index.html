@@ -89,6 +89,8 @@
       document.documentElement.lang = 'my';
       message.textContent = 'Admin website ဖွင့်နေပါတယ်…';
       button.textContent = 'ပြန်စမ်းမယ်';
+      var detail = document.getElementById('nca-startup-detail');
+      if (detail) detail.textContent = 'လုံခြုံသော Admin login';
     }
     // W3-33: feature-detect up front instead of an endless spinner.
     var webgl = false;
@@ -103,7 +105,7 @@
     }
     button.addEventListener('click', async function () {
       button.disabled = true;
-      message.textContent = 'Retrying Admin website…';
+      message.textContent = burmese ? 'Admin website ပြန်ဖွင့်နေပါတယ်…' : 'Retrying Admin website…';
       // W-51: cache-busting retry that also drops any service worker /
       // Cache Storage, so a stale bundle cannot loop.
       try {
@@ -133,22 +135,30 @@
     // flutter-view with children is not proof of paint; removing then
     // can flash a blank page on slow devices.
     window.ncaAdminBootFail = function () {
-      warn('The Admin web engine could not load. Check your connection and retry.');
+      warn(burmese
+        ? 'Admin web engine ဖွင့်လို့မရပါ။ အင်တာနက်စစ်ပြီး ပြန်စမ်းပါ။'
+        : 'The Admin web engine could not load. Check your connection and retry.');
     };
     window.addEventListener('error', function (event) {
       if (completed) return;
       var filename = String(event.filename || (event.target && event.target.src) || '');
       if (/flutter_bootstrap\.js|main\.dart\.js|canvaskit|skwasm/i.test(filename)) {
-        warn('The Admin web engine could not load. Check your connection and retry.');
+        warn(burmese
+          ? 'Admin web engine ဖွင့်လို့မရပါ။ အင်တာနက်စစ်ပြီး ပြန်စမ်းပါ။'
+          : 'The Admin web engine could not load. Check your connection and retry.');
       }
     }, true);
     setTimeout(function () {
       if (completed) return;
-      warn('Still loading. A weak connection may delay the Admin web engine. You can retry.');
+      warn(burmese
+        ? 'ဖွင့်နေဆဲပါ။ အင်တာနက်နှေးလျှင် Admin web engine ကြာနိုင်ပါတယ်။ ပြန်စမ်းနိုင်ပါတယ်။'
+        : 'Still loading. A weak connection may delay the Admin web engine. You can retry.');
     }, 12000);
     setTimeout(function () {
       if (completed) return;
-      warn('Loading is taking longer than expected. You can retry this page.');
+      warn(burmese
+        ? 'ဖွင့်တာ မျှော်လင့်ထားသည်ထက် ကြာနေပါတယ်။ ဒီ page ကို ပြန်စမ်းနိုင်ပါတယ်။'
+        : 'Loading is taking longer than expected. You can retry this page.');
     }, 30000);
   })();
   </script>

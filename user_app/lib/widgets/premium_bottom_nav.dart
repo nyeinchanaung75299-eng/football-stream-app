@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../disabled_sources_bridge.dart';
 import '../viewer_language.dart';
+import '../viewer_navigation.dart';
 
 /// Viewer-18: set by the tab shell when it renders a NavigationRail on
 /// wide layouts, so pages hide their bottom nav only in that case (a
@@ -71,6 +73,21 @@ class PremiumBottomNav extends StatelessWidget {
       return const SizedBox.shrink();
     }
     final colors = Theme.of(context).colorScheme;
+    // V-36: kill-switched source tabs are hidden (Live always stays).
+    return ValueListenableBuilder<Set<String>>(
+      valueListenable: disabledSources,
+      builder: (context, disabled, _) {
+        final enabled = [
+          for (var i = 0; i < _navItems.length; i++)
+            if (i == 0 || !disabled.contains(viewerSourceTabs[i])) i,
+        ];
+        return _buildNav(context, colors, enabled);
+      },
+    );
+  }
+
+  Widget _buildNav(BuildContext context, ColorScheme colors,
+      List<int> enabled) {
     // Grow with large text instead of clipping/shrinking labels (V29).
     final textScale = MediaQuery.textScalerOf(context).scale(11) / 11;
     final navHeight = (64 * textScale.clamp(1.0, 1.35)).toDouble();
@@ -81,7 +98,8 @@ class PremiumBottomNav extends StatelessWidget {
         child: SizedBox(
           height: navHeight,
           child: Row(
-            children: List.generate(_navItems.length, (index) {
+            children: List.generate(enabled.length, (position) {
+              final index = enabled[position];
               final item = _navItems[index];
               final selected = selectedIndex == index;
               final color =
@@ -166,12 +184,21 @@ class PremiumNavigationRail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return NavigationRail(
-      selectedIndex: selectedIndex,
-      onDestinationSelected: onSelected,
-      labelType: NavigationRailLabelType.all,
-      destinations: [
-        for (var i = 0; i < _navItems.length; i++)
+    return ValueListenableBuilder<Set<String>>(
+      valueListenable: disabledSources,
+      builder: (context, disabled, _) {
+        final enabled = [
+          for (var i = 0; i < _navItems.length; i++)
+            if (i == 0 || !disabled.contains(viewerSourceTabs[i])) i,
+        ];
+        final selectedPosition = enabled.indexOf(selectedIndex);
+        return NavigationRail(
+          selectedIndex: selectedPosition < 0 ? 0 : selectedPosition,
+          onDestinationSelected: (position) =>
+              onSelected(enabled[position]),
+          labelType: NavigationRailLabelType.all,
+          destinations: [
+            for (final i in enabled)
           NavigationRailDestination(
             icon: Icon(_navItems[i].icon),
             selectedIcon: Icon(_navItems[i].selected),
@@ -182,7 +209,9 @@ class PremiumNavigationRail extends StatelessWidget {
                   context, _navItems[i].label, _navItems[i].burmese)),
             ),
           ),
-      ],
+          ],
+        );
+      },
     );
   }
 }

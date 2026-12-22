@@ -75,7 +75,7 @@ def executable_steps(text):
     if current is not None:
         steps.append(current)
     for lines in steps:
-        body = "\n".join(l for l in lines if not l.strip().startswith("#"))
+        body = "\n".join(line for line in lines if not line.strip().startswith("#"))
         yield body, "continue-on-error: true" in body
 PR_TRIGGER_WORKFLOWS = (
     "deploy-web.yml",
@@ -91,10 +91,20 @@ def problems() -> tuple[list[str], list[str]]:
     files = {p.name: p.read_text(encoding="utf-8") for p in WORKFLOWS.glob("*.yml")}
     # Guards invoked through `make quality-guards` count as wired when a
     # workflow calls that target (Q2-34 local/CI parity).
-    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    # Q-5: Makefile comments do not count as wiring; only recipe lines.
+    makefile = "\n".join(
+        line for line in (ROOT / "Makefile").read_text(encoding="utf-8").splitlines()
+        if line.startswith("\t") and not line.strip().startswith("#")
+    )
     # Q3-5: executable text only -- comments and paths: do not count.
     step_bodies = [body for text in files.values() for body, _ in executable_steps(text)]
-    everything = ("\n".join(step_bodies) + "\n" + makefile).lower()
+    # Q-5: an `echo check_docs` line is not a gate; drop echo/printf
+    # lines before marker matching.
+    executing = "\n".join(
+        line for body in step_bodies for line in body.splitlines()
+        if not line.strip().startswith(("echo ", "printf ", "#"))
+    )
+    everything = (executing + "\n" + makefile).lower()
     if "make quality-guards" not in everything:
         found.append("no workflow calls `make quality-guards`")
     for marker in REQUIRED_GATE_MARKERS:
@@ -107,8 +117,11 @@ def problems() -> tuple[list[str], list[str]]:
                     if marker in body.lower():
                         found.append(f"blocking gate {marker!r} is in a continue-on-error step")
     for name in PACKAGES_PATH_WORKFLOWS:
-        if "packages/" not in files.get(name, ""):
-            found.append(f"{name}: packages/** missing from trigger paths (Q3-1)")
+        # Q-5: packages/ must appear in the trigger (on:) section,
+        # not merely anywhere (comment/step) in the file.
+        trigger = files.get(name, "").split("\njobs:")[0]
+        if "packages/" not in trigger:
+            found.append(f"{name}: packages/** missing from trigger paths (Q3-1/Q-5)")
     verify_text = files.get("verify-apps.yml", "")
     if verify_text.count("packages/") < 2:
         found.append("Verify Apps changes-detection does not cover packages/ for both apps (Q3-1)")
@@ -149,6 +162,20 @@ def problems() -> tuple[list[str], list[str]]:
             found.append(f"{name}: no explicit permissions block")
         if "timeout-minutes:" not in text:
             found.append(f"{name}: no job timeout (Q2-27)")
+        # Q-5: every job (not just one) needs a timeout. Jobs are the
+        # 2-space keys under `jobs:`; reusable/matrix jobs included.
+        jobs_section = text.split("\njobs:", 1)[1] if "\njobs:" in text else ""
+        job_blocks = re.split(r"(?m)^  [\w-]+:\s*$", jobs_section)[1:]
+        for block in job_blocks:
+            if "timeout-minutes:" not in block and "uses:" not in block.split("steps:")[0]:
+                found.append(f"{name}: a job has no timeout-minutes (Q-5)")
+                break
+        # Q-22: artifact retention ceiling (symbols/SBOM 30d was the
+        # longest; cap at 14d so storage cannot creep back).
+        for match in re.finditer(r"retention-days:\s*(\d+)", text):
+            if int(match.group(1)) > 14:
+                found.append(
+                    f"{name}: retention-days {match.group(1)} > 14 ceiling (Q-22)")
         if "pull_request:" in text and "concurrency:" not in text:
             found.append(f"{name}: PR workflow without concurrency (Q3-12)")
         if '"master"' in text or "'master'" in text or "[master]" in text:
@@ -187,9 +214,9 @@ def problems() -> tuple[list[str], list[str]]:
                 found.append(
                     f"{name}: timeout-minutes {match.group(1)} > 45 ceiling (Q3-30)"
                 )
-    if inline_python > 8:
+    if inline_python > 4:
         found.append(
-            f"inline Python in workflows = {inline_python} (ceiling 8, Q3-28); "
+            f"inline Python in workflows = {inline_python} (ceiling 4, Q3-28/Q-13); "
             "extract to scripts/ with a test"
         )
     # Q3-4 ratchet: non-blocking steps may only shrink. Ceiling is the
@@ -225,6 +252,40 @@ def problems() -> tuple[list[str], list[str]]:
                 f"branch-protection context {context!r} is not a workflow "
                 "job name; it would never report"
             )
+    # Q-3: non-blocking scanner/format gates have a hard deadline;
+    # after 2027-01-31 any remaining continue-on-error in the
+    # security/verify workflows fails instead of drifting forever.
+    import datetime
+    if datetime.date.today() > datetime.date(2027, 1, 31):
+        for name in ("security-scan.yml", "verify-apps.yml"):
+            if "continue-on-error: true" in files.get(name, ""):
+                found.append(
+                    f"{name}: continue-on-error past 2027-01-31 deadline (Q-3)")
+    # Q2-8: every feed-branch writer shares the feed-writers group
+    # (or the release group for APK publish) so pending runs queue
+    # instead of racing; a new writer without the group fails here.
+    feed_writers = ("sync-public-feed.yml", "sync-channel-epg.yml",
+                    "sync-repository-trees.yml", "project-source-backup.yml")
+    for name in feed_writers:
+        if "group: feed-writers" not in files.get(name, ""):
+            found.append(f"{name}: not in feed-writers concurrency group (Q2-8)")
+    # Q2-3/Q-4: workflows must trigger on the shared/helper scripts
+    # their jobs execute (spot-checked high-risk pairs).
+    trigger_requirements = {
+        "verify-apps.yml": ("scripts/", "Makefile"),
+        "build-apks.yml": ("scripts/version_code.py", "scripts/ci_retry_gradle_429.sh",
+                           ".github/actions/"),
+        "deploy-cloudflare-public-api.yml": ("supabase/functions/_shared/",),
+        "verify-customer-backup.yml": ("scripts/customer_", "packages/"),
+    }
+    for name, needles in trigger_requirements.items():
+        trigger = files.get(name, "").split("\njobs:")[0]
+        # verify-apps detects surfaces in-job, so search whole file there.
+        haystack = files.get(name, "") if name == "verify-apps.yml" else trigger
+        for needle in needles:
+            if needle not in haystack:
+                found.append(
+                    f"{name}: trigger/detection missing {needle} (Q2-3/Q-4)")
     return found, warnings
 
 

@@ -3,7 +3,10 @@ import 'dart:js_interop';
 
 import 'package:flutter/material.dart';
 
+import 'dart:convert' as convert;
+
 import 'viewer_language.dart';
+import 'viewer_preferences.dart';
 
 @JS('window.location.assign')
 external void _navigateTopLevel(JSString url);
@@ -23,6 +26,9 @@ external void _openFootballPlayer(
   JSString matchId,
   JSString sessionId,
   JSNumber watchTappedAtMs,
+  JSNumber startPositionSeconds,
+  JSString scoreLabel,
+  JSString prefsJson,
 );
 
 @JS('updateFootballPlayerSources')
@@ -36,7 +42,15 @@ external void _prewarmFootballPlayer(JSString sourcesJson);
 
 class NativePlayer {
   static void openExternalPage(String url) {
-    _openExternalTab(url.toJS, '_blank'.toJS, 'noopener,noreferrer'.toJS);
+    // V2-24: https allowlist validation (was dead/unvalidated).
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      return;
+    }
+    _openExternalTab(uri.toString().toJS, '_blank'.toJS, 'noopener,noreferrer'.toJS);
   }
 
   static void prewarm({required List<Map<String, dynamic>> sources}) {
@@ -92,7 +106,11 @@ class NativePlayer {
         final destinationHost =
             Uri.tryParse(destination)?.host.toLowerCase() ?? '';
         // Viewer-31: warn before leaving the app; never navigate silently.
-        if (context != null && context.mounted) {
+        // V2-26: no context = no silent top-level navigation.
+        if (context == null || !context.mounted) {
+          throw StateError('This line needs confirmation before opening.');
+        }
+        {
           final open = await showDialog<bool>(
             context: context,
             builder: (dialogContext) => AlertDialog(
@@ -126,6 +144,7 @@ class NativePlayer {
       }
     }
 
+    final prefs = ViewerPreferences.instance;
     _openFootballPlayer(
       jsonEncode(sources).toJS,
       selectedIndex.toJS,
@@ -133,6 +152,16 @@ class NativePlayer {
       (matchId ?? '').toJS,
       (sessionId ?? '').toJS,
       (watchTappedAtMs ?? 0).toJS,
+      startPositionSeconds.toJS,
+      (scoreLabel ?? '').toJS,
+      // V-15/V2-25: Dart preferences reach the web player.
+      convert.jsonEncode({
+        'dataSaver': prefs.dataSaver,
+        'wifiOnlyHd': prefs.wifiOnlyHd,
+        'backgroundPlay': prefs.backgroundPlay,
+        'sleepTimerMinutes': prefs.sleepTimerMinutes,
+        'statsForNerds': prefs.statsForNerds,
+      }).toJS,
     );
   }
 

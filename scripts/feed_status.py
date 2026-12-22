@@ -12,7 +12,7 @@ Usage: feed_status.py <public_dir> <success_dir>
 """
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 SOURCES = ("soco", "yyzb", "fawa", "cola")
@@ -21,18 +21,22 @@ SOURCES = ("soco", "yyzb", "fawa", "cola")
 def parse(value):
     try:
         parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
     except (TypeError, ValueError):
         return None
 
 
 def stale(value, now, minutes):
     parsed = parse(value)
-    return parsed is None or (now - parsed).total_seconds() > minutes * 60
+    if parsed is None:
+        return True
+    age = (now - parsed).total_seconds()
+    # B2-33: future/invalid heartbeat is stale, not fresh forever.
+    return age < -300 or age > minutes * 60
 
 
 def update(public: Path, success_dir: Path, now=None) -> list[str]:
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     written = []
     status_path = public / "status.json"
     try:

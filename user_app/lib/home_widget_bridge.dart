@@ -130,13 +130,13 @@ class HomeWidgetBridge {
     );
     final signature = '${text.title}|${text.subtitle}|${text.matchId}';
     if (signature == _lastSignature) return;
-    _lastSignature = signature;
     try {
       await _channel.invokeMethod<void>('update', {
         'title': text.title,
         'subtitle': text.subtitle,
         'matchId': text.matchId,
       });
+      _lastSignature = signature; // V2-31: only after success
     } on PlatformException {
       // Android-only feature; ignore elsewhere.
     } on MissingPluginException {

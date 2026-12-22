@@ -25,15 +25,23 @@ export async function probeStreamFirstChunk(url, {
     validateUrl = validateUrl || publicSourceUrl; // B3-40 null cannot disable validation
     if (validateUrl) {
       let target = validateUrl(String(url));
+      let hopHeaders = headers;
       for (let hop = 0; target && hop < 4; hop++) {
         response = await fetch(target.href, {
-          method: "GET", headers, redirect: "manual", signal: controller.signal,
+          method: "GET", headers: hopHeaders, redirect: "manual", signal: controller.signal,
         });
         if (![301, 302, 303, 307, 308].includes(response.status)) break;
         const location = response.headers.get("Location");
         await response.body?.cancel();
         response = undefined;
-        target = location ? validateUrl(new URL(location, target).href) : null;
+        const next = location ? validateUrl(new URL(location, target).href) : null;
+        // B-30: Referer/Origin never follow a cross-origin redirect.
+        if (next && next.origin !== target.origin) {
+          hopHeaders = { ...hopHeaders };
+          for (const name of Object.keys(hopHeaders))
+            if (/^(referer|referrer|origin)$/i.test(name)) delete hopHeaders[name];
+        }
+        target = next;
       }
       if (!response) throw new Error("The media address or redirect is unavailable.");
     } else {

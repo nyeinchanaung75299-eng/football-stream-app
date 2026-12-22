@@ -52,7 +52,8 @@ class LineSharePayload {
             '${pair.value}: ${line[pair.key]}',
       ].join('\n');
 
-  bool get hasSecrets => hasKeys;
+  // A2-25: one secret definition — keys AND headers.
+  bool get hasSecrets => containsSecrets;
 
   // T3-6: masked preview hides URL host/path and headers too, not
   // only DRM keys.

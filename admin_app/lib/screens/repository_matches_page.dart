@@ -2,7 +2,6 @@ import 'dart:async';
 import '../services/error_logging.dart';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../services/connected_channel_source.dart';
@@ -112,7 +111,7 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
     setState(() => working = true);
     try {
       final result = await source.request('sync');
-      if (kIsWeb) widget.onMutated?.call();
+      widget.onMutated?.call(); // A2-23: invalidate on every platform
       {
         refresh();
         if (result['busy'] == true) {
@@ -245,14 +244,9 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
               return const Center(child: CircularProgressIndicator());
             final data = snapshot.data!;
             final state = data['state'] is Map ? data['state'] as Map : const {};
+            // A2-23: server already orders by kickoff/name/id across
+            // pages; a page-local re-sort only scrambles that order.
             final allRows = (data['entries'] as List? ?? const []).whereType<Map>().toList();
-            allRows.sort(
-              (a, b) => ((a['event_meta'] as Map?)?['kickoff_at']?.toString() ??
-                      '9999')
-                  .compareTo(
-                (b['event_meta'] as Map?)?['kickoff_at']?.toString() ?? '9999',
-              ),
-            );
             final rows =
                 AdminSubPaging.slice(allRows, page, pageSize, _backendPageSize);
             return Column(
@@ -294,7 +288,7 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
                           try {
                             await source
                                 .request('settings', {'enabled': value});
-                            if (kIsWeb) widget.onMutated?.call();
+                            widget.onMutated?.call();
                             refresh();
                           } catch (error, stack) {
                             logCaughtError('repository matches page', error, stack);

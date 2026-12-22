@@ -2,13 +2,16 @@ import { verifyAdminSession } from "./admin_session.mjs";
 import { readLimitedJson } from "./limited_body.mjs";
 import { telegramApiFetch } from "./telegram_api.mjs";
 import { allowRate, clientIp } from "./rate_limit.mjs";
+import { parseAdminIds, mapBounded } from "./telegram_shared.mjs";
 // Telegram webhook registration. Only a verified NCA Supabase Admin can trigger it.
 import { BOT_COMMANDS, BOT_COMMANDS_MY } from "./telegram_bot_commands.mjs";
 // Secrets are read from the Edge Function's private environment, never from the client.
 const DEFAULT_WEB_ORIGIN = "https://nyeinchanaung75299-eng.github.io";
-const targets = [
-  { label: "Viewer", name: "NCAFootballViewer_bot", slug: "telegram-viewer", token: "TG_VIEWER_BOT_TOKEN", secret: "TG_VIEWER_WEBHOOK_SECRET" },
-  { label: "Admin", name: "NCAPrivate_bot", slug: "telegram-admin", token: "TG_ADMIN_BOT_TOKEN", secret: "TG_ADMIN_WEBHOOK_SECRET" },
+// T-13: expected username from env (rename = set TG_*_BOT_USERNAME +
+// rerun Connect, no code edit); hardcoded names are only the default.
+const targetsFor = (env) => [
+  { label: "Viewer", name: env.TG_VIEWER_BOT_USERNAME || "NCAFootballViewer_bot", slug: "telegram-viewer", token: "TG_VIEWER_BOT_TOKEN", secret: "TG_VIEWER_WEBHOOK_SECRET" },
+  { label: "Admin", name: env.TG_ADMIN_BOT_USERNAME || "NCAPrivate_bot", slug: "telegram-admin", token: "TG_ADMIN_BOT_TOKEN", secret: "TG_ADMIN_WEBHOOK_SECRET" },
 ];
 // T12: CORS origin is configurable; the webhook project is derived from
 // SUPABASE_URL below, never hardcoded, so a staging/customer deploy cannot
@@ -24,6 +27,7 @@ const validWebhookSecret = v => typeof v === "string" && /^[A-Za-z0-9_-]{32,128}
 
 
 export function createTelegramConnect(env, fetcher = fetch) {
+  const targets = targetsFor(env);
   const headers = makeHeaders(env);
   const output = (value, status = 200) => Response.json(value, { status, headers });
   async function telegram(token, method, body) {
@@ -48,6 +52,11 @@ export function createTelegramConnect(env, fetcher = fetch) {
     const auth = req.headers.get("Authorization") || "";
     if (!/^Bearer \S+$/.test(auth)) return output({ error: "Admin session required" }, 401);
 
+    // T-2: pre-auth IP bucket BEFORE the session RPC, so fake-Bearer
+    // floods cannot burn Supabase session checks unboundedly.
+    if (!allowRate("telegram-connect-preauth", clientIp(req), 20)) {
+      return output({ error: "Too many connect attempts. Try again in a minute." }, 429);
+    }
     const verified = await verifyAdminSession({
       authorization: auth, base: backend, key: apiKey, fetcher,
     });
@@ -59,7 +68,8 @@ export function createTelegramConnect(env, fetcher = fetch) {
 
     // T12: manual connect is rare; cap it so it cannot be used to churn
     // webhook registrations (also bounds Vercel-relay fallback use).
-    if (!allowRate("telegram-connect", clientIp(req), 5)) {
+    if (!allowRate("telegram-connect", clientIp(req), 5) ||
+        !allowRate("telegram-connect-actor", String(verified.actorId || "unknown"), 5)) {
       return output({ error: "Too many connect attempts. Try again in a minute." }, 429);
     }
     const projectRef = backend.match(/^https:\/\/([a-z0-9-]+)\.supabase\.co$/)?.[1];
@@ -83,11 +93,37 @@ export function createTelegramConnect(env, fetcher = fetch) {
 
     // T3-17: verify + register both bots in parallel; sequential calls
     // could exceed the Admin gateway deadline on slow networks.
-    const adminIds = (env.TG_ADMIN_USER_IDS || "").split(",")
-      .map(x => x.trim()).filter(Boolean);
-    // T3-18: allowlist entries must be numeric Telegram user IDs.
-    const adminAllowlistConfigured =
-      adminIds.length > 0 && adminIds.every(id => /^\d+$/.test(id));
+    // T2-14/T-20: canonical (leading zeros stripped) + deduped IDs.
+    const parsedAdmin = parseAdminIds(env.TG_ADMIN_USER_IDS);
+    const adminIds = parsedAdmin.ids;
+    const adminAllowlistConfigured = parsedAdmin.valid;
+    // T-22: status-only check (no setWebhook) for the setup page.
+    let requestBody = null;
+    try { requestBody = await readLimitedJson(req.clone(), { limit: 4096, fallback: null }); } catch (_) {}
+    if (requestBody?.action === "status") {
+      const bots = await Promise.all(targets.map(async (target) => {
+        try {
+          const [who, status] = await Promise.all([
+            telegram(env[target.token], "getMe"),
+            telegram(env[target.token], "getWebhookInfo"),
+          ]);
+          const url = backend + "/functions/v1/" + target.slug;
+          return { bot: target.label, username: who?.username || null,
+            connected: status?.url === url,
+            webhook_url_ok: status?.url === url,
+            pending_update_count: Number(status?.pending_update_count || 0),
+            last_error: status?.last_error_message ? "present" : null,
+            allowed_updates: Array.isArray(status?.allowed_updates)
+              ? status.allowed_updates : null, stage: "status" };
+        } catch (_) {
+          return { bot: target.label, username: null, connected: false,
+            webhook_url_ok: false, stage: "status" };
+        }
+      }));
+      return output({ bots, connected: bots.every(b => b.connected),
+        status_only: true });
+    }
+    const connectStartedAt = Math.floor(Date.now() / 1000);
     const verifiedBots = await Promise.allSettled(targets.map(async (target) => {
       const who = await telegram(env[target.token], "getMe");
       if (who?.username?.toLowerCase() !== target.name.toLowerCase())
@@ -113,7 +149,7 @@ export function createTelegramConnect(env, fetcher = fetch) {
           allowed_updates: target.label === "Viewer"
             ? ["message", "callback_query", "my_chat_member", "inline_query"]
             : ["message", "callback_query", "my_chat_member"],
-          drop_pending_updates: false, max_connections: 4,
+          drop_pending_updates: false, max_connections: 10, // T-7
         });
         stage = "setMyCommands";
         // NEW-T6: delete every enumerable stale scope (broad scopes and
@@ -121,12 +157,15 @@ export function createTelegramConnect(env, fetcher = fetch) {
         // precedence), not just all_private_chats/default. A removed
         // admin's per-chat scope cannot be enumerated via the Bot API;
         // the handler allowlist remains the security boundary (docs).
+        // T-19/T2-15: surface delete failures as warnings; clear the
+        // language variants Telegram users here plausibly carry.
+        const scopeWarnings = [];
         const deleteScopes = async (scopes) => {
           await Promise.all(scopes.flatMap(scope =>
-            [undefined, "my", "en"].map(language_code =>
+            [undefined, "my", "en", "en-GB", "en-US"].map(language_code =>
               telegram(env[target.token], "deleteMyCommands", {
                 scope, ...(language_code ? { language_code } : {}),
-              }).catch(() => {}))));
+              }).catch(() => { scopeWarnings.push("deleteMyCommands"); }))));
         };
         if (target.label === "Admin") {
           await deleteScopes([
@@ -134,7 +173,7 @@ export function createTelegramConnect(env, fetcher = fetch) {
             { type: "all_group_chats" },
             { type: "all_chat_administrators" },
           ]);
-          for (const id of adminIds.filter(x => /^\d+$/.test(x)).slice(0, 20)) {
+          await mapBounded(adminIds.slice(0, 20), 4, async (id) => {
             await deleteScopes([
               { type: "chat_administrators", chat_id: Number(id) },
             ]);
@@ -142,12 +181,12 @@ export function createTelegramConnect(env, fetcher = fetch) {
               await telegram(env[target.token], "deleteMyCommands", {
                 scope: { type: "chat", chat_id: Number(id) },
                 language_code,
-              }).catch(() => {});
+              }).catch(() => { scopeWarnings.push("deleteMyCommands"); });
             await telegram(env[target.token], "setMyCommands", {
               commands: BOT_COMMANDS.admin,
               scope: { type: "chat", chat_id: Number(id) },
             });
-          }
+          });
         } else {
           await deleteScopes([
             { type: "all_private_chats" }, { type: "all_group_chats" },
@@ -155,7 +194,7 @@ export function createTelegramConnect(env, fetcher = fetch) {
           ]);
           await telegram(env[target.token], "deleteMyCommands", {
             scope: { type: "default" }, language_code: "en",
-          }).catch(() => {});
+          }).catch(() => { scopeWarnings.push("deleteMyCommands"); });
           await telegram(env[target.token], "setMyCommands", {
             commands: BOT_COMMANDS.viewer, scope: { type: "default" },
           });
@@ -172,8 +211,12 @@ export function createTelegramConnect(env, fetcher = fetch) {
         stage = "getWebhookInfo";
         const status = await telegram(env[target.token], "getWebhookInfo");
         const webhookOk = status?.url === url;
+        // T-19: a last_error from BEFORE this connect is stale history,
+        // not a current failure.
+        const lastErrorAt = Number(status?.last_error_date || 0);
         const lastError = typeof status?.last_error_message === "string" &&
-          status.last_error_message ? "present" : null;
+          status.last_error_message && lastErrorAt >= connectStartedAt
+          ? "present" : null;
         const allowlistOk = target.label !== "Admin" || adminAllowlistConfigured;
         return {
           bot: target.label, username,
@@ -182,12 +225,12 @@ export function createTelegramConnect(env, fetcher = fetch) {
           webhook_url_ok: webhookOk,
           pending_update_count: Number(status?.pending_update_count || 0),
           last_error: lastError, stage: "done",
+          ...(scopeWarnings.length
+            ? { warnings: [...new Set(scopeWarnings)] } : {}),
           ...(target.label === "Admin"
             ? { admin_allowlist_configured: adminAllowlistConfigured,
-                admin_command_chats:
-                  Math.min(20, adminIds.filter(x => /^\d+$/.test(x)).length),
-                admin_command_scope_truncated:
-                  adminIds.filter(x => /^\d+$/.test(x)).length > 20 } : {}),
+                admin_command_chats: Math.min(20, adminIds.length),
+                admin_command_scope_truncated: adminIds.length > 20 } : {}),
         };
       } catch {
         return { bot: target.label, username, connected: false,
@@ -196,6 +239,7 @@ export function createTelegramConnect(env, fetcher = fetch) {
     }));
     // T12/T32: audit trail without secrets (bot labels + outcomes only).
     console.log(JSON.stringify({ event: "telegram_connect",
+      actor_id: verified.actorId || null,
       bots: results.map(r => ({ bot: r.bot, connected: r.connected })) }));
     return output({ bots: results, connected: results.every(r => r.connected) },
       results.every(r => r.connected) ? 200 : 502);

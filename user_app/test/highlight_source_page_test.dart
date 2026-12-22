@@ -9,7 +9,8 @@ import 'package:football_viewer/widgets/premium_match_card.dart';
 class FakeHighlights extends PublicHighlightsService {
   @override
   Future<HighlightsPage> search(int offset,
-          {String query = '', String? league, bool todayOnly = false}) async =>
+          {String query = '', String? league, bool todayOnly = false,
+          DateTime? deadlineOverride}) async =>
       (rows: await list(offset), serverFiltered: false);
 
   @override
@@ -31,7 +32,8 @@ class PaginatedHighlights extends PublicHighlightsService {
 
   @override
   Future<HighlightsPage> search(int offset,
-          {String query = '', String? league, bool todayOnly = false}) async =>
+          {String query = '', String? league, bool todayOnly = false,
+          DateTime? deadlineOverride}) async =>
       (rows: await list(offset), serverFiltered: false);
 
   @override

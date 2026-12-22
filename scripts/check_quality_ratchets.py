@@ -158,6 +158,28 @@ def metrics():
             for p in sorted((ROOT / "scripts").glob("test_*.mjs"))
         ),
         "https_literals_outside_endpoints": https,
+        # Q-11: scope gaps closed -- web player/shell silent catches,
+        # Dart source-text asserts, JS https literals now ratcheted
+        # at measured ceilings (2026-12-22); only shrink.
+        "silent_catch_web": count(
+            r"catch\s*\([^)]*\)\s*\{\s*\}|catch\s*\(\s*_\s*\)",
+            [ROOT / "user_app/web/player.js", ROOT / "user_app/web/shell.js"],
+        ),
+        "dart_source_text_asserts": sum(
+            len(__import__("re").findall(r"\bexpect\(", p.read_text(errors="ignore")))
+            for app in ("admin_app", "user_app")
+            for p in sorted((ROOT / app / "test").rglob("*.dart"))
+            if "readAsString" in p.read_text(errors="ignore")
+            or "File(" in p.read_text(errors="ignore")
+        ),
+        "https_literals_js": sum(
+            p.read_text(errors="ignore").count("https://")
+            for pattern in ("cloudflare/**/*.js", "cloudflare/**/*.mjs",
+                            "vercel/**/*.js", "supabase/functions/_shared/*.mjs",
+                            "user_app/web/*.js")
+            for p in ROOT.glob(pattern)
+            if "test" not in p.name
+        ),
         "giant_dart_files_over_800_lines": giant,
     }
 

@@ -1,6 +1,6 @@
 import { sameSecretDigest, secretAttemptAllowed, noteSecretFailure } from './secret_compare.mjs';
 import { readLimitedBytes, readLimitedJson } from './limited_body.mjs';
-import { telegramApiFetch } from './telegram_api.mjs';
+import { telegramApiFetch, telegramRetryAfterMs, sleepMs } from './telegram_api.mjs';
 import { safeText } from './telegram_text.mjs';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const clean = value => safeText(value, 90);
@@ -8,7 +8,7 @@ const clean = value => safeText(value, 90);
 const STRINGS = {
   en: {
     unsubscribed: 'All your match reminders are cancelled. Favorite-team alerts stay on; manage them in /favs.',
-    forgotten: 'Your reminders, favorite teams and line reports stored by this bot have been deleted.',
+    forgotten: 'Your reminders, favorite teams, line reports and delivery cooldowns stored by this bot have been deleted. (An abuse blocklist entry, if an admin added one, is kept so the block cannot be bypassed.)',
     cap: 'You have 50 reminders. Cancel an old reminder in /reminders first.',
     globalCap: 'Reminders are temporarily full. Please try again later.',
     blocked: 'This chat cannot use reminders or reports right now.',
@@ -52,7 +52,7 @@ const STRINGS = {
   },
   my: {
     unsubscribed: 'သင်၏ ပွဲသတိပေးချက်အားလုံး ပယ်ဖျက်ပြီးပါပြီ။ ကြိုက်သောအသင်း သတိပေးချက်များ ဆက်ရှိနေပါမည်၊ /favs တွင် စီမံနိုင်ပါသည်။',
-    forgotten: 'ဤ bot တွင် သိမ်းထားသော သင်၏ သတိပေးချက်၊ ကြိုက်သောအသင်းနှင့် report များ ဖျက်ပြီးပါပြီ။',
+    forgotten: 'ဤ bot တွင် သိမ်းထားသော သင်၏ သတိပေးချက်၊ ကြိုက်သောအသင်း၊ report နှင့် cooldown များ ဖျက်ပြီးပါပြီ။ (Admin ထည့်ထားသော abuse blocklist ရှိလျှင် ကျော်လွှား၍မရအောင် ဆက်ထားပါမည်။)',
     cap: 'သတိပေးချက် ၅၀ ခု ပြည့်နေပါပြီ။ /reminders တွင် အဟောင်းတစ်ခု အရင် ပယ်ဖျက်ပါ။',
     globalCap: 'သတိပေးချက်များ ခေတ္တပြည့်နေပါပြီ။ နောက်မှ ထပ်ကြိုးစားပါ။',
     blocked: 'ဤ chat သည် ယခု သတိပေးချက်/report သုံး၍မရပါ။',
@@ -99,8 +99,12 @@ export const viewerStrings = lang => STRINGS[lang === 'my' ? 'my' : 'en'];
 // #29: favorite-team matching key. Letters/numbers/spaces only, so the
 // key is safe inside PostgREST in.() lists and callback-free storage.
 export const normalizeTeam = value => String(value || '')
-  .toLowerCase().replace(/[^\p{L}\p{N} ]/gu, ' ')
+  .normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N} ]/gu, ' ')
   .replace(/\s+/g, ' ').trim().slice(0, 60);
+// Pre-fix keys had combining marks stripped (Myanmar names mangled);
+// pulse matching also accepts that legacy form so old favorites work.
+export const legacyTeamKey = value => normalizeTeam(value)
+  .replace(/\p{M}/gu, '');
 // T14: only a missing RPC (pre-migration) may use the racy fallback; any
 // other RPC failure is a real DB problem and must surface as try-later.
 export const isMissingRpc = error =>
@@ -173,9 +177,30 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
     const display = clean(name).slice(0, 60);
     const key = normalizeTeam(display);
     if (key.length < 2) return {text: t.favUsage};
+    // T-14: atomic cap + language refresh via RPC; legacy fallback only
+    // when the RPC is missing (pre-migration).
+    try {
+      const outcome = await db('rpc/add_viewer_favorite', 'POST', {
+        p_chat_id: chatId, p_team_key: key, p_team_name: display,
+        p_language_code: lang === 'my' ? 'my' : 'en',
+        p_legacy_key: legacyTeamKey(display)});
+      if (outcome === 'exists') return {text: t.favExists(display)};
+      if (outcome === 'cap') return {text: t.favCap};
+      if (outcome === 'blocked') return {text: t.blocked};
+      if (outcome !== 'ok') return {text: t.tryLater};
+      return {text: typedOnly ? t.favSavedTyped(display) : t.favAdded(display)};
+    } catch (error) {
+      if (!isMissingRpc(error)) throw error;
+    }
     const existing = await favorites(chatId);
-    if (existing.some(f => f.team_key === key))
+    const dupe = existing.find(f => f.team_key === key ||
+      f.team_key === legacyTeamKey(display));
+    if (dupe) {
+      await db('nca_viewer_favorites?chat_id=eq.' + chatId +
+        '&team_key=eq.' + encodeURIComponent(dupe.team_key), 'PATCH',
+        {language_code: lang === 'my' ? 'my' : 'en'}).catch(() => {});
       return {text: t.favExists(display)};
+    }
     if (existing.length >= 10) return {text: t.favCap};
     const inserted = await db(
       'nca_viewer_favorites?on_conflict=chat_id,team_key', 'POST',
@@ -199,7 +224,7 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
         '&deleted_at=is.null&is_finished=eq.false' +
         '&and=(kickoff_at.gte.' + new Date(nowMs - 86400000).toISOString() +
         ',kickoff_at.lte.' + new Date(nowMs + 14 * 86400000).toISOString() + ')' +
-        '&order=kickoff_at.asc&limit=200');
+        '&order=kickoff_at.asc&limit=500');
       teams = [...new Set(rows.flatMap(m => [m.home_team, m.away_team])
         .map(name => clean(name)).filter(Boolean))];
     } catch (_) { teams = []; }
@@ -207,7 +232,9 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
     if (exact) return addFavorite(chatId, exact, lang, t);
     const partial = teams.filter(name => {
       const key = normalizeTeam(name);
-      return key.length >= 3 && (key.includes(wanted) || wanted.includes(key));
+      // T-14: prefix / word-boundary only (no wanted.includes(key)).
+      return key.length >= 3 && wanted.length >= 3 &&
+        (key.startsWith(wanted) || key.split(' ').some(w => w.startsWith(wanted)));
     });
     if (partial.length === 1) return addFavorite(chatId, partial[0], lang, t);
     if (partial.length > 1) {
@@ -248,11 +275,27 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
     // T3-21: Telegram autocomplete appends @BotName; strip it.
     const raw = String(rawInput || '').replace(/^\/(\w+)@[A-Za-z0-9_]+/, '/$1');
     if (raw==='/forgetme') {
-      // T26: delete-my-data for everything this bot stores per chat.
-      await db('nca_viewer_reminders?chat_id=eq.'+chatId,'DELETE');
-      await db('nca_viewer_reports?chat_id=eq.'+chatId,'DELETE');
-      await db('nca_viewer_favorites?chat_id=eq.'+chatId,'DELETE')
-        .catch(() => {}); // pre-migration table absent
+      // T-11/T2-8: favorites FIRST (so a concurrent pulse cannot
+      // recreate reminders), then the rest, then a second sweep.
+      // Only a missing-table error is forgiven; real failures surface.
+      const deleteFavorites = async () => {
+        try {
+          await db('nca_viewer_favorites?chat_id=eq.'+chatId,'DELETE');
+        } catch (error) {
+          if (error?.code !== '42P01' && error?.status !== 404) throw error;
+        }
+      };
+      try {
+        await deleteFavorites();
+        await db('nca_viewer_reminders?chat_id=eq.'+chatId,'DELETE');
+        await db('nca_viewer_reports?chat_id=eq.'+chatId,'DELETE');
+        await db('nca_bot_delivery_cooldown?chat_id=eq.'+chatId,'DELETE')
+          .catch(() => {}); // pre-migration table absent
+        await deleteFavorites();
+        await db('nca_viewer_reminders?chat_id=eq.'+chatId,'DELETE');
+      } catch (_) {
+        return {text:t.tryLater};
+      }
       return {text:t.forgotten};
     }
     // #29 favorite teams. Pre-migration (table absent) => try-later.
@@ -414,10 +457,35 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
     if (!/^[a-f0-9]{64}$/.test(key)) return Response.json({error:'Unauthorized'}, {status:401});
     if (!secretAttemptAllowed('viewer-pulse', req)) return Response.json({error:'Too many attempts'}, {status:429});
     if (!schedulerHashCache || Date.now()-schedulerHashCache.at >= 300000) {
-      const stored=await db('nca_viewer_scheduler?select=secret_sha256&id=eq.1');
-      schedulerHashCache={at:Date.now(),hash:stored[0]?.secret_sha256||null};
+      let stored;
+      try {
+        stored=await db('nca_viewer_scheduler?select=secret_sha256,prev_secret_sha256,prev_expires_at&id=eq.1');
+      } catch (error) {
+        if (isMissingRpc(error) || error?.code === '42703') {
+          try { stored=await db('nca_viewer_scheduler?select=secret_sha256&id=eq.1'); }
+          catch (_) { return Response.json({error:'Scheduler store unavailable'}, {status:503}); }
+        } else {
+          // T-3: DB error is 503 JSON, not an unhandled 500.
+          return Response.json({error:'Scheduler store unavailable'}, {status:503});
+        }
+      }
+      const row=stored[0]||{};
+      // T-36: never cache a null hash (new row must work immediately).
+      schedulerHashCache=row.secret_sha256
+        ? {at:Date.now(),hash:row.secret_sha256,
+           prevHash:row.prev_secret_sha256||null,
+           prevExpiresAt:row.prev_expires_at||null}
+        : null;
+      if (!schedulerHashCache) {
+        noteSecretFailure('viewer-pulse', req);
+        return Response.json({error:'Unauthorized'}, {status:401});
+      }
     }
-    if (!schedulerHashCache.hash || !(await sameSecretDigest(key, schedulerHashCache.hash))) {
+    const prevOk = schedulerHashCache.prevHash &&
+      (!schedulerHashCache.prevExpiresAt ||
+       Date.parse(schedulerHashCache.prevExpiresAt) > Date.now()) &&
+      await sameSecretDigest(key, schedulerHashCache.prevHash);
+    if (!prevOk && !(await sameSecretDigest(key, schedulerHashCache.hash))) {
       noteSecretFailure('viewer-pulse', req);
       return Response.json({error:'Unauthorized'}, {status:401});
     }
@@ -440,33 +508,52 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
         '&order=kickoff_at.asc&limit=50');
       if (soon.length) {
         const keys=[...new Set(soon.flatMap(m=>
-          [normalizeTeam(m.home_team),normalizeTeam(m.away_team)]))]
+          [normalizeTeam(m.home_team),normalizeTeam(m.away_team),
+           legacyTeamKey(m.home_team),legacyTeamKey(m.away_team)]))]
           .filter(k=>k.length>=2);
-        const favs=keys.length ? await db(
-          'nca_viewer_favorites?select=chat_id,team_key,language_code'+
-          '&team_key=in.('+keys.map(k=>encodeURIComponent('"'+k+'"')).join(',')+
-          ')&limit=1000') : [];
+        // T-1: paginate ALL followers (chat_id order), no silent 1000 cut.
+        const favs=[];
+        for (let offset=0; keys.length && offset<20000; offset+=1000) {
+          const page=await db(
+            'nca_viewer_favorites?select=chat_id,team_key,language_code'+
+            '&team_key=in.('+keys.map(k=>encodeURIComponent('"'+k+'"')).join(',')+
+            ')&order=chat_id.asc,team_key.asc&limit=1000&offset='+offset);
+          favs.push(...page);
+          if (page.length<1000) break;
+          if (offset+1000>=20000)
+            console.error(JSON.stringify({event:'viewer_favorite_scan_truncated',cap:20000}));
+        }
         const inserts=[];
         for (const m of soon) {
           const matchKeys=new Set([normalizeTeam(m.home_team),
-            normalizeTeam(m.away_team)]);
+            normalizeTeam(m.away_team),legacyTeamKey(m.home_team),
+            legacyTeamKey(m.away_team)]);
           for (const f of favs) {
             if (!matchKeys.has(f.team_key)) continue;
             inserts.push({chat_id:f.chat_id,match_id:m.id,
               due_at:now.toISOString(),
               language_code:f.language_code==='en'?'en':'my'});
-            if (inserts.length>=1000) break;
           }
-          if (inserts.length>=1000) break;
         }
-        // One bulk insert; conflicts (manual/delivered/cancelled rows)
-        // are ignored per-row by PostgREST resolution.
-        if (inserts.length) {
-          const inserted=await db(
-            'nca_viewer_reminders?on_conflict=chat_id,match_id',
-            'POST',inserts,'resolution=ignore-duplicates,return=representation');
-          favoriteQueued=Array.isArray(inserted)?inserted.length:0;
+        // T-1: queue via RPC enforcing blocklist + per-chat/global caps;
+        // direct insert only pre-migration (RPC missing).
+        for (let i=0;i<inserts.length;i+=1000) {
+          const chunk=inserts.slice(i,i+1000);
+          try {
+            const queued=await db('rpc/queue_favorite_reminders','POST',
+              {p_rows:chunk});
+            favoriteQueued+=Number(queued)||0;
+          } catch (error) {
+            if (!isMissingRpc(error)) throw error;
+            const inserted=await db(
+              'nca_viewer_reminders?on_conflict=chat_id,match_id',
+              'POST',chunk,'resolution=ignore-duplicates,return=representation');
+            favoriteQueued+=Array.isArray(inserted)?inserted.length:0;
+          }
         }
+        if (inserts.length>favoriteQueued)
+          console.log(JSON.stringify({event:'viewer_favorite_queue_skipped',
+            wanted:inserts.length,queued:favoriteQueued}));
       }
     } catch (_) {
       console.error(JSON.stringify({event:'viewer_favorite_scan_failed'}));
@@ -476,7 +563,8 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
     // arrived after kickoff). Batches of 100 until the time budget or
     // an empty/short batch; claimed rows set retry_after=+2m so the
     // next batch query cannot re-fetch rows already handled here.
-    let delivered=0, processed=0;
+    let delivered=0, processed=0, failed=0;
+    const sendTimes=[]; // T-5 token bucket ~25 msg/s, burst allowed
     const started=performance.now();
     const fixtureCache=new Map();
     const fixtureFor=async id=>{
@@ -539,14 +627,28 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
         // NEW-T5: localized message/button; legacy rows without a
         // stored language default to Myanmar (primary audience).
         const rt=viewerStrings(r.language_code==='en'?'en':'my');
-        const result=await telegramApiFetch(fetcher,env.TG_VIEWER_BOT_TOKEN,'sendMessage',{
-          method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(8000),
-          body:JSON.stringify({chat_id:r.chat_id,text:'🔔 '+
-            rt.kickoffSoon(clean(fixture.home_team),clean(fixture.away_team))+
-            '\n'+new Date(fixture.kickoff_at).toLocaleString('en-GB',{timeZone:'Asia/Yangon'})+' MMT',
-            reply_markup:{inline_keyboard:[[{text:rt.watchMatch,url:site+'?match='+r.match_id}]]}}),
-        });
-        const json=await readLimitedJson(result,{limit:262144,fallback:null});
+        const sendOnce=async()=>{
+          const nowMs=Date.now();
+          while (sendTimes.length && sendTimes[0]<=nowMs-1000) sendTimes.shift();
+          if (sendTimes.length>=25) await sleepMs(sendTimes[0]+1000-nowMs);
+          sendTimes.push(Date.now());
+          const res=await telegramApiFetch(fetcher,env.TG_VIEWER_BOT_TOKEN,'sendMessage',{
+            method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(8000),
+            body:JSON.stringify({chat_id:r.chat_id,text:'🔔 '+
+              rt.kickoffSoon(clean(fixture.home_team),clean(fixture.away_team))+
+              '\n'+new Date(fixture.kickoff_at).toLocaleString('en-GB',{timeZone:'Asia/Yangon'})+' MMT',
+              reply_markup:{inline_keyboard:[[{text:rt.watchMatch,url:site+'?match='+r.match_id}]]}}),
+          });
+          const body=await readLimitedJson(res,{limit:262144,fallback:null});
+          return {res,body};
+        };
+        let {res:result,body:json}=await sendOnce();
+        // T-5: honour retry_after once inside this pulse.
+        const retryMs=telegramRetryAfterMs(result.status,json);
+        if (retryMs!==null && performance.now()-started+retryMs<38000) {
+          await sleepMs(retryMs);
+          ({res:result,body:json}=await sendOnce());
+        }
         if (result.status===403) {
           // T17: chat blocked the bot. Mark reminders blocked (retained,
           // cleared on unblock/remind) instead of deleting future ones.
@@ -569,15 +671,18 @@ export function createViewerFeatures({env, fetcher=fetch, clock=()=>new Date(), 
           console.error(JSON.stringify({event:'viewer_reminder_delivered_patch_failed'}));
         }
         delivered++;
-      } catch (_) { /* Lease permits a bounded retry on a later pulse. */ }
+      } catch (_) { failed++; /* Lease permits a bounded retry later. */ }
     }
     });
     await Promise.allSettled(workers);
     if (rows.length<100) break;
     }
     console.log(JSON.stringify({event:'viewer_reminder_pulse',
-      due:processed,delivered,favorite_queued:favoriteQueued}));
-    return Response.json({ok:true,delivered});
+      due:processed,delivered,failed,favorite_queued:favoriteQueued}));
+    // T2-24: all-failed pulse is not ok.
+    if (processed>0 && delivered===0 && failed>=processed)
+      return Response.json({ok:false,delivered,failed},{status:503});
+    return Response.json({ok:true,delivered,failed});
   }
   return {handle,pulse};
 }

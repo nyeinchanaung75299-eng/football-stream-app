@@ -8,10 +8,12 @@ import {combatEventsFromHub} from './combat_sports.mjs';
 const legacy='darkbyteprojects/iptv_png';
 const nnnRepository='sportlive18/NNN';
 const githubParserVersion=repository=>repository===nnnRepository?6:7;
+const BUILTIN_PARSER_VERSION=1; // B2-23 bump when builtin parsing changes
 function currentSourceRow(row,repository,sha,managed){
  const meta=row.event_meta;
  return meta&&meta.source_revision===sha&&meta.catalog_schema_version===3&&!meta.source_partial_fresh&&
-  (!managed||meta.source_parser_version===githubParserVersion(repository));
+  (managed?meta.source_parser_version===githubParserVersion(repository)
+          :meta.source_parser_version===BUILTIN_PARSER_VERSION);
 }
 const clean=x=>String(x??'').replace(/<[^>]*>/g,' ').replace(/[\u0000-\u001f\u007f]/g,' ').trim();
 export async function githubCatalogEntries(source,documents,revision){
@@ -32,7 +34,8 @@ export async function githubCatalogEntries(source,documents,revision){
     home_logo_url:publicSourceUrl(meta.home_logo_url,{httpsOnly:true})?.href||null,
     away_logo_url:publicSourceUrl(meta.away_logo_url,{httpsOnly:true})?.href||null,repositories:[source.repository],source_repository:source.repository,
     source_revision:revision,source_name:source.name,catalog_schema_version:3,
-    ...(managed?{source_parser_version:githubParserVersion(source.repository),source_line_notes:[]}:{})}};
+    source_parser_version:managed?githubParserVersion(source.repository):BUILTIN_PARSER_VERSION,
+    ...(managed?{source_line_notes:[]}:{})}};
   const media=Array.isArray(row.resolved_streams)?row.resolved_streams:[];
   const notes=entry.event_meta.source_line_notes;
   if(notes){
@@ -81,7 +84,7 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),55000);
  try{
   const trees=await readRepositoryTrees(repositories,{fetcher,signal:controller.signal,allowMissing:true,isolateFailures:true,additionalRepositories:extra,githubToken});
-  const digest=await sourceHash('catalog-v6-viewer-combat:'+JSON.stringify(repositories.map((repo,i)=>[repo,trees[i]?.sha||'missing',managed(repo)?githubParserVersion(repo):null])));
+  const digest=await sourceHash('catalog-v6-viewer-combat:'+JSON.stringify(repositories.map((repo,i)=>[repo,trees[i]?.sha||'missing',managed(repo)?githubParserVersion(repo):BUILTIN_PARSER_VERSION])));
   let complete=trees.every(Boolean);
   let partialDarkbytePaths=[],darkbyteFixturesVerified=false,darkbyteEncryptedSkipped=0;
   const failedFiles=new Map();
@@ -114,7 +117,7 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
      darkbyteFixturesVerified=darkbyteFixtureScopeVerified(tree,partialDarkbytePaths);
      console.warn('Darkbyte exports partially available',{failed_paths:partialDarkbytePaths});
     }
-    const fresh=snapshot.entries.map(row=>({...row,event_meta:{...row.event_meta,repositories:[repo],source_repository:repo,source_revision:tree.sha,catalog_schema_version:3,source_partial_fresh:!snapshot.complete}}));
+    const fresh=snapshot.entries.map(row=>({...row,event_meta:{...row.event_meta,repositories:[repo],source_repository:repo,source_revision:tree.sha,catalog_schema_version:3,source_parser_version:BUILTIN_PARSER_VERSION,source_partial_fresh:!snapshot.complete}}));
     const freshIds=new Set(fresh.map(row=>row.id));
     // A failed published file is not evidence of removal. Keep its entries
     // and their original revisions until that file can be read again.

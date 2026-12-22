@@ -40,6 +40,7 @@ import '../error_logging.dart';
 import '../viewer_helpers.dart';
 import '../viewer_preferences.dart';
 import '../home_widget_bridge.dart';
+import '../line_report_service.dart';
 import '../voice_search.dart';
 import '../search_fuzzy.dart';
 import '../widgets/viewer_settings_section.dart';
@@ -73,7 +74,10 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+int _safeInt(Object? v, [int fallback = 0]) =>
+    v is num && v.isFinite ? v.toInt() : int.tryParse('${v ?? ''}') ?? fallback;
+
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String? _widgetMatchId;
   String? get _initialMatchId => _widgetMatchId ?? widget.initialMatchId;
   late final LiveFeedController<List<Map<String, dynamic>>> _feed;
@@ -99,6 +103,7 @@ class _HomePageState extends State<HomePage> {
       {};
   // V33: scheduled kickoff reminders (persisted ids) for state/cancel.
   final Set<String> _reminderIds = {};
+  final Map<String, int> _reminderKickoffs = {};
   bool _remindersLoaded = false;
   bool _resumeDismissed = false;
 
@@ -216,6 +221,8 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(flushLineReports()); // V-9: flush on app start
     _feed = LiveFeedController(_loadAndRememberMatches,
         initialData: widget.sharedMatches)
       ..setActive(widget.active);
@@ -361,6 +368,13 @@ class _HomePageState extends State<HomePage> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(flushLineReports()); // V-9: flush on resume/reconnect
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant HomePage oldWidget) {
     super.didUpdateWidget(oldWidget);
     _feed.setActive(widget.active);
@@ -375,10 +389,30 @@ class _HomePageState extends State<HomePage> {
     if (usesVercelBackend || _channel != null || !mounted) return;
     final supabase = _supabaseClientOrNull();
     if (supabase != null) {
-      void scheduleRefresh({bool clearStreams = false}) {
-        if (clearStreams) _streamLinkCache.clear();
+      var pendingEvents = 0;
+      void scheduleRefresh({bool clearStreams = false, Object? payload}) {
+        // V-19: invalidate only the affected match, coalesce bulk edits
+        // with a longer debounce instead of full refresh per change.
+        if (clearStreams) {
+          String? affected;
+          if (payload is PostgresChangePayload) {
+            affected = (payload.newRecord['match_id'] ??
+                    payload.oldRecord['match_id'] ??
+                    payload.newRecord['id'] ??
+                    payload.oldRecord['id'])
+                ?.toString();
+          }
+          if (affected != null && affected.isNotEmpty) {
+            _streamLinkCache.remove(affected);
+          } else {
+            _streamLinkCache.clear();
+          }
+        }
+        pendingEvents++;
         _debounce?.cancel();
-        _debounce = Timer(const Duration(milliseconds: 350), () {
+        _debounce = Timer(
+            Duration(milliseconds: pendingEvents > 3 ? 2000 : 350), () {
+          pendingEvents = 0;
           // V9: a pushed Combat route covers Home; do not double-refresh.
           if (mounted &&
               widget.active &&
@@ -394,31 +428,67 @@ class _HomePageState extends State<HomePage> {
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'matches',
-            callback: (_) => scheduleRefresh(),
+            callback: (payload) => scheduleRefresh(payload: payload),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'stream_links',
-            callback: (_) => scheduleRefresh(clearStreams: true),
+            callback: (payload) => scheduleRefresh(clearStreams: true, payload: payload),
           )
           .subscribe();
     }
   }
 
   Future<void> _loadReminderIds() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final ids = prefs.getStringList('nca_kickoff_reminders_v1') ?? const [];
-      if (mounted) {
-        setState(() {
-          _reminderIds.addAll(ids);
-          _remindersLoaded = true; // V3-18: toggle only after load
-        });
+    // V2-5: bounded retry; a load failure must not disable the toggle
+    // forever (native schedule/cancel remains authoritative).
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final ids = prefs.getStringList('nca_kickoff_reminders_v1') ?? const [];
+        final rawKickoffs = prefs.getString('nca_kickoff_reminder_times_v1');
+        if (rawKickoffs != null) {
+          final decoded = jsonDecode(rawKickoffs);
+          if (decoded is Map) {
+            decoded.forEach((k, v) {
+              if (v is num) _reminderKickoffs[k.toString()] = v.toInt();
+            });
+          }
+        }
+        if (mounted) {
+          setState(() {
+            _reminderIds.addAll(ids);
+            _remindersLoaded = true;
+          });
+        }
+        return;
+      } catch (error, stack) {
+        logCaughtError('reminder ids load', error, stack);
+        if (attempt < 2) {
+          await Future<void>.delayed(Duration(milliseconds: 300 * (attempt + 1)));
+        }
       }
-    } catch (error, stack) {
-      logCaughtError('reminder ids load', error, stack);
     }
+    if (mounted) setState(() => _remindersLoaded = true);
+  }
+
+  Future<void> _nativeReminder(String method, Map<String, Object?> args) async {
+    try {
+      await const MethodChannel('football_stream/reminders')
+          .invokeMethod<String>(method, args);
+    } catch (error, stack) {
+      logCaughtError('reminder $method', error, stack);
+    }
+  }
+
+  Map<String, Object?> _quietReminderArgs() {
+    final prefs = ViewerPreferences.instance;
+    return {
+      'quietHours': prefs.quietHours,
+      'quietStartHour': prefs.quietStartHour,
+      'quietEndHour': prefs.quietEndHour,
+    };
   }
 
   Future<void> _persistReminderIds() async {
@@ -428,6 +498,8 @@ class _HomePageState extends State<HomePage> {
         'nca_kickoff_reminders_v1',
         _reminderIds.take(100).toList(),
       );
+      await prefs.setString(
+          'nca_kickoff_reminder_times_v1', jsonEncode(_reminderKickoffs));
     } catch (error, stack) {
       logCaughtError('reminder ids save', error, stack);
     }
@@ -460,8 +532,8 @@ class _HomePageState extends State<HomePage> {
       final bTime = bText == null ? null : DateTime.tryParse(bText);
 
       if (aTime == null && bTime == null) {
-        final aOrder = (a['sort_order'] as num?)?.toInt() ?? 0;
-        final bOrder = (b['sort_order'] as num?)?.toInt() ?? 0;
+        final aOrder = _safeInt(a['sort_order']);
+        final bOrder = _safeInt(b['sort_order']);
         return aOrder.compareTo(bOrder);
       }
       if (aTime == null) return 1;
@@ -470,8 +542,8 @@ class _HomePageState extends State<HomePage> {
       final timeCompare = aTime.compareTo(bTime);
       if (timeCompare != 0) return timeCompare;
 
-      final aOrder = (a['sort_order'] as num?)?.toInt() ?? 0;
-      final bOrder = (b['sort_order'] as num?)?.toInt() ?? 0;
+      final aOrder = _safeInt(a['sort_order']);
+      final bOrder = _safeInt(b['sort_order']);
       return aOrder.compareTo(bOrder);
     });
 
@@ -492,8 +564,8 @@ class _HomePageState extends State<HomePage> {
       final other = secondaryById[id];
       if (other == null) continue;
 
-      final a = (row['stream_count'] as num?)?.toInt() ?? 0;
-      final b = (other['stream_count'] as num?)?.toInt() ?? 0;
+      final a = _safeInt(row['stream_count']);
+      final b = _safeInt(other['stream_count']);
       if (b > a) row['stream_count'] = b;
     }
 
@@ -639,6 +711,14 @@ class _HomePageState extends State<HomePage> {
         final rows = playableLinks(await _loadPublicApiStreams(matchId));
         _streamLinkCache[matchId] = _StreamCacheEntry(rows, DateTime.now());
         return rows;
+      } catch (error) {
+        // V-2: transport failure only — mirror backup links already in
+        // the row are the last resort. Authoritative empty (success)
+        // never reaches here, so deleted lines stay deleted.
+        final advertised = _safeInt(match['stream_count']);
+        final backup = playableLinks(match['stream_links']);
+        if (advertised > 0 && backup.isNotEmpty) return backup;
+        rethrow;
       } finally {
         _streamLinkInflight.remove(matchId);
       }
@@ -658,13 +738,25 @@ class _HomePageState extends State<HomePage> {
           .map((row) => Map<String, dynamic>.from(row))
           .toList();
       final encoded = jsonEncode(snapshot);
-      if (encoded == _lastAuthoritativeEncoded ||
-          encoded.length > 1024 * 1024) {
+      if (encoded.length > 1024 * 1024) return;
+      final prefs = await SharedPreferences.getInstance();
+      if (encoded == _lastAuthoritativeEncoded) {
+        // V-26: refresh fetched_at (throttled) so unchanged content
+        // does not let the last-good cache expire in a long session.
+        final fetchedText = prefs.getString(_authoritativeCacheFetchedAtKey);
+        final fetchedAt =
+            fetchedText == null ? null : DateTime.tryParse(fetchedText);
+        if (fetchedAt == null ||
+            DateTime.now().toUtc().difference(fetchedAt.toUtc()) >
+                const Duration(hours: 1)) {
+          await prefs.setString(_authoritativeCacheFetchedAtKey,
+              DateTime.now().toUtc().toIso8601String());
+        }
         return;
       }
+      final written = await prefs.setString(_authoritativeCacheKey, encoded);
+      if (!written) return; // marker only after successful write
       _lastAuthoritativeEncoded = encoded;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_authoritativeCacheKey, encoded);
       await prefs.setString(
         _authoritativeCacheFetchedAtKey,
         DateTime.now().toUtc().toIso8601String(),
@@ -823,7 +915,7 @@ class _HomePageState extends State<HomePage> {
         .map(
           (row) => <String, dynamic>{
             'id': row['match_id'],
-            'stream_count': (row['stream_count'] as num?)?.toInt() ?? 0,
+            'stream_count': _safeInt(row['stream_count']),
           },
         )
         .toList();
@@ -888,17 +980,40 @@ class _HomePageState extends State<HomePage> {
   Future<List<Map<String, dynamic>>> _loadAndRememberMatches() async {
     final rows = await loadMatches();
     _lastLiveSuccess = DateTime.now();
-    // V3-18: prune reminders whose match is gone or already kicked off.
+    // V-3: prune/reschedule native alarms too, not only Dart ids.
     if (_remindersLoaded && _reminderIds.isNotEmpty) {
       final now = DateTime.now();
-      final keep = <String>{
+      final byId = <String, Map<String, dynamic>>{
         for (final row in rows)
           if ((_matchKickoff(row)?.isAfter(now) ?? false))
-            row['id']?.toString() ?? '',
+            (row['id']?.toString() ?? ''): row,
       };
-      final before = _reminderIds.length;
-      _reminderIds.retainAll(keep);
-      if (_reminderIds.length != before) unawaited(_persistReminderIds());
+      final removed = _reminderIds.where((id) => !byId.containsKey(id)).toList();
+      for (final id in removed) {
+        _reminderIds.remove(id);
+        _reminderKickoffs.remove(id);
+        unawaited(_nativeReminder('cancel', {'id': id}));
+      }
+      for (final id in _reminderIds.toList()) {
+        final row = byId[id];
+        final kickoff = row == null ? null : _matchKickoff(row);
+        if (row == null || kickoff == null) continue;
+        final known = _reminderKickoffs[id];
+        if (known != null && known != kickoff.millisecondsSinceEpoch) {
+          _reminderKickoffs[id] = kickoff.millisecondsSinceEpoch;
+          unawaited(_nativeReminder('cancel', {'id': id}).then((_) =>
+              _nativeReminder('schedule', {
+                'id': id,
+                'title': _matchTitle(row),
+                'kickoff': kickoff.millisecondsSinceEpoch,
+                'language': 'my',
+                ..._quietReminderArgs(),
+              })));
+        } else if (known == null) {
+          _reminderKickoffs[id] = kickoff.millisecondsSinceEpoch;
+        }
+      }
+      if (removed.isNotEmpty) unawaited(_persistReminderIds());
     }
     ViewerTabCache.rememberHomeMatches(rows);
     if (!widget.combatOnly) {
@@ -1067,8 +1182,8 @@ class _HomePageState extends State<HomePage> {
       final f = formatRank(a).compareTo(formatRank(b));
       if (f != 0) return f;
 
-      final ap = (a['priority'] as num?)?.toInt() ?? 100;
-      final bp = (b['priority'] as num?)?.toInt() ?? 100;
+      final ap = _safeInt(a['priority'], 100);
+      final bp = _safeInt(b['priority'], 100);
       return ap.compareTo(bp);
     });
     return filtered;
@@ -1141,11 +1256,12 @@ class _HomePageState extends State<HomePage> {
           'match_id': matchId,
           'league': (match['league'] ?? '').toString(),
           'is_live': _matchLive(match),
-          'advertised_lines': (match['stream_count'] as num?)?.toInt() ?? 0,
+          'advertised_lines': _safeInt(match['stream_count']),
         },
       ),
     );
 
+    final advertisedBefore = _safeInt(match['stream_count']);
     final links = await loadPlayerSources(context, () => _resolveLinks(match));
     watchToSourcesClock.stop();
     if (links == null || !mounted) return;
@@ -1168,7 +1284,7 @@ class _HomePageState extends State<HomePage> {
     // Keep the visible count synchronized after link resolution. The protected
     // API path now replaces stale mirror rows, so this can correct both added
     // and removed Admin servers.
-    final currentCount = (match['stream_count'] as num?)?.toInt() ?? 0;
+    final currentCount = _safeInt(match['stream_count']);
     if (links.length != currentCount) {
       match['stream_count'] = links.length;
       match['stream_links'] = links;
@@ -1182,11 +1298,11 @@ class _HomePageState extends State<HomePage> {
         properties: {
           'match_id': matchId,
           'reason': 'protected_api_returned_no_lines',
-          'advertised_lines': (match['stream_count'] as num?)?.toInt() ?? 0,
+          'advertised_lines': advertisedBefore,
         },
       );
       if (!mounted) return;
-      final advertised = (match['stream_count'] as num?)?.toInt() ?? 0;
+      final advertised = advertisedBefore;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -1228,7 +1344,7 @@ class _HomePageState extends State<HomePage> {
                   (x['clearkey_license_url'] ?? '').toString(),
               'resolution': (x['resolution'] ?? '').toString(),
               'healthStatus': (x['health_status'] ?? 'unknown').toString(),
-              'priority': (x['priority'] as num?)?.toInt() ?? 100,
+              'priority': _safeInt(x['priority'], 100),
               'blockedReason': (x['blocked_reason'] ?? '').toString(),
               'viewerMessage': (x['viewer_message'] ?? '').toString(),
             };
@@ -1284,7 +1400,7 @@ class _HomePageState extends State<HomePage> {
     NativePlayer.prewarm(sources: nativeSources);
 
     if (skipChooser) {
-      selectedIndex = visibleIndices.first;
+      selectedIndex = unblockedVisible.first; // V-1: never blocked first line
     } else {
       final chooserClock = Stopwatch()..start();
       final picked = await showModalBottomSheet<int>(
@@ -1608,11 +1724,12 @@ class _HomePageState extends State<HomePage> {
       title: title,
       kickoffUtc: kickoff.toUtc(),
       league: (m['league'] ?? '').toString(),
+      matchId: m['id']?.toString(),
     );
     try {
       await SharePlus.instance.share(ShareParams(
         files: [
-          XFile.fromData(Uint8List.fromList(ics.codeUnits),
+          XFile.fromData(Uint8List.fromList(utf8.encode(ics)),
               name: 'match.ics', mimeType: 'text/calendar'),
         ],
         title: title,
@@ -1830,6 +1947,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     HomeWidgetBridge.pendingMatchId.removeListener(_onWidgetMatch);
     _feed.dispose();
     _debounce?.cancel();
@@ -1990,17 +2108,20 @@ class _HomePageState extends State<HomePage> {
           for (final match in matches) {
             groups[_matchGroup(match, now)]!.add(match);
           }
-          var visible = groups.values.expand((group) => group).toList();
-          // B1#2: favorite team/league pinned first within the list
-          // (stable partition, live order otherwise unchanged).
+          // V-17: favorites pin within their group only (live group
+          // stays above upcoming), same order phone and wide.
           final prefs = ViewerPreferences.instance;
           if (prefs.favoriteTeams.isNotEmpty ||
               prefs.favoriteLeagues.isNotEmpty) {
-            visible = [
-              ...visible.where(prefs.isFavoriteMatch),
-              ...visible.where((m) => !prefs.isFavoriteMatch(m)),
-            ];
+            for (final key in groups.keys.toList()) {
+              final group = groups[key]!;
+              groups[key] = [
+                ...group.where(prefs.isFavoriteMatch),
+                ...group.where((m) => !prefs.isFavoriteMatch(m)),
+              ];
+            }
           }
+          var visible = groups.values.expand((group) => group).toList();
           // V3-14: linked match pinned above group ordering.
           if (_initialMatchId != null) {
             final pin = visible.indexWhere(
@@ -2013,7 +2134,7 @@ class _HomePageState extends State<HomePage> {
           Widget matchCardFor(Map<String, dynamic> match) {
           final m = match;
           // V3-15: compute once per row object, not per card build.
-          final fallbackCount = (m['stream_count'] as num?)?.toInt() ?? 0;
+          final fallbackCount = _safeInt(m['stream_count']);
           final cachedCount = _displayCountCache[m];
           final int displayCount;
           if (cachedCount != null && cachedCount.fallback == fallbackCount) {
@@ -2105,17 +2226,29 @@ class _HomePageState extends State<HomePage> {
                   icon: Icon(isFavorite ? Icons.star_rounded : Icons.star_border_rounded, size: 19),
                   onPressed: () async {
                     final prefs = ViewerPreferences.instance;
-                    await prefs.update(() {
-                      final home = (m['home_team'] ?? '').toString().trim().toLowerCase();
-                      final away = (m['away_team'] ?? '').toString().trim().toLowerCase();
-                      if (isFavorite) {
-                        prefs.favoriteTeams.remove(home);
-                        prefs.favoriteTeams.remove(away);
-                      } else {
-                        if (home.isNotEmpty) prefs.favoriteTeams.add(home);
-                        if (away.isNotEmpty) prefs.favoriteTeams.add(away);
-                      }
-                    });
+                    final home = (m['home_team'] ?? '').toString().trim().toLowerCase();
+                    final away = (m['away_team'] ?? '').toString().trim().toLowerCase();
+                    final league = (m['league'] ?? '').toString().trim().toLowerCase();
+                    final teamFav = prefs.favoriteTeams.contains(home) ||
+                        prefs.favoriteTeams.contains(away);
+                    if (isFavorite && !teamFav) {
+                      // League-only favorite: star turns the league off.
+                      await prefs.toggleFavoriteLeague(league);
+                    } else {
+                      await prefs.update(() {
+                        if (teamFav) {
+                          prefs.favoriteTeams.remove(home);
+                          prefs.favoriteTeams.remove(away);
+                        } else {
+                          for (final team in [home, away]) {
+                            if (team.isNotEmpty &&
+                                prefs.favoriteTeams.length < 50) {
+                              prefs.favoriteTeams.add(team);
+                            }
+                          }
+                        }
+                      });
+                    }
                     if (mounted) setState(() {});
                   },
                 ),
@@ -2155,8 +2288,11 @@ class _HomePageState extends State<HomePage> {
                             setState(() {
                               if (reminderSet) {
                                 _reminderIds.remove(id);
+                                _reminderKickoffs.remove(id);
                               } else {
                                 _reminderIds.add(id);
+                                _reminderKickoffs[id] =
+                                    kickoff.millisecondsSinceEpoch;
                               }
                             });
                             unawaited(_persistReminderIds());
@@ -2622,6 +2758,9 @@ Future<bool> _scheduleKickoffReminder(
           'title': title,
           'kickoff': kickoff.millisecondsSinceEpoch,
           'language': Localizations.localeOf(context).languageCode,
+          'quietHours': ViewerPreferences.instance.quietHours,
+          'quietStartHour': ViewerPreferences.instance.quietStartHour,
+          'quietEndHour': ViewerPreferences.instance.quietEndHour,
         });
   } on PlatformException {
     status = null;
@@ -2741,13 +2880,26 @@ class _MatchSearchDelegate extends SearchDelegate<Map<String, dynamic>?> {
   Widget buildSuggestions(BuildContext context) {
     if (query.trim().isEmpty) {
       final history = ViewerPreferences.instance.searchHistory;
-      if (history.isEmpty) {
+      final recent = ViewerPreferences.instance.recentMatches;
+      if (history.isEmpty && recent.isEmpty) {
         return Center(
           child: Text(viewerText(context, 'Search team or league',
               'အသင်း သို့မဟုတ် league ရှာပါ')),
         );
       }
       return ListView(children: [
+        for (final entry in recent.take(5))
+          ListTile(
+            minTileHeight: 48,
+            leading: const Icon(Icons.play_circle_outline_rounded),
+            title: Text(entry['title'] ?? ''),
+            subtitle: Text(viewerText(context, 'Recently watched', 'မကြာသေးမီ ကြည့်ခဲ့တာ')),
+            onTap: () {
+              final match = rows.where(
+                  (m) => m['id']?.toString() == entry['matchId']).firstOrNull;
+              if (match != null) close(context, match);
+            },
+          ),
         for (final item in history)
           ListTile(
             minTileHeight: 48,

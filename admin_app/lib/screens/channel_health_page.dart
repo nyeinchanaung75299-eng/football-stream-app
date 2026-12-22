@@ -53,6 +53,7 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
   }
 
   Future<List<Map<String, dynamic>>> _load() async {
+    _truncated = false; // A2-14: never carry a stale truncation flag
     final db = Supabase.instance.client;
     Future<List<Map<String, dynamic>>> allRows(
       String table,
@@ -138,7 +139,8 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
       if (wasActive && !activeJob) _refresh();
     } catch (error, stack) {
       logCaughtError('channel health job poll', error, stack);
-      if (mounted && job.isEmpty) setState(() => _jobStatusFailed = true);
+      // A2-14: show poll failure even with stale job state on screen.
+      if (mounted) setState(() => _jobStatusFailed = true);
     }
     finally {
       polling=false;
@@ -429,12 +431,14 @@ class _ChannelHealthPageState extends State<ChannelHealthPage> {
                       ),
                   const SizedBox(height: 7),
                   LinearProgressIndicator(
-                    value: scanTotal == 0 ? null : scanChecked / scanTotal,
+                    value: scanTotal <= 0
+                        ? null
+                        : (scanChecked / scanTotal).clamp(0.0, 1.0),
                     minHeight: 5,
                   ),
                   const SizedBox(height: 4),
                       Text(
-                        '$scanChecked / $scanTotal lines checked • $scanErrors failed • Continues when this page is closed',
+                        '${scanChecked.clamp(0, scanTotal < 0 ? 0 : scanTotal)} / ${scanTotal < 0 ? 0 : scanTotal} lines checked • ${scanErrors < 0 ? 0 : scanErrors} failed • Continues when this page is closed',
                         style: Theme.of(context).textTheme.labelSmall,
                       ),
                 ],

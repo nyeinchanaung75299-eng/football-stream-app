@@ -324,7 +324,10 @@ test('Admin recovers a publisher-hosted Normal Highlights MP4 and revalidates it
  assert.equal(detail.entry.lines[0].stream_url,media);
  assert.equal(mediaRequests,0);
  const publicDetails=await footballHighlights({action:'details',entry_id},{fetcher});
- assert.deepEqual(publicDetails.entry.lines,[]);
+ // Added 2026-12-22: Viewer details import the same plainly published
+ // Normal Highlights MP4 as Admin (Extended/Full stay source-only).
+ assert.equal(publicDetails.entry.source_page_only,false);
+ assert.equal(publicDetails.entry.lines[0].stream_url,media);
  const check=await footballHighlights({action:'check',entry_id,line_id:detail.entry.lines[0].id},admin);
  assert.equal(check.check.status,'reachable');
  assert.equal(check.check.playback_verified,false);

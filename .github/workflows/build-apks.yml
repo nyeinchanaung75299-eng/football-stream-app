@@ -22,6 +22,14 @@ on:
       - "scripts/platform_versions.py"
       - "scripts/sign_release_manifest.py"
       - "scripts/check_release_notes.py"
+      - "scripts/version_code.py"
+      - "scripts/ci_retry_gradle_429.sh"
+      - "scripts/run_admin_coverage_chunks.sh"
+      - "scripts/check_coverage_floor.py"
+      - "scripts/check_analyzer_infos.py"
+      - "scripts/stamp_flutter_web_cache.py"
+      - ".github/actions/**"
+      - "Makefile"
   push:
     branches: [ "main" ]
     paths:
@@ -36,6 +44,9 @@ on:
       - "scripts/verify_android_permissions.py"
       - "scripts/test_configure_android_permissions.py"
       - ".github/workflows/build-apks.yml"
+      - "scripts/version_code.py"
+      - "scripts/ci_retry_gradle_429.sh"
+      - ".github/actions/**"
 
 permissions:
   contents: read
@@ -45,6 +56,39 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  gate:
+    # Q2-18: single publish-mode decision; publish job consumes this
+    # output instead of re-deriving the token expression.
+    name: Publish mode gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      publish_mode: ${{ steps.mode.outputs.publish_mode }}
+    steps:
+      - name: Decide publish mode
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PUBLISH_UPDATE: ${{ inputs.publish_update }}
+          PUBLISH_ADMIN_ONLY: ${{ inputs.publish_admin_only }}
+          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          mode=none
+          if [ "$REF" = "refs/heads/main" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$PUBLISH_UPDATE" = "true" ]; then mode=both;
+            elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$PUBLISH_ADMIN_ONLY" = "true" ]; then mode=admin-only;
+            elif [ "$EVENT_NAME" = "push" ]; then
+              case "$HEAD_MESSAGE" in
+                "[publish-update]"*) mode=both ;;
+                "[publish-admin-only]"*) mode=admin-only ;;
+              esac
+            fi
+          fi
+          echo "publish_mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "publish_mode=$mode"
   verify-ios:
     if: ${{ github.event_name != 'pull_request' && !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
     permissions:
@@ -89,7 +133,7 @@ jobs:
           python3 ../scripts/verify_generated_platform.py ios-viewer .
           python3 ../scripts/generate_embedded_player.py --check
           node ../scripts/test_web_player.mjs
-          flutter pub get
+          flutter pub get --enforce-lockfile
           flutter build ios --simulator --debug --no-codesign
 
   build:
@@ -187,7 +231,7 @@ jobs:
 
       - name: Get Admin dependencies
         working-directory: admin_app
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Configure Admin APK inspector
         working-directory: admin_app
@@ -242,10 +286,10 @@ jobs:
         working-directory: admin_app
         env:
           NCA_PUBLISH_REQUESTED: ${{ (github.event_name == 'workflow_dispatch' && (inputs.publish_update == true || inputs.publish_admin_only == true)) || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, '[publish-update]') || startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
-          NCA_KEYSTORE_B64: ${{ secrets.NCA_KEYSTORE_B64 }}
-          NCA_KEYSTORE_PASSWORD: ${{ secrets.NCA_KEYSTORE_PASSWORD }}
-          NCA_KEY_ALIAS: ${{ secrets.NCA_KEY_ALIAS }}
-          NCA_KEY_PASSWORD: ${{ secrets.NCA_KEY_PASSWORD }}
+          NCA_KEYSTORE_B64: ${{ secrets.NCA_ADMIN_KEYSTORE_B64 || secrets.NCA_KEYSTORE_B64 }}
+          NCA_KEYSTORE_PASSWORD: ${{ secrets.NCA_ADMIN_KEYSTORE_PASSWORD || secrets.NCA_KEYSTORE_PASSWORD }}
+          NCA_KEY_ALIAS: ${{ secrets.NCA_ADMIN_KEY_ALIAS || secrets.NCA_KEY_ALIAS }}
+          NCA_KEY_PASSWORD: ${{ secrets.NCA_ADMIN_KEY_PASSWORD || secrets.NCA_KEY_PASSWORD }}
         run: |
           set -e
           if [ -z "$NCA_KEYSTORE_B64" ] || [ -z "$NCA_KEYSTORE_PASSWORD" ] || [ -z "$NCA_KEY_ALIAS" ] || [ -z "$NCA_KEY_PASSWORD" ]; then
@@ -257,8 +301,9 @@ jobs:
             echo "Stable signing secrets are not configured. Building fallback Admin APK only."
             exit 0
           fi
-          echo "$NCA_KEYSTORE_B64" | base64 -d > android/app/nca-release.jks
           umask 077
+          echo "$NCA_KEYSTORE_B64" | base64 -d > android/app/nca-release.jks
+          chmod 600 android/app/nca-release.jks
           cat > android/key.properties <<EOF
           storePassword=$NCA_KEYSTORE_PASSWORD
           keyPassword=$NCA_KEY_PASSWORD
@@ -351,7 +396,7 @@ jobs:
       - name: Get Viewer dependencies
         if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
         working-directory: user_app
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Configure Viewer APK inspector
         if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
@@ -409,10 +454,10 @@ jobs:
         if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
         working-directory: user_app
         env:
-          NCA_KEYSTORE_B64: ${{ secrets.NCA_KEYSTORE_B64 }}
-          NCA_KEYSTORE_PASSWORD: ${{ secrets.NCA_KEYSTORE_PASSWORD }}
-          NCA_KEY_ALIAS: ${{ secrets.NCA_KEY_ALIAS }}
-          NCA_KEY_PASSWORD: ${{ secrets.NCA_KEY_PASSWORD }}
+          NCA_KEYSTORE_B64: ${{ secrets.NCA_VIEWER_KEYSTORE_B64 || secrets.NCA_KEYSTORE_B64 }}
+          NCA_KEYSTORE_PASSWORD: ${{ secrets.NCA_VIEWER_KEYSTORE_PASSWORD || secrets.NCA_KEYSTORE_PASSWORD }}
+          NCA_KEY_ALIAS: ${{ secrets.NCA_VIEWER_KEY_ALIAS || secrets.NCA_KEY_ALIAS }}
+          NCA_KEY_PASSWORD: ${{ secrets.NCA_VIEWER_KEY_PASSWORD || secrets.NCA_KEY_PASSWORD }}
           NCA_PUBLISH_REQUESTED: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish_update == true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-update]')) }}
         run: |
           set -e
@@ -425,8 +470,9 @@ jobs:
             echo "Stable signing secrets are not configured. Building fallback APK only; no update will be published."
             exit 0
           fi
-          echo "$NCA_KEYSTORE_B64" | base64 -d > android/app/nca-release.jks
           umask 077
+          echo "$NCA_KEYSTORE_B64" | base64 -d > android/app/nca-release.jks
+          chmod 600 android/app/nca-release.jks
           cat > android/key.properties <<EOF
           storePassword=$NCA_KEYSTORE_PASSWORD
           keyPassword=$NCA_KEY_PASSWORD
@@ -482,7 +528,7 @@ jobs:
         with:
           name: NCA-Release-Symbols-SBOM
           path: /tmp/nca-symbols
-          retention-days: 30
+          retention-days: 14
           if-no-files-found: warn
 
       - name: Attest APK provenance (Q2-15)
@@ -493,6 +539,12 @@ jobs:
             /tmp/NCA-arm64-v8a-latest.apk
             /tmp/NCA-admin-arm64-v8a-latest.apk
 
+
+      - name: Attest Admin APK provenance (admin-only, Q2-14)
+        if: ${{ env.NCA_ADMIN_SIGNING_READY == 'true' && env.NCA_SIGNING_READY != 'true' }}
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: /tmp/NCA-admin-arm64-v8a-latest.apk
 
       - name: Export release outputs for the publish job (Q3-9)
         id: release
@@ -508,8 +560,10 @@ jobs:
 
   publish:
     name: Publish signed APKs to updater feed
-    needs: build
-    if: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && (inputs.publish_update == true || inputs.publish_admin_only == true)) || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, '[publish-update]') || startsWith(github.event.head_commit.message, '[publish-admin-only]')))) }}
+    # Q2-9: publish waits for iOS verification too (skipped only for
+    # admin-only, where verify-ios is intentionally not run).
+    needs: [gate, build, verify-ios]
+    if: ${{ always() && needs.gate.outputs.publish_mode != 'none' && needs.build.result == 'success' && (needs.verify-ios.result == 'success' || needs.verify-ios.result == 'skipped') }}
     # Q3-9: write token lives only here; no signing secrets in this job.
     permissions:
       contents: write
@@ -570,9 +624,11 @@ jobs:
           test -x "${ANDROID_BUILD_TOOLS}/aapt"
           python3 "${GITHUB_WORKSPACE}/scripts/publish_admin_only.py" /tmp/NCA-admin-arm64-v8a-latest.apk
 
-          python3 "${GITHUB_WORKSPACE}/scripts/sign_release_manifest.py" public/releases/admin-latest.json || true
+          rm -f public/releases/admin-latest.json.sig
+          python3 "${GITHUB_WORKSPACE}/scripts/sign_release_manifest.py" public/releases/admin-latest.json
+          if [ -n "${NCA_MANIFEST_SIGNING_KEY:-}" ]; then test -s public/releases/admin-latest.json.sig; fi
           git add public/releases/NCA-admin-arm64-v8a-latest.apk public/releases/admin-latest.json
-          git add public/releases/admin-latest.json.sig 2>/dev/null || true
+          git add -A public/releases/
           if git diff --cached --quiet; then
             echo 'Admin release feed already up to date.'
             exit 0
@@ -636,10 +692,15 @@ jobs:
             --apksigner "${ANDROID_BUILD_TOOLS}/apksigner" \
             --aapt "${ANDROID_BUILD_TOOLS}/aapt"
 
+          rm -f public/releases/latest.json.sig public/releases/admin-latest.json.sig
           python3 "${GITHUB_WORKSPACE}/scripts/sign_release_manifest.py" \
-            public/releases/latest.json public/releases/admin-latest.json || true
+            public/releases/latest.json public/releases/admin-latest.json
+          if [ -n "${NCA_MANIFEST_SIGNING_KEY:-}" ]; then
+            test -s public/releases/latest.json.sig
+            test -s public/releases/admin-latest.json.sig
+          fi
           git add public/releases/NCA-arm64-v8a-latest.apk public/releases/latest.json
-          git add public/releases/latest.json.sig public/releases/admin-latest.json.sig 2>/dev/null || true
+          git add -A public/releases/
           if [ "$NCA_ADMIN_SIGNING_READY" = "true" ]; then
             git add public/releases/NCA-admin-arm64-v8a-latest.apk public/releases/admin-latest.json
           fi

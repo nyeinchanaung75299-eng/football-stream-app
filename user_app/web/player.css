@@ -24,8 +24,6 @@
     #football-player-line-items{display:flex;align-items:stretch;gap:8px;width:max-content;min-width:100%}
     .football-line-chip{display:flex;align-items:center;gap:7px;flex:0 0 auto;min-height:40px;max-width:190px;padding:6px 12px;border:1px solid rgba(255,255,255,.2);border-radius:12px;background:#171a19;color:#fff;text-align:left;cursor:pointer;touch-action:manipulation}
     .football-line-chip.current{border-color:#38d88a;background:#163c2d;box-shadow:inset 0 0 0 1px rgba(56,216,138,.22)}
-    .football-line-chip-mark{display:none;flex:0 0 auto;color:#66e6a4;font-size:14px;font-weight:1000}
-    .football-line-chip.current .football-line-chip-mark{display:block}
     .football-line-chip-copy{min-width:0}
     .football-line-chip-label{display:block;max-width:145px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:900}
     .football-line-chip-meta{display:block;margin-top:1px;color:#aeb7b3;font-size:10px;font-weight:800;letter-spacing:.02em}
@@ -160,11 +158,7 @@
     #football-player-custom-controls.controls-hidden{opacity:0}
     #football-player-custom-controls button,#football-player-custom-controls input{pointer-events:auto}
     #football-player-custom-controls.controls-hidden *{pointer-events:none}
-    .nca-transport{display:flex;align-items:center;justify-content:center;gap:clamp(2px,1.6vw,10px);margin-top:auto;margin-bottom:0;min-height:40px;padding:0 5px 2px}
-    /* Roughly half-sized visible button faces with full 40px touch targets. */
-    .nca-transport button{position:relative;isolation:isolate;flex:0 0 40px;width:40px;height:40px;min-width:40px;min-height:40px;padding:0;border:0;border-radius:0;background:transparent;color:white;font-size:14px;cursor:pointer}
-    .nca-transport button::before{content:"";position:absolute;inset:7px;z-index:-1;border-radius:7px;background:#080e0ddd}
-    #nca-play-pause{flex-basis:42px;width:42px;height:42px;font-size:18px}
+        #nca-play-pause{flex-basis:42px;width:42px;height:42px;font-size:18px}
     #nca-play-pause::before{inset:5px;border-radius:50%;background:#1dc88b}
     .nca-playback-footer{display:flex;align-items:center;gap:6px;background:#000b;min-height:31px;padding:3px 8px}
     .nca-playback-footer button{min-width:34px;min-height:34px;border:0;border-radius:8px;background:#080e0dcc;color:white;font-size:16px;cursor:pointer}
@@ -369,14 +363,6 @@
       display:flex!important;align-items:center;gap:5px;
       margin-top:3px;font-size:9px;font-weight:600;color:#c6d0cb;
     }
-    #football-player-overlay .football-line-chip-format{
-      display:inline-flex;align-items:center;justify-content:center;
-      border-radius:6px;padding:1px 5px;font-size:9px;line-height:1.2;
-      background:#22594a;color:#e3fff3;font-weight:700;
-    }
-    #football-player-overlay .football-line-chip-format.dash{background:#20577a}
-    #football-player-overlay .football-line-chip-format.flv{background:#693276}
-    #football-player-overlay .football-line-chip-format.mp4{background:#454b5b}
     #football-player-overlay #football-player-video-wrap #football-player-custom-controls{
       z-index:6; /* The selected line row is just above the seek controls. */
     }
@@ -545,12 +531,12 @@
       #football-player-status:not(:empty)::before{animation:none}}
     #nca-back-live[hidden]{display:none!important}
     /* B30: keyboard shortcut help (player, ? key) */
-    #football-player-shortcuts{position:absolute;inset:auto 12px 64px auto;z-index:6;max-width:min(340px,calc(100vw - 24px));background:rgba(10,14,12,.94);border:1px solid rgba(255,255,255,.18);border-radius:12px;padding:12px 14px;font-size:13px;line-height:1.9}
+    #football-player-shortcuts{position:absolute;inset:auto calc(12px + env(safe-area-inset-right)) calc(64px + env(safe-area-inset-bottom)) auto;z-index:6;max-width:min(340px,calc(100vw - 24px));background:rgba(10,14,12,.94);border:1px solid rgba(255,255,255,.18);border-radius:12px;padding:12px 14px;font-size:13px;line-height:1.9}
     #football-player-shortcuts[hidden]{display:none!important}
     #football-player-shortcuts kbd{background:#26302a;border-radius:5px;padding:1px 7px;font-family:inherit;font-weight:700}
     /* B27/F100: install pill + announcement banner, compact and dismissible */
-    #nca-install,#nca-banner{position:fixed;left:12px;right:12px;z-index:2147483646;display:flex;gap:10px;align-items:center;justify-content:space-between;background:#0b3d2e;color:#fff;border-radius:12px;padding:10px 14px;font:600 14px system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.35)}
-    #nca-install{bottom:12px}#nca-banner{top:12px}
+    #nca-install,#nca-banner{position:fixed;left:12px;right:12px;z-index:2147483646;display:flex;gap:10px;align-items:center;justify-content:space-between;background:#0b3d2e;color:#fff;border-radius:12px;padding:10px 14px;font:600 14px system-ui,-apple-system,"Noto Sans Myanmar",sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.35)}
+    #nca-install{bottom:calc(12px + env(safe-area-inset-bottom))}#nca-banner{top:calc(12px + env(safe-area-inset-top))}
     #nca-install button,#nca-banner button{border:0;border-radius:9px;padding:8px 14px;font:700 14px system-ui,sans-serif;cursor:pointer}
     #nca-install .nca-install-go,#nca-banner button{background:#38d88a;color:#06281b}
     #nca-install .nca-install-x{background:transparent;color:#fff;padding:8px}

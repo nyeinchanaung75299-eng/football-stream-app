@@ -9,6 +9,9 @@ const db={auth:{async getUser(){return {data:{user:{id,user_metadata:{role:'admi
   async maybeSingle(){return {data:null};},then(resolve){resolve({data:null});}};return q;},
  async rpc(name,args){
   if(name==='claim_channel_health_items')return {data:workItems};
+  if(name==='claim_maintenance_lease')return {data:true};
+  if(name==='release_maintenance_lease')return {data:true};
+  if(name==='record_channel_playback'){writes.push({playback_status:args.p_status});return {data:true};}
   if(name==='finish_channel_health_item'){
    if(args.p_item===finishFailId)return {data:null,error:{code:'XX000',message:'boom'}};
    finished.push(args.p_item);return {data:true};}

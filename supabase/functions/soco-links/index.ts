@@ -2,7 +2,7 @@ import { verifyAdminSession } from "../_shared/admin_session.mjs";
 import { allowRequestRate, allowRate, clientIp } from "../_shared/rate_limit.mjs";
 import { websiteMatches, websiteStreams, experimentalMatches, experimentalStreams, isExperimentalFootballSource } from "../_shared/website_sources.mjs";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { createClient } from "jsr:@supabase/supabase-js@2";
+import { createClient } from "jsr:@supabase/supabase-js@2.49.1";
 import { englishFootballName, firstFootballName, providerEnglishName, sourceFootballNames, englishStreamerName } from "../_shared/football_names.mjs";
 import { sourceMatchRows, isFootballSourceRow, hasPublishedSourceRoom } from "../_shared/source_match_rows.mjs";
 import { sourceLogo } from "../_shared/source_team_logos.mjs";
@@ -14,6 +14,7 @@ import { publicSourceUrl } from "../_shared/darkbyte_catalog.mjs";
 import { detectStreamType as detectType, qualityFromUrl, streamExpiry,
   sourceMediaUrl, buildSourceLine } from "../_shared/source_lines.mjs";
 import { readLimitedText, readLimitedJson } from "../_shared/limited_body.mjs";
+import { secretAttemptAllowed, noteSecretFailure } from "../_shared/secret_compare.mjs";
 import { fetchPublicText as fetchText, parseJsonp } from "../_shared/fetch_jsonp.mjs";
 
 const corsHeaders = {
@@ -117,13 +118,31 @@ Deno.serve(async (req) => {
       return json({error:"POST required."},405); // B3-36 secrets never in query/logs
     }
     if(body.refresh_link_id){
+      // B-25: throttle secret guessing before any DB RPC.
+      if(!secretAttemptAllowed("soco-refresh",req,10)||
+         !allowRate("soco-refresh-ip",clientIp(req),20))
+        return json({error:'Too many refresh attempts'},429);
       const backend=createClient(Deno.env.get('SUPABASE_URL')!,Deno.env.get('SUPABASE_ANON_KEY')!);
       const {data:metadata,error}=await backend.rpc('get_stream_metadata_for_gateway',{
         p_match_id:body.refresh_match_id,p_secret:body.refresh_secret,
       }).abortSignal(AbortSignal.timeout(3000));
       const reference=metadata?.imported_sources?.find((r:any)=>r.link_id===body.refresh_link_id&&r.refresh_lease===body.refresh_lease&&r.source===body.source);
       const attemptAge=Date.now()-Date.parse(reference?.last_attempt_at||'');
-      if(error||!metadata?.match_valid||!reference||!Number.isFinite(attemptAge)||attemptAge<0||attemptAge>120000)return json({error:'Invalid refresh context'},403);
+      if(error||!metadata?.match_valid||!reference||!Number.isFinite(attemptAge)||attemptAge<0||attemptAge>120000){
+        noteSecretFailure("soco-refresh",req);
+        return json({error:'Invalid refresh context'},403);
+      }
+      // B2-20: consume the lease atomically; replay within 120s fails.
+      const consumed=await backend.rpc('consume_imported_source_refresh_lease',{
+        p_link_id:body.refresh_link_id,p_lease:body.refresh_lease,
+        p_secret:body.refresh_secret,
+      }).abortSignal(AbortSignal.timeout(3000));
+      if(!consumed.error&&consumed.data!==true){
+        noteSecretFailure("soco-refresh",req);
+        return json({error:'Invalid refresh context'},403);
+      }
+      // Pre-migration (RPC missing): lease replay window remains until
+      // the migration deploys; attempt-age check above still bounds it.
       for(const key of ['room_num','schedule_id','page_url','watch_url','source_id','anchor_name'])delete body[key];
       // B3-36: allowlist stored room fields; config cannot override action/source/flags.
       const room=reference.room&&typeof reference.room==='object'?reference.room:{};

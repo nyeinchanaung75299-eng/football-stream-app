@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'analytics_service.dart';
 import 'app_update_installer.dart';
@@ -189,6 +190,10 @@ class AppUpdateService {
     // no no-cache header defeating the bucket).
     final bucket = DateTime.now().millisecondsSinceEpoch ~/ 300000;
     var abiMismatch = false;
+    Map<String, dynamic>? best;
+    var bestBuild = -1;
+    // V2-32: check every mirror and keep the highest build_number; a
+    // stale first mirror must not hide a newer release.
     for (final base in _manifestUrls) {
       try {
         final response = await http
@@ -205,14 +210,19 @@ class AppUpdateService {
         final candidate = Map<String, dynamic>.from(decoded);
         if (viewerReleaseAbiMismatch(candidate)) abiMismatch = true;
         if (validViewerRelease(candidate)) {
-          return (manifest: candidate, abiMismatch: abiMismatch);
+          final build =
+              int.tryParse(candidate['build_number']?.toString() ?? '') ?? 0;
+          if (build > bestBuild) {
+            best = candidate;
+            bestBuild = build;
+          }
         }
       } catch (error, stack) {
-      logCaughtError('app_update_service', error, stack);
+        logCaughtError('app_update_service', error, stack);
         continue;
       }
     }
-    return (manifest: null, abiMismatch: abiMismatch);
+    return (manifest: best, abiMismatch: abiMismatch);
   }
 
   static Future<void> check(BuildContext context, {bool force = false}) async {
@@ -314,6 +324,20 @@ class AppUpdateService {
         return;
       }
       if (!context.mounted) return;
+      // V-29: per-version Later snooze (24h), mandatory/force bypass.
+      if (!force && !mandatory && latestBuild > currentBuild) {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          final snoozedBuild = prefs.getInt('nca_update_snooze_build');
+          final snoozedUntil = prefs.getInt('nca_update_snooze_until_ms') ?? 0;
+          if (snoozedBuild == latestBuild &&
+              DateTime.now().millisecondsSinceEpoch < snoozedUntil) {
+            return;
+          }
+        } catch (error, stack) {
+          logCaughtError('update snooze read', error, stack);
+        }
+      }
 
       await AnalyticsService.capture(
         'update available',
@@ -364,7 +388,20 @@ class AppUpdateService {
           actions: [
             if (!mandatory)
               TextButton(
-                onPressed: () => Navigator.pop(dialogContext),
+                onPressed: () async {
+                  try {
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.setInt('nca_update_snooze_build', latestBuild);
+                    await prefs.setInt(
+                        'nca_update_snooze_until_ms',
+                        DateTime.now()
+                            .add(const Duration(hours: 24))
+                            .millisecondsSinceEpoch);
+                  } catch (error, stack) {
+                    logCaughtError('update snooze save', error, stack);
+                  }
+                  if (dialogContext.mounted) Navigator.pop(dialogContext);
+                },
                 child: Text(viewerText(dialogContext, 'Later', 'နောက်မှ')),
               ),
             if (!mandatory)
@@ -497,27 +534,27 @@ class AppUpdateService {
       await AnalyticsService.capture('update download cancelled');
     } catch (error) {
       final cause = error.toString().toLowerCase();
-      final (reason, message) = switch (cause) {
+      final (reason, messageEn, messageMy) = switch (cause) {
         _ when cause.contains('abi_mismatch') => (
-            'abi_mismatch', 'This APK does not support your phone’s CPU architecture.'),
+            'abi_mismatch', 'This APK does not support your phone’s CPU architecture.', 'ဒီ APK က ဒီဖုန်း CPU နှင့် မကိုက်ပါ။'),
         _ when cause.contains('signature_mismatch') => (
-            'signature_mismatch', 'This APK is signed differently from the installed NCA app. Download the official NCA update.'),
+            'signature_mismatch', 'This APK is signed differently from the installed NCA app. Download the official NCA update.', 'ဒီ APK လက်မှတ် မတူပါ။ တရားဝင် NCA update ကို ဒေါင်းလုဒ်လုပ်ပါ။'),
         _ when cause.contains('package_mismatch') => (
-            'package_mismatch', 'This update is for a different app. Download the NCA Viewer update.'),
+            'package_mismatch', 'This update is for a different app. Download the NCA Viewer update.', 'ဒီ update က အခြား app အတွက်ဖြစ်သည်။ NCA Viewer update ကို ဒေါင်းလုဒ်လုပ်ပါ။'),
         _ when cause.contains('unsupported_android') => (
-            'unsupported_android', 'This update requires a newer Android version.'),
+            'unsupported_android', 'This update requires a newer Android version.', 'ဒီ update အတွက် Android version အသစ် လိုသည်။'),
         _ when cause.contains('sha-256') || cause.contains('verified') => (
-            'sha256_verification_failed', 'APK verification failed. Download it again.'),
+            'sha256_verification_failed', 'APK verification failed. Download it again.', 'APK အတည်ပြုမှု မအောင်မြင်ပါ။ ပြန်ဒေါင်းလုဒ်လုပ်ပါ။'),
         _ when cause.contains('incomplete') || cause.contains('empty') => (
-            'incomplete_download', 'APK download was incomplete. Tap Retry to download it again.'),
+            'incomplete_download', 'APK download was incomplete. Tap Retry to download it again.', 'APK ဒေါင်းလုဒ် မပြည့်စုံပါ။ Retry နှိပ်ပြီး ပြန်ဒေါင်းပါ။'),
         _ when cause.contains('installer') => (
-            'installer_unavailable', 'Android could not open the installer. Check permission to install apps from this source.'),
-        _ => ('download_failed', 'Update download failed. Check your connection and try again.'),
+            'installer_unavailable', 'Android could not open the installer. Check permission to install apps from this source.', 'Android installer ဖွင့်မရပါ။ app install ခွင့်ပြုချက် စစ်ပါ။'),
+        _ => ('download_failed', 'Update download failed. Check your connection and try again.', 'Update ဒေါင်းလုဒ် မအောင်မြင်ပါ။ အင်တာနက် စစ်ပြီး ပြန်စမ်းပါ။'),
       };
       await AnalyticsService.capture('update download failed', properties: {'reason': reason});
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(message),
+          content: Text(viewerText(context, messageEn, messageMy)),
           action: SnackBarAction(label: viewerText(context, 'Retry', 'ပြန်စမ်းမယ်'), onPressed: () => check(context, force: true)),
         ));
       }

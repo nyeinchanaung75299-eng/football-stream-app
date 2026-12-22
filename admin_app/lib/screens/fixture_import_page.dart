@@ -587,17 +587,20 @@ Uri.parse(url),
           fixtureSource == 'repository' || fixtureSource == 'combat' ||
           _myanmarKickoff(row['kickoff_at']) != null).toList();
       if (!current()) return;
-      // 32-bit fixture ids can collide; make selection keys unique (A-22).
-      // A3-8: local selection key may uniquify; stable ID preserved for publish.
-      final seenIds = <int>{};
+      // A2-5: selection key is a stable composite of provider, stable
+      // id, teams, kickoff and repository entries — identical across
+      // pages, so page 2 can never collide with (or renumber) page 1.
+      // The publish id stays in stable_fixture_id.
       for (final row in timedRows) {
         final stable = (row['fixture_id'] as num?)?.toInt() ??
             int.tryParse('${row['fixture_id']}') ??
             _stableSourceFixtureId('${row['home_name']}::${row['away_name']}::${row['kickoff_at']}');
         row['stable_fixture_id'] = stable;
-        var id = stable;
-        while (!seenIds.add(id)) { id++; }
-        row['fixture_id'] = id;
+        row['fixture_id'] = _stableSourceFixtureId(
+          '$fixtureSource::$stable::${row['home_name']}::'
+          '${row['away_name']}::${row['kickoff_at']}::'
+          '${row['repository_entry_ids']}',
+        );
       }
       setState(() {
         _repositoryPage = page;
@@ -656,6 +659,7 @@ Uri.parse(url),
   }
 
   void toggleFixture(int id) {
+    if (importing) return; // A2-29: selection locked during import
     setState(() {
       if (selectedIds.contains(id)) {
         selectedIds.remove(id);
@@ -1313,7 +1317,9 @@ Uri.parse(url),
                 ),
                 const Spacer(),
                 TextButton(
-                  onPressed: () async {
+                  onPressed: importing
+                      ? null
+                      : () async {
                     if (selectedIds.length == fixtures.length) {
                       setState(selectedIds.clear);
                       return;

@@ -1,10 +1,11 @@
-import { withTelegramUpdateDedup } from './telegram_update_dedup.mjs';
+import { withTelegramUpdateDedup, claimChatMemberUpdate } from './telegram_update_dedup.mjs';
 import { createViewerFeatures, viewerStrings, normalizeTeam } from './viewer_bot_features.mjs';
 import { sendTelegramReleaseApk, ReleaseDeliveryError } from './telegram_apk_delivery.mjs';
 import { readLimitedJson, readLimitedBytes } from './limited_body.mjs';
 import { allowRate } from './rate_limit.mjs';
 import { sameSecret, secretAttemptAllowed, noteSecretFailure } from './secret_compare.mjs';
-import { telegramApiFetch } from './telegram_api.mjs';
+import { telegramSend } from './telegram_api.mjs';
+import { dateInMyanmar, myanmarDay, truncateGraphemes, prevSecretActive, databaseCount as sharedDatabaseCount } from './telegram_shared.mjs';
 import { safeText } from './telegram_text.mjs';
 import { BOT_COMMANDS, BOT_COMMAND_ALIASES } from './telegram_bot_commands.mjs';
 import { VIEWER_SITE } from './telegram_constants.mjs';
@@ -32,39 +33,22 @@ export function viewerInlineMenu(lang = 'en') {
     ],
   };
 }
-export const VIEWER_INLINE_MENU = viewerInlineMenu('en');
 
 const reply = (body, status = 200) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const text = safeText;
-const dateInMyanmar = (iso) => {
-  const date = new Date(iso);
-  return Number.isNaN(date.valueOf()) ? "Time unavailable" :
-    new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Asia/Yangon", day: "2-digit", month: "short",
-      hour: "2-digit", minute: "2-digit", hour12: true,
-    }).format(date) + " MMT";
-};
-const myanmarDay = (date) => new Date(date.getTime() + 390 * 60000).toISOString().slice(0, 10);
 
-export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () => new Date() }) {
+export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () => new Date(), background = null }) {
   if (mode !== "viewer") throw new Error("Viewer handler only supports viewer mode");
   const features = createViewerFeatures({env, fetcher, clock, site:VIEWER_SITE});
+  let resolvedUsername = String(env.TG_VIEWER_BOT_USERNAME || "NCAFootballViewer_bot").toLowerCase();
   const botUsername = createUsernameResolver({
     envValue: env.TG_VIEWER_BOT_USERNAME, fallback: "NCAFootballViewer_bot",
     token: env.TG_VIEWER_BOT_TOKEN, fetcher,
   });
 
-  async function telegram(method, token, body) {
-    const response = await telegramApiFetch(fetcher, token, method, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!response.ok) { await response.body?.cancel().catch(() => {}); throw new Error("Telegram API unavailable"); }
-    const data = await readLimitedJson(response, { limit: 262144, fallback: null });
-    if (data?.ok !== true) throw new Error("Telegram rejected message");
-  }
+  const telegram = (method, token, body) =>
+    telegramSend(fetcher, token, method, body, readLimitedJson);
   async function database(path) {
     const url = (env.SUPABASE_URL || "").replace(/\/+$/, "") + "/rest/v1/" + path;
     const response = await fetcher(url, {
@@ -81,23 +65,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     if (!Array.isArray(rows)) throw new Error("Invalid database metadata");
     return rows;
   }
-  // T3-8: exact count without loading rows.
-  async function databaseCount(path) {
-    const url = (env.SUPABASE_URL || "").replace(/\/+$/, "") + "/rest/v1/" + path;
-    const response = await fetcher(url, {
-      headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-        Authorization: "Bearer " + env.SUPABASE_SERVICE_ROLE_KEY,
-        Accept: "application/json", Prefer: "count=exact" },
-      signal: AbortSignal.timeout(10000),
-    });
-    await response.body?.cancel().catch(() => {});
-    if (!response.ok) throw new Error("Database metadata unavailable");
-    const total = Number(String(response.headers.get("content-range") || "")
-      .split("/")[1]);
-    if (!Number.isSafeInteger(total) || total < 0)
-      throw new Error("Invalid database metadata");
-    return total;
-  }
+  const databaseCount = (path) => sharedDatabaseCount(fetcher, env, path);
   let channelCountCache = null;
   const matchesCache = new Map(); // T4: 30s cache + single-flight per query
   async function matches(command, page=0, lang='en', isPrivate=true) {
@@ -171,7 +139,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       ...(m.is_finished ? [] : isPrivate
         ? [{text:my?'🔔 သတိပေးပါ':'🔔 Remind me',callback_data:'remind:'+m.id}]
         : [{text:my?'🔔 Private တွင် သတိပေးရန်':'🔔 Remind in private chat',
-            url:'https://t.me/NCAFootballViewer_bot?start=remind_'+m.id}]),
+            url:'https://t.me/'+resolvedUsername+'?start=remind_'+m.id}]),
     ]);
   }
   // #97: one 30s-cached live+upcoming dataset backs /search and
@@ -200,6 +168,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       const value = [...byId.values()].sort((a, b) =>
         Number(b.is_live === true) - Number(a.is_live === true) ||
         Date.parse(a.kickoff_at) - Date.parse(b.kickoff_at));
+      value.truncated = live.length >= 50 || upcoming.length >= 150;
       searchCache = { at: Date.now(), value };
       return value;
     }).catch(error => { searchCache = null; throw error; });
@@ -228,7 +197,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     }
     const provided = req.headers.get("X-Telegram-Bot-Api-Secret-Token");
     if (!await sameSecret(provided, secret) &&
-        !(env.TG_VIEWER_WEBHOOK_SECRET_PREV &&
+        !(prevSecretActive(env, 'TG_VIEWER') &&
           await sameSecret(provided, env.TG_VIEWER_WEBHOOK_SECRET_PREV))) {
       noteSecretFailure('viewer-webhook', req);
       return reply({ error: "Invalid webhook" }, 401);
@@ -243,17 +212,21 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       const fromId = iq.from?.id;
       if (!Number.isSafeInteger(fromId)) return reply({ ok: true });
       if (!allowRate("telegram-viewer-inline", String(fromId), 30) ||
-          !allowRate("telegram-viewer-global", "all", 600))
+          !allowRate("telegram-viewer-inline-global", "all", 600))
         return reply({ ok: true, rate_limited: true });
       const my = String(iq.from?.language_code || '')
         .toLowerCase().startsWith('my');
       try {
-        const found = (await searchMatches(String(iq.query || '').slice(0, 64)))
-          .slice(0, 10);
+        const offset = Math.min(1000, Math.max(0,
+          Number.parseInt(iq.offset || "0", 10) || 0));
+        const allFound = await searchMatches(String(iq.query || '').slice(0, 64));
+        const found = allFound.slice(offset, offset + 10);
         await telegram("answerInlineQuery", token, {
           inline_query_id: iq.id, cache_time: 30, is_personal: true,
           switch_pm_text: my ? "Bot menu ဖွင့်ရန်" : "Open bot menu",
           switch_pm_parameter: "menu",
+          ...(offset + found.length < allFound.length
+            ? { next_offset: String(offset + found.length) } : {}),
           results: found.map(m => ({
             type: "article", id: m.id,
             title: text(m.home_team, 50) + " vs " + text(m.away_team, 50) +
@@ -273,7 +246,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
               { text: my ? "ကြည့်ရန်" : "Watch",
                 url: VIEWER_SITE + "?match=" + m.id },
               { text: my ? "🔔 သတိပေးပါ" : "🔔 Remind me",
-                url: "https://t.me/NCAFootballViewer_bot?start=remind_" + m.id },
+                url: "https://t.me/" + resolvedUsername + "?start=remind_" + m.id },
             ]] },
           })),
         });
@@ -290,7 +263,9 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       const status = update.my_chat_member.new_chat_member?.status;
       // T3-33: reminder rows are per private chat; never patch group ids.
       if (chatType === 'private' && Number.isSafeInteger(chatId) &&
-          ['kicked','left','member','administrator'].includes(status)) {
+          ['kicked','left','member','administrator'].includes(status) &&
+          await claimChatMemberUpdate(env, fetcher, 'viewer', chatId,
+            update.update_id)) {
         const patch = (status === 'member' || status === 'administrator')
           ? { blocked_at: null } : { blocked_at: clock().toISOString() };
         await databasePatch('nca_viewer_reminders?chat_id=eq.' + chatId +
@@ -299,16 +274,26 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       return reply({ ok: true });
     }
     const callback = update.callback_query;
-    const message = callback?.message || update.message;
-    const from = callback?.from || update.message?.from;
+    const message = callback?.message || update.message || update.edited_message;
+    const from = callback?.from || update.message?.from || update.edited_message?.from;
     const chat = message?.chat;
     if (!chat || !from || !Number.isSafeInteger(chat.id) || !Number.isSafeInteger(from.id)) return reply({ ok: true });
-    const raw = String(callback ? callback.data || "" : message.text || "").trim();
+    const raw = String(callback ? callback.data || "" : message.text || message.caption || "").trim();
     const commandToken = raw.split(/\s+/)[0];
     const cmd = commandToken.split("@")[0].toLowerCase();
     // T25: /today@OtherBot must not trigger this bot.
     const addressedTo = commandToken.split("@")[1]?.toLowerCase();
-    if (addressedTo && addressedTo !== await botUsername()) return reply({ ok: true });
+    resolvedUsername = await botUsername(); // cached/negative-cached (T-9)
+    if (addressedTo && addressedTo !== resolvedUsername) return reply({ ok: true });
+    // T2-20: stale callback buttons (>7 days) get a refresh hint.
+    if (callback && Number.isFinite(message?.date) &&
+        Date.now() / 1000 - message.date > 7 * 86400 &&
+        /^(?:remind|cancel|report|broken|brokenok|favadd|unfav):/.test(raw)) {
+      await telegram("answerCallbackQuery", token,
+        { callback_query_id: callback.id, show_alert: true,
+          text: "This button is old. Send /menu for fresh options." }).catch(() => {});
+      return reply({ ok: true });
+    }
     const lang = String(from.language_code || '').toLowerCase().startsWith('my') ? 'my' : 'en';
     const t = viewerStrings(lang);
     // T4: per-chat bucket, stricter group bucket, global bucket, and a
@@ -317,6 +302,8 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     const limited =
       !allowRate("telegram-viewer", String(chat.id), 30) ||
       (chat.type !== 'private' && !allowRate("telegram-viewer-group", String(chat.id), 10)) ||
+      (chat.type !== 'private' && !allowRate("telegram-viewer-group-user",
+        chat.id + ":" + from.id, 10)) ||
       !allowRate("telegram-viewer-global", "all", 600) ||
       (cmd === '/build' && !allowRate("telegram-viewer-build", String(chat.id), 3, 300000));
     if (limited) {
@@ -358,14 +345,14 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     }
     let responseText, keyboard, documentSent = false;
     try {
-      const featureRaw=raw.replace(/^\/start\s+report_/, 'report:')
-        .replace(/^\/start\s+remind_([0-9a-f-]{36})$/i, 'remind:$1');
+      const featureRaw=raw.replace(/^\/start(?:@[A-Za-z0-9_]+)?\s+report_/i, 'report:')
+        .replace(/^\/start(?:@[A-Za-z0-9_]+)?\s+remind_([0-9a-f-]{36})$/i, 'remind:$1');
       const feature = chat.type==='private' ? await features.handle(featureRaw,chat.id,lang)
         : (/^(?:remind|cancel|report|broken|brokenok|favadd|unfav):/.test(featureRaw) ||
            ['/reminders','/unsubscribe','/forgetme','/fav','/favs','/unfav'].includes(cmd))
           ? { text: lang === 'my'
-              ? "🔔 ဤ feature ကို private chat တွင် သုံးပါ: https://t.me/NCAFootballViewer_bot"
-              : "🔔 Please use this in a private chat: https://t.me/NCAFootballViewer_bot" }
+              ? "🔔 ဤ feature ကို private chat တွင် သုံးပါ: https://t.me/" + resolvedUsername
+              : "🔔 Please use this in a private chat: https://t.me/" + resolvedUsername }
           : null;
       const feed=raw.match(/^feed:(today|live|schedule):(\d{1,4})$/);
       if(feature) {
@@ -377,8 +364,8 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
         const query = raw.replace(/^\/search(?:@[A-Za-z0-9_]+)?/i, '').trim();
         if (!query) {
           responseText = lang === 'my'
-            ? "🔎 ပွဲရှာရန်: /search <အသင်းအမည်> ပို့ပါ၊ ဥပမာ /search Arsenal\nBot ကို inline ဖြင့်လည်း ရှာနိုင်ပါသည်: @NCAFootballViewer_bot Arsenal"
-            : "🔎 Search matches: send /search <team>, e.g. /search Arsenal\nYou can also search inline in any chat: @NCAFootballViewer_bot Arsenal";
+            ? "🔎 ပွဲရှာရန်: /search <အသင်းအမည်> ပို့ပါ၊ ဥပမာ /search Arsenal\nBot ကို inline ဖြင့်လည်း ရှာနိုင်ပါသည်: @" + resolvedUsername + " Arsenal"
+            : "🔎 Search matches: send /search <team>, e.g. /search Arsenal\nYou can also search inline in any chat: @" + resolvedUsername + " Arsenal";
         } else {
           const found = (await searchMatches(query.slice(0, 64))).slice(0, 9);
           const my = lang === 'my';
@@ -394,6 +381,11 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
                   String(m.away_score ?? "-") : "") +
                 "\n" + text(m.league, 70) + " • " +
                 dateInMyanmar(m.kickoff_at)).join("\n\n");
+            const dataset = await searchDataset().catch(() => null);
+            if (dataset?.truncated)
+              responseText += my
+                ? "\n⚠️ ပွဲများနေသဖြင့် အချို့ပွဲများ မပါနိုင်ပါ။"
+                : "\n⚠️ Many matches: some may not be listed.";
             keyboard = { inline_keyboard:
               matchButtons(found, my, chat.type === 'private') };
           }
@@ -412,9 +404,25 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
         responseText = await telegramBuildsText(fetcher, "NCA-Telegram-Viewer");
       } else if (cmd === "/apk" || cmd === "/download") {
         if (chat.type !== "private" || String(chat.id) !== String(from.id)) {
-          responseText = "📦 Open a private chat with @NCAFootballViewer_bot and send /apk to receive the Viewer file.";
+          responseText = lang === 'my'
+            ? "📦 @" + resolvedUsername + " နှင့် private chat ဖွင့်ပြီး /apk ပို့ပါ။"
+            : "📦 Open a private chat with @" + resolvedUsername + " and send /apk to receive the Viewer file.";
+        } else if (background) {
+          // T-7: ack webhook now; upload runs in waitUntil background.
+          responseText = lang === 'my' ? "📦 APK ပို့နေပါသည်…" : "📦 Sending your APK…";
+          background((async () => {
+            try {
+              await sendTelegramReleaseApk({ kind: "viewer", chatId: chat.id, token, fetcher, env, lang });
+            } catch (error) {
+              await telegram("sendMessage", token, { chat_id: chat.id,
+                text: error instanceof ReleaseDeliveryError && error.code === "cooldown"
+                  ? (lang === 'my' ? "📦 APK ပို့ပြီးသားဖြစ်သည်။ မိနစ်အနည်းငယ် စောင့်ပါ။" : "📦 Your APK was just sent. Please wait a couple of minutes.")
+                  : (lang === 'my' ? "📦 APK ယခု ပို့၍မရပါ။ နောက်မှ /apk ထပ်ကြိုးစားပါ။" : "📦 APK delivery unavailable. Try /apk again later."),
+              }).catch(() => {});
+            }
+          })());
         } else {
-          await sendTelegramReleaseApk({ kind: "viewer", chatId: chat.id, token, fetcher, env });
+          await sendTelegramReleaseApk({ kind: "viewer", chatId: chat.id, token, fetcher, env, lang });
           documentSent = true;
         }
       } else {
@@ -449,7 +457,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     // T3: reply-send failure must not force a dedup retry that re-runs a
     // mutation; log and acknowledge (user can tap again).
     await telegram("sendMessage", token, {
-      chat_id: chat.id, text: responseText.slice(0, 3900),
+      chat_id: chat.id, text: truncateGraphemes(responseText, 3900),
       disable_web_page_preview: true,
       ...(keyboard ? { reply_markup: keyboard } : {}),
     }).catch(() => {

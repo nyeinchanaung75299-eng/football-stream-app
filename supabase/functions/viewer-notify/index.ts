@@ -1,5 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
+import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2.49.1";
 import { importPKCS8, SignJWT } from "npm:jose@6.1.3";
 import { readLimitedJson } from "../_shared/limited_body.mjs";
 import { verifyAdminSession } from "../_shared/admin_session.mjs";
@@ -203,7 +203,13 @@ Deno.serve(async (req) => {
     return json({ error: "Invalid notification request" }, 400);
   }
   const admin = createClient(base, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+  if (input.action !== undefined && input.action !== "send" &&
+      input.action !== "preview_audience" && input.action !== "refresh_delivery") {
+    return json({ error: "Unknown notification action" }, 400); // B2-5
+  }
   if (input.action === "preview_audience") {
+    if (!allowRate("viewer-notify-preview", actor, 20))
+      return json({ error: "Too many previews. Wait a minute." }, 429);
     const { data, error } = await admin.rpc("viewer_push_audience")
       .abortSignal(AbortSignal.timeout(8000));
     const count = Number(data?.count);
@@ -218,6 +224,8 @@ Deno.serve(async (req) => {
   const account = accountFromEnvironment();
   if (!account) return json({ error: "Firebase push sender is not configured." }, 503);
   if (input.action === "refresh_delivery") {
+    if (!allowRate("viewer-notify-refresh", actor, 6))
+      return json({ error: "Too many refreshes. Wait a minute." }, 429);
     try {
       return await refreshDelivery(admin, account);
     } catch {
@@ -382,7 +390,10 @@ Deno.serve(async (req) => {
       test_installation_id: testInstallation ?? null, targeted,
     });
   }
-  if (saved.error?.code === "23505") return json({ state: "sending", duplicate: true });
+  if (saved.error?.code === "23505") {
+    await releaseSendGuards(); // B-28
+    return json({ state: "sending", duplicate: true });
+  }
   if (saved.error) { await releaseSendGuards(); return json({ error: "Could not record the notification." }, 502); }
   const recipient = isTest ? { token: audience.data.test_token } : { topic: "nca_viewers" };
   try {

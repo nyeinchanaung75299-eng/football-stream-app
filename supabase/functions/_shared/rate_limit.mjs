@@ -51,7 +51,9 @@ export function allowRate(scope, identity, limit, windowMs = 60000, now = Date.n
     bucket.count = 0;
     bucket.until += elapsedWindows * windowMs;
   }
-  bucket.count += 1;
+  // B2-14/T-12: cap stored count at limit+1 so rejected floods
+  // cannot inflate the next window and lock out legit users.
+  bucket.count = Math.min(bucket.count + 1, limit + 1);
   const remainingFraction = Math.max(0, (bucket.until - now) / windowMs);
   const effective = bucket.count + bucket.prev * remainingFraction;
   return effective <= limit;

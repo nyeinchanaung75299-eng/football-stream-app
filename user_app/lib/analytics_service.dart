@@ -25,6 +25,10 @@ class AnalyticsService {
 
   static bool _ready = false;
   static bool _optedOut = false;
+  static bool _optOutKnown = false;
+  static bool _initializing = false;
+  static bool _initialized = false;
+  static bool _appOpenedSent = false;
   static final List<(String, Map<String, Object>?)> _queue = [];
   static bool get optedOut => _optedOut;
 
@@ -76,15 +80,30 @@ class AnalyticsService {
   }
 
   static Future<void> initialize() async {
+    // V-30: idempotent — opt-in after opt-out must not re-setup PostHog
+    // or re-emit 'app opened' twice in one session.
+    if (_initializing || _initialized) return;
+    _initializing = true;
     try {
       final prefs = await SharedPreferences.getInstance();
       _optedOut = prefs.getBool(_optOutKey) ?? false;
-      if (_optedOut || _projectToken.isEmpty) return;
+      _optOutKnown = true;
+      if (_optedOut) {
+        _queue.clear(); // pre-init captures must never send after opt-out
+        return;
+      }
+      if (_projectToken.isEmpty) return;
       if (kIsWeb) {
         // W3-4: single web init lives in the shell; Dart only bridges
         // captures to it. No posthog_flutter setup on web.
         _ready = true;
-        unawaited(capture('app opened'));
+        _initialized = true;
+        final queuedWeb = List.of(_queue);
+        _queue.clear();
+        for (final (event, properties) in queuedWeb) {
+          unawaited(_send(event, properties));
+        }
+        if (!_appOpenedSent) { _appOpenedSent = true; unawaited(capture('app opened')); }
         return;
       }
       final config = PostHogConfig(_projectToken);
@@ -98,6 +117,7 @@ class AnalyticsService {
       config.errorTrackingConfig.capturePlatformDispatcherErrors = false;
       await Posthog().setup(config).timeout(const Duration(seconds: 3));
       _ready = true;
+      _initialized = true;
       // V3-39: flush events captured before the SDK was ready.
       final queued = List.of(_queue);
       _queue.clear();
@@ -114,10 +134,12 @@ class AnalyticsService {
           kIsWeb ? 'web' : defaultTargetPlatform.name,
         ),
       ]).timeout(const Duration(seconds: 1));
-      unawaited(capture('app opened'));
+      if (!_appOpenedSent) { _appOpenedSent = true; unawaited(capture('app opened')); }
     } catch (error, stack) {
       logCaughtError('analytics_service', error, stack);
       // Analytics must never block app startup.
+    } finally {
+      _initializing = false;
     }
   }
 
@@ -125,6 +147,8 @@ class AnalyticsService {
   /// events; PostHog setup is skipped entirely on the next launch.
   static Future<void> setOptedOut(bool value) async {
     _optedOut = value;
+    _optOutKnown = true;
+    if (!value) _initialized = false; // allow one clean re-init on opt-in
     if (value) {
       _ready = false;
       _queue.clear();
@@ -153,7 +177,11 @@ class AnalyticsService {
   }) {
     if (_optedOut) return Future<void>.value();
     if (!_ready) {
-      if (_queue.length < 20) _queue.add((eventName, properties));
+      // Before opt-out state is known, queue is cleared in initialize()
+      // if the stored preference is opted out (V-30).
+      if (_optOutKnown && _queue.length >= 20) _queue.removeAt(0);
+      if (_queue.length >= 20) _queue.removeAt(0); // drop oldest, not newest
+      _queue.add((eventName, properties));
       return Future<void>.value();
     }
     unawaited(_send(eventName, properties));

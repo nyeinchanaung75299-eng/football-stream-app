@@ -24,14 +24,15 @@ const logoLimits = new Map();
 function allowLogo(request) {
   const ip = (request.headers.get('x-real-ip') || '').trim().slice(0, 64); // B3-12 platform header only
   const now = Date.now();
-  const id = ip + ':' + Math.floor(now / 60000);
-  if (!ip) return true; // no shared empty-IP bucket
+  // W-14: an absent platform IP gets one shared bounded bucket (2x a
+  // single IP), never fail-open.
+  const id = (ip || 'noip') + ':' + Math.floor(now / 60000);
   if (logoLimits.size > 4096) {
     for (const [key, value] of logoLimits) if (value.expiresAt <= now) logoLimits.delete(key);
     if (logoLimits.size >= 8192 && !logoLimits.has(id)) return false;
   }
   const current = logoLimits.get(id);
-  if ((current?.count || 0) >= 240) return false;
+  if ((current?.count || 0) >= (ip ? 240 : 480)) return false;
   logoLimits.set(id, { count: (current?.count || 0) + 1, expiresAt: now + 120000 });
   return true;
 }
@@ -44,6 +45,13 @@ function imageSource(value) {
   if (url.protocol !== 'https:' || url.port || url.username || url.password ||
       isIP(url.hostname) || !url.hostname.includes('.') ||
       /(?:^|\.)(?:localhost|local|internal|test|invalid)$/.test(url.hostname)) return null;
+  // W2-16: legacy URLs must look like the logo paths those hosts
+  // actually serve, not arbitrary paths on an allowlisted host.
+  const path = url.pathname;
+  if (path.length > 512 ||
+      !(/(?:^|\/)image_resources\//.test(path) ||
+        /(?:^|\/)wikipedia\//.test(path) ||
+        /\.(?:png|jpe?g|webp)$/i.test(path))) return null;
   return url;
 }
 
@@ -100,25 +108,65 @@ async function cachedWorkerImage(request, path, version = '') {
   if (!response.ok || !/^image\/(png|jpe?g|webp)(?:;|$)/i.test(type)) {
     await response.body?.cancel(); throw Error('Image unavailable');
   }
+  // W2-17: a declared length over the cap is refused up front, and the
+  // body's magic bytes must match an image type before anything is
+  // relayed under an image Content-Type.
+  if (Number(response.headers.get('Content-Length') || 0) > maxImageBytes) {
+    await response.body?.cancel(); throw Error('Image too large');
+  }
   // Count streamed bytes against the image cap (B2-18/W-36); never relay
   // an unbounded body from a chunked/lying-length upstream.
   const reader = response.body?.getReader();
   let size = 0;
+  let sniffed = request.method === 'HEAD';
+  let head = [];
+  let headSize = 0;
+  // W-14: one re-armed idle timer, cleared on every chunk, instead of
+  // a fresh 15s timer accumulating per pull.
+  let idleTimer = null;
+  const readChunk = () => Promise.race([reader.read(),
+    new Promise((_, reject) => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(
+        () => reject(new Error('Image body idle timeout')), 15000);
+      idleTimer.unref?.();
+    })]).finally(() => clearTimeout(idleTimer));
   const bounded = reader ? new ReadableStream({
     async pull(stream) {
       try {
-        const { done, value } = await Promise.race([reader.read(),
-          new Promise((_, reject) => setTimeout(() => reject(new Error('Image body idle timeout')), 15000))]);
-        if (done) { stream.close(); return; }
+        const { done, value } = await readChunk();
+        if (done) {
+          if (!sniffed) {
+            if (!imageType(Buffer.concat(head, headSize)))
+              throw new Error('Invalid image');
+            for (const part of head) stream.enqueue(part);
+            head = [];
+          }
+          stream.close(); return;
+        }
         size += value.byteLength;
         if (size > maxImageBytes) throw new Error('Image too large');
+        if (!sniffed) {
+          head.push(Buffer.from(value)); headSize += value.byteLength;
+          if (headSize < 12) return;
+          if (!imageType(Buffer.concat(head, headSize)))
+            throw new Error('Invalid image');
+          sniffed = true;
+          for (const part of head) stream.enqueue(part);
+          head = [];
+          return;
+        }
         stream.enqueue(value);
       } catch (error) {
+        clearTimeout(idleTimer);
         await reader.cancel().catch(() => {});
         stream.error(error);
       }
     },
-    cancel(reason) { return reader.cancel(reason).catch(() => {}); },
+    cancel(reason) {
+      clearTimeout(idleTimer);
+      return reader.cancel(reason).catch(() => {});
+    },
   }) : null;
   return new Response(request.method === 'HEAD' ? null : bounded, {headers: {...publicHeaders,
     'Content-Type': type, ...(etag ? {ETag: etag} : {}),
@@ -126,6 +174,41 @@ async function cachedWorkerImage(request, path, version = '') {
     'Vercel-CDN-Cache-Control': cdnCacheControl}});
 }
 
+// W2-16: legacy images get a dimension cap as well as the byte cap,
+// so a tiny compressed 8000x8000 image cannot blow up decoders.
+function imageDimensions(data, type) {
+  try {
+    if (type === 'image/png' && data.length >= 24)
+      return [data.readUInt32BE(16), data.readUInt32BE(20)];
+    if (type === 'image/jpeg') {
+      let offset = 2;
+      while (offset + 9 < data.length) {
+        if (data[offset] !== 0xff) return null;
+        const marker = data[offset + 1];
+        const length = data.readUInt16BE(offset + 2);
+        if (marker >= 0xc0 && marker <= 0xcf &&
+            ![0xc4, 0xc8, 0xcc].includes(marker))
+          return [data.readUInt16BE(offset + 7),
+            data.readUInt16BE(offset + 5)];
+        offset += 2 + length;
+      }
+      return null;
+    }
+    if (type === 'image/webp' && data.length >= 30) {
+      const chunk = data.toString('ascii', 12, 16);
+      if (chunk === 'VP8X')
+        return [1 + data.readUIntLE(24, 3), 1 + data.readUIntLE(27, 3)];
+      if (chunk === 'VP8L') {
+        const bits = data.readUInt32LE(21);
+        return [1 + (bits & 0x3fff), 1 + ((bits >> 14) & 0x3fff)];
+      }
+      if (chunk === 'VP8 ')
+        return [data.readUInt16LE(26) & 0x3fff,
+          data.readUInt16LE(28) & 0x3fff];
+    }
+  } catch (_) {}
+  return null;
+}
 function imageType(data) {
   if (data.length >= 8 && data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png';
   if (data.length >= 3 && data.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'))) return 'image/jpeg';
@@ -139,19 +222,23 @@ async function downloadImage(source, headOnly = false) {
   // downloads the full body; only if the legacy host refuses HEAD
   // (405/501) do we issue a GET, and then the body is cancelled after
   // headers instead of downloading the whole image to throw it away.
-  let upstream = await fetch(source, {
-    method: headOnly ? 'HEAD' : 'GET',
-    redirect: 'error',
-    signal: AbortSignal.timeout(7500),
-    headers: { Accept: 'image/png,image/jpeg,image/webp' },
-  });
+  // W2-18: the 7.5s deadline covers response headers only; the body
+  // gets its own idle bound below instead of being cut mid-download
+  // by a timer armed before the first byte.
+  const headerFetch = async (method) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7500);
+    try {
+      return await fetch(source, {
+        method, redirect: 'error', signal: controller.signal,
+        headers: { Accept: 'image/png,image/jpeg,image/webp' },
+      });
+    } finally { clearTimeout(timer); }
+  };
+  let upstream = await headerFetch(headOnly ? 'HEAD' : 'GET');
   if (headOnly && [405, 501].includes(upstream.status)) {
     await upstream.body?.cancel();
-    upstream = await fetch(source, {
-      redirect: 'error',
-      signal: AbortSignal.timeout(7500),
-      headers: { Accept: 'image/png,image/jpeg,image/webp' },
-    });
+    upstream = await headerFetch('GET');
     const type = upstream.headers.get('Content-Type') || '';
     await upstream.body?.cancel();
     if (!upstream.ok || !/^image\/(png|jpe?g|webp)(?:;|$)/i.test(type)) {
@@ -182,18 +269,31 @@ async function downloadImage(source, headOnly = false) {
   const reader = upstream.body.getReader();
   const parts = [];
   let size = 0;
+  let idleTimer = null;
   try {
     for (;;) {
-      const part = await reader.read();
+      const part = await Promise.race([reader.read(),
+        new Promise((_, reject) => {
+          clearTimeout(idleTimer);
+          idleTimer = setTimeout(
+            () => reject(new Error('Image body idle timeout')), 15000);
+          idleTimer.unref?.();
+        })]).finally(() => clearTimeout(idleTimer));
       if (part.done) break;
       size += part.value.byteLength;
       if (size > maxImageBytes) throw new Error('Image too large');
       parts.push(part.value);
     }
-  } finally { await reader.cancel().catch(() => {}); }
+  } finally {
+    clearTimeout(idleTimer);
+    await reader.cancel().catch(() => {});
+  }
   const body = Buffer.concat(parts.map(part => Buffer.from(part)), size);
   const type = imageType(body);
   if (!type) throw new Error('Invalid image');
+  const dimensions = imageDimensions(body, type);
+  if (!dimensions || dimensions[0] > 1024 || dimensions[1] > 1024)
+    throw new Error('Image dimensions too large');
   return new Response(body, { status: 200, headers: {
     ...publicHeaders,
     'Content-Type': type,
@@ -205,15 +305,14 @@ async function downloadImage(source, headOnly = false) {
 const legacyHits = new Map();
 function allowLegacy(request) {
   const ip = (request.headers.get('x-real-ip') || '').trim().slice(0, 64);
-  const id = ip + ':' + Math.floor(Date.now() / 60000);
-  if (!ip) return true;
+  const id = (ip || 'noip') + ':' + Math.floor(Date.now() / 60000);
   if (legacyHits.size > 4096) {
     const now = Date.now();
     for (const [key, value] of legacyHits) if (value.expiresAt <= now) legacyHits.delete(key);
     if (legacyHits.size >= 8192 && !legacyHits.has(id)) return false;
   }
   const current = legacyHits.get(id);
-  if ((current?.count || 0) >= 60) return false;
+  if ((current?.count || 0) >= (ip ? 60 : 120)) return false;
   legacyHits.set(id, { count: (current?.count || 0) + 1, expiresAt: Date.now() + 120000 });
   return true;
 }

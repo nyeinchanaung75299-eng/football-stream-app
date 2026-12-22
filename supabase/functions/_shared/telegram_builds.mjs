@@ -16,8 +16,9 @@ export async function telegramBuildsText(fetcher = fetch, userAgent = "NCA-Teleg
   if (cache && Date.now() - cache.at < 120000) return cache.text;
   if (inflight) return inflight;
   inflight = buildsOnce(fetcher, userAgent).then((value) => {
-    cache = { at: Date.now(), text: value };
-    return value;
+    // T-30: failures are not cached as success; retry soon instead.
+    if (value.ok) cache = { at: Date.now(), text: value.text };
+    return value.text;
   }).finally(() => { inflight = null; });
   return inflight;
 }
@@ -39,14 +40,17 @@ async function buildsOnce(fetcher, userAgent) {
       if (parsed.protocol === "https:" && parsed.hostname === "github.com")
         url = parsed.href.slice(0, 190);
     } catch (_) { /* omit untrusted URL */ }
-    return { label: wf.label, status: run.conclusion || run.status || "unknown", url };
+    const at = Date.parse(run.updated_at || run.created_at || "");
+    return { label: wf.label, status: run.conclusion || run.status || "unknown", url,
+      ageMin: Number.isFinite(at) ? Math.max(0, Math.round((Date.now() - at) / 60000)) : null };
   }));
   const recent = results.filter((r) => r.status === "fulfilled" && r.value)
     .map((r) => r.value);
-  if (!recent.length) return "No recent tracked Web/APK runs.";
-  return "🛠️ NCA BUILDS\n" + recent.map((r) =>
+  if (!recent.length)
+    return { ok: false, text: "🛠️ Build status temporarily unavailable (GitHub API). Try again shortly." };
+  return { ok: true, text: "🛠️ NCA BUILDS\n" + recent.map((r) =>
     safeText(r.label, 55) + ": " + safeText(r.status, 25) +
-    (r.url ? "\n" + r.url : "")).join("\n\n");
+    (r.ageMin === null ? "" : " (" + r.ageMin + "m ago)") +
+    (r.url ? "\n" + r.url : "")).join("\n\n") };
 }
 
-export function _resetBuildsCache() { cache = null; inflight = null; }

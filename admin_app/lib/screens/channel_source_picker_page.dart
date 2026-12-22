@@ -26,7 +26,17 @@ class _ChannelSourcePickerPageState extends State<ChannelSourcePickerPage> {
     _guide = _loadGuide();
   }
 
+  void _retryAll() {
+    // A2-36: retry reloads BOTH catalog and TV guide.
+    setState(() {
+      catalog = service.list();
+      _guideFailed = false;
+      _guide = _loadGuide();
+    });
+  }
+
   Future<List<Map<String, dynamic>>> _loadGuide() async {
+    _guideFailed = false;
     try {
       return await service.listEpgFixtureChannels();
     } catch (error, stack) {
@@ -166,7 +176,7 @@ class _ChannelSourcePickerPageState extends State<ChannelSourcePickerPage> {
             if (snapshot.hasError && !snapshot.hasData) {
               return AdminErrorPanel(
                 message: 'Could not load channels. Check your connection and retry.',
-                onRetry: () => setState(() => catalog = service.list()),
+                onRetry: _retryAll,
                 retryLabel: 'Retry loading channels',
               );
             }
@@ -187,11 +197,18 @@ class _ChannelSourcePickerPageState extends State<ChannelSourcePickerPage> {
                 }
                 if (_guideFailed) {
                   return Column(children: [
-                    const Padding(
-                      padding: EdgeInsets.all(8),
-                      child: Text(
-                          'TV schedule search unavailable. Channel name search still works.',
-                          style: TextStyle(fontSize: 12)),
+                    Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Row(children: [
+                        const Expanded(
+                          child: Text(
+                              'TV schedule search unavailable. Channel name search still works.',
+                              style: TextStyle(fontSize: 12)),
+                        ),
+                        TextButton(
+                            onPressed: _retryAll,
+                            child: const Text('Retry')),
+                      ]),
                     ),
                     Expanded(child: _channelResults(rows)),
                   ]);

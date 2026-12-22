@@ -94,7 +94,7 @@ jobs:
             range=""
           fi
           if [ -n "$range" ]; then
-            files="$(git diff --name-only "$range")"
+            files="$(git diff --name-status -M "$range" | cut -f2- | tr "\t" "\n")"
             echo "Changed files:"; echo "$files"
             if [ -n "$files" ] && ! echo "$files" | grep -qv '^vercel/'; then
               vercel_only=true
@@ -122,7 +122,7 @@ jobs:
           node-version: "24.22.3"
       - name: Verify Vercel relay and web-entry config
         run: |
-          node --test vercel/network-backup/test_proxy.mjs
+          node --test vercel/network-backup/test_proxy.mjs vercel/network-backup/test_proxy_web.mjs
           python3 -m json.tool vercel/network-backup/vercel.json > /dev/null
           python3 -m json.tool vercel/web-entry/vercel.json > /dev/null
           node --check vercel/network-backup/middleware.js
@@ -155,7 +155,7 @@ jobs:
         # Q3-6: on PRs Verify Apps quality-guards already runs these
         # (incl. test_proxy.mjs); main/dispatch deploys verify here.
         if: github.event_name != 'pull_request'
-        run: node --test scripts/test_web_surfaces.mjs scripts/test_web_workers.mjs vercel/network-backup/test_proxy.mjs
+        run: node --test scripts/test_web_surfaces.mjs scripts/test_web_workers.mjs vercel/network-backup/test_proxy.mjs vercel/network-backup/test_proxy_web.mjs
 
       - name: Verify Flutter web cache stamps
         run: python3 -m unittest discover -s scripts -p 'test_stamp_flutter_web_cache.py'
@@ -169,7 +169,7 @@ jobs:
 
       - name: Get Viewer dependencies
         working-directory: user_app
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Verify Viewer source
         working-directory: user_app
@@ -233,7 +233,7 @@ jobs:
 
       - name: Get Admin Web dependencies
         working-directory: admin_app
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Verify Admin Web source
         if: github.event_name != 'pull_request'
@@ -317,18 +317,23 @@ jobs:
           # CanvasKit needs WebGL: newer Chrome deprecated the SwiftShader
           # software-WebGL fallback, so opt back in explicitly or the app
           # never mounts flutter-view headlessly. Retry once for flakes.
-          boot_ok=0
-          for attempt in 1 2; do
-            "$CHROME_BIN" --headless=new --disable-gpu --no-sandbox \
-              --disable-dev-shm-usage --enable-unsafe-swiftshader \
-              --virtual-time-budget=30000 --dump-dom http://127.0.0.1:8931/football-stream-app/ \
-              > /tmp/web-dom.html 2>/tmp/web-chrome.log || true
-            if grep -q 'flutter-view' /tmp/web-dom.html && \
-               ! grep -q 'id="nca-app-loading"' /tmp/web-dom.html; then
-              boot_ok=1
-              break
-            fi
-            echo "boot smoke attempt $attempt: no flutter-view yet" >&2
+          # Q2-13: boot-smoke Viewer AND Admin (/admin/) shells.
+          boot_ok=1
+          for path in /football-stream-app/ /football-stream-app/admin/; do
+            path_ok=0
+            for attempt in 1 2; do
+              "$CHROME_BIN" --headless=new --disable-gpu --no-sandbox \
+                --disable-dev-shm-usage --enable-unsafe-swiftshader \
+                --virtual-time-budget=30000 --dump-dom "http://127.0.0.1:8931$path" \
+                > /tmp/web-dom.html 2>/tmp/web-chrome.log || true
+              if grep -q 'flutter-view' /tmp/web-dom.html && \
+                 ! grep -q 'id="nca-app-loading"' /tmp/web-dom.html; then
+                path_ok=1
+                break
+              fi
+              echo "boot smoke $path attempt $attempt: no flutter-view yet" >&2
+            done
+            if [ "$path_ok" != 1 ]; then boot_ok=0; fi
           done
           if [ "$boot_ok" != 1 ]; then
             echo "Boot smoke failed: flutter-view missing or loading shell present" >&2
@@ -368,6 +373,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false # Q-7
 
       - name: Download Web build artifact
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
@@ -382,25 +389,8 @@ jobs:
           for entry in index.html admin/index.html; do
             grep -q "flutter_bootstrap.js?v=${GITHUB_SHA::12}-" "bundle/$entry"
           done
-          tar --exclude='./releases' --exclude='./admin/releases' -czf /tmp/nca-web-build.tar.gz -C bundle .
-          python3 - <<'PYTHON'
-          import hashlib, json, os, tarfile
-          from datetime import datetime, timezone
-          from pathlib import Path
-          archive = Path("/tmp/nca-web-build.tar.gz")
-          with tarfile.open(archive) as bundle:
-              files = sum(item.isfile() for item in bundle)
-          metadata = {
-              "source_commit": os.environ["GITHUB_SHA"],
-              "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
-              "size_bytes": archive.stat().st_size,
-              "files": files,
-              "built_at": datetime.now(timezone.utc).isoformat(),
-          }
-          Path("/tmp/nca-web-build.json").write_text(json.dumps(metadata) + "\n")
-          # Verify the recorded hash against the archive before publishing.
-          assert metadata["sha256"] == hashlib.sha256(archive.read_bytes()).hexdigest()
-          PYTHON
+          tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner --exclude='./releases' --exclude='./admin/releases' -cf - -C bundle . | gzip -n > /tmp/nca-web-build.tar.gz
+          python3 scripts/web_bundle_metadata.py /tmp/nca-web-build.tar.gz /tmp/nca-web-build.json
 
       # W3-36/W3-37: attestation failure is loud (no continue-on-error,
       # which main had); Q3 SHA pin retained.
@@ -412,8 +402,10 @@ jobs:
       - name: Sign and publish bundle metadata to feed
         env:
           NCA_MANIFEST_SIGNING_KEY: ${{ secrets.NCA_MANIFEST_SIGNING_KEY }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           # W3-37: signing failure is never silent. With a key configured
           # it must succeed; without one, say so in the log and metadata.
           if [ -n "${NCA_MANIFEST_SIGNING_KEY:-}" ]; then
@@ -510,6 +502,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false # Q-7
 
       - name: Publish Web CI status to feed
         env:
@@ -519,35 +513,11 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
           RUN_NUMBER: ${{ github.run_number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -e
-          python3 - <<'PY'
-          import json, os
-          from datetime import datetime, timezone
-          from pathlib import Path
-
-          build = os.environ["BUILD_RESULT"]
-          deploy = os.environ["DEPLOY_RESULT"]
-          bundle = os.environ["BUNDLE_RESULT"]
-          data = {
-              "sha": os.environ["HEAD_SHA"],
-              "run_id": int(os.environ["RUN_ID"]),
-              "run_number": int(os.environ["RUN_NUMBER"]),
-              "workflow": "Build and Deploy Web Viewer",
-              "build": build,
-              "bundle": bundle,
-              "deploy": deploy,
-              "overall": "success" if build == "success" and deploy == "success" and bundle == "success" else "failure", # Q3-26
-              "artifact": "NCA-Web",
-              "viewer_url": "https://nyeinchanaung75299-eng.github.io/football-stream-app/",
-              "admin_url": "https://nyeinchanaung75299-eng.github.io/football-stream-app/admin/",
-              "updated_at": datetime.now(timezone.utc).isoformat(),
-          }
-          Path("/tmp/web-ci.json").write_text(
-              json.dumps(data, separators=(",", ":")),
-              encoding="utf-8",
-          )
-          PY
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          python3 scripts/write_web_ci_status.py /tmp/web-ci.json
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

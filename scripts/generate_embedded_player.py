@@ -31,10 +31,9 @@ def generate(source: str, player_js: str = "", player_css: str = "") -> str:
     # player.css + player.js so it stays a single self-contained file.
     style_region = _region(source, "style")
     body = _region(source, "body")
-    if '<style id="nca-critical-style">' not in style_region or \
-            'href="player.css"' not in style_region:
+    if '<style id="nca-critical-style">' not in style_region:
         raise ValueError("Embedded style region must hold the critical "
-                         "layer plus the player.css link.")
+                         "layer.")
     if not player_css.strip():
         raise ValueError("Embedded player needs player.css contents.")
     # Install/banner rules are web-shell only, not shared player.
@@ -45,10 +44,17 @@ def generate(source: str, player_js: str = "", player_css: str = "") -> str:
     style = ('<style id="nca-reference-player-style">\n'
              "    html,body{margin:0;width:100%;height:100%;background:#f6f8f7}\n"
              "    body{overflow:hidden}\n" + css + "\n  </style>")
-    tag = '<script src="player.js" defer></script>'
-    if body.count(tag) != 1 or not player_js.strip():
-        raise ValueError("Embedded body must reference player.js exactly once.")
-    body = body.replace(tag, "<script>\n" + player_js.strip() + "\n</script>")
+    # W-7: the web shell lazy-loads player.js via the loader stub; the
+    # fixture inlines the real player in its place.
+    import re as _re
+    loader = _re.compile(
+        r'<script id="nca-player-loader">.*?</script>', _re.DOTALL)
+    if len(loader.findall(body)) != 1 or not player_js.strip():
+        raise ValueError("Embedded body must hold the player loader "
+                         "exactly once.")
+    body = loader.sub(
+        lambda _m: "<script>\n" + player_js.strip() + "\n</script>",
+        body, count=1)
     # Strip the web-only startup shell between its markers.
     shell_start = "<!-- Web shell start -->"
     shell_end = "<!-- Web shell end -->"

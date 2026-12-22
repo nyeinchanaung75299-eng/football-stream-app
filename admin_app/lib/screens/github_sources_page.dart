@@ -241,7 +241,8 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
   }
 
   Future<void> _priority(String repository, int current) async {
-    var selected = current.toDouble();
+    // A2-28: stored priority may be outside slider range.
+    var selected = current.clamp(0, 100).toDouble();
     final priority = await showDialog<int>(
       context: context,
       builder: (dialog) => StatefulBuilder(
@@ -268,7 +269,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
                 ],
               )),
     );
-    if (priority == null || priority == current || !mounted) return;
+    if (priority == null || priority == current.clamp(0, 100) || !mounted) return;
     await _change('github_priority',
         {'url': 'https://github.com/$repository', 'priority': priority});
   }

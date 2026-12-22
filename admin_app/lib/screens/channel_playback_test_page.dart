@@ -41,13 +41,25 @@ class _ChannelPlaybackTestPageState extends State<ChannelPlaybackTestPage> {
       }catch(error,stack){logCaughtError('channel playback probe',error,stack);}
       return null;
     }
-    final hits=await Future.wait(bases.map(probe));
-    for(final hit in hits){if(hit!=null){result['line']=hit;return result;}}
+    // A2-26: first hit wins; don't wait for the slowest base.
+    final winner=Completer<Map<String,dynamic>?>();
+    var pending=bases.length;
+    if(pending==0)winner.complete(null);
+    for(final base in bases){
+      unawaited(probe(base).then((hit){
+        if(hit!=null&&!winner.isCompleted)winner.complete(hit);
+        else if(--pending==0&&!winner.isCompleted)winner.complete(null);
+      }));
+    }
+    final hit=await winner.future;
+    if(hit!=null){result['line']=hit;return result;}
     throw StateError('No configured playback route. Check this line’s DRM configuration and visibility.');
   }
   Map<String,dynamic>? _pendingResult;
+  bool _recording=false;
   Future<void> onResult(Map<String,dynamic> data)async{
-    if(recorded)return;
+    if(recorded||_recording)return; // A2-26: no duplicate records
+    _recording=true;
     _pendingResult=data;
     try{
       final loaded=await preview;
@@ -57,6 +69,7 @@ class _ChannelPlaybackTestPageState extends State<ChannelPlaybackTestPage> {
       recorded=true; // only after the save succeeds: retry stays possible
       if(mounted)setState(()=>status=data['status']=='verified'?'Decoded video verified on this device':data['status']=='unsupported'?'Unsupported on this device':'Video test failed on this device');
     }catch(error,stack){logCaughtError('channel playback result save',error,stack);if(mounted)setState(()=>status='The result could not be saved. Tap Retry save.');}
+    finally{_recording=false;}
   }
   @override
   Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Test Video')),body:AdminMaxWidth(child: FutureBuilder<Map<String,dynamic>>(

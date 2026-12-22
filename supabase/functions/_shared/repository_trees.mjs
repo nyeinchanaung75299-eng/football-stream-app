@@ -56,7 +56,11 @@ export async function readRepositoryTrees(repositories,{fetcher=fetch,signal,now
   // not cause another five anonymous requests in the same refresh.
   for(const repo of repositories){
    const mirrored=mirrorRepositories?.[repo];
-   if(validTree(mirrored)){results.push(mirrored);continue;}
+   // B2-22: retained/stale tree is not fresh evidence; read live.
+   const mirrorAge=mirrored?.fetched_at?now-Date.parse(mirrored.fetched_at):null;
+   const mirrorStale=mirrored?.stale===true||
+     (mirrorAge!==null&&(!Number.isFinite(mirrorAge)||mirrorAge>30*60000));
+   if(validTree(mirrored)&&!mirrorStale){results.push(mirrored);continue;}
    if(allowMissing&&mirrored?.status===404){results.push(null);continue;}
    try{
     const deferred=activeCooldown(state,repo,now);if(deferred)throw deferred;

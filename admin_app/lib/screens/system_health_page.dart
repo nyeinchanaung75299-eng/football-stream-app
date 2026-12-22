@@ -269,12 +269,28 @@ Future<void> openMonitorLink(String raw, BuildContext context) async {
     'drive.google.com',
     'posthog.com',
   };
-  if (uri == null || uri.scheme != 'https' || !hosts.contains(uri.host)) return;
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      !hosts.contains(uri.host) ||
+      uri.userInfo.isNotEmpty) {
+    return;
+  }
+  // A2-18: never open/copy a URL carrying credential parameters.
+  final safe = uri.replace(
+    queryParameters: {
+      for (final e in uri.queryParameters.entries)
+        if (!RegExp(r'token|key|auth|sig|secret|password',
+                caseSensitive: false)
+            .hasMatch(e.key))
+          e.key: e.value,
+    },
+    fragment: '',
+  );
   try {
-    if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+    if (await launchUrl(safe, mode: LaunchMode.externalApplication)) return;
   } catch (error) { logCaughtError('system health launch', error); }
   if (context.mounted) {
-    await Clipboard.setData(ClipboardData(text: raw));
+    await Clipboard.setData(ClipboardData(text: safe.toString()));
     if (context.mounted) {
       (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(
@@ -422,7 +438,8 @@ class _ServiceCard extends StatelessWidget {
             // #90 Quota warning (compact, Admin only): only when a
             // usage metric with a known free-plan ceiling is present.
             for (final e in metrics.entries)
-              if (quotaLimits[e.key] case final limit?)
+              if (service['id'] == 'cloudflare')
+                if (quotaLimits[e.key] case final limit?)
                 if (e.value is num &&
                     quotaLevel(e.value as num, limit) != QuotaLevel.ok)
                   Padding(
@@ -440,27 +457,6 @@ class _ServiceCard extends StatelessWidget {
                       ),
                     ),
                   ),
-            // #91 24h uptime sparkline when history points are present.
-            if (service['uptime24h'] is List &&
-                (service['uptime24h'] as List).isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    const Text('24h uptime  '),
-                    for (final bar in sparklineBars(
-                      (service['uptime24h'] as List).whereType<num>().toList(),
-                    ))
-                      Container(
-                        width: 4,
-                        height: 4 + bar * 20,
-                        margin: const EdgeInsets.only(right: 2),
-                        color: bar > 0.5 ? Colors.green : Colors.orange,
-                      ),
-                  ],
-                ),
-              ),
               for (final e in events)
                 Padding(
                     padding: const EdgeInsets.only(top: 10),

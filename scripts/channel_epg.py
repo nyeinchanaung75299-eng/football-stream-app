@@ -290,7 +290,7 @@ def read_feed(spec, cache, now):
                     retained_count += 1
                     if len(bucket) > MAX_RETAINED_PER_CHANNEL:
                         # Stream-filter: keep only the earliest programmes
-                        # in the window (output publishes at most 60).
+                        # in the window (output publishes at most 200, B-40).
                         bucket.sort(key=lambda p:p['start'])
                         retained_count -= len(bucket) - MAX_RETAINED_PER_CHANNEL // 2
                         del bucket[MAX_RETAINED_PER_CHANNEL // 2:]
@@ -299,7 +299,7 @@ def read_feed(spec, cache, now):
                 node.clear();root.clear()
     for identity,row in channels.items():
         unique={(p['start'],p['title']):p for p in programmes[identity]}
-        row['programmes']=sorted(unique.values(),key=lambda p:p['start'])[:60]
+        row['programmes']=sorted(unique.values(),key=lambda p:p['start'])[:200]  # B-40
     return [row for row in channels.values() if row['programmes']]
 
 def candidate_index(feeds, official, aliases):
@@ -426,6 +426,12 @@ def main():
                     output.append(row)
     result={'ok':True,'updated_at':now.isoformat(),'sources':statuses,'channels':output}
     encoded=json.dumps(result,separators=(',',':'),ensure_ascii=False)
+    # B-40: 200/channel within the 2MB budget; trim farthest programmes
+    # per channel progressively instead of failing the whole publish.
+    for cap in (160,120,90,60):
+        if len(encoded.encode())<=2*1024*1024:break
+        for row in output:row['programmes']=row.get('programmes',[])[:cap]
+        encoded=json.dumps(result,separators=(',',':'),ensure_ascii=False)
     if len(encoded.encode())>2*1024*1024:raise ValueError('Matched public EPG exceeds metadata budget')
     if not output:raise ValueError('No fresh verified channel guide; keep the previous feed')
     write_atomic(options.out, encoded)

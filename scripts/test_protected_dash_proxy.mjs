@@ -207,7 +207,7 @@ assert.ok(absoluteRewritten.includes('$RepresentationID$'));
 assert.ok(absoluteRewritten.includes('$Number$'));
 
 const mediaMatch = absoluteRewritten.match(
-  /media="https:\/\/football-api\.example\/p\/[^/]+\/b\/([^/]+)\/seg-\$Number\$\.m4s\?edge=1&amp;x=2"/,
+  /media="https:\/\/football-api\.example\/p\/[^/]+\/b\/([^/]+)\/seg-\$Number\$\.m4s"/,
 );
 assert.ok(mediaMatch, 'absolute DASH template must keep its substitution token');
 const requestedPath =

@@ -96,7 +96,7 @@ test('Web and embedded variants show overlay-only lines with no reserved rail st
     assert.match(html, /<!-- Inside the picture: hiding lines must not reserve a black strip/);
     assert.match(html, /#football-player-video-wrap > #football-player-line-rail/);
     assert.match(html, /controlsTimer=setTimeout\(hideControls,7000\)/);
-    assert.match(html, /football-line-chip-format/);
+    assert.doesNotMatch(html, /football-line-chip-format/); // W-17 dead CSS removed
     assert.match(html, /function hideControls/);
   }
 });
@@ -144,5 +144,5 @@ test('Android data-saver is forwarded, read and caps adaptive quality', () => {
   assert.match(mainActivity, /putExtra\("dataSaver"/);
   // Read in the player, faster watchdog only when another line/route can
   // take over, then the 480p / 1.2Mbps adaptive caps, in source order.
-  assert.match(native, /getBooleanExtra\("dataSaver", false\)[\s\S]*?hasAlternative -> 14000L[\s\S]*?progressTimeoutMs = if \(hasAlternative\) 15000L else 25000L[\s\S]*?setMaxVideoSize\(854, 480\)[\s\S]*?setMaxVideoBitrate\(1_200_000\)/);
+  assert.match(native, /getBooleanExtra\("dataSaver", false\)[\s\S]*?hasAlternative -> 14000L[\s\S]*?progressTimeoutMs = if \(hasAlternative\) 15000L else 25000L[\s\S]*?setMaxVideoSize\(if \(dataSaver\) 854[\s\S]*?setMaxVideoBitrate\(if \(dataSaver\) 1_200_000/);
 });

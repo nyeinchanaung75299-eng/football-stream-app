@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 30
     env:
       BASELINE_SHA_INPUT: ${{ inputs.baseline_sha }}
-      NCA_BENCHMARK_SAMPLES: '10'
+      NCA_BENCHMARK_SAMPLES: '20' # Q-15: n=10 was noise-dominated
     steps:
       - name: Checkout candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -83,12 +83,12 @@ jobs:
       - name: Build candidate Admin Web (never APK)
         working-directory: admin_app
         run: |
-          flutter pub get
+          flutter pub get --enforce-lockfile
           flutter test --platform chrome test/admin_web_source_cache_test.dart test/admin_private_route_guard_test.dart
           flutter build web --release --base-href "/football-stream-app/admin/" --pwa-strategy=none --no-web-resources-cdn
           python3 ../scripts/stamp_flutter_web_cache.py build/web candidate-web
 
-      - name: Compare Admin Web P50/P95 (10 cold and 10 warm samples per build)
+      - name: Compare Admin Web P50/P95 (20 cold and 20 warm samples per build)
         env:
           NCA_WEB_BASE_PATH: /football-stream-app/admin/
           NCA_BENCHMARK_OUTPUT: admin-startup-comparison.json
@@ -108,11 +108,11 @@ jobs:
       - name: Build candidate Viewer Web (never APK)
         working-directory: user_app
         run: |
-          flutter pub get
+          flutter pub get --enforce-lockfile
           flutter build web --release --base-href "/football-stream-app/" --pwa-strategy=none --no-web-resources-cdn
           python3 ../scripts/stamp_flutter_web_cache.py build/web candidate-web
 
-      - name: Compare Viewer Web P50/P95 (10 cold and 10 warm samples per build)
+      - name: Compare Viewer Web P50/P95 (20 cold and 20 warm samples per build)
         env:
           NCA_WEB_BASE_PATH: /football-stream-app/
           NCA_BENCHMARK_OUTPUT: viewer-startup-comparison.json

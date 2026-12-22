@@ -118,10 +118,14 @@ jobs:
                   json.dumps(manifest, separators=(',', ':')) + '\n', encoding='utf-8')
               print(f"Published Viewer manifest for build {manifest['build_number']}.")
           PY
+            rm -f "$FEED_DIR/public/releases/latest.json.sig"
             python3 "$GITHUB_WORKSPACE/scripts/sign_release_manifest.py" \
-              "$FEED_DIR/public/releases/latest.json" || true
+              "$FEED_DIR/public/releases/latest.json"
+            if [ -n "${NCA_MANIFEST_SIGNING_KEY:-}" ]; then
+              test -s "$FEED_DIR/public/releases/latest.json.sig"
+            fi
             git -C "$FEED_DIR" add public/releases/NCA-arm64-v8a-latest.apk public/releases/latest.json
-            git -C "$FEED_DIR" add public/releases/latest.json.sig 2>/dev/null || true
+            git -C "$FEED_DIR" add -A public/releases/
             if git -C "$FEED_DIR" diff --cached --quiet; then
               exit 0
             fi
@@ -141,6 +145,6 @@ jobs:
           if git rev-parse "$tag" >/dev/null 2>&1; then
             echo "Tag $tag already exists."
           else
-            git tag -a "$tag" -m "Published $tag from $VIEWER_BUILD_COMMIT"
+            git tag -a "$tag" "$VIEWER_BUILD_COMMIT" -m "Published $tag from $VIEWER_BUILD_COMMIT"
             git push origin "$tag"
           fi

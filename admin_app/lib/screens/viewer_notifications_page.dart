@@ -50,6 +50,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
   final _imageFocus = FocusNode();
   final _testCodeFocus = FocusNode();
   bool _requireTestCode = false;
+  final _exit = FormExitHandle();
   String _destination = 'home';
   bool _busy = false;
   dynamic _lastReport;
@@ -63,6 +64,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
       final saved = prefs.getString('nca_admin_test_device_code');
       if (mounted && saved != null && _testCode.text.isEmpty) {
         setState(() => _testCode.text = saved);
+        _exit.resetBaseline(); // A2-38: async population is not an edit
       }
     }).catchError((Object e, StackTrace s) { logCaughtError('test code load', e, s); });
     _testCode.addListener(() {
@@ -263,7 +265,14 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
       if (response['state'] != 'accepted')
         return 'The request is recorded. Check the report.';
       _requests.remove(key);
-      return 'Firebase accepted the notification.';
+      // A2-15: clear the form so the same announcement cannot be
+      // re-sent with one accidental tap.
+      _title.clear();
+      _body.clear();
+      _image.clear();
+      _destination = 'home';
+      _exit.resetBaseline();
+      return 'Firebase accepted the notification. Form cleared.';
     });
   }
 
@@ -319,6 +328,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
   Widget build(BuildContext context) {
     final blocked = _busy || _previewing;
     return UnsavedChangesGuard(
+      handle: _exit,
       controllers: [_title, _body, _image, _testCode],
       dirty: () => _destination != 'home',
       busy: blocked,

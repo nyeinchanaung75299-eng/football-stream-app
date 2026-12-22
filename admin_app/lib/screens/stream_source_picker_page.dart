@@ -28,6 +28,19 @@ class StreamSourcePickerPage extends StatefulWidget {
 }
 
 class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
+  bool _opening = false; // A2-35: one pushed page at a time
+  Future<void> _push(Widget page, [String? name]) async {
+    if (_opening) return;
+    _opening = true;
+    try {
+      await Navigator.of(context).push<void>(MaterialPageRoute(
+          settings: name == null ? null : RouteSettings(name: name),
+          builder: (_) => page));
+    } finally {
+      _opening = false;
+      if (mounted) setState(() {});
+    }
+  }
   @override
   void initState() {
     super.initState();
@@ -50,21 +63,19 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
   ];
 
   Future<void> _open(BuildContext context, _SourceOption source) async {
+    if (_opening) return;
     AdminWebSourceCache.rememberSource(source.id);
     AnalyticsService.capture(
       'admin source provider opened',
       properties: {'source': source.id, 'entry': 'source_picker'},
     );
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        settings: RouteSettings(name: '/admin/stream-sources/${source.id}'),
-        builder: (_) => source.id == 'highlights'
-            ? const HighlightsPage()
-            : SocoImportPage(
-                initialSource: source.id, onMutated: widget.onSourceMutated),
-      ),
+    await _push(
+      source.id == 'highlights'
+          ? const HighlightsPage()
+          : SocoImportPage(
+              initialSource: source.id, onMutated: widget.onSourceMutated),
+      '/admin/stream-sources/${source.id}',
     );
-    if (mounted) setState(() {});
     // Source previews do not change data. Successful imports explicitly
     // invalidate dependent guides via onSourceMutated on every platform.
   }
@@ -92,24 +103,17 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
                         ActionChip(
                             avatar: const Icon(Icons.link_rounded, size: 18),
                             label: const Text('Detect from web page'),
-                            onPressed: () => Navigator.of(context).push<void>(
-                                MaterialPageRoute(
-                                    settings: const RouteSettings(
-                                        name: '/admin/stream-detector'),
-                                    builder: (_) =>
-                                        const StreamDetectorPage()))),
+                            onPressed: () => _push(const StreamDetectorPage(),
+                                '/admin/stream-detector')),
                         // #25: one tap to OK/Partial/Down source badges.
                         ActionChip(
                             avatar: const Icon(
                                 Icons.monitor_heart_outlined,
                                 size: 18),
                             label: const Text('Source status'),
-                            onPressed: () => Navigator.of(context).push<void>(
-                                MaterialPageRoute(
-                                    settings: const RouteSettings(
-                                        name: '/admin/source-status'),
-                                    builder: (_) =>
-                                        const SourceSyncHealthPage()))),
+                            onPressed: () => _push(
+                                const SourceSyncHealthPage(),
+                                '/admin/source-status')),
                       ]),
                     ]))),
             if (AdminWebSourceCache.recentSources.isNotEmpty ||
@@ -121,11 +125,9 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
                     if (AdminWebSourceCache.recentMatchId != null)
                       ActionChip(
                           label: const Text('Last imported match'),
-                          onPressed: () => Navigator.of(context).push<void>(
-                              MaterialPageRoute(
-                                  builder: (_) => LiveLinksPage(
-                                      initialMatchId:
-                                          AdminWebSourceCache.recentMatchId)))),
+                          onPressed: () => _push(LiveLinksPage(
+                              initialMatchId:
+                                  AdminWebSourceCache.recentMatchId))),
                   ]))),
             SliverPadding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),

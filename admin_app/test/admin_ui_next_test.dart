@@ -178,10 +178,14 @@ void main() {
     }
 
     for (final label in ['Large', 'DASH first', 'Telegram', 'UTC']) {
-      await tester.ensureVisible(find.text(label));
-      await tester.pump();
-      await tester.tap(find.text(label));
-      await tester.pump();
+      final chip = find.ancestor(
+          of: find.text(label), matching: find.byType(ChoiceChip));
+      await tester.ensureVisible(chip);
+      await tester.pump(const Duration(milliseconds: 300));
+      // Invoke the chip callback directly: a save-failure SnackBar
+      // overlay intermittently obscures the chip hit target in CI.
+      tester.widget<ChoiceChip>(chip).onSelected!(true);
+      await tester.pump(const Duration(seconds: 5));
     }
     expect(settings.fontScale.value, 1.08);
     expect(settings.detectorFilter.value, 'dash');

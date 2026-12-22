@@ -1,5 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { createClient } from "jsr:@supabase/supabase-js@2";
+import { createClient } from "jsr:@supabase/supabase-js@2.49.1";
 import { probeStreamFirstChunk } from "../_shared/stream_probe.mjs";
 import { readLimitedJson } from "../_shared/limited_body.mjs";
 import { verifyAdminSession } from "../_shared/admin_session.mjs";
@@ -147,7 +147,10 @@ async function hideStaleMatches(client: any, now: Date) {
       is_featured: false,
       is_live: false,
     })
-    .in("id", ids);
+    .in("id", ids)
+    .eq("is_active", true).eq("publish_state", "published")
+    .eq("is_featured", true).eq("is_live", false)
+    .lt("kickoff_at", cutoff); // B2-18 predicate re-check
 
   if (updateError) {
     console.error("Stale-match cleanup update failed");
@@ -169,7 +172,8 @@ async function disableExpiredStreams(client: any, now: Date) {
   const { data: rows, error } = await client
     .from("stream_links")
     .update({ is_active: false, health_status: "failed" })
-    .in("id", ids).select("id");
+    .in("id", ids).eq("is_active", true)
+    .lt("expires_at", now.toISOString()).select("id"); // B2-18
 
   if (error) {
     console.error("Expired-stream cleanup failed");
@@ -278,7 +282,7 @@ async function probeStreamLink(
   const url = link.use_webview ? link.webview_url : link.stream_url;
 
   if (!url) {
-    await updateHealth(client, link.id, "failed", 0);
+    await updateHealth(client, link, "failed", 0);
     return "failed";
   }
 
@@ -296,24 +300,28 @@ async function probeStreamLink(
   const status = result.status;
   const latency = result.latencyMs;
 
-  await updateHealth(client, link.id, status, latency);
+  await updateHealth(client, link, status, latency);
   return status;
 }
 
 async function updateHealth(
   client: any,
-  id: string,
+  link: any,
   status: string,
   latency: number,
 ) {
-  const { error } = await client
+  let query = client
     .from("stream_links")
     .update({
       health_status: status,
       health_latency_ms: latency,
       last_checked_at: new Date().toISOString(),
     })
-    .eq("id", id);
+    .eq("id", link.id).eq("is_active", true);
+  query = link.use_webview
+    ? query.eq("webview_url", link.webview_url)
+    : query.eq("stream_url", link.stream_url); // B2-18 config still current
+  const { error } = await query;
 
   if (error) {
     console.error("Health update failed");

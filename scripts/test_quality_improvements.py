@@ -97,7 +97,7 @@ class CoverageFloorGuardTest(unittest.TestCase):
                 {"admin_app": 40.0, "user_app": 46.0, "nca_shared": 20.0}
             )
         check_coverage_floor.validate_floors(
-            {"admin_app": 47.0, "user_app": 46.0, "nca_shared": 25.0}
+            {"admin_app": 47.0, "user_app": 47.0, "nca_shared": 25.0}
         )
 
 

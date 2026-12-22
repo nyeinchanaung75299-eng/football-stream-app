@@ -96,8 +96,7 @@ class _AuthGateState extends State<AuthGate> {
     TvScheduleService.invalidateShared();
   }
 
-  Future<_AdminAccess> _checkAccess(String userId) async {
-    final generation = ++_verificationGeneration;
+  Future<_AdminAccess> _checkAccess(String userId, int generation) async {
     _verificationMessage = null;
     final route = Uri.tryParse(selectedBackend ?? '')?.host;
     for (var attempt = 1; attempt <= 2; attempt++) {
@@ -172,11 +171,16 @@ class _AuthGateState extends State<AuthGate> {
     _checkedUserId = userId;
     _checkedAt = DateTime.now();
     _deniedSignOutStarted = false;
-    _accessFuture = _checkAccess(userId).then((result) {
-      if (AdminIdentity.userId == userId) {
-        _lastAccess = result;
-        _lastAccessUserId = userId;
-      }
+    // A2-2: capture generation+userId; a stale check for a previous
+    // account must never sign out the current (allowed) session.
+    final generation = ++_verificationGeneration;
+    _accessFuture = _checkAccess(userId, generation).then((result) {
+      final stillCurrent = generation == _verificationGeneration &&
+          AdminIdentity.userId == userId &&
+          _observedUserId == userId;
+      if (!stillCurrent) return result;
+      _lastAccess = result;
+      _lastAccessUserId = userId;
       if (result == _AdminAccess.denied && !_deniedSignOutStarted) {
         _deniedSignOutStarted = true;
         unawaited(AdminIdentity.signOut());

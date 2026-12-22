@@ -73,7 +73,9 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
     if (mounted) (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(SnackBar(content: Text(text)));
   }
   Future<void> mutate(String action, Map<String, dynamic> fields) async {
+    // A2-28: lock before the dialog so double-taps can't stack dialogs.
     if (working) return;
+    setState(() => working = true);
     if (const {'sync', 'settings', 'unlink', 'pause'}.contains(action)) {
       final ok = await showDialog<bool>(
         context: context,
@@ -96,9 +98,11 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
           ],
         ),
       );
-      if (ok != true || !mounted) return;
+      if (ok != true || !mounted) {
+        if (mounted) setState(() => working = false);
+        return;
+      }
     }
-    setState(() => working = true);
     try {
       await service.request(action, fields);
       if (mounted) refresh();
@@ -109,7 +113,10 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
   Future<void> add(Map<String, dynamic> row, {String? channelId}) async {
     await mutate('import', {'entry_id': row['id'], if (channelId != null) 'channel_id': channelId});
   }
+  bool _choosing = false;
   Future<void> chooseExisting(Map<String, dynamic> row) async {
+    if (_choosing || working) return;
+    _choosing = true;
     try {
       final channels = await ChannelSourceService(Supabase.instance.client).list();
       if (!mounted) return;
@@ -169,6 +176,7 @@ class _ConnectedChannelsPageState extends State<ConnectedChannelsPage> {
       if (selected != null && mounted) await add(row, channelId: selected);
     } catch (error, stack) {
       logCaughtError('connected channels page', error, stack); notice('Could not load existing channels.'); }
+    finally { _choosing = false; }
   }
   Future<void> addToMatch(Map<String, dynamic> row, Map line) async {
     if (working) return;

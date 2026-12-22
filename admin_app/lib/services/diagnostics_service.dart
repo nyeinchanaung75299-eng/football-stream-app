@@ -89,14 +89,34 @@ class DiagnosticsService {
 
   static List<DiagnosticResult>? _cached;
   static DateTime? _cachedAt;
+  static String? _cachedKey;
   static DateTime? get cachedAt => _cachedAt;
+
+  // A2-18: cache is bound to the signed-in admin and selected route,
+  // so an account/VPN switch never reuses another context's results.
+  static String get _cacheKey {
+    String? userId;
+    try {
+      userId = AdminIdentity.userId;
+    } catch (error, stack) {
+      // Supabase/Firebase not initialised (tests, early startup).
+      logCaughtError('diagnostics cache key', error, stack);
+      userId = null;
+    }
+    return '${userId ?? ''}|${selectedBackend ?? ''}';
+  }
+
   /// Settings > Clear cache: drop the 5-minute diagnostics reuse.
   static void clearCache() {
     _cached = null;
     _cachedAt = null;
+    _cachedKey = null;
   }
 
-  static bool get hasFreshCache => _cached != null && _cachedAt != null &&
+  static bool get hasFreshCache =>
+      _cached != null &&
+      _cachedAt != null &&
+      _cachedKey == _cacheKey &&
       DateTime.now().difference(_cachedAt!) < const Duration(minutes: 5);
 
   Future<List<DiagnosticResult>> run({
@@ -104,10 +124,7 @@ class DiagnosticsService {
     bool force = false,
   }) async {
     // A-06: reuse a run for 5 minutes instead of re-probing every host.
-    if (!force &&
-        _cached != null &&
-        _cachedAt != null &&
-        DateTime.now().difference(_cachedAt!) < const Duration(minutes: 5)) {
+    if (!force && hasFreshCache) {
       for (final result in _cached!) {
         onResult(result);
       }
@@ -227,6 +244,7 @@ class DiagnosticsService {
     }));
     _cached = results;
     _cachedAt = DateTime.now();
+    _cachedKey = _cacheKey;
     return results;
   }
 

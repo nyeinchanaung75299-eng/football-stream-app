@@ -29,15 +29,6 @@ export function redact(value, max = 700) {
     .replace(/\b[0-9a-f]{32,64}\b/gi, "[KEY]")
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[EMAIL]").slice(0, max);
 }
-export function endpointName(raw) {
-  let path;
-  try { path = new URL(raw).pathname; } catch { path = String(raw || ""); }
-  if (path.startsWith("/p/")) return "/p/:token/:media";
-  if (/^\/matches\/[^/]+\/streams$/.test(path)) return "/matches/:id/streams";
-  if (/^\/(auth|rest|storage|functions)\/v1/.test(path)) return "/" + path.split("/")[1] + "/v1/*";
-  if (/^\/sources\/(soco|yyzb|fawa|cola)\/(matches|streams)$/.test(path)) return path;
-  return ["/health", "/matches", "/backend-health"].includes(path) ? path : "/other";
-}
 export function playbackTimingQuery(range = "timestamp >= now() - INTERVAL 1 DAY") {
   // Old clients have no duration properties. Exclude them explicitly instead
   // of allowing numeric conversion to turn a missing value into zero.
@@ -302,7 +293,9 @@ export function createMonitor(env, { fetcher = fetch } = {}) {
         if (monitorKey && !row.encrypted_secret.startsWith("v2.")) {
           // Migrate legacy service-key-encrypted secret to the dedicated key.
           const migrated = await encryptSecret(key,monitorKey,id,"v2");
-          await db("system_monitor_connections?provider=eq." + id,
+          // B2-19: compare-and-swap on old ciphertext.
+          await db("system_monitor_connections?provider=eq." + id +
+            "&encrypted_secret=eq." + encodeURIComponent(row.encrypted_secret),
             {method:"PATCH",headers:{Prefer:"return=minimal"},
              body:JSON.stringify({encrypted_secret:migrated})}).catch(() => {});
         }

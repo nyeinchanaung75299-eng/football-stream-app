@@ -15,7 +15,7 @@ The deployed bots require private credentials configured through your secret man
 - Private Admin management actions require its allowlist and confirmation.
 - Viewer Today/Live/Schedule queries apply the time window before pagination. Each match has a Watch link and an explicit **Remind me** action; `/reminders` manages subscriptions and `/unsubscribe` cancels them.
 - Channel options in Viewer include **Report broken line**, opening the Viewer bot to choose a line and confirm. Reports are visible in Admin **Health → flag icon** and private bot `/reports`.
-- Both webhooks lease `update_id` in server-only storage. Completed updates are acknowledged without repeating commands; failed deliveries can retry.
+- Mutation and expensive updates lease `update_id` in server-only storage (read-only commands fail open under rate limits). Completed updates are acknowledged without repeating commands; failed deliveries can retry.
 
 ## APK downloads and Telegram command menu
 
@@ -39,7 +39,7 @@ Open Supabase Dashboard > project woggzixprvyjnfjzsglz > Edge Functions > Secret
 4. TG_ADMIN_WEBHOOK_SECRET — a DIFFERENT unique random string
 5. TG_ADMIN_USER_IDS — comma-separated numeric Telegram user IDs allowed to use the Admin bot (non-numeric entries fail Connect)
 
-Optional: `NCA_RELEASE_MANIFEST_PUBLIC_KEY` + `NCA_EXPECTED_SIGNING_CERT_SHA256` enable release-manifest signature/cert verification in both bots (fail-closed when set); `NCA_MIN_VIEWER_BUILD`/`NCA_MIN_ADMIN_BUILD` set a rollback floor; `TG_VIEWER_BOT_USERNAME`/`TG_ADMIN_BOT_USERNAME` override the getMe-derived username (normally unnecessary — rename in BotFather, then rerun Connect).
+Optional: `TG_VIEWER_WEBHOOK_SECRET_PREV_EXPIRES_AT`/`TG_ADMIN_WEBHOOK_SECRET_PREV_EXPIRES_AT` (ISO time after which the previous webhook secret stops being accepted); `NCA_RELEASE_MANIFEST_PUBLIC_KEY` + `NCA_EXPECTED_SIGNING_CERT_SHA256` enable release-manifest signature/cert verification in both bots (fail-closed when set); `NCA_MIN_VIEWER_BUILD`/`NCA_MIN_ADMIN_BUILD` set a rollback floor; `TG_VIEWER_BOT_USERNAME`/`TG_ADMIN_BOT_USERNAME` override the getMe-derived username (normally unnecessary — rename in BotFather, set the matching `TG_*_BOT_USERNAME` secret to the new name, then rerun Connect).
 
 The Edge Functions use existing server-only SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY. NEVER put the service-role key or any of the five secrets in Flutter Web, GitHub source files, or Telegram messages.
 
@@ -61,9 +61,10 @@ Connection uses a separate `telegram-connect` Edge Function, accessible only aft
 
 ## Deploy and register
 
-Deploy the two functions via CLI or the Supabase Dashboard:
+Deploy the three functions via CLI or the Supabase Dashboard (apply migrations first):
 - supabase functions deploy telegram-viewer --project-ref woggzixprvyjnfjzsglz --no-verify-jwt
 - supabase functions deploy telegram-admin --project-ref woggzixprvyjnfjzsglz --no-verify-jwt
+- supabase functions deploy telegram-connect --project-ref woggzixprvyjnfjzsglz --no-verify-jwt
 
 From a trusted local device, use scripts/register_nca_telegram_webhooks.mjs with all four TG_..._BOT_TOKEN and TG_..._WEBHOOK_SECRET environment variables set privately, plus `SUPABASE_URL` (required; production only via explicit `--prod`) and `TG_ADMIN_USER_IDS` for per-chat command scope. The script verifies both bots before registering either and verifies webhook URLs at the end. The script registers both HTTPS webhook URLs using Telegram Bot API setWebhook and prints only status, never tokens.
 
@@ -76,11 +77,11 @@ Use Telegram getWebhookInfo to troubleshoot if necessary. NEVER paste tokenized 
 
 ## Reminder delivery and retention
 
-Apply migrations in filename order before deploying these bot functions, including `20261221090000_audit2_telegram.sql`, `20261221120000_audit3_telegram.sql` and `20261221140000_improvements_telegram.sql` (reminder language, favorite teams, durable goal-score state, digest subscriptions; bot code tolerates these being absent pre-migration). The Viewer reminder pulse runs every 5 minutes, authenticated by its own private Vault secret, and drains due reminders in batches of 100 within a ~38-second budget (fixture lookups are cached per match), so a popular match's backlog does not spill past kickoff. The Admin pulse runs every 2 minutes with an overlap lease and 45-second budget; its stream probe fetches up to 160 oldest-first lines and processes waves of 12 within a 30-second probe budget, so catalogs above 600 lines still rotate inside the 30-minute readiness window when probes are fast. A chat that blocked the bot has its reminders marked blocked (kept, cleared on unblock) instead of deleted. Admin alerts claim a dedupe row before sending: only a definitive Telegram 429 releases the claim for retry, while ambiguous failures (timeout/network/5xx) keep it, so an alert is never sent twice at the cost of possibly losing one ambiguous alert. Goal alerts use a durable per-match score baseline, so cold starts do not silently swallow goals. Viewers must choose each match or favorite team; there is no automatic mass subscription.
+Apply migrations in filename order before deploying these bot functions, including `20261221090000_audit2_telegram.sql`, `20261221120000_audit3_telegram.sql` and `20261221140000_improvements_telegram.sql` (reminder language, favorite teams, durable goal-score state, digest subscriptions; bot code tolerates these being absent pre-migration). The Viewer reminder pulse runs every 5 minutes, authenticated by its own private Vault secret, and drains due reminders in batches of 100 within a ~38-second budget (fixture lookups are cached per match), so a popular match's backlog does not spill past kickoff. The Admin pulse runs every 2 minutes with an overlap lease and 45-second budget; its stream probe fetches up to 160 oldest-first lines and processes adaptive waves of 12–24 within a 30-second probe budget, so large catalogs still rotate inside the 30-minute readiness window when probes are fast. A chat that blocked the bot has its reminders marked blocked (kept, cleared on unblock) instead of deleted. Admin alerts claim a dedupe row before sending: only a definitive Telegram 429 releases the claim for retry, while ambiguous failures (timeout/network/5xx) keep it, so an alert is never sent twice at the cost of possibly losing one ambiguous alert. Goal alerts use a durable per-match score baseline, so cold starts do not silently swallow goals. Viewers must choose each match or favorite team; there is no automatic mass subscription.
 
-Reminders are sent approximately ten minutes before kickoff, subject to scheduler and Telegram availability. Subscribing within ten minutes schedules the next available pulse (within ~2 minutes). Watch links bring the selected published match to the top of the Viewer; playback still requires a tap.
+Reminders are sent approximately ten minutes before kickoff, subject to scheduler and Telegram availability. Subscribing within ten minutes schedules the next available pulse (within ~5 minutes, the viewer pulse cadence). Watch links bring the selected published match to the top of the Viewer; playback still requires a tap.
 
-Retention (daily `nca-telegram-retention` cron): update-dedup records 48 hours, alert state 30 days, admin audit 90 days, delivery attempts 30 days, line reports 30 days, old reminders 7 days after due. Viewer `/forgetme` deletes that chat's reminders and reports immediately. Admin alert preferences are kept until `/unsubscribe` or the chat blocks the bot. No playback URLs or keys are included in reports, reminders, or browser history storage.
+Retention (daily `nca-telegram-retention` cron): update-dedup records 48 hours, alert state 30 days, admin audit 90 days, delivery attempts 30 days, line reports 30 days, old reminders 7 days after due, score-state 3 days, stale finished-match mappings 7 days, search tokens/pending actions at expiry. Favorite teams and digest subscriptions are opt-in and kept until `/forgetme`, `/unsubscribe` or blocking the bot. Viewer `/forgetme` deletes that chat's reminders, favorites, reports and delivery cooldowns immediately (an admin abuse-blocklist entry is kept). Admin alert preferences are kept until `/unsubscribe` or the chat blocks the bot. No playback URLs or keys are included in reports, reminders, or browser history storage.
 
 Private Admin channel/readiness alerts remain separate from Viewer reminders. Daily Viewer digests are not implemented. GitHub Pages and existing VPN/non-VPN routing are preserved. Channel/line counts change with the catalog; use Admin `/stats` for current numbers.
 
@@ -90,9 +91,9 @@ Private Admin channel/readiness alerts remain separate from Viewer reminders. Da
 2. Generate a new webhook secret (32–128 random letters/digits/`_`/`-`, different for Viewer and Admin).
 3. In Supabase Edge Function Secrets, set `TG_<VIEWER|ADMIN>_WEBHOOK_SECRET_PREV` to the OLD webhook secret, then update `TG_<VIEWER|ADMIN>_BOT_TOKEN` and `TG_<VIEWER|ADMIN>_WEBHOOK_SECRET` to the new values. Handlers accept the previous secret during the rotation window so queued updates signed with it are not lost.
 4. Deploy `telegram-viewer`, `telegram-admin`, `telegram-connect`, then run the authenticated **Connect Telegram Bots** action (or `scripts/register_nca_telegram_webhooks.mjs` with `SUPABASE_URL` set). Connect derives the project from `SUPABASE_URL`, reports per-bot partial state, and fails the Admin bot if `TG_ADMIN_USER_IDS` is empty. Optionally pin `TELEGRAM_EXPECTED_PROJECT_REF` so a wrong-project deploy cannot repoint the bots.
-5. Verify with Admin `/testbot` and Viewer `/start`. After ~15 minutes with no errors, delete the `*_WEBHOOK_SECRET_PREV` secret.
-6. Scheduler pulse secrets rotate separately: replace the Vault secret and the matching `secret_sha256` row (`nca_viewer_scheduler` / `nca_bot_scheduler`) together; the Viewer pulse caches the hash in-isolate for up to 5 minutes.
+5. Verify with Admin `/testbot` and Viewer `/start`. After ~15 minutes with no errors, delete the `*_WEBHOOK_SECRET_PREV` secret (or set `*_WEBHOOK_SECRET_PREV_EXPIRES_AT` when rotating so it lapses automatically).
+6. Scheduler pulse secrets rotate separately: set `prev_secret_sha256`/`prev_expires_at` on the scheduler row (`nca_viewer_scheduler` / `nca_bot_scheduler`) to the old hash with a short expiry, then replace the Vault secret and `secret_sha256`; the Viewer pulse caches hashes in-isolate for up to 5 minutes.
 
-Setup verification (Supabase SQL editor): `select jobname, schedule, active from cron.job where jobname in ('nca-private-admin-pulse','nca-telegram-retention');` and `select count(*) from public.nca_bot_scheduler;` — both crons active and one scheduler row means pulses are wired.
+Setup verification (Supabase SQL editor): `select jobname, schedule, active from cron.job where jobname in ('nca-private-admin-pulse','nca-viewer-reminders','nca-telegram-retention');` and `select count(*) from public.nca_bot_scheduler;` — both crons active and one scheduler row means pulses are wired.
 
 Structured logs to alert on: `secret_failure_threshold`, `telegram_dedup_completion_failed`, `viewer_reminder_pulse` / `admin_pulse` absence for >10 minutes, and `telegram_connect` failures.

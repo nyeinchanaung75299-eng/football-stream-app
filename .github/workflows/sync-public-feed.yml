@@ -8,7 +8,7 @@ on:
       - ".github/workflows/sync-public-feed.yml"
       - "scripts/sync_public_feed.py"
       - "supabase/functions/public-feed-lines/index.ts"
-      - "supabase/functions/_shared/github_oidc.mjs"
+      - "supabase/functions/_shared/**" # Q2-3 shared imports
       - "user_app/lib/screens/home_page.dart"
       - "user_app/lib/screens/source_browser_page.dart"
       - "admin_app/lib/screens/soco_import_page.dart"
@@ -41,6 +41,8 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false # Q-7
 
       - name: Fetch public matches from Supabase
         env:
@@ -53,11 +55,7 @@ jobs:
           FEED_SYNC_SECRET: ${{ secrets.FEED_SYNC_SECRET }}
         run: |
           python3 scripts/sync_public_feed.py /tmp/matches.json
-          python3 - <<'PY'
-          import json
-          data=json.load(open('/tmp/matches.json', encoding='utf-8'))
-          print(f"mirror matches: {len(data)}")
-          PY
+          python3 scripts/count_mirror_matches.py /tmp/matches.json
 
       - name: Fetch source-list snapshots for VPN-off fallback
         run: |
@@ -155,8 +153,11 @@ jobs:
 
       - name: Publish feed branch
         id: publish_feed
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -e
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           # A slower run from an older main commit must never overwrite a
           # newer VPN-off mirror. The next/current run owns feed publication.
           git fetch origin main:refs/remotes/origin/main

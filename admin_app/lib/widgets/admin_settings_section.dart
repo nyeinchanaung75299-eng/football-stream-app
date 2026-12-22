@@ -23,6 +23,7 @@ class AdminSettingsSection extends StatefulWidget {
     this.onNotifications,
     this.clearCache,
     this.versionLoader,
+    this.onCacheCleared,
   });
 
   final VoidCallback onSystemHealth;
@@ -38,12 +39,16 @@ class AdminSettingsSection extends StatefulWidget {
   /// Injectable for tests; defaults to the installed package version.
   final Future<String> Function()? versionLoader;
 
+  /// A-19: lets the dashboard remount retained tabs after a clear.
+  final VoidCallback? onCacheCleared;
+
   @override
   State<AdminSettingsSection> createState() => _AdminSettingsSectionState();
 }
 
 class _AdminSettingsSectionState extends State<AdminSettingsSection> {
-  late final Future<String> _version = (widget.versionLoader ??
+  late Future<String> _version = _loadVersion();
+  Future<String> _loadVersion() => (widget.versionLoader ??
       () async {
         final info = await PackageInfo.fromPlatform();
         return 'Version ${info.version} (${info.buildNumber})';
@@ -59,9 +64,10 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
       PaintingBinding.instance.imageCache.clear();
       PaintingBinding.instance.imageCache.clearLiveImages();
     }
+    widget.onCacheCleared?.call();
     showAdminMessage(
       context,
-      'Cache cleared. Lists will load fresh next time.',
+      'Cache cleared. Lists will load fresh.',
     );
   }
 
@@ -71,8 +77,9 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
       builder: (dialog) => AlertDialog(
         title: const Text('Clear cache?'),
         content: const Text(
-          'Saved source lists, TV guide and images are removed from '
-          'this device. Matches and channels on the server are not changed.',
+          'Saved source lists, TV guide, images and recent shortcuts '
+          'are removed from this device. Matches and channels on the '
+          'server are not changed.',
         ),
         actions: [
           TextButton(
@@ -91,12 +98,14 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
 
   /// Persist a setting; a storage failure must not look like success
   /// (the chip already moved). Log redacted + tell the operator.
-  Future<void> _save(
+  Future<bool> _save(
     BuildContext context,
-    Future<void> Function() write,
+    Future<Object?> Function() write,
   ) async {
     try {
-      await write();
+      final result = await write();
+      if (result == false) throw StateError('settings write failed');
+      return true;
     } catch (error, stack) {
       logCaughtError('admin settings save', error, stack);
       if (context.mounted) {
@@ -105,6 +114,7 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
           'Setting could not be saved on this device.',
         );
       }
+      return false;
     }
   }
 
@@ -130,8 +140,10 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
       ),
     );
     if (confirmed == true && context.mounted) {
-      await _save(context, AdminSettings.instance.resetToDefaults);
-      if (context.mounted) {
+      // A-14: only claim success when the write actually landed.
+      final saved =
+          await _save(context, AdminSettings.instance.resetToDefaults);
+      if (saved && context.mounted) {
         showAdminMessage(context, 'Settings reset to defaults.');
       }
     }
@@ -146,11 +158,12 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
     BuildContext context,
     ValueNotifier<T> setting,
     List<(String, T)> choices,
-    Future<void> Function(T) onPick,
+    Future<bool> Function(T) onPick,
   ) =>
       ValueListenableBuilder<T>(
         valueListenable: setting,
         builder: (_, current, __) => AdminChipRow(
+          selectedIndex: choices.indexWhere((c) => c.$2 == current),
           children: [
             for (final (label, value) in choices)
               ChoiceChip(
@@ -198,6 +211,8 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
                 ValueListenableBuilder<double>(
                   valueListenable: settings.fontScale,
                   builder: (_, scale, __) => AdminChipRow(
+                    selectedIndex: AdminSettings.fontChoices
+                        .indexWhere((c) => (scale - c.$2).abs() < 0.01),
                     children: [
                       for (final (label, value) in AdminSettings.fontChoices)
                         ChoiceChip(
@@ -215,6 +230,11 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
                 AnimatedBuilder(
                   animation: AppThemeController.instance,
                   builder: (_, __) => AdminChipRow(
+                    selectedIndex: const [
+                      ThemeMode.system,
+                      ThemeMode.light,
+                      ThemeMode.dark
+                    ].indexOf(AppThemeController.instance.mode),
                     children: [
                       for (final (label, mode) in const [
                         ('System', ThemeMode.system),
@@ -224,8 +244,10 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
                         ChoiceChip(
                           label: Text(label),
                           selected: AppThemeController.instance.mode == mode,
-                          onSelected: (_) =>
-                              AppThemeController.instance.setMode(mode),
+                          onSelected: (_) => _save(
+                              context,
+                              () => AppThemeController.instance
+                                  .setMode(mode)),
                         ),
                     ],
                   ),
@@ -265,6 +287,11 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
                 ),
                 const SizedBox(height: 12),
                 _label('Kickoff time zone'),
+                const Text(
+                  'Applies to Edit Live, match cards, activity and '
+                  'reports. Editing forms and TV guide stay in MMT.',
+                  style: TextStyle(fontSize: 12),
+                ),
                 const SizedBox(height: 6),
                 _choiceRow(
                   context,
@@ -275,14 +302,25 @@ class _AdminSettingsSectionState extends State<AdminSettingsSection> {
                 const SizedBox(height: 12),
                 FutureBuilder<String>(
                   future: _version,
-                  builder: (_, snapshot) => Text(
-                    snapshot.data ?? 'Version …',
-                    style: TextStyle(
+                  builder: (_, snapshot) {
+                    final style = TextStyle(
                       color:
                           Theme.of(context).colorScheme.onSurfaceVariant,
                       fontWeight: FontWeight.w700,
-                    ),
-                  ),
+                    );
+                    if (snapshot.hasError) {
+                      // A-26: never leave "Version …" forever.
+                      return Row(children: [
+                        Text('Version unavailable', style: style),
+                        TextButton(
+                          onPressed: () =>
+                              setState(() => _version = _loadVersion()),
+                          child: const Text('Retry'),
+                        ),
+                      ]);
+                    }
+                    return Text(snapshot.data ?? 'Version …', style: style);
+                  },
                 ),
                 const SizedBox(height: 8),
                 Wrap(

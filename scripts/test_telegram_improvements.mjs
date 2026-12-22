@@ -50,6 +50,27 @@ function viewerFixture({ kickoff = "2026-11-06T12:10:00Z", sendDelayMs = 0 } = {
           due_at: body.p_due_at, delivered_at: null, retry_after: null });
       return Response.json("ok");
     }
+    if (href.includes("rpc/add_viewer_favorite")) {
+      if (favorites.some(x => x.chat_id === body.p_chat_id &&
+          (x.team_key === body.p_team_key || x.team_key === body.p_legacy_key)))
+        return Response.json("exists");
+      if (favorites.filter(x => x.chat_id === body.p_chat_id).length >= 10)
+        return Response.json("cap");
+      favorites.push({ chat_id: body.p_chat_id, team_key: body.p_team_key,
+        team_name: body.p_team_name, language_code: body.p_language_code });
+      return Response.json("ok");
+    }
+    if (href.includes("rpc/queue_favorite_reminders")) {
+      let queued = 0;
+      for (const row of body.p_rows) {
+        const k = row.chat_id + ":" + row.match_id;
+        if (!reminders.has(k)) {
+          reminders.set(k, { ...row, delivered_at: null, retry_after: null });
+          queued++;
+        }
+      }
+      return Response.json(queued);
+    }
     if (href.includes("/matches?")) return Response.json([match]);
     if (href.includes("nca_viewer_favorites")) {
       if (method === "POST") {
@@ -126,7 +147,7 @@ test("NEW-T5/#28 reminder confirmation + pulse message are Myanmar", async () =>
     "သတိပေးချက် ပယ်ဖျက်ရန်");
   assert.equal([...f.reminders.values()][0].language_code, "my");
   const res = await f.features.pulse(pulseReq("x-nca-viewer-pulse-key"));
-  assert.deepEqual(await res.json(), { ok: true, delivered: 1 });
+  assert.deepEqual(await res.json(), { ok: true, delivered: 1, failed: 0 });
   assert.match(f.sent[0].text, /ပွဲ စတော့မည်/);
   assert.equal(f.sent[0].reply_markup.inline_keyboard[0][0].text, "ပွဲကြည့်ရန်");
 });
@@ -139,7 +160,7 @@ test("NEW-T2 pulse drains a 250-reminder backlog in one pulse", async () => {
         due_at: "2026-11-06T12:00:00Z", delivered_at: null,
         retry_after: null, language_code: "my" });
   const res = await f.features.pulse(pulseReq("x-nca-viewer-pulse-key"));
-  assert.deepEqual(await res.json(), { ok: true, delivered: 250 });
+  assert.deepEqual(await res.json(), { ok: true, delivered: 250, failed: 0 });
   assert.equal(f.sent.length, 250);
 });
 
@@ -152,11 +173,11 @@ test("#29 favorite add/list/remove + pulse alert; cancel tombstone holds", async
   assert.match(list.text, /ကြိုက်သောအသင်းများ \(1\/10\)/);
   // Pulse: favorite scan queues + delivers before kickoff.
   const res = await f.features.pulse(pulseReq("x-nca-viewer-pulse-key"));
-  assert.deepEqual(await res.json(), { ok: true, delivered: 1 });
+  assert.deepEqual(await res.json(), { ok: true, delivered: 1, failed: 0 });
   assert.match(f.sent[0].text, /Arsenal vs Chelsea/);
   // Second pulse: delivered row suppresses a duplicate.
   const res2 = await f.features.pulse(pulseReq("x-nca-viewer-pulse-key"));
-  assert.deepEqual(await res2.json(), { ok: true, delivered: 0 });
+  assert.deepEqual(await res2.json(), { ok: true, delivered: 0, failed: 0 });
   // Cancel tombstone: a fresh chat cancels, scan must not recreate.
   const g = viewerFixture();
   await g.features.handle("/fav Arsenal", 7, "en");
@@ -164,7 +185,7 @@ test("#29 favorite add/list/remove + pulse alert; cancel tombstone holds", async
   const cancelled = await g.features.handle("cancel:" + matchId, 7, "en");
   assert.match(cancelled.text, /cancelled/);
   const res3 = await g.features.pulse(pulseReq("x-nca-viewer-pulse-key"));
-  assert.deepEqual(await res3.json(), { ok: true, delivered: 0 });
+  assert.deepEqual(await res3.json(), { ok: true, delivered: 0, failed: 0 });
   assert.equal(g.sent.length, 0);
   const removed = await f.features.handle("/unfav Arsenal", 42, "my");
   assert.match(removed.text, /ဖယ်ပြီးပါပြီ/);
@@ -185,6 +206,27 @@ function viewerBotFixture() {
       sent.push({ method: href.split("/").at(-1),
         body: JSON.parse(init.body) });
       return Response.json({ ok: true, result: {} });
+    }
+    if (href.includes("rpc/add_viewer_favorite")) {
+      if (favorites.some(x => x.chat_id === body.p_chat_id &&
+          (x.team_key === body.p_team_key || x.team_key === body.p_legacy_key)))
+        return Response.json("exists");
+      if (favorites.filter(x => x.chat_id === body.p_chat_id).length >= 10)
+        return Response.json("cap");
+      favorites.push({ chat_id: body.p_chat_id, team_key: body.p_team_key,
+        team_name: body.p_team_name, language_code: body.p_language_code });
+      return Response.json("ok");
+    }
+    if (href.includes("rpc/queue_favorite_reminders")) {
+      let queued = 0;
+      for (const row of body.p_rows) {
+        const k = row.chat_id + ":" + row.match_id;
+        if (!reminders.has(k)) {
+          reminders.set(k, { ...row, delivered_at: null, retry_after: null });
+          queued++;
+        }
+      }
+      return Response.json(queued);
     }
     if (href.includes("/matches?")) return Response.json([match]);
     return Response.json([]);
@@ -354,8 +396,9 @@ test("NEW-T1 Telegram 429 releases claim so the alert can retry", async () => {
   const f = adminFixture({ matches: [match], sendStatus: 429 });
   await f.handler(pulseReq("x-nca-pulse-key"));
   assert.equal(f.claimDeletes.length, 1, "claim released on 429");
+  assert.equal(f.sent.length, 2, "retry_after honoured inside pulse (T-5)");
   await f.handler(pulseReq("x-nca-pulse-key"));
-  assert.equal(f.sent.length, 2, "retry attempted after 429");
+  assert.equal(f.sent.length, 4, "next pulse retries again after 429");
 });
 
 test("NEW-T3 probe batch scales past 40 for a 1200-line catalog", async () => {
@@ -367,7 +410,8 @@ test("NEW-T3 probe batch scales past 40 for a 1200-line catalog", async () => {
   const summary = await res.json();
   assert.equal(summary.probe_rotation_target, 80);
   assert.equal(summary.probe_attempted, 100);
-  assert.equal(summary.probe_backlog, 1100);
+  assert.equal(summary.probe_backlog, 0); // T-18: backlog vs rotation target
+  assert.equal(summary.probe_total_lines, 1200);
 });
 
 test("NEW-T4 durable score baseline alerts goal after cold start", async () => {
@@ -381,7 +425,7 @@ test("NEW-T4 durable score baseline alerts goal after cold start", async () => {
   const goal = f.sent.find(x => /GOAL/.test(x.body?.text || ""));
   assert.ok(goal, "goal alert from durable baseline");
   assert.deepEqual(f.scorePosts.at(-1),
-    [{ match_id: matchId, total_goals: 2,
+    [{ match_id: matchId, total_goals: 2, home_score: 1, away_score: 1,
        updated_at: "2026-11-06T12:00:00.000Z" }]);
   // Same score as stored: no goal alert.
   const g = adminFixture({ matches: [match],
@@ -441,7 +485,7 @@ test("reminder pulse sends 16-wide so a popular-match backlog drains", async () 
         due_at: "2026-11-06T12:00:00Z", delivered_at: null,
         retry_after: null, language_code: "my" });
   const res = await f.features.pulse(pulseReq("x-nca-viewer-pulse-key"));
-  assert.deepEqual(await res.json(), { ok: true, delivered: 64 });
+  assert.deepEqual(await res.json(), { ok: true, delivered: 64, failed: 0 });
   assert.ok(f.sendStats.maxInFlight > 8,
     "send concurrency must exceed the old 8 workers, saw " +
     f.sendStats.maxInFlight);

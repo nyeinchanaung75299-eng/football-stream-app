@@ -9,9 +9,13 @@ export async function probeChannelMedia(line,{fetcher=fetch,timeoutMs=12000,incl
   ...(line.referer?{Referer:line.referer}:{}),...(line.origin?{Origin:line.origin}:{})};
  async function prefix(raw,{segment=false}={}){
   let url=publicSourceUrl(raw);if(!url)throw Error('Invalid media address');
+  let hopHeaders=headers;
   for(let hop=0;hop<4;hop++){
-   const response=await fetcher(url.href,{headers:segment?{...headers,Range:'bytes=0-4095'}:headers,redirect:'manual',signal:controller.signal});
-   if([301,302,303,307,308].includes(response.status)){const next=publicSourceUrl(new URL(response.headers.get('location')||'',url).href);await response.body?.cancel();if(!next)throw Error('Invalid media redirect');url=next;continue;}
+   const response=await fetcher(url.href,{headers:segment?{...hopHeaders,Range:'bytes=0-4095'}:hopHeaders,redirect:'manual',signal:controller.signal});
+   if([301,302,303,307,308].includes(response.status)){const next=publicSourceUrl(new URL(response.headers.get('location')||'',url).href);await response.body?.cancel();if(!next)throw Error('Invalid media redirect');
+    // B-30: strip Referer/Origin on cross-origin redirect.
+    if(next.origin!==url.origin){hopHeaders={...hopHeaders};delete hopHeaders.Referer;delete hopHeaders.Origin;}
+    url=next;continue;}
    if(!response.ok){await response.body?.cancel();const error=new Error('HTTP '+response.status);error.http=response.status;throw error;}
    const reader=response.body?.getReader();if(!reader)throw Error('Empty media response');
    const cap=segment?4096:262144;const chunks=[];let bytes=0;try{while(bytes<cap){const item=await reader.read();if(item.done)break;const take=item.value.subarray(0,cap-bytes);chunks.push(take);bytes+=take.length;}}finally{await reader.cancel().catch(()=>{});}

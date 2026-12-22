@@ -169,8 +169,10 @@ try {
   const rejectedHealth = await handleSupabaseRelay(
     new Request('https://supabase-api.example/health'), env,
   );
-  assert.equal(rejectedHealth.status, 502);
-  assert.equal((await rejectedHealth.json()).ok, false);
+  // B-10: completed health result is cached 12s, so an upstream
+  // failure inside the window still serves the cached ok.
+  assert.equal(rejectedHealth.status, 200);
+  assert.equal((await rejectedHealth.json()).ok, true);
   globalThis.fetch = healthyFetch;
 
   console.log('PASS Supabase relay health uses the Auth health endpoint');

@@ -17,8 +17,50 @@ class TelegramSetupPage extends StatefulWidget {
 
 class _TelegramSetupPageState extends State<TelegramSetupPage> {
   bool connecting = false;
+  bool checkingStatus = false;
   String? result;
   bool connected = false;
+
+  Future<void> openBot(String url) async {
+    final ok = await launchUrl(Uri.parse(url),
+        mode: LaunchMode.externalApplication);
+    if (!ok && mounted) {
+      setState(() => result = 'Could not open Telegram. '
+          'Open the bot manually: $url');
+    }
+  }
+
+  // T-22: status-only check, no webhook re-registration.
+  Future<void> checkStatus() async {
+    if (checkingStatus || connecting) return;
+    setState(() { checkingStatus = true; result = null; });
+    try {
+      final data = await FunctionGateway.invoke('telegram-connect',
+          body: const {'action': 'status'});
+      if (data is! Map<String, dynamic>) {
+        throw const FormatException('Unexpected status');
+      }
+      final bots = data['bots'];
+      final lines = bots is List
+          ? bots.whereType<Map>().map((b) =>
+              '${b['connected'] == true ? '✅' : '⚠️'} ${b['bot']}: '
+              'webhook ${b['webhook_url_ok'] == true ? 'OK' : 'MISMATCH'}, '
+              'pending ${b['pending_update_count'] ?? 0}'
+              '${b['last_error'] != null ? ', last_error present' : ''}').join('\n')
+          : 'No status returned.';
+      if (mounted) {
+        setState(() { connected = data['connected'] == true; result = lines; });
+      }
+    } catch (error, stack) {
+      logCaughtError('telegram setup status', error, stack);
+      if (mounted) {
+        setState(() => result =
+            'Could not check status. Check the network and try again.');
+      }
+    } finally {
+      if (mounted) setState(() => checkingStatus = false);
+    }
+  }
 
   Future<void> connect() async {
     if (connecting) return;
@@ -118,7 +160,21 @@ class _TelegramSetupPageState extends State<TelegramSetupPage> {
               'and secrets stay in Supabase. Admin commands are scoped '
               'to allowlisted chats only.',
             ),
+            const SizedBox(height: 12),
+            const Text(
+              'Current webhook state is not shown here: there is no '
+              'read-only check, and Connect re-registers (overwrites) '
+              'both webhooks. Only connect when you mean to replace '
+              'the current registration.',
+              style: TextStyle(fontSize: 12),
+            ),
             const SizedBox(height: 20),
+            OutlinedButton.icon(
+              onPressed: checkingStatus ? null : checkStatus,
+              icon: const Icon(Icons.fact_check_outlined),
+              label: Text(checkingStatus ? 'Checking…' : 'Check current status'),
+            ),
+            const SizedBox(height: 12),
             FilledButton.icon(
               onPressed: connecting ? null : connect,
               icon: connecting
@@ -131,7 +187,7 @@ class _TelegramSetupPageState extends State<TelegramSetupPage> {
             ),
             if (result != null) ...[
               const SizedBox(height: 16),
-              Text(result!,
+              SelectableText(result!,
                   style: TextStyle(
                       color: connected
                           ? Theme.of(context).colorScheme.primary
@@ -140,17 +196,13 @@ class _TelegramSetupPageState extends State<TelegramSetupPage> {
             const SizedBox(height: 24),
             Row(children: [
               Expanded(child: OutlinedButton.icon(
-                onPressed: () => launchUrl(
-                    Uri.parse('https://t.me/NCAFootballViewer_bot'),
-                    mode: LaunchMode.externalApplication),
+                onPressed: () => openBot('https://t.me/NCAFootballViewer_bot'),
                 icon: const Icon(Icons.open_in_new),
                 label: const Text('Open Viewer bot'),
               )),
               const SizedBox(width: 8),
               Expanded(child: OutlinedButton.icon(
-                onPressed: () => launchUrl(
-                    Uri.parse('https://t.me/NCAPrivate_bot'),
-                    mode: LaunchMode.externalApplication),
+                onPressed: () => openBot('https://t.me/NCAPrivate_bot'),
                 icon: const Icon(Icons.open_in_new),
                 label: const Text('Open Admin bot'),
               )),
@@ -162,7 +214,11 @@ class _TelegramSetupPageState extends State<TelegramSetupPage> {
                 '2. Open @NCAPrivate_bot and send /whoami.\n'
                 '3. Add your numeric Telegram User ID to the private '
                 'Supabase secret TG_ADMIN_USER_IDS.\n'
-                '4. In Private Admin Bot, send /health or /bein.'),
+                '4. Tap Connect Telegram bots again (command scope is '
+                'per allowlisted chat).\n'
+                '5. In Private Admin Bot, send /health or /bein.\n'
+                'Note: Admin command menu covers the first 20 '
+                'allowlisted IDs.'),
             const SizedBox(height: 18),
             const Text(
               'Automatic push is live: Viewer match reminders and '
@@ -170,8 +226,9 @@ class _TelegramSetupPageState extends State<TelegramSetupPage> {
               'scheduler pulses. Commands: /menu in each bot lists them.\n'
               'Secret rotation: after rotating a webhook secret, delete '
               'the *_WEBHOOK_SECRET_PREV secret once verified (~15 min). '
-              'If a bot is renamed in BotFather, rerun Connect so the '
-              '@mention check follows the new username.',
+              'If a bot is renamed in BotFather, set '
+              'TG_VIEWER_BOT_USERNAME / TG_ADMIN_BOT_USERNAME in Supabase '
+              'secrets to the new name, then rerun Connect.',
               style: TextStyle(fontSize: 12),
             ),
           ],

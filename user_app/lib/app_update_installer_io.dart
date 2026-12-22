@@ -161,8 +161,21 @@ Future<void> downloadAndInstallApk(
       } catch (error, stack) {
       logCaughtError('app_update_installer_io', error, stack);
         if (cancellation?.isCancelled == true) throw const ApkDownloadCancelled();
-        // Transient network/idle failure: keep received bytes and retry with
-        // a matching Content-Range. A hash mismatch never starts an install.
+        // V-29: non-transient HTTP errors are not retried; transient
+        // failures back off exponentially.
+        final text = error.toString();
+        final statusMatch = RegExp(r'HTTP (\d{3})').firstMatch(text);
+        final status = statusMatch == null
+            ? null
+            : int.tryParse(statusMatch.group(1)!);
+        if (status != null && status != 408 && status != 429 && status < 500) {
+          keepPartial = received > 0;
+          rethrow;
+        }
+        if (attempt < 2) {
+          await Future<void>.delayed(
+              Duration(milliseconds: 500 * (1 << attempt)));
+        }
         if (attempt == 2) {
           // V14: keep the partial file so the next session resumes instead
           // of restarting from zero on a poor link.
@@ -223,14 +236,14 @@ Future<void> _deliver(
   // Export only after hash verification. Android's document picker and
   // FileProvider require no photo/storage permission.
   if (action == ApkAction.save) {
-    await FlutterFileDialog.saveFile(
+    final savedPath = await FlutterFileDialog.saveFile(
       params: SaveFileDialogParams(
         sourceFilePath: file.path,
         fileName: 'NCA-update.apk',
       ),
     );
-    // V14: the copy is saved; do not keep the verified file around.
-    if (await file.exists()) await file.delete();
+    // V-29: picker cancelled (null) keeps the verified APK for retry.
+    if (savedPath != null && await file.exists()) await file.delete();
     return;
   }
   if (action == ApkAction.share) {
@@ -249,7 +262,11 @@ Future<void> _deliver(
     if (result.status == ShareResultStatus.unavailable) {
       throw StateError('APK sharing unavailable.');
     }
-    if (await file.exists()) await file.delete();
+    // V-29: dismissed share sheet keeps the verified APK.
+    if (result.status == ShareResultStatus.success &&
+        await file.exists()) {
+      await file.delete();
+    }
     return;
   }
   final compatibility = await const MethodChannel('nca/apk_inspector')

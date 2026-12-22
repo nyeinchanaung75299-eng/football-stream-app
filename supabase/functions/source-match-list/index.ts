@@ -1,6 +1,6 @@
 import { websiteMatches, experimentalMatches, isExperimentalFootballSource } from "../_shared/website_sources.mjs";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { createClient } from "jsr:@supabase/supabase-js@2";
+import { createClient } from "jsr:@supabase/supabase-js@2.49.1";
 import { englishFootballName, firstFootballName, providerEnglishName, sourceFootballNames, englishStreamerName } from "../_shared/football_names.mjs";
 import { sourceMatchRows, isFootballSourceRow, hasPublishedSourceRoom } from "../_shared/source_match_rows.mjs";
 import { sourceLogo } from "../_shared/source_team_logos.mjs";
@@ -69,8 +69,16 @@ Deno.serve(async (req) => {
       return json({ error: "Admin access required." }, 403);
     }
 
-    // B3-16/32 per-admin limit (direct calls bypass Worker gateway).
-    if (!allowRate("source-match-list-admin", authHeader.slice(7, 39), 30)) {
+    // B-2: identity is the verified JWT subject, not the JWT header.
+    let actorId = "admin";
+    try {
+      let payload = authHeader.slice(7).split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+      payload += "=".repeat((4 - payload.length % 4) % 4);
+      const claims = JSON.parse(new TextDecoder().decode(
+        Uint8Array.from(atob(payload), (c) => c.charCodeAt(0))));
+      if (typeof claims?.sub === "string") actorId = claims.sub;
+    } catch { /* verified admin without parseable sub shares bucket */ }
+    if (!allowRate("source-match-list-admin", actorId, 30)) {
       return json({ error: "Too many source requests. Try again shortly." }, 429);
     }
     let body;
@@ -85,8 +93,11 @@ Deno.serve(async (req) => {
     }
 
     if (source === 'crichd' && body.sport === 'combat') {
-      return cachedSourceResponse('crichd:' + String(body.category || ''),
-        async () => json(await crichdCombatMatches({category:body.category})));
+      // B-35: category allowlist bounds cache/inflight keys.
+      const category = ['all','ufc','mma','boxing','one']
+        .includes(String(body.category || 'all')) ? String(body.category || 'all') : 'all';
+      return cachedSourceResponse('crichd:' + category,
+        async () => json(await crichdCombatMatches({category})));
     }
     if (isExperimentalFootballSource(source)) {
       return cachedSourceResponse('exp:' + source,
@@ -126,12 +137,13 @@ Deno.serve(async (req) => {
 });
 
 // B3-32: 45s per-source result cache + single-flight.
-const sourceResultCache = new Map<string, { until: number; body: string }>();
-const sourceResultInflight = new Map<string, Promise<string>>();
+const sourceResultCache = new Map<string, { until: number; body: string; status: number }>();
+const sourceResultInflight = new Map<string, Promise<{text: string; status: number}>>();
 async function cachedSourceResponse(key: string, produce: () => Promise<Response>) {
+  // B-35: original status preserved, never flattened to 200.
   const hit = sourceResultCache.get(key);
   if (hit && hit.until > Date.now()) {
-    return new Response(hit.body, { headers: { ...corsHeaders,
+    return new Response(hit.body, { status: hit.status, headers: { ...corsHeaders,
       "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
   }
   let pending = sourceResultInflight.get(key);
@@ -139,14 +151,14 @@ async function cachedSourceResponse(key: string, produce: () => Promise<Response
     pending = produce().then(async (response) => {
       const text = await response.text();
       if (response.ok && sourceResultCache.size < 64) {
-        sourceResultCache.set(key, { until: Date.now() + 45000, body: text });
+        sourceResultCache.set(key, { until: Date.now() + 45000, body: text, status: response.status });
       }
-      return text;
+      return { text, status: response.status };
     }).finally(() => sourceResultInflight.delete(key));
     sourceResultInflight.set(key, pending);
   }
-  const text = await pending;
-  return new Response(text, { headers: { ...corsHeaders,
+  const { text, status } = await pending;
+  return new Response(text, { status, headers: { ...corsHeaders,
     "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
 }
 function normalizeSource(value: unknown): string | null {
@@ -587,15 +599,20 @@ async function fetchFawaText(url: string) {
     }
   } catch (_) {}
 
-  // B3-32: race variants, first success wins.
-  try {
-    return await Promise.any([...new Set(candidates)].map((candidate) => fetchText(candidate)));
-  } catch (error: any) {
-    const lastError = error?.errors?.[0] ?? error;
-    throw lastError instanceof Error ? lastError : new Error("Fawa source is unreachable.");
+  // B2-21: HTTPS variants first; an HTTP response must not win the
+  // race and poison the catalogue. HTTP only if every HTTPS fails.
+  const unique = [...new Set(candidates)];
+  const https = unique.filter((c) => c.startsWith("https:"));
+  const http = unique.filter((c) => !c.startsWith("https:"));
+  let lastError: any = null;
+  for (const group of [https, http]) {
+    if (!group.length) continue;
+    try {
+      return await Promise.any(group.map((candidate) => fetchText(candidate)));
+    } catch (error: any) {
+      lastError = error?.errors?.[0] ?? error;
+    }
   }
-  let lastError: unknown = null;
-
   throw lastError instanceof Error
     ? lastError
     : new Error("Fawa source is unreachable.");

@@ -474,6 +474,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                               final row = rows[index];
                                 final image =
                                     row['image_url']?.toString() ?? '';
+                              final logoIssue = logoProblem(image);
                               final group = catalogGroup(row);
                                 final showHeading =
                                     index == 0 ||
@@ -519,7 +520,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                                         ),
                                       subtitle: Text(
                                           '${row['category']} • ${row['is_active'] == true ? 'Visible' : 'Hidden'}'
-                                          '${logoProblem(image) == null ? '' : ' • ⚠ ${logoProblem(image)}'}',
+                                          '${logoIssue == null ? '' : ' • ⚠ $logoIssue'}',
                                       ),
                                         trailing:
                                             addingChannelId ==
@@ -669,7 +670,9 @@ class _ChannelEditorState extends State<_ChannelEditor> {
   late final order = TextEditingController(
     text: widget.source?['sort_order']?.toString() ?? '0',
   );
-  late bool active = widget.source?['is_active'] != false;
+  // A-20: a clone starts Hidden; publishing is a deliberate step.
+  late bool active =
+      widget.cloneFrom != null ? false : widget.source?['is_active'] != false;
   final _formExit = FormExitHandle();
   String originalState = "";
   String get formState => [
@@ -742,28 +745,41 @@ class _ChannelEditorState extends State<_ChannelEditor> {
     );
     controller.dispose();
     if (text == null || !mounted) return;
+    // A-30: the untouched placeholder does not eat a cap slot.
+    final placeholderOnly =
+        lines.length == 1 && lines.first.url.text.trim().isEmpty;
+    final existingCount = placeholderOnly ? 0 : lines.length;
+    final cap = 100 - existingCount;
     final result = parseBulkLines(
       text,
       existingUrls: lines.map((l) => l.url.text.trim()),
-      cap: 100 - lines.length,
+      cap: cap < 0 ? 0 : cap,
     );
     if (result.lines.isEmpty) {
-      notice('No new valid lines found in the pasted text.');
+      notice(result.capped > 0
+          ? 'Line limit reached (100). No lines were added.'
+          : 'No new valid lines found in the pasted text.');
       return;
     }
     setState(() {
-      // Drop the untouched placeholder line before adding real ones.
-      if (lines.length == 1 && lines.first.url.text.trim().isEmpty) {
+      if (placeholderOnly) {
         lines.first.dispose();
         lines.clear();
       }
       for (final bulk in result.lines) {
-        lines.add(_Line({'label': bulk.label, 'stream_url': bulk.url}));
+        lines.add(_Line({
+          'label': bulk.label,
+          'stream_url': bulk.url,
+          if (bulk.referer.isNotEmpty) 'referer': bulk.referer,
+          if (bulk.origin.isNotEmpty) 'origin': bulk.origin,
+        }));
       }
     });
     notice(
       'Added ${result.lines.length} line(s)'
-      '${result.skipped > 0 ? ', skipped ${result.skipped} duplicate/invalid' : ''}.',
+      '${result.duplicates > 0 ? ', skipped ${result.duplicates} duplicate' : ''}'
+      '${result.invalid > 0 ? ', skipped ${result.invalid} invalid' : ''}'
+      '${result.capped > 0 ? ', ${result.capped} over the 100-line limit' : ''}.',
     );
   }
 
@@ -785,30 +801,44 @@ class _ChannelEditorState extends State<_ChannelEditor> {
         .take(8)
         .toList();
     if (targets.isEmpty) return true;
-    final results = await Future.wait(
-      targets.map((line) async {
-        try {
-          final response = await http
-              .get(
-                Uri.parse(line.url.text.trim()),
-                headers: {
-                  'Range': 'bytes=0-1023',
-                  if (line.referer.text.trim().isNotEmpty)
-                    'Referer': line.referer.text.trim(),
-                  if (line.origin.text.trim().isNotEmpty)
-                    'Origin': line.origin.text.trim(),
-                },
-              )
-              .timeout(const Duration(seconds: 4));
-          return response.statusCode < 400
-              ? null
-              : '${line.label.text.trim()} (HTTP ${response.statusCode})';
-        } catch (error, stack) {
-          logCaughtError('channel line probe', error, stack);
-          return '${line.label.text.trim()} (unreachable)';
-        }
-      }),
-    );
+    // A-13: streamed probe — read at most the first chunk, then
+    // cancel, so a server ignoring Range cannot make us download a
+    // full stream. Four at a time, not eight.
+    Future<String?> probe(_Line line) async {
+      final client = http.Client();
+      try {
+        final request = http.Request('GET', Uri.parse(line.url.text.trim()))
+          ..headers.addAll({
+            'Range': 'bytes=0-1023',
+            if (line.referer.text.trim().isNotEmpty)
+              'Referer': line.referer.text.trim(),
+            if (line.origin.text.trim().isNotEmpty)
+              'Origin': line.origin.text.trim(),
+          });
+        final response =
+            await client.send(request).timeout(const Duration(seconds: 4));
+        final status = response.statusCode;
+        // Cancel the body after the first bytes arrive.
+        await response.stream
+            .take(1)
+            .drain<void>()
+            .timeout(const Duration(seconds: 2), onTimeout: () {});
+        return status < 400
+            ? null
+            : '${line.label.text.trim()} (HTTP $status)';
+      } catch (error, stack) {
+        logCaughtError('channel line probe', error, stack);
+        return '${line.label.text.trim()} (unreachable)';
+      } finally {
+        client.close();
+      }
+    }
+
+    final results = <String?>[];
+    for (var i = 0; i < targets.length; i += 4) {
+      results.addAll(await Future.wait(
+          targets.skip(i).take(4).map(probe)));
+    }
     final bad = results.whereType<String>().toList();
     if (bad.isEmpty || !mounted) return true;
     return await showDialog<bool>(
@@ -877,7 +907,10 @@ class _ChannelEditorState extends State<_ChannelEditor> {
     originalState = formState;
   }
 
+  int _loadGeneration = 0;
   Future<void> loadLines() async {
+    // A2-10: concurrent loads replace, never duplicate editors.
+    final generation = ++_loadGeneration;
     try {
       final rows = <Map<String, dynamic>>[];
       for (var offset = 0;; offset += 500) {
@@ -893,8 +926,12 @@ class _ChannelEditorState extends State<_ChannelEditor> {
         rows.addAll(List<Map<String, dynamic>>.from(page));
         if (page.length < 500) break;
       }
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
+        for (final old in lines) {
+          old.dispose();
+        }
+        lines.clear();
         lines.addAll(
           rows.map(
             (row) => _Line(
@@ -913,7 +950,7 @@ class _ChannelEditorState extends State<_ChannelEditor> {
         originalState = formState;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         loading = false;
         loadFailed = true;

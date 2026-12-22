@@ -1,1 +1,4 @@
-{"_comment": "Q3-20 ratchet: diverged same-basename Dart files in admin_app/lib vs user_app/lib. Only shrink (move shared code to packages/nca_shared); never raise without documenting why in the PR. 17->14 on 2026-12-21: myanmar_time, apk_action, theme_controller moved to nca_shared (per-app re-export shims). 14->12 remaining-items: tab_swipe_region (policy enum preserves Admin edge/A3-38 + Viewer body thresholds) and theme_mode_button (label params) moved to nca_shared with identical re-export shims.", "diverged_duplicate_lib_files": 12}
+{
+  "_comment": "Q3-20 ratchet: diverged same-basename Dart files in admin_app/lib vs user_app/lib. Only shrink (move shared code to packages/nca_shared); never raise without documenting why in the PR. 17->14 on 2026-12-21: myanmar_time, apk_action, theme_controller moved to nca_shared (per-app re-export shims). 14->12 remaining-items: tab_swipe_region (policy enum preserves Admin edge/A3-38 + Viewer body thresholds) and theme_mode_button (label params) moved to nca_shared with identical re-export shims. Q-10: main/channels_page excluded, ceiling 12->10 (same real set).",
+  "diverged_duplicate_lib_files": 10
+}

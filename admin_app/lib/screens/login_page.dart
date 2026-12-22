@@ -31,6 +31,7 @@ class _LoginPageState extends State<LoginPage> {
   bool _slowSignIn = false;
   int _generation = 0;
   int _cancelledGeneration = -1;
+  bool _resetting = false;
 
   @override
   void dispose() {
@@ -59,7 +60,9 @@ class _LoginPageState extends State<LoginPage> {
     });
     final watch = Stopwatch()..start();
     final slow = Timer(const Duration(seconds: 8), () {
-      if (mounted) setState(() => _slowSignIn = true);
+      if (mounted && generation == _generation) {
+        setState(() => _slowSignIn = true);
+      }
     });
     final route = Uri.tryParse(selectedBackend ?? '')?.host;
     unawaited(AnalyticsService.capture('admin login attempted'));
@@ -93,7 +96,12 @@ class _LoginPageState extends State<LoginPage> {
         _generation++;
       }
       if (generation != _generation) {
-        if (mounted) setState(() { loading = false; signInError = 'Sign-in timed out. Try again.'; });
+        // A2-32: cancelled/superseded attempt must not touch UI state
+        // owned by a newer attempt. Timeout message only when this
+        // attempt itself timed out (generation was just bumped above).
+        if (error is TimeoutException && mounted && !loading) {
+          setState(() => signInError = 'Sign-in timed out. Try again.');
+        }
         return;
       }
       password.clear();
@@ -292,7 +300,7 @@ class _LoginPageState extends State<LoginPage> {
                               child: const Text('Cancel sign-in'),
                             ),
                           TextButton(
-                            onPressed: loading || widget.connecting
+                            onPressed: loading || widget.connecting || _resetting
                                 ? null
                                 : () async {
                                     final address = email.text.trim();
@@ -302,6 +310,8 @@ class _LoginPageState extends State<LoginPage> {
                                           'Enter your admin email first.');
                                       return;
                                     }
+                                    // A2-32: one reset request at a time.
+                                    setState(() => _resetting = true);
                                     try {
                                       await AdminIdentity.resetPassword(
                                               address)
@@ -316,6 +326,10 @@ class _LoginPageState extends State<LoginPage> {
                                       if (mounted) {
                                         setState(() => signInError =
                                             'Could not send reset email. Try again later.');
+                                      }
+                                    } finally {
+                                      if (mounted) {
+                                        setState(() => _resetting = false);
                                       }
                                     }
                                   },

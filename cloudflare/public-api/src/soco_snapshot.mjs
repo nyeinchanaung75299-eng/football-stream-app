@@ -111,9 +111,18 @@ async function refreshSocoSnapshotOnce(env,{fetcher=fetch,now=Date.now()}={}){
   // BROWSER_BUDGET_PENDING and costs no put.
   const accumulated=pendingMs+Math.max(6000,Date.now()-started);
   if(accumulated>=30000){
-   await env.SOURCE_SNAPSHOTS.put(budgetKey,String(spent+accumulated),
-    {expirationTtl:172800}).catch(()=>{});
-   budgetPuts=1;BROWSER_BUDGET_PENDING=null;
+   // B-37/B2-28: KV budget is a soft cap (read-modify-write, no extra
+   // puts); on put failure keep the pending accounting instead of
+   // losing it, so the cap is not silently exceeded.
+   try{
+    await env.SOURCE_SNAPSHOTS.put(budgetKey,String(spent+accumulated),
+     {expirationTtl:172800});
+    budgetPuts=1;BROWSER_BUDGET_PENDING=null;
+   }catch(error){
+    console.error(JSON.stringify({event:'soco_browser_budget_put_failed',
+     category:error?.name||'Error'}));
+    BROWSER_BUDGET_PENDING={envId:envId(env),budgetKey,ms:accumulated};
+   }
   }else{
    BROWSER_BUDGET_PENDING={envId:envId(env),budgetKey,ms:accumulated};
   }

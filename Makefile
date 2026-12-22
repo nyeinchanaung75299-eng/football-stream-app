@@ -1,7 +1,13 @@
 FLUTTER ?= flutter
 PYTHON ?= python3
 
-# Q2-34/Q3-24: local/CI parity. `make test` = node+python+flutter+db;
+# Q2-34/Q3-24/Q-25: local/CI parity. `make test` = node+python+flutter+db
+# + format-check + coverage floors (test-flutter). Known remaining
+# differences from CI PR gate: CI also runs security scanners
+# (gitleaks/CodeQL/ktlint/deno), iOS simulator, web boot smoke, APK
+# builds and size budgets on built artifacts; `make quality-guards`
+# checks repo assets only (--assets), CI checks APK/web bundles in
+# their build jobs. Everything else uses the same commands.
 # CI PR gate splits the same suites across jobs (quality-guards, app jobs,
 # check-database) for parallelism -- same commands, not same job layout. CI calls these entry points (Verify Apps
 # quality-guards job, Security Scan; see docs/QUALITY_GATES.md)
@@ -12,7 +18,7 @@ PYTHON ?= python3
 .PHONY: test test-node test-python test-flutter test-db quality-guards \
 	coverage-floor toolchain-check lint-python deno-check format format-check
 
-test: test-node test-python test-flutter test-db
+test: test-node test-python test-flutter format-check test-db
 
 toolchain-check:
 	$(PYTHON) scripts/check_toolchain.py
@@ -30,9 +36,9 @@ test-python:
 
 test-flutter:
 	$(PYTHON) scripts/check_toolchain.py flutter
-	cd packages/nca_shared && $(FLUTTER) pub get && $(FLUTTER) analyze --no-fatal-infos && $(FLUTTER) test
-	cd admin_app && $(FLUTTER) pub get && $(FLUTTER) analyze --no-fatal-infos && $(FLUTTER) test
-	cd user_app && $(FLUTTER) pub get && $(FLUTTER) analyze --no-fatal-infos && $(FLUTTER) test
+	cd packages/nca_shared && $(FLUTTER) pub get --enforce-lockfile && $(FLUTTER) analyze --no-fatal-infos && $(FLUTTER) test
+	cd admin_app && $(FLUTTER) pub get --enforce-lockfile && $(FLUTTER) analyze --no-fatal-infos && bash ../scripts/run_admin_coverage_chunks.sh . && $(PYTHON) ../scripts/check_coverage_floor.py --app admin_app coverage/lcov.info
+	cd user_app && $(FLUTTER) pub get --enforce-lockfile && $(FLUTTER) analyze --no-fatal-infos && $(FLUTTER) test --coverage && $(PYTHON) ../scripts/check_coverage_floor.py --app user_app coverage/lcov.info
 
 test-db:
 	$(PYTHON) scripts/check_toolchain.py docker

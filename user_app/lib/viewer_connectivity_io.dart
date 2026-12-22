@@ -10,6 +10,13 @@ const _channel = MethodChannel('football_stream/connectivity');
 /// declared); other platforms report "unknown" as online/unmetered so
 /// polling behavior is unchanged there.
 Future<({bool offline, bool metered})> viewerConnectivityState() async {
+  final state = await _viewerConnectivityState();
+  _cached = state; // V-31: warm-up actually fills the cache
+  _cachedAt = DateTime.now();
+  return state;
+}
+
+Future<({bool offline, bool metered})> _viewerConnectivityState() async {
   if (defaultTargetPlatform != TargetPlatform.android) {
     // V3-42: unknown (iOS/desktop) is treated as metered for poll
     // throttling, not as confirmed unmetered.

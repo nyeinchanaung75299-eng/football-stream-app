@@ -14,7 +14,7 @@ export function publicSourceUrlMedia(value,{httpsOnly=false}={}){ // B3-39 media
  try{
   const u=new URL(value.trim().replace(/&amp;/g,'&'));
   if(!(httpsOnly?u.protocol==='https:':['http:','https:'].includes(u.protocol))||u.username||u.password)return null;
-  const host=u.hostname.replace(/^\[|\]$/g,'').toLowerCase();
+  const host=u.hostname.replace(/^\[|\]$/g,'').toLowerCase().replace(/\.+$/,''); // B2-2 trailing-dot private host
   // B2-21: no single-label/intranet names, pseudo-TLDs, or arbitrary ports.
   // Only standard web ports plus the media ports these public catalogues
   // actually use (7059/7060 relays, common streaming 8000/8080/8443/8888).
@@ -108,7 +108,10 @@ export async function parseDarkbyteFile(path,payload,stats=null){
     image_url:publicSourceUrlMedia(item.logo||row.image||row.logo||row.eventLogo,{httpsOnly:true})?.href||null,
     source_file:path,streams:[],unsupported_count:0,event_meta:kind==='event'?publishedEventMeta(row):{}};
    const config=configuration(item);
-   if(config&&entry.streams.length<20&&!entry.streams.some(line=>line.stream_url===config.stream_url)){
+   // B2-24: identity is URL+type+headers+key, so a rotated-key line
+   // with the same URL is not dropped as a duplicate.
+   const lineIdentity=c=>JSON.stringify([c.stream_url,c.stream_type,c.referer,c.origin,c.key_id,c.key_data]);
+   if(config&&entry.streams.length<20&&!entry.streams.some(line=>lineIdentity(line)===lineIdentity(config))){
     const lineId=(await sourceHash(identity(label)+':'+config.stream_type+':'+entry.streams.length)).slice(0,24);
     entry.streams.push({id:lineId,label:label.slice(0,100),...config});
    }else if(!config)entry.unsupported_count++;
@@ -162,7 +165,9 @@ export async function fetchDarkbyteCatalog({fetcher=fetch,revision=null,tree:pro
    for(const entry of parsed||[]){
       const old=entries.get(entry.id);
       if(!old)entries.set(entry.id,entry);
-      else for(const line of entry.streams)if(!old.streams.some(item=>item.stream_url===line.stream_url)){
+      else for(const line of entry.streams)if(!old.streams.some(item=>
+       JSON.stringify([item.stream_url,item.stream_type,item.referer,item.origin,item.key_id,item.key_data])===
+       JSON.stringify([line.stream_url,line.stream_type,line.referer,line.origin,line.key_id,line.key_data]))){
        old.streams.push({...line,id:(await sourceHash(identity(line.label)+':'+line.stream_type+':'+old.streams.length)).slice(0,24)});
       }
      }

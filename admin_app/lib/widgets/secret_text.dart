@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 /// A-25: secret material is masked by default; reveal is an explicit tap
 /// and auto-re-hides after 15 seconds.
@@ -78,15 +77,20 @@ Future<bool> confirmSecretCopy(BuildContext context) async =>
     ) ==
     true;
 
-/// A3-15: one copy path; secret fields always confirm first.
-bool lineHasSecret(Map line) => const ['key_id','key_data','referer','origin','license_url','user_agent']
-    .any((k) => '${line[k] ?? ''}'.isNotEmpty);
-Future<bool> copyLineField(BuildContext context, String value,
-    {bool secret = false}) async {
-  if (secret && !await confirmSecretCopy(context)) return false;
-  await Clipboard.setData(ClipboardData(text: value));
-  return true;
-}
+/// A3-15/A2-25: the single secret definition every copy/share path
+/// uses, so confirmation cannot drift between screens.
+const secretLineFields = [
+  'key_id',
+  'key_data',
+  'referer',
+  'origin',
+  'license_url',
+  'user_agent',
+  'cookie',
+  'headers',
+];
+bool lineHasSecret(Map line) =>
+    secretLineFields.any((k) => '${line[k] ?? ''}'.trim().isNotEmpty);
 String maskedUrlLabel(Object? raw) {
   final uri = Uri.tryParse('${raw ?? ''}');
   if (uri == null || uri.host.isEmpty) return 'URL saved (hidden)';

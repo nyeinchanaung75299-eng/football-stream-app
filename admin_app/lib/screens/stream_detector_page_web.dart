@@ -654,6 +654,9 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                       keyboardType: TextInputType.url,
                       autocorrect: false,
                       enableSuggestions: false,
+                      // A2-31: header edits invalidate the checked result.
+                      onChanged: (_) =>
+                          setState(() => _manualResult = null),
                       decoration: const InputDecoration(
                           labelText: 'Referer (optional)'),
                     ),
@@ -662,6 +665,8 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                       keyboardType: TextInputType.url,
                       autocorrect: false,
                       enableSuggestions: false,
+                      onChanged: (_) =>
+                          setState(() => _manualResult = null),
                       decoration:
                           const InputDecoration(labelText: 'Origin (optional)'),
                     ),

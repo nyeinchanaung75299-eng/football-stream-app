@@ -1,205 +1,8 @@
-// Use the enabled Cloudflare Worker custom domain. The workers.dev
-// subdomain is intentionally disabled and returns Cloudflare 404 pages.
-const publicOrigin = "https://football-api.nyeinchanaung.us.ci";
-// Vercel reaches Supabase directly. Cloudflare's Supabase relay returned 502
-// from Vercel even when the public Viewer API was healthy; do not route Auth
-// through that unreachable relay. JWT + anon/publishable key stay client-owned.
-const backendOrigin = "https://woggzixprvyjnfjzsglz.supabase.co";
-const cors = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE",
-  "Access-Control-Allow-Headers": "Accept, Authorization, apikey, Content-Type, Range, Prefer, X-Client-Info, X-Supabase-Api-Version, Accept-Profile, Content-Profile, X-Upsert, Cache-Control, If-Match, If-None-Match",
-  "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Location, X-Total-Count, Retry-After",
-  "Access-Control-Max-Age": "86400",
-  "Cache-Control": "no-store",
-};
-const functionNames = "football-fixtures|stream-health|soco-links|source-match-list|channel-source-sync|system-monitor|telegram-connect|viewer-notify|auto-match-channels";
-// Browser origins allowed to use credentialed backend/admin routes through
-// this relay. Native apps send no Origin and are unaffected; public GET
-// catalogue routes keep wildcard CORS (public data, no credentials).
-const credentialedOrigins = new Set([
-  "https://nyeinchanaung75299-eng.github.io",
-  // W-26: the no-VPN web entries themselves (Vercel web-entry + Cloudflare
-  // viewer mirror) must be able to call credentialed admin/backend routes.
-  "https://nca25-web.vercel.app",
-  "https://nca.nyeinchanaung.us.ci",
-]);
-function corsFor(kind, request, preflight = false) {
-  // W-28: cache preflights for a day so credentialed POSTs do not each
-  // cost a function invocation for OPTIONS.
-  const extra = preflight ? { "Access-Control-Max-Age": "86400" } : {};
-  const methods = kind === "public" ? "GET, HEAD, OPTIONS, POST"
-    : kind === "admin" ? "POST, OPTIONS" : cors["Access-Control-Allow-Methods"];
-  if (kind === "public") return { ...cors, ...extra, "Access-Control-Allow-Methods": methods };
-  const origin = request.headers.get("Origin");
-  if (!origin) return cors;
-  if (!credentialedOrigins.has(origin)) {
-    const { "Access-Control-Allow-Origin": _drop, ...rest } = cors;
-    return { ...rest, ...extra, "Access-Control-Allow-Methods": methods, Vary: "Origin" };
-  }
-  return { ...cors, ...extra, "Access-Control-Allow-Methods": methods, "Access-Control-Allow-Origin": origin, Vary: "Origin" };
-}
-function clientIp(request) {
-  // B3-48: trust only the platform-set x-real-ip. x-forwarded-for can be
-  // supplied by the client when the platform header is absent.
-  const ip = (request.headers.get("x-real-ip") || "").trim().slice(0, 64);
-  return /^[0-9a-fA-F.:]+$/.test(ip) ? ip : "";
-}
-// Per-isolate soft limits: bound credential stuffing and probe abuse at the
-// relay itself, since backend traffic goes direct to Supabase from here.
-const relayLimits = new Map();
-function allowRelay(key, limit) {
-  const now = Date.now();
-  const bucket = Math.floor(now / 60000);
-  const id = key + ":" + bucket;
-  // W3-13/A7: an empty client IP (platform header absent) used to fail
-  // open with no limit at all. Route it to one shared, generously scaled
-  // bucket instead: bounded abuse without punishing a carrier NAT that
-  // legitimately shares an address. Never evict unexpired buckets to
-  // make room (that resets limits) - shed new keys instead.
-  if (/(^|:)($|:)/.test(key)) {
-    key = key.replace(/(^|:)(?=$|:)/, "$1noip");
-    // #76: credentialed surfaces get a much smaller shared bucket:
-    // an absent platform IP is rare, and auth/admin abuse must not
-    // inherit the generous public multiplier.
-    limit *= /^relay-(auth|admin|backend)/.test(key) ? 2 : 8;
-  }
-  if (relayLimits.size > 4096) {
-    let scanned = 0;
-    for (const [candidate, value] of relayLimits) {
-      if (value.expiresAt <= now) relayLimits.delete(candidate);
-      if (++scanned >= 512) break;
-    }
-    if (relayLimits.size >= 8192 && !relayLimits.has(id)) return false;
-  }
-  const current = relayLimits.get(id);
-  if ((current?.count || 0) >= limit) return false;
-  relayLimits.delete(id); // refresh LRU position
-  relayLimits.set(id, { count: (current?.count || 0) + 1, expiresAt: now + 120000 });
-  return true;
-}
-// W3-3: cheap pre-route responses (root/404/OPTIONS/405/401) still cost a
-// function invocation, so they share one per-IP soft cap checked before the
-// reply. 240/min is generous for browsers (preflights are day-cached) while
-// bounding an unauthenticated OPTIONS/404 flood per isolate; the dashboard
-// WAF rule in README.md is the hard limit across isolates (W3-13).
-function allowCheap(request) {
-  return allowRelay("relay-cheap:" + clientIp(request), 240);
-}
-// #76 aggregate media byte budget: per-response 128MB cap alone lets one
-// token+IP pull 128MB back-to-back through the free relay; bound total /p/
-// bytes per token+IP per minute (192MB/min ~= 25Mbps, far above one HD
-// viewer). Per-isolate like every relay limit (shared cap = Vercel WAF,
-// owner/paid); no extra invocations, no KV.
-const relayByteBudgets = new Map();
-function relayMediaByteCap() { // ops-tunable, clamped; tests use small caps
-  const configured = Number(process.env.RELAY_MEDIA_BYTES_PER_MINUTE);
-  return Number.isFinite(configured) && configured > 0
-    ? Math.min(1024 * 1024 * 1024, Math.max(1024, Math.floor(configured))) : 192 * 1024 * 1024;
-}
-function mediaByteBudget(key) {
-  const now = Date.now(), id = key + ":" + Math.floor(now / 60000);
-  if (relayByteBudgets.size > 4096) {
-    let scanned = 0;
-    for (const [candidate, value] of relayByteBudgets) {
-      if (value.expiresAt <= now) relayByteBudgets.delete(candidate);
-      if (++scanned >= 512) break;
-    }
-    if (relayByteBudgets.size >= 8192 && !relayByteBudgets.has(id)) return null; // shed new, never evict live
-  }
-  let entry = relayByteBudgets.get(id);
-  if (!entry) { entry = { bytes: 0, expiresAt: now + 120000 }; relayByteBudgets.set(id, entry); }
-  return entry;
-}
+import { publicOrigin, backendOrigin, cors, functionNames, credentialedOrigins, corsFor, clientIp, allowRelay, allowCheap, tokenShard, relayMediaByteCap, mediaByteBudget, retryAfterSeconds, failure, rateLimited, countedBody, routeKind, serviceHealth } from "./_relay_helpers.js";
+
 let serviceHealthCache = null;
 let cryptoModule = null;
 let serviceHealthPending = null;
-
-function retryAfterSeconds() {
-  return String(60 - (Math.floor(Date.now() / 1000) % 60));
-}
-function failure(message, status, kind, request, extra = {}) {
-  // W-28/W-34: failures follow the same CORS policy as successes and
-  // rate-limit responses tell clients when to retry.
-  const headers = kind && request ? corsFor(kind, request) : cors;
-  return Response.json({ error: message }, { status, headers: { ...headers, ...extra } });
-}
-function rateLimited(message, kind, request) {
-  return failure(message, 429, kind, request, { "Retry-After": retryAfterSeconds() });
-}
-
-// Stream-count a body against a cap (B2-15/W-31): chunked or lying
-// Content-Length bodies cannot bypass relay bounds. onOverflow lets the
-// caller map the abort to a 413 instead of a generic upstream failure.
-function countedBody(body, cap, controller, onOverflow, onProgress, onDone,
-    onBytes) {
-  const reader = body.getReader();
-  let size = 0;
-  return new ReadableStream({
-    async pull(stream) {
-      try {
-        const { done, value } = await reader.read();
-        if (!done) onProgress?.(value.byteLength); // B3-48 idle-progress rearm
-        if (done) { onDone?.(); stream.close(); return; }
-        size += value.byteLength;
-        if (size > cap) { onOverflow?.(); throw new Error("Body exceeds relay cap."); }
-        if (onBytes && onBytes(value.byteLength) === false) {
-          throw new Error("Aggregate relay byte budget exceeded.");
-        }
-        stream.enqueue(value);
-      } catch (error) {
-        controller?.abort();
-        await reader.cancel().catch(() => {});
-        stream.error(error);
-      }
-    },
-    cancel(reason) {
-      onDone?.();
-      controller?.abort();
-      return reader.cancel(reason).catch(() => {});
-    },
-  });
-}
-
-function routeKind(path) {
-  if (["/health", "/matches", "/channels", "/tv-schedule", "/highlights", "/backend-health", "/app-config", "/reports"].includes(path) ||
-      /^\/matches\/[A-Za-z0-9_-]+\/streams$/.test(path) ||
-      /^\/channels\/[A-Za-z0-9_-]+\/streams$/.test(path) ||
-      /^\/team-logos\/\d{1,12}$/.test(path) ||
-      /^\/channel-logos\/[0-9a-fA-F-]{36}$/.test(path) ||
-      /^\/p\/[A-Za-z0-9_-]+(?:\/.*)?$/.test(path) ||
-      /^\/sources\/(soco|yyzb|fawa|cola|arena|repository)\/(matches|streams)$/.test(path)) return "public";
-  if (path === "/admin/stream-detect" || path === "/admin/stream-detect-browser") return "admin";
-  if (new RegExp("^/admin/functions/(" + functionNames + ")$").test(path)) return "admin";
-  // W3-26: only the backend subpaths the clients actually use. Auth is the
-  // GoTrue endpoints the SDK calls; storage is object transfer only (no
-  // bucket admin); REST stays table/RPC shaped and RLS remains authority.
-  if (/^\/auth\/v1\/(token|signup|otp|verify|recover|resend|logout|user|health|settings|callback)$/.test(path) ||
-      /^\/storage\/v1\/object(?:\/.*)?$/.test(path) ||
-      /^\/rest\/v1\/[A-Za-z0-9_]+(?:\/.*)?$/.test(path) ||
-      new RegExp("^/functions/v1/(" + functionNames + ")$").test(path)) return "backend";
-  return null;
-}
-
-async function serviceHealth() {
-  const targets = [
-    ["viewer-web", "https://nyeinchanaung75299-eng.github.io/football-stream-app/"],
-    ["admin-web", "https://nyeinchanaung75299-eng.github.io/football-stream-app/admin/"],
-    ["viewer-api", "https://football-api.nyeinchanaung.us.ci/health"],
-  ];
-  const results = await Promise.all(targets.map(async ([service, target]) => {
-    const start = Date.now();
-    try {
-      const response = await fetch(target, { signal: AbortSignal.timeout(6000), redirect: "follow" });
-      await response.body?.cancel();
-      return { service, reachable: response.status < 500, http: response.status, ms: Date.now() - start };
-    } catch (_) { return { service, reachable: false, error: "Connection timed out or failed." }; }
-  }));
-  // These probes do not inspect ChatGPT plugin credentials or account access.
-  return Response.json({ results, scope: "service-reachability-via-vercel" },
-    { headers: { ...cors, "Cache-Control": "public, max-age=30, stale-while-revalidate=60",
-      "Vercel-CDN-Cache-Control": "public, s-maxage=60, stale-while-revalidate=120" } });
-}
 
 async function proxy(request) {
   const incoming = new URL(request.url);
@@ -245,7 +48,7 @@ async function proxy(request) {
       if (!allowCheap(request)) return rateLimited("Too many requests.", "public", request);
       return failure("Method not allowed.", 405, "public", request);
     }
-    if (!allowRelay("service-health:" + clientIp(request), 10)) {
+    if (!allowRelay("service-health:" + (clientIp(request) || "noip"), 10, !clientIp(request))) {
       return rateLimited("Too many requests.", "public", request);
     }
     // W-33: coalesce concurrent misses; cache failures only briefly.
@@ -317,16 +120,24 @@ async function proxy(request) {
     return failure("Admin session is required.", 401, kind, request);
   }
   const ip = clientIp(request);
+  // W2-11: a duplicated grant_type classified by the first value here
+  // but could execute as the second upstream, landing in the wrong
+  // limiter bucket. Refuse the ambiguity outright.
+  if (path === "/auth/v1/token" &&
+      incoming.searchParams.getAll("grant_type").length > 1) {
+    if (!allowCheap(request)) return rateLimited("Too many requests.", kind, request);
+    return failure("Invalid grant_type.", 400, kind, request);
+  }
   const checkedAuth = request.method === "POST" &&
     (/^\/auth\/v1\/(signup|otp|verify|recover|resend)$/.test(path) ||
       (path === "/auth/v1/token" &&
         incoming.searchParams.get("grant_type") !== "refresh_token"));
   const refreshAuth = request.method === "POST" && path === "/auth/v1/token" &&
     incoming.searchParams.get("grant_type") === "refresh_token";
-  if (refreshAuth && !allowRelay("relay-refresh:" + ip, 120)) {
+  if (refreshAuth && !allowRelay("relay-refresh:" + (ip || "noip"), 120, !ip)) {
     return rateLimited("Too many authentication requests.", kind, request);
   }
-  if (checkedAuth && !allowRelay("relay-auth:" + ip + ":" + path, 48)) {
+  if (checkedAuth && !allowRelay("relay-auth:" + (ip || "noip") + ":" + path, 48, !ip)) {
     return rateLimited("Too many authentication requests.", kind, request);
   }
   // Backend-18: bound the whole credentialed surface at the relay, not
@@ -334,13 +145,13 @@ async function proxy(request) {
   // bypassing the Worker's relay limits, so mirror generous per-IP caps
   // (carrier NATs share IPs; media /p/ segment traffic is exempt as
   // "public"). Per-isolate soft limits, no extra Vercel invocations.
-  if (kind === "admin" && !allowRelay("relay-admin:" + ip, 120)) {
+  if (kind === "admin" && !allowRelay("relay-admin:" + (ip || "noip"), 120, !ip)) {
     return rateLimited("Too many admin requests.", kind, request);
   }
   if (kind === "backend" && !checkedAuth) {
     const write = !["GET", "HEAD"].includes(request.method);
-    if (!allowRelay("relay-backend-" + (write ? "write" : "read") + ":" + ip,
-        write ? 300 : 900)) {
+    if (!allowRelay("relay-backend-" + (write ? "write" : "read") + ":" +
+        (ip || "noip"), write ? 300 : 900, !ip)) {
       return rateLimited("Too many backend requests.", kind, request);
     }
   }
@@ -354,25 +165,31 @@ async function proxy(request) {
   if (kind === "public") {
     const freshRequest = incoming.searchParams.get("fresh") === "1" ||
       /(?:^|,)\s*no-cache\b/i.test(request.headers.get("Cache-Control") || "");
-    if (freshRequest && !allowRelay("relay-public-fresh:" + ip, 12)) {
+    if (freshRequest && !allowRelay("relay-public-fresh:" + (ip || "noip"), 12, !ip)) {
       return rateLimited("Too many fresh requests.", kind, request);
     }
     if (path.startsWith("/p/")) {
       const tokenPrefix = path.split("/")[2]?.slice(0, 22) || "";
-      if (!allowRelay("relay-media:" + ip + ":" + tokenPrefix, clearkeyPost ? 60 : 900)) {
+      if (!allowRelay("relay-media:" + (ip || "noip") + ":" +
+          tokenShard(tokenPrefix), clearkeyPost ? 60 : 900, !ip)) {
         return rateLimited("Too many media requests.", kind, request);
       }
       // #76: refuse before spending an upstream fetch when this
       // token+IP already pulled its minute of media bytes.
       if (!clearkeyPost) {
         const budget = mediaByteBudget("relay-bytes:" + (ip || "noip") +
-          ":" + tokenPrefix);
+          ":" + tokenShard(tokenPrefix, 256));
         if (!budget || budget.bytes >= relayMediaByteCap()) {
           return rateLimited("Media byte budget reached. Retry shortly.",
             kind, request);
         }
       }
-    } else if (!allowRelay("relay-public:" + ip, sourcePost ? 60 : 600)) {
+    } else if (reportPost
+        // W2-4: line reports are a write surface; 600/min/IP was the
+        // catalogue cap, far above any real viewer reporting lines.
+        ? !allowRelay("relay-reports:" + (ip || "noip"), 20, !ip)
+        : !allowRelay("relay-public:" + (ip || "noip"),
+            sourcePost ? 60 : 600, !ip)) {
       return rateLimited("Too many requests.", kind, request);
     }
   }
@@ -420,8 +237,13 @@ async function proxy(request) {
       if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) return false;
       // Repository paging accepts any real date; tv-guide -2..+7 only.
       if (path === "/sources/repository/matches") return true;
-      const ageDays = (Date.now() - parsed) / 86400000;
-      return ageDays >= -2 && ageDays <= 7; // Worker window (W3-2)
+      // W2-1: the Worker window is -2..+7 days from today (future
+      // guide dates included); the old age arithmetic inverted it and
+      // stripped legit future dates while keeping week-old ones.
+      const today = new Date(new Date().toISOString().slice(0, 10) +
+        "T00:00:00Z");
+      const offsetDays = Math.round((parsed - today) / 86400000);
+      return offsetDays >= -2 && offsetDays <= 7;
     };
     if (incoming.searchParams.has("date") && !validDate(incoming.searchParams.get("date"))) incoming.searchParams.delete("date");
     if (incoming.searchParams.has("days")) {
@@ -500,6 +322,24 @@ async function proxy(request) {
       headers.set("X-NCA-Relay-Signature",
         createHmac("sha256", relaySecret)
           .update(["v2", request.method, path, ip, ts, nonce].join(".")).digest("hex"));
+      // W2-13: v3 additionally binds the canonical query string, so a
+      // captured signature cannot be replayed against different query
+      // params inside its window. Sent alongside v2 until the Worker
+      // verifier accepts v3 (backend side); dropping v2 first would
+      // silently lose the signed per-user limiter identity.
+      const canonicalQuery = [...incoming.searchParams.entries()]
+        .sort(([a, av], [b, bv]) => a < b ? -1 : a > b ? 1 :
+          av < bv ? -1 : av > bv ? 1 : 0)
+        .map(([name, value]) =>
+          encodeURIComponent(name) + "=" + encodeURIComponent(value))
+        .join("&");
+      const { createHash } = await cryptoModule;
+      const queryHash = createHash("sha256").update(canonicalQuery)
+        .digest("hex");
+      headers.set("X-NCA-Relay-Signature-V3",
+        createHmac("sha256", relaySecret)
+          .update(["v3", request.method, path, queryHash, ip, ts, nonce]
+            .join(".")).digest("hex"));
     }
   }
   // JWTs and publishable keys pass through unchanged. The original backend
@@ -547,11 +387,15 @@ async function proxy(request) {
       } else {
         const reader = request.body.getReader();
         const parts = []; let size = 0;
+        // B3-48/W2-14: slowloris body reads share the route abort
+        // timer, via ONE abort listener for the whole body instead of
+        // a fresh listener accumulating on every chunk.
+        const aborted = new Promise((_, reject) =>
+          signal.addEventListener("abort",
+            () => reject(new Error("Body read timed out.")), { once: true }));
+        aborted.catch(() => {}); // a finished body leaves it unheard
         for (;;) {
-          // B3-48: slowloris body reads share the route abort timer.
-          const part = await Promise.race([reader.read(),
-            new Promise((_, reject) => signal.addEventListener("abort",
-              () => reject(new Error("Body read timed out.")), { once: true }))]);
+          const part = await Promise.race([reader.read(), aborted]);
           if (part.done) break;
           size += part.value.byteLength;
           if (size > bodyCap) { await reader.cancel().catch(() => {}); return failure("Request body is too large.", 413, kind, request); }
@@ -597,17 +441,32 @@ async function proxy(request) {
       target = next;
     }
     const outputHeaders = new Headers(corsHeaders);
+    // W2-12: relayed bytes (incl. private storage objects) are served
+    // from this origin; never let a browser sniff them into HTML.
+    outputHeaders.set("X-Content-Type-Options", "nosniff");
+    outputHeaders.set("Content-Security-Policy",
+      "default-src 'none'; sandbox");
     // Cache only safe public GET metadata. Never cache signed playback
     // manifests/segments, Admin functions, auth, user data or stream URLs.
     const fresh = incoming.searchParams.get('fresh') === '1' ||
-      /(?:^|,)\\s*no-cache\\b/i.test(request.headers.get('Cache-Control') || '');
+      /(?:^|,)\s*no-cache\b/i.test(request.headers.get('Cache-Control') || '');
     // B3-25: highlights details carry per-client protected tokens now;
     // only the catalogue is CDN-cacheable.
+    // W2-10: highlights refresh/search responses are per-request work,
+    // never shared CDN entries.
     const cacheablePath = ["/health", "/backend-health", "/matches", "/channels", "/tv-schedule", "/app-config"].includes(path) ||
-      (path === "/highlights" && incoming.searchParams.get("action") !== "details") ||
+      (path === "/highlights" && incoming.searchParams.get("action") !== "details" &&
+        incoming.searchParams.get("refresh") !== "1" &&
+        !incoming.searchParams.has("query")) ||
       path.startsWith('/team-logos/') || path.startsWith('/channel-logos/') ||
       /^\/sources\/[a-z]+\/matches$/.test(path);
-    if (kind === "public" && method === "GET" && response.ok && cacheablePath &&
+    // W2-8: a Range/206 slice must never become the shared cached
+    // response for the full resource. W2-9: a 304 revalidation keeps
+    // the same cache headers so the next hit stays off the function.
+    if (kind === "public" && method === "GET" &&
+        (response.ok || response.status === 304) &&
+        response.status !== 206 && !request.headers.has('Range') &&
+        cacheablePath &&
         !fresh && !request.headers.has('Authorization') && !request.headers.has('Cookie')) {
       // W-29/B2-04: stale-while-revalidate/stale-if-error so expiry does
       // not stampede the function; backend per-path freshness preserved
@@ -636,7 +495,14 @@ async function proxy(request) {
       ...(manifestRewrite ? [] : ["Content-Length"])]) {
       if (response.headers.has(name)) outputHeaders.set(name, response.headers.get(name));
     }
-    if (response.status >= 300 && response.status < 400) {
+    if (path.startsWith("/storage/v1/object/") &&
+        !outputHeaders.has("Content-Disposition")) {
+      // W2-12: private objects download, they do not render inline
+      // on the relay origin.
+      outputHeaders.set("Content-Disposition", "attachment");
+    }
+    if (response.status >= 300 && response.status < 400 &&
+        response.status !== 304) {
       if (!backend) { await response.body?.cancel(); return failure("Unexpected upstream redirect.", 502, kind, request); }
       const location = response.headers.get("Location");
       if (location) {
@@ -656,11 +522,24 @@ async function proxy(request) {
       // buffering the whole manifest before the first byte.
       armIdleTimer(); bodyOwnsTimer = true;
       const origins = [publicOrigin, "https://football-api.nyeinchanaung.ccwu.cc"];
+      // W2-15: match origin spellings URL-awarely (scheme/host case,
+      // default :443 port, trailing-dot host, JSON-escaped and
+      // percent-encoded forms), not only the exact canonical string,
+      // or variant children escape the relay rewrite.
       const rewrite = (text) => {
         for (const origin of origins) {
-          text = text.replaceAll(origin + "/p/", incoming.origin + "/p/");
-          text = text.replaceAll(origin.replaceAll("/", "\\/") + "\\/p\\/",
+          const host = new URL(origin).hostname.replaceAll(".", "\\.");
+          text = text.replace(
+            new RegExp("https?://" + host + "\\.?(?::443)?/p/", "gi"),
+            incoming.origin + "/p/");
+          text = text.replace(
+            new RegExp("https?:\\\\/\\\\/" + host +
+              "\\.?(?::443)?\\\\/p\\\\/", "gi"),
             incoming.origin.replaceAll("/", "\\/") + "\\/p\\/");
+          text = text.replace(
+            new RegExp("https?%3A%2F%2F" + host +
+              "\\.?(?::443|%3A443)?%2Fp%2F", "gi"),
+            encodeURIComponent(incoming.origin + "/p/"));
         }
         return text;
       };
@@ -672,7 +551,8 @@ async function proxy(request) {
           size += chunk.byteLength;
           if (size > 2 * 1024 * 1024) { controller.abort(); stream.error(new Error("Metadata response too large")); return; }
           const manifestBudget = mediaByteBudget("relay-bytes:" +
-            (ip || "noip") + ":" + (path.split("/")[2]?.slice(0, 22) || ""));
+            (ip || "noip") + ":" +
+            tokenShard(path.split("/")[2]?.slice(0, 22) || "", 256));
           if (manifestBudget) manifestBudget.bytes += chunk.byteLength;
           const text = carry + decoder.decode(chunk, { stream: true });
           // W3-15/B3-48: emit complete lines; for a single-line MPD with
@@ -764,7 +644,7 @@ async function proxy(request) {
       deadline.unref?.();
       const byteBudget = path.startsWith('/p/')
         ? mediaByteBudget("relay-bytes:" + (ip || "noip") + ":" +
-            (path.split("/")[2]?.slice(0, 22) || ""))
+            tokenShard(path.split("/")[2]?.slice(0, 22) || "", 256))
         : null;
       const mediaStartedAt = Date.now();
       let mediaBytes = 0;

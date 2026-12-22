@@ -1,23 +1,18 @@
 import 'dart:async';
 
-import '../admin_settings.dart';
-import '../widgets/admin_chip_row.dart';
+import '../admin_settings.dart'; import '../widgets/admin_chip_row.dart';
 import '../widgets/admin_feedback.dart';
 
-import 'dart:convert';
-import 'dart:collection';
+import 'dart:convert'; import 'dart:collection';
 
-import 'package:flutter/material.dart';
-import '../services/error_logging.dart';
-import 'package:flutter/services.dart';
-import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter/material.dart'; import '../services/error_logging.dart';
+import 'package:flutter/services.dart'; import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
-import '../services/stream_detector_service.dart';
-import '../services/admin_improvements.dart';
-import '../services/hls_detection_session.dart';
-import '../services/hls_candidate_verifier.dart';
+import '../services/stream_detector_service.dart'; import '../services/admin_improvements.dart';
+import '../services/hls_detection_session.dart'; import '../services/hls_candidate_verifier.dart';
 import '../services/detector_resource_observer.dart';
 import '../services/detector_ad_block.dart';
+import '../widgets/detector_copy.dart';
 import 'live_links_page.dart';
 import 'stream_preview_page.dart';
 
@@ -86,31 +81,21 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
 
   late final HlsDetectionSession _detection;
   List<DetectedStream> get _streams => _detection.streams;
-  // #79: DASH first, then quality; optional HLS/DASH filter chips.
-  List<DetectedStream> get _visibleStreams => sortDetected(
-    _streams
-        .where((s) => _typeFilter == 'all' || s.type == _typeFilter)
-        .toList(),
-    typeOf: (s) => s.type,
-    urlOf: (s) => s.url,
-  );
-
-  /// One-tap Copy text in the format chosen in Admin settings.
-  String _copyText(DetectedStream item) {
-    final preset = switch (AdminSettings.instance.copyFormat.value) {
-      'app' => CopyPreset.app,
-      'telegram' => CopyPreset.telegram,
-      'm3u' => CopyPreset.m3u,
-      _ => null,
-    };
-    if (preset == null) return item.url;
-    return formatCopyPreset(
-      preset,
-      label: '${item.type.toUpperCase()} line',
-      url: item.url,
-      referer: item.referer,
-      origin: item.origin,
-    );
+  // A-7: "DASH first" sort-only; only "HLS" filters. A-21: cached sort.
+  List<DetectedStream>? _visibleCache;
+  int _visibleCacheRevision = -1;
+  String _visibleCacheFilter = '';
+  List<DetectedStream> get _visibleStreams {
+    if (_visibleCache != null &&
+        _visibleCacheRevision == _detection.revision &&
+        _visibleCacheFilter == _typeFilter) return _visibleCache!;
+    final visible = sortDetected(
+        _streams.where((s) => _typeFilter != 'hls' || s.type == 'hls').toList(),
+        typeOf: (s) => s.type, urlOf: (s) => s.url);
+    _visibleCache = visible;
+    _visibleCacheRevision = _detection.revision;
+    _visibleCacheFilter = _typeFilter;
+    return visible;
   }
 
   Future<void> _resourceEvent(JavaScriptHandlerFunctionData data) async {
@@ -132,7 +117,8 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
           token != event.documentId ||
           event.pageUrl != _currentPage)
         return;
-      _detection.associateMedia(event.mediaUrls, epoch);
+      // A2-1: child iframes cannot mark streams as page-verified.
+      if (event.isTopFrame) _detection.associateMedia(event.mediaUrls, epoch);
       for (final stream in event.streams) {
         // Actual native Referer/Origin, if already observed, take precedence.
         _detection.observe(stream);
@@ -192,6 +178,7 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
   void dispose() {
     _browserFallback?.cancel();
     _qualityTimer?.cancel();
+    _scanDebounce?.cancel();
     _detection.dispose();
     _address.dispose();
     super.dispose();
@@ -230,7 +217,22 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
     _detection.observe(stream, headers: headers);
   }
 
+  Timer? _scanDebounce;
+  bool _scanRunning = false;
+  // A2-30: coalesce resource-triggered rescans instead of a scan storm.
+  void _scheduleScan() {
+    _scanDebounce?.cancel();
+    _scanDebounce = Timer(const Duration(milliseconds: 800),
+        () { if (mounted) _scanPage(); });
+  }
+
   Future<void> _scanPage() async {
+    if (_scanRunning) return _scheduleScan();
+    _scanRunning = true;
+    try { await _scanPageNow(); } finally { _scanRunning = false; }
+  }
+
+  Future<void> _scanPageNow() async {
     final browser = _browser;
     final generation = _detection.generation;
     if (browser == null || _currentPage == null) return;
@@ -239,22 +241,16 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
       // No page fetch/XHR overrides and no user credential extraction.
       final result = await browser.evaluateJavascript(
         source: r'''
-        (() => {
-          if(window.__ncaDetectorScan)window.__ncaDetectorScan();
-          const urls = new Set(), mediaUrls = new Set();
-          const add = (raw) => {
-            if (!raw) return;
-            try { urls.add(new URL(raw, document.baseURI).href); } catch (_) {}
-          };
+        (() => { if(window.__ncaDetectorScan)window.__ncaDetectorScan();
+          const urls=new Set(),mediaUrls=new Set();
+          const add=(raw)=>{ if(!raw)return;
+            try{urls.add(new URL(raw,document.baseURI).href);}catch(e){/* ignore */} };
           document.querySelectorAll('video, video source')
-            .forEach(el => { for(const raw of [el.currentSrc,el.src]) {
-              add(raw); if(raw)try{mediaUrls.add(new URL(raw,document.baseURI).href)}catch(_){}
-            }});
-          if (window.performance && performance.getEntriesByType) {
-            performance.getEntriesByType('resource')
-              .forEach(entry => add(entry.name));
-          }
-          return {urls:Array.from(urls).slice(0,250), mediaUrls:Array.from(mediaUrls)};
+            .forEach(el=>{for(const raw of [el.currentSrc,el.src]){add(raw);
+              if(raw)try{mediaUrls.add(new URL(raw,document.baseURI).href)}catch(e){/* ignore */}}});
+          if(window.performance&&performance.getEntriesByType)
+            performance.getEntriesByType('resource').forEach(e=>add(e.name));
+          return {urls:Array.from(urls).slice(0,250),mediaUrls:Array.from(mediaUrls)};
         })()
       ''',
       );
@@ -331,9 +327,12 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                       Expanded(
                         child: TextField(
                           controller: _address,
+                          // A-8: typing must not wipe detected streams;
+                          // GO (_openAddress) is what resets.
                           onChanged: (_) {
-                            _currentPage = null;
-                            _resetDetection();
+                            if (_error != null) {
+                              setState(() => _error = null);
+                            }
                           },
                           keyboardType: TextInputType.url,
                           textInputAction: TextInputAction.go,
@@ -358,9 +357,15 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                   Row(
                     children: [
                       TextButton.icon(
-                        onPressed: () {
+                        onPressed: () async {
+                          final browser = _browser;
+                          if (browser == null ||
+                              !await browser.canGoBack()) {
+                            return;
+                          }
+                          if (!mounted) return;
                           setState(() => _resetDetection());
-                          _browser?.goBack();
+                          await browser.goBack();
                         },
                         icon: const Icon(Icons.arrow_back, size: 18),
                         label: const Text('Back'),
@@ -379,6 +384,11 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                         icon: const Icon(Icons.refresh, size: 18),
                         label: const Text('Reload'),
                       ),
+                      if (_progress > 0 && _progress < 100)
+                        TextButton.icon(
+                            onPressed: () => _browser?.stopLoading(),
+                            icon: const Icon(Icons.stop_circle_outlined, size: 18),
+                            label: const Text('Stop')),
                       const Spacer(),
                       TextButton.icon(
                         onPressed: _scanPage,
@@ -414,7 +424,8 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                 ),
             ),
           SizedBox(
-            height: widget.qualityMode && !_showBrowser ? 1 : 280,
+            height: widget.qualityMode && !_showBrowser ? 1
+                : (MediaQuery.sizeOf(context).height * 0.38).clamp(200.0, 420.0),
             child: Opacity(
                 opacity: widget.qualityMode && !_showBrowser ? 0 : 1,
                 child: IgnorePointer(
@@ -512,18 +523,32 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                             resource.url?.toString() ?? '',
                           ) !=
                             null) {
-                          _scanPage();
+                          _scheduleScan();
                         }
                       },
                       onUpdateVisitedHistory: (_, url, __) {
                         final value = url?.toString();
                         if (value == null || value == _currentPage) return;
-                      setState(
-                        () => _resetDetection(
-                          page: value,
-                          loaded: _detection.loaded,
-                        ),
-                      );
+                        // A-8: hash/query-only SPA changes keep the
+                        // detected streams; a new path resets.
+                        final oldUri = Uri.tryParse(_currentPage ?? '');
+                        final newUri = Uri.tryParse(value);
+                        final sameDocument = oldUri != null &&
+                            newUri != null &&
+                            oldUri.scheme == newUri.scheme &&
+                            oldUri.host == newUri.host &&
+                            oldUri.path == newUri.path;
+                        if (sameDocument) {
+                          _currentPage = value;
+                          _scheduleScan();
+                          return;
+                        }
+                        setState(
+                          () => _resetDetection(
+                            page: value,
+                            loaded: _detection.loaded,
+                          ),
+                        );
                         unawaited(_scanPage());
                       },
                       // Android: observe resource URLs, returning null means normal
@@ -597,12 +622,10 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 14),
                 child: AdminChipRow(
+                  selectedIndex: const ['all', 'dash', 'hls'].indexOf(_typeFilter),
                   children: [
                     for (final (value, label) in const [
-                      ('all', 'All'),
-                      ('dash', 'DASH first'),
-                      ('hls', 'HLS'),
-                    ])
+                      ('all', 'All'), ('dash', 'DASH first'), ('hls', 'HLS')])
                       ChoiceChip(
                         label: Text(label),
                         selected: _typeFilter == value,
@@ -667,10 +690,14 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                                 runSpacing: 6,
                                 children: [
                                   OutlinedButton.icon(
-                                    onPressed: () => Clipboard.setData(
-                                      ClipboardData(
-                                        text: _copyText(item),
-                                      ),
+                                    onPressed: () => copyDetectedStream(
+                                        context,
+                                      item,
+                                      detectorCopyText(item),
+                                      includesHeaders:
+                                          AdminSettings.instance.copyFormat
+                                                  .value !=
+                                              'url',
                                     ),
                                     icon: const Icon(Icons.copy, size: 18),
                                     label: const Text('Copy'),
@@ -678,17 +705,18 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                                     // #80: copy in App / Telegram / M3U shape.
                                     PopupMenuButton<CopyPreset>(
                                       tooltip: 'Copy format',
-                                      onSelected: (preset) => Clipboard.setData(
-                                        ClipboardData(
-                                          text: formatCopyPreset(
-                                            preset,
-                                            label:
-                                                '${item.type.toUpperCase()} line',
-                                            url: item.url,
-                                            referer: item.referer,
-                                            origin: item.origin,
-                                          ),
+                                      onSelected: (preset) => copyDetectedStream(
+                                        context,
+                                        item,
+                                        formatCopyPreset(
+                                          preset,
+                                          label: detectorLabelFor(item),
+                                          url: item.url,
+                                          referer: item.referer,
+                                          origin: item.origin,
                                         ),
+                                        includesHeaders:
+                                            preset != CopyPreset.telegram,
                                       ),
                                       itemBuilder: (_) => const [
                                         PopupMenuItem(
@@ -715,8 +743,11 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                                   if (item.referer.isNotEmpty ||
                                       item.origin.isNotEmpty)
                                     OutlinedButton.icon(
-                                        onPressed: () => Clipboard.setData(
-                                          ClipboardData(text: item.copyDetails),
+                                        onPressed: () => copyDetectedStream(
+                                        context,
+                                          item,
+                                          item.copyDetails,
+                                          includesHeaders: true,
                                         ),
                                         icon: const Icon(
                                           Icons.copy_all_rounded,

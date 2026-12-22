@@ -9,6 +9,7 @@ on:
       - 'user_app/lib/**'
       - 'packages/**'
       - 'scripts/configure_ios_viewer.py'
+      - 'scripts/generate_embedded_player.py' # Q2-3
       - 'scripts/platform_versions.py'
       - 'scripts/fixtures/embedded_player.html'
       - 'user_app/web/index.html'
@@ -64,7 +65,7 @@ jobs:
         run: |
           python3 ../scripts/configure_ios_viewer.py .
           python3 ../scripts/verify_generated_platform.py ios-viewer .
-          flutter pub get
+          flutter pub get --enforce-lockfile
           flutter build ios --simulator --debug --no-codesign
       # A3-42: Admin iOS tree is generated, audited (no ATS exceptions)
       # and compiled too; distribution stays de-scoped (no codesign).
@@ -77,7 +78,7 @@ jobs:
         working-directory: admin_app
         run: |
           python3 ../scripts/verify_generated_platform.py ios-admin .
-          flutter pub get
+          flutter pub get --enforce-lockfile
           flutter build ios --simulator --debug --no-codesign
       - name: Snapshot generated iOS platform files (A3-42)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

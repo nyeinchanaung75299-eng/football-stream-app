@@ -23,10 +23,11 @@ chunk_timeout="${CHUNK_TIMEOUT:-5m}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 cd "$app_dir" || exit 1
-mapfile -t test_files < <(ls test/*_test.dart)
+# Q-14: recursive -- a test in a subfolder must not silently skip.
+mapfile -t test_files < <(find test -name '*_test.dart' | sort)
 total=${#test_files[@]}
 if [ "$total" -eq 0 ]; then
-  echo "no test/*_test.dart files in $app_dir" >&2
+  echo "no *_test.dart files under $app_dir/test" >&2
   exit 1
 fi
 chunk=$(( (total + 3) / 4 ))

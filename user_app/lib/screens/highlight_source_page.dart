@@ -14,6 +14,7 @@ import '../viewer_helpers.dart';
 import '../viewer_preferences.dart';
 import '../widgets/premium_bottom_nav.dart';
 import '../widgets/hd_metered_guard.dart';
+import '../viewer_connectivity.dart';
 import '../widgets/premium_match_card.dart';
 import '../widgets/source_match_filters.dart';
 import 'channels_page.dart';
@@ -58,12 +59,32 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
   int _autoRetriesUsed = 0;
   int _offset = 0, _epoch = 0;
   String? _error;
+  DateTime? _lastLoadedAt;
+  bool? _pendingRetryMore; // V-8 retry that fired while inactive
   @override
   void initState() {
     super.initState();
     _scroll.addListener(_nearEnd);
     unawaited(_restoreLastGood());
     _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant HighlightsSourcePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // V-8: returning to the tab runs a pending retry / stale refresh.
+    if (widget.active && !oldWidget.active) {
+      final pending = _pendingRetryMore;
+      _pendingRetryMore = null;
+      if (pending != null) {
+        unawaited(_load(more: pending));
+      } else if (_error != null ||
+          _lastLoadedAt == null ||
+          DateTime.now().difference(_lastLoadedAt!) >
+              const Duration(minutes: 5)) {
+        unawaited(_load());
+      }
+    }
   }
 
   @override
@@ -131,7 +152,9 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
       if (!mounted || _items.isNotEmpty || rows.isEmpty) return;
       setState(() {
         _items.addAll(rows);
-        _offset = rows.length;
+        // V2-18: restored rows are display-only; server pagination
+        // still starts at offset 0 so no page is skipped.
+        _offset = 0;
       });
     } catch (error, stack) {
       logCaughtError('highlight source', error, stack);
@@ -149,19 +172,36 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
           .map(_metadataOnly)
           .toList();
       final contentKey = jsonEncode(capped);
-      if (contentKey == _lastSavedEncoded ||
-          contentKey.length > 512 * 1024) {
+      if (contentKey.length > 512 * 1024) return;
+      final prefs = await SharedPreferences.getInstance();
+      if (contentKey == _lastSavedEncoded) {
+        // V-26: refresh saved_at (throttled) for unchanged content.
+        final raw = prefs.getString(_cacheKey);
+        final decoded = raw == null ? null : jsonDecode(raw);
+        final saved = decoded is Map
+            ? DateTime.tryParse(decoded['saved_at']?.toString() ?? '')
+            : null;
+        if (saved == null ||
+            DateTime.now().toUtc().difference(saved.toUtc()) >
+                const Duration(hours: 1)) {
+          await prefs.setString(
+            _cacheKey,
+            jsonEncode({
+              'saved_at': DateTime.now().toUtc().toIso8601String(),
+              'rows': capped,
+            }),
+          );
+        }
         return;
       }
-      _lastSavedEncoded = contentKey;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
+      final written = await prefs.setString(
         _cacheKey,
         jsonEncode({
           'saved_at': DateTime.now().toUtc().toIso8601String(),
           'rows': capped,
         }),
       );
+      if (written) _lastSavedEncoded = contentKey;
     } catch (error, stack) {
       logCaughtError('highlight source', error, stack);
     }
@@ -173,7 +213,12 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
     final delay = delays[_autoRetriesUsed++];
     _retryTimer?.cancel();
     _retryTimer = Timer(delay, () {
-      if (mounted && widget.active) _load(more: more);
+      if (!mounted) return;
+      if (widget.active) {
+        _load(more: more);
+      } else {
+        _pendingRetryMore = more; // V-8: run on tab return
+      }
     });
   }
 
@@ -204,6 +249,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
           query: loadQuery, league: loadLeague, todayOnly: loadToday);
       final rows = page.rows;
       if (!mounted || epoch != _epoch) return;
+      _lastLoadedAt = DateTime.now();
       _autoRetriesUsed = 0;
       _retryTimer?.cancel();
       if (!more && _query.isEmpty && _league == null && !_todayOnly) {
@@ -219,16 +265,31 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
         }
         _knownLeagues.addAll(
             rows.map((row) => (row['league'] ?? 'Highlights').toString()));
+        String rowKey(Map<String, dynamic> row) {
+          final id = row['id']?.toString().trim() ?? '';
+          // V2-19: null-id rows get a stable fallback key, not 'null'.
+          return id.isNotEmpty && id != 'null'
+              ? id
+              : 'noid:${row['title']}|${row['kickoff_at']}|${row['home_team']}';
+        }
+        final before = _items.length;
         final map = <String, Map<String, dynamic>>{
           if (more)
-            for (final row in _items) row['id'].toString(): row,
-          for (final row in rows) row['id'].toString(): row,
+            for (final row in _items) rowKey(row): row,
+          for (final row in rows) rowKey(row): row,
         };
         _items
           ..clear()
           ..addAll(map.values);
         _offset = offset + rows.length;
         _hasMore = rows.length == PublicHighlightsService.pageSize;
+        // V-24: a full page of duplicates (new item pushed list down)
+        // advances to the next page instead of stalling pagination.
+        if (more && _hasMore && _items.length == before) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && widget.active && !_loading) _load(more: true);
+          });
+        }
       });
     } catch (error, stack) {
       logCaughtError('highlight_source_page', error, stack);
@@ -285,7 +346,8 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
   }
 
   Future<void> _play(Map<String, dynamic> row) async {
-    if (_openingId != null) return;
+    final rowId = row['id']?.toString() ?? 'opening';
+    if (_openingId == rowId) return; // V-24: per-card, not all cards
     final watchTappedAtMs = DateTime.now().millisecondsSinceEpoch;
     setState(() => _openingId = row['id']?.toString() ?? 'opening');
     try {
@@ -312,8 +374,18 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
               'clearkeyLicenseUrl':
                   (line['clearkey_license_url'] ?? '').toString(),
               'viewerTab': 'hl',
+              'resolution': (line['resolution'] ?? '').toString(),
+              'healthStatus': (line['health_status'] ?? 'unknown').toString(),
             },
       ], preferResponseRoute: true);
+      // V-24: rank before Recommended/auto-best (data-saver aware).
+      final ranked = rankLines(playerLines,
+          preferLowData: ViewerPreferences.instance.dataSaver ||
+              (ViewerPreferences.instance.wifiOnlyHd &&
+                  viewerConnectivityCached().metered));
+      playerLines
+        ..clear()
+        ..addAll(ranked);
       unawaited(
         AnalyticsService.capture(
           'viewer lines resolved',
@@ -379,7 +451,13 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
             ],
           ),
         );
-        if (resume == true) startPositionSeconds = savedPosition;
+        if (resume == true) {
+          startPositionSeconds = savedPosition;
+        } else {
+          // V-24: start-over clears the saved resume position.
+          unawaited(ViewerPreferences.instance
+              .clearHighlightPosition(row['id']?.toString() ?? ''));
+        }
       }
       if (!mounted) return;
       if (!await confirmHdOnMetered(context,
@@ -602,7 +680,8 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
                       isLive: false,
                       // Restored metadata rows (no lines key) refetch on
                       // tap (V7); authoritative empty lines stay not-ready.
-                      canWatch: _openingId == null &&
+                      canWatch: _openingId !=
+                              (row['id']?.toString() ?? 'opening') &&
                           ((row['lines'] as List? ?? const []).isNotEmpty ||
                               !row.containsKey('lines')),
                       actionLabel: _openingId ==

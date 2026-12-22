@@ -7,6 +7,12 @@ import 'package:flutter/material.dart';
 
 class FormExitHandle extends ValueNotifier<bool> {
   FormExitHandle() : super(false);
+
+  void Function()? _resetBaseline;
+
+  /// A2-38: after async population or a successful save/clear, the
+  /// current controller text becomes the clean baseline.
+  void resetBaseline() => _resetBaseline?.call();
   void savedPop(BuildContext context, [Object? result]) {
     value = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -74,6 +80,15 @@ class _UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
       c.addListener(changed);
     }
     widget.handle?.addListener(changed);
+    widget.handle?._resetBaseline = _resetBaseline;
+  }
+
+  void _resetBaseline() {
+    for (final c in widget.controllers) {
+      original[c] = c.text;
+    }
+    _lastDirty = null;
+    changed();
   }
 
   bool? _lastDirty;
@@ -103,7 +118,11 @@ class _UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
     }
     if (oldWidget.handle != widget.handle) {
       oldWidget.handle?.removeListener(changed);
+      if (oldWidget.handle?._resetBaseline == _resetBaseline) {
+        oldWidget.handle?._resetBaseline = null;
+      }
       widget.handle?.addListener(changed);
+      widget.handle?._resetBaseline = _resetBaseline;
     }
   }
 
@@ -114,6 +133,9 @@ class _UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
   void dispose() {
     for (final c in widget.controllers) c.removeListener(changed);
     widget.handle?.removeListener(changed);
+    if (widget.handle?._resetBaseline == _resetBaseline) {
+      widget.handle?._resetBaseline = null;
+    }
     super.dispose();
   }
 

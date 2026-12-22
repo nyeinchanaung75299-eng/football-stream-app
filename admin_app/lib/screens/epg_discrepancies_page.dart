@@ -294,8 +294,16 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
             final allRows = snapshot.data!;
             final rows = _channelQuery.isEmpty ? allRows : allRows.where((c) =>
                 '${c['name']} ${c['epg_id'] ?? ''}'.toLowerCase().contains(_channelQuery)).toList();
-            final selected = allRows.any((c) => c['id'] == _channelId)
+            final selected = allRows.any((c) => c['id'].toString() == _channelId)
                 ? _channelId : null;
+            // A2-6: the selected channel stays in the item list even
+            // when search filters it out, or the dropdown crashes.
+            final itemRows = [
+              if (selected != null &&
+                  !rows.any((c) => c['id'].toString() == selected))
+                allRows.firstWhere((c) => c['id'].toString() == selected),
+              ...rows,
+            ];
             return Column(children: [
               TextField(
                 decoration: const InputDecoration(
@@ -313,7 +321,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
                 border: OutlineInputBorder(),
               ),
               items: [
-                for (final channel in rows)
+                for (final channel in itemRows)
                   DropdownMenuItem(
                     value: channel['id'].toString(),
                     child: Text(

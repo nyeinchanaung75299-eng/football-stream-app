@@ -29,9 +29,9 @@ update, because its signature will not match the published app.
 
 If the build workflow is ever recreated and `GITHUB_RUN_NUMBER` resets,
 versionCodes would go backwards and the signing gate will block
-publishing: bump the `42000` base in `build-apks.yml` (40000 + 2000 arm64
+publishing: bump the `42000` base in `scripts/version_code.py` (`BASE = 42000`) (40000 + 2000 arm64
 split-ABI offset compensation, Q3-10/Q3-36; pubspec `+build` numbers
-are ignored by CI, versionCode = 42000 + GITHUB_RUN_NUMBER) above the last
+are ignored by CI, versionCode = max(42000 + GITHUB_RUN_NUMBER, last_published + 1) via scripts/version_code.py) above the last
 published versionCode before the next publish, and record the change
 here. Published versions are tagged `viewer-v<version>` /
 `admin-v<version>`; release manifests carry `source_commit` and
