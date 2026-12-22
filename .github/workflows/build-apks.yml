@@ -95,7 +95,7 @@ jobs:
       contents: read
     name: Verify iOS Viewer simulator build
     # Match the ARM64 image verified by the Viewer iOS pull-request check.
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - name: Verify ARM64 host and select Xcode 26.3
