@@ -3,6 +3,7 @@ import '../widgets/admin_feedback.dart'; import '../widgets/secret_text.dart';
 import 'dart:async'; import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'; import 'package:intl/intl.dart';
 import '../services/highlights_service.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 /// Session-scoped, lazy direct-link catalogue. No media is downloaded until
 /// the Admin requests extracted links or an explicit first-byte link recheck.
@@ -157,6 +158,62 @@ class _HighlightsPageState extends State<HighlightsPage> {
     }
   }
 
+
+  /// DasFootball publishes no direct MP4/HLS for Extended HL (members
+  /// endpoint, Gold-only download) or Full Match (Gold sign-in only), so
+  /// those variants cannot be imported as lines. The source page opens on
+  /// the Extended HL tab by default; Full Match sign-in happens there.
+  Uri? _dasMatchPage(Map<String, dynamic> entry) {
+    final uri = Uri.tryParse(entry['source_page_url']?.toString() ?? '');
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host != 'dasfootball.com' ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasPort ||
+        !uri.path.startsWith('/match/')) return null;
+    return uri;
+  }
+
+  Future<void> _openSourcePage(Uri uri) async {
+    try {
+      final opened = await launchUrl(uri,
+          mode: LaunchMode.externalApplication, webOnlyWindowName: '_blank');
+      if (!opened) _notice('Could not open the DasFootball page.');
+    } catch (error, stack) { logCaughtError('highlights', error, stack);
+      _notice('Could not open the DasFootball page.');
+    }
+  }
+
+  Widget? _extendedFullFallback(Map<String, dynamic> entry) {
+    final extended = entry['extended_available'] == true;
+    final full = entry['full_available'] == true;
+    final uri = _dasMatchPage(entry);
+    if ((!extended && !full) || uri == null) return null;
+    final note = extended && full
+        ? 'Extended HL and Full Match have no direct link to import. '
+            'Extended HL plays on DasFootball; Full Match needs '
+            'DasFootball Gold sign-in there.'
+        : extended
+            ? 'Extended HL has no direct link to import. '
+                'It plays on DasFootball.'
+            : 'Full Match has no direct link to import. '
+                'It needs DasFootball Gold sign-in on DasFootball.';
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(note, style: const TextStyle(fontSize: 12)),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          icon: const Icon(Icons.open_in_new, size: 18),
+          onPressed: () => _openSourcePage(uri),
+          label: Text(extended
+              ? 'Open DasFootball page (Extended HL)'
+              : 'Open DasFootball page (Full Match)'),
+        ),
+      ]),
+    );
+  }
+
   Future<void> _details(Map<String, dynamic> row) async {
     if (_opening) return;
     setState(() => _opening = true);
@@ -184,13 +241,8 @@ class _HighlightsPageState extends State<HighlightsPage> {
     });
     if (entry['source_page_only'] == true) {
       final sourcePage = entry['source_page_url']?.toString() ?? '';
-      final uri = Uri.tryParse(sourcePage);
-      if (uri == null ||
-          uri.scheme != 'https' ||
-          uri.host != 'dasfootball.com' ||
-          uri.userInfo.isNotEmpty ||
-          uri.hasPort ||
-          !uri.path.startsWith('/match/')) {
+      final uri = _dasMatchPage(entry);
+      if (uri == null) {
         _notice('Normal highlights page could not be verified.');
         return;
       }
@@ -210,11 +262,19 @@ class _HighlightsPageState extends State<HighlightsPage> {
               const Text('Normal highlights · publisher page'),
               const SizedBox(height: 8),
               const Text(
-                  'No verified direct video link. Watch on the original source page. Extended highlights are not imported.'),
+                  'No verified direct video link. Watch on the original source page.'),
+              if (_extendedFullFallback(entry) != null)
+                _extendedFullFallback(entry)!,
               const SizedBox(height: 8),
               SelectableText(sourcePage),
               const SizedBox(height: 12),
               FilledButton.icon(
+                icon: const Icon(Icons.open_in_new),
+                onPressed: () => _openSourcePage(uri),
+                label: const Text('Open DasFootball page'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
                 icon: const Icon(Icons.copy),
                 onPressed: () {
                   Navigator.pop(sheet);
@@ -259,6 +319,8 @@ class _HighlightsPageState extends State<HighlightsPage> {
                         const Text(
                             'Add saves to Highlights. Video playback is not verified.',
                             style: TextStyle(fontSize: 12)),
+                        if (_extendedFullFallback(entry) != null)
+                          _extendedFullFallback(entry)!,
                         for (final line in lines)
                           Card(
                             margin: const EdgeInsets.only(top: 12),

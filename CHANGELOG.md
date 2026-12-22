@@ -15,6 +15,16 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Admin 2.5.65
+
+- DasFootball Extended HL / Full Match: verified neither publishes a
+  direct MP4/HLS link (Extended plays via the members endpoint with
+  Gold-only download; Full Match is Gold sign-in only), so they still
+  cannot be imported as lines. Admin highlight details now report
+  Extended/Full availability and offer an "Open DasFootball page"
+  fallback (the page opens on the Extended HL tab; Full Match sign-in
+  happens there) instead of silently showing only the Normal line.
+
 ## Viewer 9.8.46 / Admin 2.5.64
 
 - Next-audit 387-finding batch (351 done, 36 partial, 0 blocked):
