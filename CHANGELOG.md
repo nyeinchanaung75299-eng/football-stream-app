@@ -38,6 +38,13 @@ Versioning policy (Quality-6):
   Bushehr). Live-catalogue English coverage rose from 56/351 to
   329/351 name fields; uncertain phonetic names stay original rather
   than guessed. No added Vercel/KV usage.
+- Combat Sports screen no longer sticks on the loading spinner: the
+  server combat catalogue now reads light hub rows, fetches streams only
+  for combat events, and caches the grouped result per hub revision
+  (previously every search/filter/page re-read all hub event rows with
+  stream payloads and exceeded the gateway route timeout). Admin also
+  gets a longer combat read budget and a hard load timeout that shows
+  error + retry instead of spinning forever.
 
 ## Viewer 9.8.46 / Admin 2.5.64
 

@@ -138,10 +138,18 @@ class FunctionGateway {
                 body is Map &&
                 const {'sync', 'github_preview', 'github_add', 'github_update_mapping'}.contains(body['action'])
             ? const Duration(seconds: 55)
+            : functionName == 'channel-source-sync' &&
+                body is Map &&
+                const {'combat_catalog', 'combat_details'}.contains(body['action'])
+            ? const Duration(seconds: 35)
             : null,
         routeTimeout: functionName == 'channel-source-sync' &&
                 body is Map && body['action'] == 'github_preview'
             ? const Duration(seconds: 18)
+            : functionName == 'channel-source-sync' &&
+                body is Map &&
+                const {'combat_catalog', 'combat_details'}.contains(body['action'])
+            ? const Duration(seconds: 15)
             : null,
         send: (uri, bearer, timeout) async {
           final transport = http.Client();

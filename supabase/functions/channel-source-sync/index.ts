@@ -9,7 +9,7 @@ import {createClient} from "jsr:@supabase/supabase-js@2.49.1";
 import {sourceHash} from "../_shared/darkbyte_catalog.mjs";
 import {fetchConnectedGithubCatalog,githubCatalogEntries} from '../_shared/connected_github_catalog.mjs';
 import {reconcilePriorRepositoryFixtures,repositoryMatchesFromHub} from '../_shared/repository_from_hub.mjs';
-import {combatEventsFromHub,combatMatchesQuery} from '../_shared/combat_sports.mjs';
+import {combatClassification,combatEventsFromHub,combatMatchesQuery} from '../_shared/combat_sports.mjs';
 import {fetchLiveTvSports,sportsNeedsDrm} from "../_shared/livetv_sports.mjs";
 import {preserveRepositoryMatchLines} from '../_shared/repository_matches.mjs';
 import {repositoryChannelUpdates,publicRepositoryUpdate} from '../_shared/repository_updates.mjs';
@@ -54,6 +54,33 @@ async function readStreamHub(client:any){
   if(state.last_checked_at===after.last_checked_at)return {entries,state};
  }
  throw Error('Stream Hub changed during read; retry');
+}
+// Combat catalogue reads must stay fast: reading every hub event row with
+// its streams payload (up to 20k rows) on each search/filter/page request
+// exceeded the Admin gateway route timeout and left the screen spinning.
+// Read light rows first, classify, then fetch streams only for combat ids,
+// and reuse the grouped result briefly per hub revision.
+let combatCache:{key:string,at:number,groups:any[],state:any}|null=null;
+async function readCombatGroups(client:any){
+ const state=await check(client.from('channel_source_state').select(stateColumns).eq('id','darkbyte').single());
+ if(state.catalog_schema_version!==3)throw Error('Stream Hub snapshot update required');
+ const key=[state.revision,state.last_checked_at,state.entry_count].join('|');
+ if(combatCache&&combatCache.key===key&&Date.now()-combatCache.at<60000)return combatCache;
+ const light=await readAllPages(()=>client.from('channel_source_catalog')
+   .select('id,provider,kind,name,category,event_meta')
+   .eq('source_id','darkbyte').eq('kind','event').eq('is_present',true).order('id'),
+  {label:'Combat catalogue'});
+ const combatRows=light.filter((row:any)=>combatClassification({...(row.event_meta||{}),name:row.name}));
+ const streamsById=new Map<string,any>();
+ for(let i=0;i<combatRows.length;i+=200){
+  const ids=combatRows.slice(i,i+200).map((row:any)=>row.id);
+  const rows=await check(client.from('channel_source_catalog').select('id,streams').in('id',ids));
+  for(const row of rows)streamsById.set(row.id,row.streams);
+ }
+ const entries=combatRows.map((row:any)=>({...row,streams:streamsById.get(row.id)||[]}));
+ const groups=await combatEventsFromHub(entries);
+ combatCache={key,at:Date.now(),groups,state};
+ return combatCache;
 }
 function same(a:string,b:string){if(a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0;}
 async function access(req:Request,client:any){
@@ -370,8 +397,8 @@ export async function channelSourceRequest(req:Request,client:any){
   if(action==="sync")return json(await synchronize(client,isAdmin,source));
   if(action==='state')return json({ok:true,state:await check(client.from('channel_source_state').select(stateColumns).eq('id',source).single())});
   if(action==='combat_catalog'||action==='combat_details'){
-   const hub=await readStreamHub(client);
-   const groups=await combatEventsFromHub(hub.entries);
+   const hub=await readCombatGroups(client);
+   const groups=hub.groups;
    if(action==='combat_details'){
     const entry=groups.find(row=>row.id===body.entry_id);if(!entry)return json({error:'Combat event unavailable'},404);
     return json({ok:true,entry,state:hub.state});
