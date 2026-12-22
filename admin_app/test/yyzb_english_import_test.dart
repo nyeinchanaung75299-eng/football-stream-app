@@ -56,6 +56,15 @@ void main() {
       http.Response(jsonEncode(data), 200,
           headers: {'content-type': 'application/json'});
 
+  test('new unknown Chinese YYZB names auto-translate, curated names win', () {
+    expect(englishFootballName('斯莫尔'), 'Simoer');
+    expect(englishFootballName('迪拜祈祷'), 'Dubai Qidao');
+    expect(englishFootballName('茨普帕'), 'Chippa United');
+    expect(englishFootballName('黄安嘉莱'), 'Hoang Anh Gia Lai');
+    expect(englishFootballName('未知联赛', kind: 'league'), 'Weizhi League');
+    expect(englishFootballName('ရန်ကုန်'), 'ရန်ကုန်');
+  });
+
   test('YYZB 2026-12-22 screenshot names display in English', () {
     expect(englishFootballName('越南联', kind: 'league'),
         'Vietnam V.League 1');
