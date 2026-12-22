@@ -328,12 +328,12 @@ https://cdn.example/a.m3u8?token=abc
           contains('Today 3'));
       final backup = buildBackupJson(
         channels: [
-          {'id': 'c1', 'name': 'One', 'key_data': 'secret'}
+          {'id': 'c1', 'name': 'One', 'key_data': 'topsecretvalue'}
         ],
         matches: const [],
         exportedAt: DateTime.utc(2026, 12, 22),
       );
-      expect(backup, isNot(contains('secret')));
+      expect(backup, isNot(contains('topsecretvalue')));
       final parsed = parseBackupJson(backup);
       expect(parsed, isNotNull);
       expect(parsed!.channels.single['name'], 'One');
