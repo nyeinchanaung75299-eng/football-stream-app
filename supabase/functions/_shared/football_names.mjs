@@ -1,3 +1,5 @@
+import { chineseDisplayFallback } from './football_chinese_fallback.mjs';
+
 // Source feeds mix English, Vietnamese and Chinese labels. Normalize names at
 // ingestion so Admin, Viewer and the VPN-off mirrors use the same display text.
 // Unknown names stay readable; never erase them or guess a different club.
@@ -616,6 +618,8 @@ const chineseAliases = [
   ["阿基纳扎力", "Maccabi Ahi Nazareth"],
   ['卡塔尔', 'Qatar'], ['阿联酋', 'UAE'], ['中亚女', 'Central Asia Women '],
   ['女足', ' Women '], ['后备队', ' Reserves'], ['足球', 'Football'],
+  ['赫克莫古特拉仲', 'Hekimoglu Trabzon'], ['艾沙镇', 'Isa Town'],
+  ['茨普帕', 'Chippa United'],
 ];
 const chineseMap = new Map(chineseAliases);
 // Match longer labels first, in one pass: e.g. 中北美国联 must not first become
@@ -672,6 +676,11 @@ export function englishFootballName(value, kind = 'team') {
     .replace(/([a-z0-9])(?=U\d{1,2}\b)/gi, '$1 ').trim();
 }
 
+
+export function englishDisplayFootballName(value, kind = 'team') {
+  return chineseDisplayFallback(englishFootballName(value, kind), kind);
+}
+
 const nonLatinDisplay = /[^\p{Script=Latin}\p{N}\p{P}\p{Z}\p{S}\p{M}]/u;
 
 function displayIdentity(value) {
@@ -717,15 +726,18 @@ export function sourceFootballNames(row, strictEnglish = false) {
   const league = [row?.subCateNameEn, row?.subCateNameEN, row?.leagueNameEn, row?.leagueNameEN,
     row?.competitionNameEn, providerEnglishName(row?.competition), providerEnglishName(row?.league), originalLeague];
   const format = (values, kind, fallback) => {
-    if (!strictEnglish) return englishFootballName(firstFootballName(...values), kind) || fallback;
+    // A provider *_en field that still contains Chinese is not English:
+    // skip it for a real alias/English value instead of pinyin-ing it.
     for (const value of values) {
       const display = englishSourceDisplayName(value, kind, '');
       if (display) return display;
     }
-    // Keep a real provider name when a lower-league alias is missing.
-    // This prevents thousands of fixtures becoming "Home team (schedule-id)".
-    const original = firstFootballName(values[values.length - 1]);
-    return original ? (englishFootballName(original, kind) || original) : fallback;
+    // No curated alias: auto-translate the original Chinese name for
+    // display (generic terms + pinyin) instead of showing Chinese or a
+    // placeholder. Original identity stays in original_* metadata.
+    const original = firstFootballName(values[values.length - 1]) ||
+      firstFootballName(...values);
+    return original ? (englishDisplayFootballName(original, kind) || original) : fallback;
   };
   const result = {
     home_team: format(home, 'team', 'Home team (' + sourceId + ')'),

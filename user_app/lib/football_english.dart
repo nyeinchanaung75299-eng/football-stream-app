@@ -3,6 +3,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'football_chinese_fallback.dart';
+
+export 'football_chinese_fallback.dart' show chineseDisplayFallback;
+
 // Canonical Chinese aliases mirror the verified football_names.mjs source names.
 // Display text never changes source IDs, room URLs, match time or import identity.
 const _footballAliases = <String, String>{
@@ -130,6 +134,8 @@ const _footballAliases = <String, String>{
   "B队": " B", "永亚卡达": "PSIM Yogyakarta", "米勒瓦普甲比": "Punjab FC", "法尔德FC": "Fard Alborz", "阿达纳1954": "Adana 1954", "海法": "Haifa",
   "加兹温": "Qazvin", "纳夫特": "Naft", "塞萨洛尼基": "Thessaloniki", "巴杨卡拉泗水联": "Bhayangkara Surabaya United", "加济安泰普大都会": "Gaziantep Buyuksehir", "哈哲尔": "Al-Hajer",
   "阿基纳扎力": "Maccabi Ahi Nazareth",
+  "赫克莫古特拉仲": "Hekimoglu Trabzon", "艾沙镇": "Isa Town",
+  "茨普帕": "Chippa United",
 };
 
 final _nonLatin = RegExp(
@@ -232,6 +238,7 @@ String englishFootballName(Object? value, {String kind = 'team'}) {
   return _translationCache[key] = result;
 }
 
+
 String _translateFootballName(String original, {String kind = 'team'}) {
   final translated = original
       .replaceAllMapped(_aliasPattern, (m) => _footballAliases[m[0]]!)
@@ -246,6 +253,12 @@ String _translateFootballName(String original, {String kind = 'team'}) {
   // translation; Myanmar-script names display as-is.
   if (!_unsupportedMatchScript.hasMatch(translated)) return translated;
   UnknownFootballNames.record(kind, original);
+  // New Chinese club/league names: generic terms + pinyin, never Chinese
+  // on screen. Myanmar/Thai and other scripts keep the original below.
+  if (hanCharPattern.hasMatch(translated)) {
+    final fallback = chineseDisplayFallback(translated, kind: kind);
+    if (!hanCharPattern.hasMatch(fallback)) return fallback;
+  }
   // Generic suffix words alone do not identify an unknown manual name;
   // keep such names untouched instead of half-translating them.
   const genericAliases = {'足球', '女足', '后备队', '中亚女'};

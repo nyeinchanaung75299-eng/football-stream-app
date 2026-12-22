@@ -15,6 +15,20 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Viewer 9.8.48 / Admin 2.5.66
+
+- YYZB new Chinese team/league names now auto-translate for display in
+  Admin, Viewer and server catalogues instead of staying Chinese:
+  curated exact aliases still win first (plus Hekimoglu Trabzon, Isa
+  Town, Chippa United), generic football terms translate (league/cup/
+  division/women/youth/reserves/united/city and major cities), and any
+  remaining characters become joined toneless pinyin from a bundled
+  GB2312 table (e.g. 斯莫尔 -> Simoer, 迪拜祈祷 -> Dubai Qidao,
+  未知联赛 -> Weizhi League). Live YYZB catalogue display names are now
+  259/259 English (was 21 Chinese names left). Identity normalisation,
+  source IDs and original_* metadata are unchanged; Myanmar/Thai names
+  are untouched. No network translation API, no added Vercel/KV usage.
+
 ## Viewer 9.8.47 / Admin 2.5.65
 
 - DasFootball Extended HL / Full Match: verified neither publishes a

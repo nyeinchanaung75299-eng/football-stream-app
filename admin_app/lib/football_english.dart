@@ -1,3 +1,6 @@
+import 'football_chinese_fallback.dart';
+export 'football_chinese_fallback.dart' show chineseDisplayFallback;
+
 // Canonical Chinese aliases mirror the verified football_names.mjs source names.
 // Display text never changes source IDs, room URLs, match time or import identity.
 const _footballAliases = <String, String>{
@@ -540,6 +543,8 @@ const _footballAliases = <String, String>{
   "加济安泰普大都会": "Gaziantep Buyuksehir",
   "哈哲尔": "Al-Hajer",
   "阿基纳扎力": "Maccabi Ahi Nazareth",
+  "赫克莫古特拉仲": "Hekimoglu Trabzon", "艾沙镇": "Isa Town",
+  "茨普帕": "Chippa United",
 };
 
 final _nonLatin = RegExp(
@@ -552,6 +557,7 @@ final _aliasPattern = RegExp(
 );
 
 /// Applies known translations only. Unknown manual names remain untouched.
+
 String englishFootballName(Object? value, {String kind = 'team'}) {
   final original = _nameCandidates(value).firstOrNull ?? '';
   final translated = original
@@ -562,7 +568,14 @@ String englishFootballName(Object? value, {String kind = 'team'}) {
       .replaceAll(RegExp(r'\s+'), ' ')
       .replaceAllMapped(RegExp(r'([a-z0-9])(?=U\d{1,2}\b)'), (m) => '${m[1]} ')
       .trim();
-  return _nonLatin.hasMatch(translated) ? original : translated;
+  if (!_nonLatin.hasMatch(translated)) return translated;
+  // New Chinese club/league names: generic terms + pinyin, never Chinese
+  // on screen. Other scripts keep the original identity.
+  if (hanCharPattern.hasMatch(translated)) {
+    final fallback = chineseDisplayFallback(translated, kind: kind);
+    if (!hanCharPattern.hasMatch(fallback)) return fallback;
+  }
+  return original;
 }
 
 String englishKnownFootballName(String raw, {String kind = 'team'}) =>
