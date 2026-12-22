@@ -57,6 +57,19 @@ SOURCE_COUNTRIES = {'US2':'US','UK1':'GB','AU1':'AU','CZ1':'CZ','SK1':'SK','MY1'
 # Publish their programme metadata too, so a cold regional API request does
 # not temporarily hide an already verified NBC/TNT channel.
 SAVED_FEEDS = {code:'share_'+code for code in ('US2','UK1','CZ1','SK1','MY1','BR1','AU1','MX1')}
+# AMC Sport 1/2 and Nova Sport run one shared Czech/Slovak schedule
+# (same Serie A/Supercoppa rights in both countries), but the Slovak
+# epgshare file sometimes publishes the station with no programmes at
+# all (Sport1.HD.sk was empty on 2026-12-22 while Sport1.cz carried
+# Inter-Lazio). When a saved Slovak binding has no fresh programmes,
+# publish the Czech twin's programmes under the saved Slovak identity
+# instead of dropping the guide or rebinding the channel to Czech.
+SIMULCAST_FALLBACKS = {
+    ('share_SK1', 'Sport1.HD.sk'): ('share_CZ1', 'Sport1.cz'),
+    ('share_SK1', 'Sport2.HD.sk'): ('share_CZ1', 'Sport2.cz'),
+    ('share_SK1', 'Nova.Sport.1.HD.sk'): ('share_CZ1', 'Nova.Sport.1.cz'),
+    ('share_SK1', 'Nova.Sport.2.HD.sk'): ('share_CZ1', 'Nova.Sport.2.cz'),
+}
 COUNTRY_LABELS = {'usa':'US','united states':'US','uk':'GB','united kingdom':'GB','australia':'AU',
                   'canada':'CA','malaysia':'MY','germany':'DE','italia':'IT','italy':'IT',
                   'portugal':'PT','spain':'ES','france':'FR','bangladesh':'BD','nepal':'NP',
@@ -362,6 +375,13 @@ def propose_binding(channel,index,official,aliases):
 def saved_feed(source):
     return source[3:] if source.startswith('GH:') else SAVED_FEEDS.get(source)
 
+def simulcast_fallback(feed, identity, by_id):
+    twin = SIMULCAST_FALLBACKS.get((feed, identity))
+    if not twin:
+        return None
+    row = by_id.get(twin)
+    return row if row and row.get('programmes') else None
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--catalog',required=True)
@@ -390,6 +410,11 @@ def main():
     else:
         needed = {saved_feed(c.get('epg_source') or '') for c in channels}
         needed.discard(None)
+        for channel in channels:
+            twin = SIMULCAST_FALLBACKS.get(
+                (saved_feed(channel.get('epg_source') or ''), channel.get('epg_id')))
+            if twin:
+                needed.add(twin[0])
         feeds_to_load = [spec for spec in FEEDS if spec[0] in needed] or FEEDS
     with concurrent.futures.ThreadPoolExecutor(max_workers=EPG_FEED_WORKERS) as pool:
         for rows,status in pool.map(load,feeds_to_load):all_rows.extend(rows);statuses.append(status)
@@ -398,16 +423,22 @@ def main():
     for channel in channels:
         source=channel.get('epg_source') or '';identity=channel.get('epg_id')
         feed=saved_feed(source)
+        fallback=False
         if feed:
             selected=by_id.get((feed,identity));reason='saved verified binding'
+            if not selected or not selected.get('programmes'):
+                twin=simulcast_fallback(feed,identity,by_id)
+                if twin:
+                    selected,fallback=twin,True
+                    reason='saved binding; shared CZ/SK schedule twin (Slovak feed empty)'
         elif options.propose and not source and not identity:
             selected,reason=propose_binding(channel,index,official,aliases)
         else:continue
         audit.append({'id':channel['id'],'name':channel['name'],'epg_source':source or 'GH:'+selected['feed'] if selected else None,
-                      'epg_id':selected['id'] if selected else None,'reason':reason})
-        if selected:output.append({'id':channel['id'],'name':channel['name'],'epg_name':(selected['names'] or [channel['name']])[0],'category':channel.get('category',''),
-                                  'matchedEPG':True,'region':selected['country'].lower(),'programmes':selected['programmes'],
-                                  'epg_id':selected['id'],'epg_source':source or 'GH:'+selected['feed'],'verified_at':now.isoformat()})
+                      'epg_id':identity if fallback else selected['id'] if selected else None,'reason':reason})
+        if selected:output.append({'id':channel['id'],'name':channel['name'],'epg_name':channel['name'] if fallback else (selected['names'] or [channel['name']])[0],'category':channel.get('category',''),
+                                  'matchedEPG':True,'region':SOURCE_COUNTRIES.get(source,selected['country']).lower() if fallback else selected['country'].lower(),'programmes':selected['programmes'],
+                                  'epg_id':identity if fallback else selected['id'],'epg_source':source or 'GH:'+selected['feed'],'verified_at':now.isoformat()})
     # Retain a still-fresh saved binding during a temporary provider outage.
     # A changed station/source never inherits the previous station's guide.
     if options.previous and Path(options.previous).exists():
