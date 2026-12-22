@@ -4,7 +4,8 @@ name: Cleanup Old Workflow Runs
 # nearly all run history, destroying release/audit evidence. Now daily
 # (failed/unneeded retention is 1-2 days, so a weekly cadence let them
 # pile up for up to 8 days and the 200-deletion cap fell behind),
-# keeps successful runs younger than 90 days, keeps the
+# keeps successful runs younger than 1 day (owner decision
+# 2026-12-22 11:14 Yangon: success retention is also 1 day), keeps the
 # latest run and latest success per workflow and all open-PR head runs,
 # and caps deletions. Failed/cancelled and unneeded (skipped, closed-PR,
 # superseded duplicate) runs are cleaned sooner: 1 day, or 2 days for
@@ -44,7 +45,7 @@ jobs:
             const owner = context.repo.owner;
             const repo = context.repo.repo;
             const dryRun = process.env.DRY_RUN === 'true';
-            const RETAIN_DAYS = 90;
+            const RETAIN_DAYS = 1;
             const FAILED_RETAIN_DAYS = 1;
             const MAX_DELETIONS = 200;
             const DAY_MS = 24 * 60 * 60 * 1000;
@@ -119,7 +120,7 @@ jobs:
               const closedPullRun = run.event === 'pull_request' &&
                 !openHeadShas.has(run.head_sha);
               let reason = 'old';
-              let retainDays = isProtected ? RETAIN_DAYS * 2 : RETAIN_DAYS;
+              let retainDays = RETAIN_DAYS; // success: 1 day even for protected workflows
               if (FAILED_CONCLUSIONS.has(run.conclusion)) {
                 reason = 'failed';
                 retainDays = isProtected ? FAILED_RETAIN_DAYS * 2 : FAILED_RETAIN_DAYS;
@@ -158,7 +159,7 @@ jobs:
                 `Deleted: ${deleted} (old ${deletedByReason.old}, ` +
                 `failed ${deletedByReason.failed}, unneeded ${deletedByReason.unneeded})\n` +
                 `Kept: ${kept}\nDelete failures: ${failed}\n` +
-                `Retention: success ${RETAIN_DAYS} days (protected ${RETAIN_DAYS * 2}), ` +
+                `Retention: success ${RETAIN_DAYS} days (protected ${RETAIN_DAYS}), ` +
                 `failed/unneeded ${FAILED_RETAIN_DAYS} days (protected ${FAILED_RETAIN_DAYS * 2})\n`,
               )
               .write();

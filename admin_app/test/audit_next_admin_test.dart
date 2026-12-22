@@ -340,5 +340,53 @@ https://cdn.example/a.m3u8?token=abc
       expect(parseBackupJson('{}'), isNull);
       expect(parseBackupJson('not json'), isNull);
     });
+
+    test('duplicate match, stream type, quality and rank helpers', () {
+      expect(normalizeTeamName('Arsenal FC'), 'arsenal');
+      expect(normalizeTeamName('Real-Madrid CF'), 'real madrid');
+      final kickoff = DateTime.utc(2026, 12, 22, 20);
+      final existing = [
+        {
+          'home_team': 'Arsenal',
+          'away_team': 'Chelsea FC',
+          'kickoff_at': '2026-12-22T21:00:00Z'
+        },
+        {
+          'home_team': 'Liverpool',
+          'away_team': 'Everton',
+          'kickoff_at': '2026-12-22T20:00:00Z'
+        },
+      ];
+      expect(
+          isDuplicateMatch(
+              home: 'Chelsea',
+              away: 'Arsenal FC',
+              kickoff: kickoff,
+              existing: existing),
+          isTrue);
+      expect(
+          isDuplicateMatch(
+              home: 'Arsenal',
+              away: 'Everton',
+              kickoff: kickoff,
+              existing: existing),
+          isFalse);
+      expect(
+          isDuplicateMatch(
+              home: '', away: 'Chelsea', kickoff: kickoff, existing: existing),
+          isFalse);
+      expect(streamTypeOf('https://x.example/a.m3u8?t=1'), 'hls');
+      expect(streamTypeOf('https://x.example/a.mpd'), 'dash');
+      expect(streamTypeOf('https://x.example/a.mp4'), 'mp4');
+      expect(streamTypeOf('https://x.example/a.flv'), 'flv');
+      expect(streamTypeOf('https://x.example/watch'), 'auto');
+      expect(qualityHint('1080p'), greaterThan(qualityHint('720p')));
+      expect(detectorRank('hls', 'https://x.example/a.m3u8'),
+          isA<int>());
+      final sorted = sortDetected<String>(['b', 'a'],
+          typeOf: (s) => s == 'a' ? 'hls' : 'mp4',
+          urlOf: (s) => 'https://x.example/$s');
+      expect(sorted, hasLength(2));
+    });
   });
 }
