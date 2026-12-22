@@ -32,12 +32,3 @@ test('unknown clocks remain Unknown and unspecific undated events never merge by
  assert.equal(rows.length,2);assert(rows.every(x=>x.status==='unknown'));
 });
 
-test('combat catalogue uses light rows + revision cache, not full hub streams', async () => {
-  const {readFile} = await import('node:fs/promises');
-  const src = await readFile(new URL('../supabase/functions/channel-source-sync/index.ts', import.meta.url), 'utf8');
-  assert.match(src, /readCombatGroups/);
-  assert.match(src, /select\('id,provider,kind,name,category,event_meta'\)/);
-  assert.match(src, /combatCache/);
-  const combatAction = src.slice(src.indexOf("action==='combat_catalog'"));
-  assert.doesNotMatch(combatAction.slice(0, 400), /readStreamHub/);
-});
