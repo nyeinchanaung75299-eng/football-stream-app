@@ -6,6 +6,7 @@ import 'package:football_admin/source_match_search.dart';
 import 'package:football_admin/services/diagnostics_service.dart';
 import 'package:football_admin/widgets/admin_chip_row.dart';
 import 'package:football_admin/widgets/admin_feedback.dart';
+import 'package:football_admin/widgets/dashboard_tools_tab.dart';
 import 'package:football_admin/widgets/secret_text.dart';
 
 void main() {
@@ -228,6 +229,43 @@ https://cdn.example/a.m3u8?token=abc
       DiagnosticsService.clearCache();
       expect(DiagnosticsService.hasFreshCache, isFalse);
       expect(DiagnosticsService.cachedAt, isNull);
+    });
+
+    testWidgets('DashboardToolsTab cards open sections', (tester) async {
+      tester.view.physicalSize = const Size(390, 3000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final opened = <String>[];
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: DashboardToolsTab(
+                  open: (context, page, section) => opened.add(section),
+                  onMutated: () {}))));
+      await tester.pump();
+      for (final title in [
+        'Source repository matches',
+        'Combat Sports',
+        'Connected channels',
+        'GitHub Sources',
+        'Live TV Sports',
+        'Stream Detector',
+        'Active Viewers',
+        'Viewer Notifications',
+        'System Health',
+        'Viewer line reports',
+        'Source status',
+        'Admin activity',
+        'Backup / Restore',
+      ]) {
+        final finder = find.text(title).last;
+        await tester.ensureVisible(finder);
+        await tester.pump();
+        await tester.tap(finder);
+        await tester.pump();
+      }
+      expect(opened.length, 13);
+      expect(opened.toSet().length, 13);
     });
   });
 }
