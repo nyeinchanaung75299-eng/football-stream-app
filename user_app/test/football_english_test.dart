@@ -20,6 +20,20 @@ void main() {
         'Portugal U23 League');
   });
 
+  test('YYZB 2026-12-22 screenshot names display in English', () {
+    expect(englishKnownFootballName('越南联', kind: 'league'),
+        'Vietnam V.League 1');
+    expect(englishKnownFootballName('黄安嘉莱'), 'Hoang Anh Gia Lai');
+    expect(englishKnownFootballName('河静红林'), 'Hong Linh Ha Tinh');
+    expect(englishKnownFootballName('伊朗甲', kind: 'league'),
+        'Iran Azadegan League');
+    expect(englishKnownFootballName('克尔曼'), 'Mes Kerman');
+    expect(englishKnownFootballName('帕尔斯布什尔'),
+        'Pars Jonoubi Jam Bushehr');
+    expect(englishKnownFootballName('阿曼联', kind: 'league'),
+        'Oman Professional League');
+  });
+
   test('screenshot clubs and common leagues have verified English labels', () {
     expect(englishKnownFootballName('帕德博恩'), 'SC Paderborn 07');
     expect(englishKnownFootballName('斯图加特'), 'VfB Stuttgart');

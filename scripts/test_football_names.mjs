@@ -495,3 +495,18 @@ test('every curated European Chinese alias resolves without untranslated charact
     assert.equal(/\p{Script=Han}/u.test(mapped), false, 'Chinese characters remain in ' + raw);
   }
 });
+
+test('YYZB 2026-12-22 screenshot names resolve to correct English clubs/leagues', () => {
+  const cases = [
+    ['越南联', '黄安嘉莱', '河静红林', 'Vietnam V.League 1', 'Hoang Anh Gia Lai', 'Hong Linh Ha Tinh'],
+    ['伊朗甲', '克尔曼', '帕尔斯布什尔', 'Iran Azadegan League', 'Mes Kerman', 'Pars Jonoubi Jam Bushehr'],
+    ['印尼超', '德瓦FC', '巴厘联', 'Indonesia Super League', 'Dewa United', 'Bali United'],
+    ['阿曼联', '迪赫弗', '巴赫拉', 'Oman Professional League', 'Dhofar', 'Bahla'],
+    ['土杯', '伊斯坦布尔巴萨克塞尔', '布尔萨体育', 'Turkish Cup', 'Istanbul Basaksehir', 'Bursaspor'],
+    ['泰超', '曼谷联合队', '清莱联', 'Thai League 1', 'Bangkok United', 'Chiangrai United'],
+  ];
+  for (const [league, home, away, el, eh, ea] of cases) {
+    const r = sourceFootballNames({scheduleId: 1, subCateName: league, hostName: home, guestName: away}, true);
+    assert.deepEqual([r.league, r.home_team, r.away_team], [el, eh, ea]);
+  }
+});

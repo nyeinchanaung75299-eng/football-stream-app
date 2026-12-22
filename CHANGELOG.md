@@ -15,7 +15,7 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
-## Admin 2.5.65
+## Viewer 9.8.47 / Admin 2.5.65
 
 - DasFootball Extended HL / Full Match: verified neither publishes a
   direct MP4/HLS link (Extended plays via the members endpoint with
@@ -30,6 +30,14 @@ Versioning policy (Quality-6):
   style and the title overlapped the status bar. System Health (and
   Connection checks, same pattern) now own their Scaffold/AppBar/
   SafeArea; regression test pumps the bare route.
+- YYZB Chinese team/league names now display in English in Admin and
+  Viewer: 224 curated exact aliases added server-side and mirrored in
+  both apps (e.g. 越南联 -> Vietnam V.League 1, 黄安嘉莱 -> Hoang Anh
+  Gia Lai, 河静红林 -> Hong Linh Ha Tinh, 伊朗甲 -> Iran Azadegan
+  League, 克尔曼 -> Mes Kerman, 帕尔斯布什尔 -> Pars Jonoubi Jam
+  Bushehr). Live-catalogue English coverage rose from 56/351 to
+  329/351 name fields; uncertain phonetic names stay original rather
+  than guessed. No added Vercel/KV usage.
 
 ## Viewer 9.8.46 / Admin 2.5.64
 
