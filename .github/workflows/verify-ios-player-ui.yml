@@ -31,7 +31,7 @@ permissions:
 jobs:
   ios-simulator:
     # Use the alternate standard ARM64 image after hosted-runner allocation failures.
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - name: Verify ARM64 host and select Xcode 26.3
