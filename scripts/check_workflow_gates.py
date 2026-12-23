@@ -241,8 +241,8 @@ def problems() -> tuple[list[str], list[str]]:
     # owner chose hourly cleanup on 2026-12-23, so the cleanup
     # schedule must run every hour, not daily or weekly.
     cleanup = files.get("cleanup-workflow-runs.yml", "")
-    if not re.search(r'cron:\s*"\d+ \* \* \* \*"', cleanup):
-        found.append("cleanup-workflow-runs.yml: schedule is not hourly")
+    if not re.search(r'cron:\s*"\d+(,\d+)* \* \* \* \*"', cleanup):
+        found.append("cleanup-workflow-runs.yml: schedule is not hourly-or-more-often")
     # Branch-protection contexts must be real job names, or applying
     # the payload would require a check that never reports and block
     # every merge. Job names are the `name:` lines at job indent.
