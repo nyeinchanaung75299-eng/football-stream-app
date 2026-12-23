@@ -82,14 +82,16 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
     final theme = Theme.of(context);
     final failed =
         _results.any((result) => result.status == CheckStatus.failed);
-    return AdminMaxWidth(child: ListView(
+    // Own Scaffold/AppBar/SafeArea for the same reason as SystemHealthPage:
+    // a bare route without a Material ancestor renders giant red
+    // underlined monospace fallback text.
+    return Scaffold(
+      appBar: AppBar(title: const Text('Connection checks')),
+      body: SafeArea(
+        child: AdminMaxWidth(child: ListView(
       key: const PageStorageKey('admin-diagnostics'),
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
       children: [
-        Text('App & service checks',
-            style: theme.textTheme.headlineSmall
-                ?.copyWith(fontWeight: FontWeight.w900)),
-        const SizedBox(height: 8),
         Text(
           'Check Admin access, the Viewer API and connected services. '
           'To test without VPN, turn it off before running checks.',
@@ -142,7 +144,9 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
         for (final result in _results)
           _ResultCard(key: ValueKey(result.title), result: result),
       ],
-    ));
+        )),
+      ),
+    );
   }
 }
 

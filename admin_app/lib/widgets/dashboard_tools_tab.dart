@@ -150,10 +150,7 @@ Widget build(BuildContext context) {
           iconColor: colors.primary,
         onTap: () => open(
           context,
-          Scaffold(
-            appBar: AppBar(title: const Text('System Health')),
-            body: const SafeArea(child: SystemHealthPage(active: true)),
-          ),
+          const SystemHealthPage(active: true),
           'system-health',
         ),
       ),

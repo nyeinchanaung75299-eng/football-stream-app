@@ -117,3 +117,18 @@ test("migration carries next-audit RPCs/retention/kind fix", async () => {
     assert.ok(sql.includes(needle), needle);
   }
 });
+
+test("T2-11/T-31 residual: no alert slice caps, paginated fixtures, Myanmar caption", async () => {
+  const admin = await readFile(new URL(
+    "../supabase/functions/_shared/nca_private_admin_bot.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(admin, /\.slice\(0,(15|25|50)\)/);
+  // Combined contract (either source order): paginated fixtures fetch
+  // plus chunked id lookups; PR373 CI showed the reverse file order.
+  assert.match(admin, /databaseAll\(\s*"matches\?select=[\s\S]*ids\.slice\(\s*i\s*,\s*i\s*\+\s*100\s*\)|ids\.slice\(\s*i\s*,\s*i\s*\+\s*100\s*\)[\s\S]*databaseAll\(\s*"matches\?select=/);
+  const apk = await readFile(new URL(
+    "../supabase/functions/_shared/telegram_apk_delivery.mjs", import.meta.url), "utf8");
+  const viewer = await readFile(new URL(
+    "../supabase/functions/_shared/nca_telegram_bot.mjs", import.meta.url), "utf8");
+  const captions = apk + viewer;
+  assert.match(captions, /SHA-256 သည် NCA release feed manifest[\s\S]*ဤ button ကြာနေပါပြီ|ဤ button ကြာနေပါပြီ[\s\S]*SHA-256 သည် NCA release feed manifest/);
+});

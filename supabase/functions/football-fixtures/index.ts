@@ -1,7 +1,7 @@
 import { verifyAdminSession } from "../_shared/admin_session.mjs";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2.49.1";
-import { englishFootballName } from "../_shared/football_names.mjs";
+import { englishDisplayFootballName, englishFootballName } from "../_shared/football_names.mjs";
 import { readLimitedJson } from "../_shared/limited_body.mjs";
 import { allowRate } from "../_shared/rate_limit.mjs";
 
@@ -304,10 +304,10 @@ async function loadSourceFallbackFixtures(args: {
           status_short: statusShort,
           status_long: row?.match_status ?? row?.status ?? null,
           is_live: isLive,
-          league_name: englishFootballName(row?.league ?? "Football", "league"),
+          league_name: englishDisplayFootballName(row?.league ?? "Football", "league"),
           league_logo: null,
-          home_name: englishFootballName(row?.home_team ?? "Home"),
-          away_name: englishFootballName(row?.away_team ?? "Away"),
+          home_name: englishDisplayFootballName(row?.home_team ?? "Home"),
+          away_name: englishDisplayFootballName(row?.away_team ?? "Away"),
           ...(row?.original_home_team ? { original_home_team: row.original_home_team } : {}),
           ...(row?.original_away_team ? { original_away_team: row.original_away_team } : {}),
           home_logo: row?.home_logo ?? row?.home_logo_url ?? null,
@@ -385,10 +385,10 @@ function sourceFixtureDedupKey(fixture: any) {
   return [
     minute,
     "names",
-    canonicalTeamName(/^(?:Home|Away) team \(/.test(String(fixture?.home_name ?? ""))
-      ? fixture?.original_home_team ?? fixture?.home_name : fixture?.home_name),
-    canonicalTeamName(/^(?:Home|Away) team \(/.test(String(fixture?.away_name ?? ""))
-      ? fixture?.original_away_team ?? fixture?.away_name : fixture?.away_name),
+    // Identity comes from the original provider name when retained; the
+    // display name may be a pinyin fallback for a new Chinese club.
+    canonicalTeamName(fixture?.original_home_team ?? fixture?.home_name),
+    canonicalTeamName(fixture?.original_away_team ?? fixture?.away_name),
   ].join("|");
 }
 
@@ -417,7 +417,11 @@ function canonicalTeamName(value: unknown) {
   // Repair this known historical country translation without deleting
   // arbitrary unknown Han text from mixed proper names (A未知甲 != A未知乙).
   text = text.replace(/uzbekistan斯坦/g, "uzbekistan");
-  if (/[\u3400-\u9fff]/.test(text)) return text.replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim();
+  // Match a retained Chinese identity against the other source's pinyin
+  // display fallback for the same new club (A未知甲 == A Weizhijia).
+  if (/[\u3400-\u9fff]/.test(text)) {
+    text = englishDisplayFootballName(value).normalize("NFKC").toLowerCase();
+  }
 
   const latinKey = text
     .replace(/\b(?:fc|cf|sc|afc)\b/g, " ")

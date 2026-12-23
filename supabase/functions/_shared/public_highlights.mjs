@@ -3,7 +3,7 @@ import {allowRequestRate,allowRate,clientIp} from './rate_limit.mjs';
 const cors={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET, OPTIONS','Access-Control-Allow-Headers':'apikey, content-type'};
 const pick=(row,fields)=>Object.fromEntries(fields.filter(key=>row[key]!==undefined).map(key=>[key,row[key]]));
 function publicEntry(entry,details=false,trusted=false){
- const row=pick(entry,['id','title','provider','league','thumbnail_url','published_at','duration']);
+ const row=pick(entry,['id','title','provider','league','thumbnail_url','published_at','duration','source_page_url','extended_available','full_available']);
  row.link_count=entry.lines?.length||0;
  // B3-25: raw stream_url/referer/origin/user_agent leave this function
  // only on the gateway-verified Worker path, which re-wraps them in
@@ -58,7 +58,10 @@ export async function publicHighlightsRequest(request,{fetcher=fetch,trusted=fal
  if(pending){try{return reply(await pending,200,action==='catalog'?catalogCache:'no-store');}catch{/* own fill below */}}
  if(inflight.size>=64)return reply({error:'Highlights temporarily unavailable'},503);
  const fill=(async()=>{
-  const data=await footballHighlights({action,provider:'dasfootball',offset,query,entry_id:entryId||null,force},{fetcher});
+  // includeNormal: when the legacy homepage feed is stale (>=36h, seen
+  // stuck at 2026-11-21), discover current Normal HL match pages so the
+  // public catalogue still shows the latest highlights.
+  const data=await footballHighlights({action,provider:'dasfootball',offset,query,entry_id:entryId||null,force},{fetcher,includeNormal:true});
   return {ok:true,source:'highlights',provider:'dasfootball',
    ...pick(data,['has_more','next_offset','total','updated_at','stale','unavailable','warnings']),
    ...(action==='catalog'?{entries:(data.entries||[]).map(row=>publicEntry(row))}:{entry:publicEntry(data.entry,true,trusted)})};

@@ -18,16 +18,18 @@ const authFetch=async url=>{
 };
 globalThis.fetch=authFetch;
 const {channelSourceRequest}=await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(code)).toString('base64'));
+let fixtureSeq=0;
 function fixture(role='admin',{moveSnapshot=false}={}){
+ const fixtureId=++fixtureSeq;
  sessionRole=role;
  const sha='a'.repeat(40),rows=REPOSITORY_TREE_SOURCES.map((repository,i)=>({id:i===2?'gh:smsports:'+('c'.repeat(28)):'cached-'+i,kind:i===2?'event':'channel',source_id:'darkbyte',is_present:true,provider:1,name:'Catalog '+i,category:'Sports',source_file:'fixture.json',unsupported_count:0,streams:[],event_meta:{source_repository:repository,source_revision:sha,catalog_schema_version:3,source_parser_version:repository==='sportlive18/NNN'?6:1,
   ...(i===2?{source_category:'UFC',league:'UFC 323',home_team:'Fighter A',away_team:'Fighter B',kickoff_at:'2026-11-22T17:00:00Z',end_at:'2026-11-22T19:00:00Z'}:{})}}));
- const state={id:'darkbyte',status:'ok',enabled:true,revision:'fixture',lease_id:'fixture-lease',lease_until:new Date(Date.now()+3600000).toISOString(),last_checked_at:'2026-11-22T00:00:00Z',catalog_schema_version:3,unavailable_repositories:[]};
+ const state={id:'darkbyte',status:'ok',enabled:true,revision:'fixture-'+fixtureId,entry_count:rows.length,lease_id:'fixture-lease',lease_until:new Date(Date.now()+3600000).toISOString(),last_checked_at:'2026-11-22T00:00:00Z',catalog_schema_version:3,unavailable_repositories:[]};
  let stateReads=0;
  const rpcs=[];
  const client={auth:{getUser:async()=>({data:{user:{id:'owner'}}})},from(table){
   const conditions=[];let start=0,end=9999,one=false;
-  const query={select(){return query;},eq(k,v){conditions.push(row=>row[k]===v);return query;},gt(k,v){conditions.push(row=>row[k]>v);return query;},limit(n){end=start+n-1;return query;},order(){return query;},range(a,b){start=a;end=b;return query;},single(){one=true;return query;},maybeSingle(){return query;},
+  const query={select(){return query;},eq(k,v){conditions.push(row=>row[k]===v);return query;},in(k,vs){conditions.push(row=>vs.includes(row[k]));return query;},gt(k,v){conditions.push(row=>row[k]>v);return query;},limit(n){end=start+n-1;return query;},order(){return query;},range(a,b){start=a;end=b;return query;},single(){one=true;return query;},maybeSingle(){return query;},
    then(resolve,reject){const data=table==='profiles'?{role}:table==='github_source_settings'?null:table==='channel_source_state'?
     {...state,last_checked_at:moveSnapshot&&stateReads++>0?'2026-11-22T00:01:00Z':state.last_checked_at}:rows.filter(row=>conditions.every(match=>match(row))).slice(start,end+1);return Promise.resolve({data:one&&Array.isArray(data)?data[0]:data,error:null}).then(resolve,reject);}};
   return query;

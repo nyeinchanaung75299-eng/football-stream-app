@@ -12,7 +12,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -166,7 +166,7 @@ class ConfigurePlatformTest(unittest.TestCase):
 
 class FreshnessTest(unittest.TestCase):
     def test_fresh_and_stale_mirrors(self):
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         with tempfile.TemporaryDirectory() as tmp:
             web = Path(tmp)
             (web / "matches.json").write_text("[]")
@@ -188,7 +188,7 @@ class FreshnessTest(unittest.TestCase):
             web = Path(tmp)
             (web / "matches.json").write_text("[]")
             (web / "status.json").write_text(
-                json.dumps({"updated_at": datetime.now(timezone.utc).isoformat()})
+                json.dumps({"updated_at": datetime.now(UTC).isoformat()})
             )
             (web / "releases").mkdir()
             (web / "releases/latest.json").write_text("{}")
@@ -231,7 +231,7 @@ class BudgetAndGuardTest(unittest.TestCase):
         self.assertEqual(check_analyzer_infos.count_infos(output), 1)
 
     def test_pipeline_staleness(self):
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         fresh = {
             "status": {"updated_at": now.isoformat()},
             "ci_web": {"overall": "success", "sha": "abc", "updated_at": now.isoformat()},

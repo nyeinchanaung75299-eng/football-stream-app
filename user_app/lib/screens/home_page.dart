@@ -390,24 +390,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final supabase = _supabaseClientOrNull();
     if (supabase != null) {
       var pendingEvents = 0;
-      void scheduleRefresh({bool clearStreams = false, Object? payload}) {
-        // V-19: invalidate only the affected match, coalesce bulk edits
-        // with a longer debounce instead of full refresh per change.
-        if (clearStreams) {
-          String? affected;
-          if (payload is PostgresChangePayload) {
-            affected = (payload.newRecord['match_id'] ??
-                    payload.oldRecord['match_id'] ??
-                    payload.newRecord['id'] ??
-                    payload.oldRecord['id'])
-                ?.toString();
-          }
-          if (affected != null && affected.isNotEmpty) {
-            _streamLinkCache.remove(affected);
-          } else {
-            _streamLinkCache.clear();
-          }
-        }
+      void scheduleRefresh() {
         pendingEvents++;
         _debounce?.cancel();
         _debounce = Timer(
@@ -422,19 +405,80 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         });
       }
 
+      // V-19 (partial remainder): a realtime change no longer refetches
+      // the whole featured feed. Match UPDATE/DELETE rows merge/remove
+      // locally; stream_links changes only invalidate that match's line
+      // cache (WATCH re-resolves fresh; the 60s poll reconciles counts).
+      // Only a change we cannot apply locally (newly featured row, or a
+      // first line appearing on a line-less card) schedules the old
+      // debounced refresh. Bulk Admin edits therefore cost no feed
+      // reloads on Viewer devices.
+      void onMatchChange(PostgresChangePayload payload) {
+        if (!mounted) return;
+        final newRecord = payload.newRecord;
+        final oldRecord = payload.oldRecord;
+        if (newRecord.isEmpty) {
+          final id = oldRecord['id']?.toString() ?? '';
+          if (id.isEmpty) {
+            scheduleRefresh();
+            return;
+          }
+          _streamLinkCache.remove(id);
+          _feed.updateData((rows) =>
+              rows.where((row) => row['id']?.toString() != id).toList());
+          return;
+        }
+        final current = _feed.data;
+        if (current == null) {
+          scheduleRefresh();
+          return;
+        }
+        final applied = applyRealtimeMatchUpdate(
+            current, Map<String, dynamic>.from(newRecord));
+        if (applied == null) {
+          scheduleRefresh();
+        } else if (!identical(applied, current)) {
+          _feed.updateData((_) => applied);
+        }
+      }
+
+      void onStreamLinkChange(PostgresChangePayload payload) {
+        if (!mounted) return;
+        final affected = (payload.newRecord['match_id'] ??
+                payload.oldRecord['match_id'])
+            ?.toString();
+        if (affected == null || affected.isEmpty) {
+          _streamLinkCache.clear();
+          return;
+        }
+        _streamLinkCache.remove(affected);
+        // First line on a card that showed none: refresh so WATCH
+        // appears promptly instead of waiting for the 60s poll.
+        final isInsert = payload.oldRecord.isEmpty &&
+            payload.newRecord.isNotEmpty;
+        if (isInsert) {
+          final row = _feed.data
+              ?.where((r) => r['id']?.toString() == affected)
+              .firstOrNull;
+          if (row != null && _safeInt(row['stream_count']) <= 0) {
+            scheduleRefresh();
+          }
+        }
+      }
+
       _channel = supabase
           .channel('v7-pro-featured')
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'matches',
-            callback: (payload) => scheduleRefresh(payload: payload),
+            callback: onMatchChange,
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'stream_links',
-            callback: (payload) => scheduleRefresh(clearStreams: true, payload: payload),
+            callback: onStreamLinkChange,
           )
           .subscribe();
     }

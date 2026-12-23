@@ -76,7 +76,7 @@ jobs:
         working-directory: /tmp/nca-web-before/admin_app
         run: |
           flutter create --platforms=web .
-          flutter pub get
+          flutter pub get --enforce-lockfile
           flutter build web --release --base-href "/football-stream-app/admin/" --pwa-strategy=none --no-web-resources-cdn
           python3 ../scripts/stamp_flutter_web_cache.py build/web baseline-web
 
@@ -101,7 +101,7 @@ jobs:
       - name: Build baseline Viewer Web (never APK)
         working-directory: /tmp/nca-web-before/user_app
         run: |
-          flutter pub get
+          flutter pub get --enforce-lockfile
           flutter build web --release --base-href "/football-stream-app/" --pwa-strategy=none --no-web-resources-cdn
           python3 ../scripts/stamp_flutter_web_cache.py build/web baseline-web
 

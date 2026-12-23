@@ -231,6 +231,9 @@ test('Admin reads the MP4 in the publisher’s Normal Highlights tab only',()=>{
    })}</script>`;
  const admin=publicNormalMatchMetadata(html,page,{allowPublisherMp4:true});
  assert.deepEqual(admin.lines.map(line=>line.stream_url),[normal]);
+ // Extended tab is reported for the source-page fallback, never extracted.
+ assert.equal(admin.extended_available,true);
+ assert.equal(admin.full_available,false);
  assert.deepEqual(publicNormalMatchMetadata(html,page).lines,[]);
  const unavailable=html.replace('fixture-highlights">Highlights','missing-normal-panel">Highlights');
  assert.deepEqual(publicNormalMatchMetadata(unavailable,page,{allowPublisherMp4:true}).lines,[]);
@@ -263,7 +266,16 @@ test('Admin reads the lazy Normal Highlights MP4 when the publisher opens Extend
     '<script>self.__next_f.push('+JSON.stringify([1,payload])+')</script>';
  }
  const admin={allowPublisherMp4:true};
- assert.deepEqual(publicNormalMatchMetadata(html(video),page,admin).lines.map(line=>line.stream_url),[normal]);
+ const lazy=publicNormalMatchMetadata(html(video),page,admin);
+ assert.deepEqual(lazy.lines.map(line=>line.stream_url),[normal]);
+ assert.equal(lazy.extended_available,true);
+ assert.equal(lazy.full_available,false);
+ const lazyFull=publicNormalMatchMetadata(
+  html(video,normal,undefined,{fullMatch:true,extendedHighlights:true}),page,admin);
+ assert.equal(lazyFull.extended_available,true);
+ assert.equal(lazyFull.full_available,true);
+ // Members/Gold variants never become direct lines.
+ assert.deepEqual(lazyFull.lines.map(line=>line.label),['Normal Highlights']);
  assert.deepEqual(publicNormalMatchMetadata(html(video),page).lines,[]);
  assert.deepEqual(publicNormalMatchMetadata(html(video,extended),page,admin).lines,[]);
  assert.deepEqual(publicNormalMatchMetadata(html(video,normal,'bsd-0'),page,admin).lines,[]);

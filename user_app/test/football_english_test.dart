@@ -20,6 +20,20 @@ void main() {
         'Portugal U23 League');
   });
 
+  test('YYZB 2026-12-22 screenshot names display in English', () {
+    expect(englishKnownFootballName('越南联', kind: 'league'),
+        'Vietnam V.League 1');
+    expect(englishKnownFootballName('黄安嘉莱'), 'Hoang Anh Gia Lai');
+    expect(englishKnownFootballName('河静红林'), 'Hong Linh Ha Tinh');
+    expect(englishKnownFootballName('伊朗甲', kind: 'league'),
+        'Iran Azadegan League');
+    expect(englishKnownFootballName('克尔曼'), 'Mes Kerman');
+    expect(englishKnownFootballName('帕尔斯布什尔'),
+        'Pars Jonoubi Jam Bushehr');
+    expect(englishKnownFootballName('阿曼联', kind: 'league'),
+        'Oman Professional League');
+  });
+
   test('screenshot clubs and common leagues have verified English labels', () {
     expect(englishKnownFootballName('帕德博恩'), 'SC Paderborn 07');
     expect(englishKnownFootballName('斯图加特'), 'VfB Stuttgart');
@@ -73,7 +87,7 @@ void main() {
         ],
       };
       final translated = englishSourceMatch(original, 'yyzb');
-      expect(translated['home_team'], '未知球队');
+      expect(translated['home_team'], 'Weizhi Team');
       expect(translated['away_team'], 'ทีมทดสอบ');
       expect(translated['league'], 'မသိလိဂ်');
       expect(translated['original_home_team'], '未知球队');
@@ -95,6 +109,17 @@ void main() {
       expect(englishSourceMatch(translated, 'yyzb'), translated);
     },
   );
+
+  test('new unknown Chinese YYZB names auto-translate, curated names win', () {
+    expect(englishKnownFootballName('斯莫尔'), 'Simoer');
+    expect(englishKnownFootballName('迪拜祈祷'), 'Dubai Qidao');
+    expect(englishKnownFootballName('茨普帕'), 'Chippa United');
+    expect(englishKnownFootballName('黄安嘉莱'), 'Hoang Anh Gia Lai');
+    expect(englishKnownFootballName('未知联赛', kind: 'league'), 'Weizhi League');
+    expect(englishKnownFootballName('某国超', kind: 'league'),
+        'Mouguo Premier League');
+    expect(englishKnownFootballName('ရန်ကုန်'), 'ရန်ကုန်');
+  });
 
   test('Myanmar YYZB team names survive stale cache placeholders', () {
     final row = englishSourceMatch({
@@ -133,12 +158,12 @@ void main() {
 
   test('manual names and other sources keep unknown Unicode text intact', () {
     final row = <String, dynamic>{'home_team': '未知球队足球', 'league': 'မသိလိဂ်'};
-    expect(englishKnownFootballName('未知球队足球'), '未知球队足球');
+    expect(englishKnownFootballName('未知球队足球'), 'Weizhi Team Football');
     expect(englishKnownFootballName('FC Köln'), 'FC Köln');
-    // V27: every source gets known-alias translation on a copy;
-    // unknown names stay byte-identical.
-    expect(englishSourceMatch(row, 'soco'), row);
-    expect(englishSourceMatch(row, 'live'), row);
+    // Every source gets alias + auto-translate fallback on a copy;
+    // Myanmar league text stays byte-identical.
+    expect(englishSourceMatch(row, 'soco')['home_team'], 'Weizhi Team Football');
+    expect(englishSourceMatch(row, 'live')['league'], 'မသိလိဂ်');
   });
 
   test(
@@ -181,8 +206,8 @@ void main() {
 
   test('Viewer-7 unknown names are logged once for curation; Myanmar is not', () {
     UnknownFootballNames.resetForTest();
-    expect(englishKnownFootballName('未知球队'), '未知球队');
-    expect(englishKnownFootballName('未知球队'), '未知球队');
+    expect(englishKnownFootballName('未知球队'), 'Weizhi Team');
+    expect(englishKnownFootballName('未知球队'), 'Weizhi Team');
     expect(englishKnownFootballName('ရန်ကုန်'), 'ရန်ကုန်');
     expect(UnknownFootballNames.entries, ['team: 未知球队']);
     UnknownFootballNames.resetForTest();

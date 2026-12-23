@@ -94,8 +94,13 @@ class _ResilientLogoState extends State<ResilientLogo> {
     if (failed) {
       final url = _urls[_index];
       final host = Uri.tryParse(url)?.host;
-      // V-31: cancel/evict the abandoned download.
+      // V-31: cancel/evict the abandoned download, including the
+      // data-saver thumbnail variant actually displayed.
       unawaited(NetworkImage(url).evict());
+      if (url.contains('img.sofascore.com')) {
+        unawaited(
+            NetworkImage('$url${url.contains('?') ? '&' : '?'}w=128').evict());
+      }
       if (timedOut) {
         // A timeout is not host poisoning: remember only this URL briefly.
         ResilientLogo._failedUntil[url] =
@@ -127,7 +132,10 @@ class _ResilientLogoState extends State<ResilientLogo> {
         : (widget.width! * dpr).ceil().clamp(48, 512);
     // Data saver (checklist 59): decode logos at half width; the
     // contain fit keeps the same box, only bytes/sharpness drop.
-    final cacheW = ViewerPreferences.instance.dataSaver
+    // V-25: low-end mode also decodes smaller logos (less memory/CPU),
+    // not only less animation.
+    final cacheW = ViewerPreferences.instance.dataSaver ||
+            ViewerPreferences.instance.lowEndMode
         ? (fullCacheW ~/ 2).clamp(48, 512)
         : fullCacheW;
     if (_index >= _urls.length) {
