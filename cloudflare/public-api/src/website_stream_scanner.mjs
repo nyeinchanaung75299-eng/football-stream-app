@@ -62,7 +62,7 @@ export function extractStreamLinks(raw, pageUrl, cap=35) {
         type,
         // These are suggested browser page context values, NOT intercepted
         // request headers. No cookies, authorization or DRM keys are read.
-        referer:base.href,
+        referer:base.origin+base.pathname, // B3-37 strip query tokens
         origin:base.origin,
       });
     } catch {}
@@ -118,9 +118,11 @@ async function boundedResponseBody(response, maxBytes) {
   return {text:new TextDecoder().decode(result),truncated};
 }
 
-async function loadPage(address,kind,fetchImpl) {
+async function loadPage(address,kind,fetchImpl,deadline=Date.now()+25000) {
   const controller=new AbortController();
-  const timer=setTimeout(()=>controller.abort(),SCAN_TIMEOUT_MS);
+  const remaining=deadline-Date.now();
+  if(remaining<=0)throw new Error('Scan deadline exceeded.');
+  const timer=setTimeout(()=>controller.abort(),Math.min(SCAN_TIMEOUT_MS,remaining));
   try {
     let uri=address;
     for(let i=0;i<3;i++){
@@ -187,10 +189,6 @@ export async function verifiedAdmin(request,env,fetchImpl) {
   const result=await verifyAdminSession({authorization:header,base,key,fetcher:fetchImpl});
   return result.ok ? (result.actorId || "admin") : null;
 }
-export async function isVerifiedAdmin(request,env,fetchImpl) {
-  return (await verifiedAdmin(request,env,fetchImpl)) !== null;
-}
-
 export async function readScanBody(request) {
   const limit = 4096;
   const reader = request.body?.getReader();
@@ -250,34 +248,38 @@ export async function handleWebsiteStreamScan(request,env,{fetchImpl=fetch,allow
     }],count:1,notes:"Direct media URL; playback not verified."});
   }
   try {
-    const page=await loadPage(target.href,"page",fetchImpl);
+    const scanDeadline=Date.now()+25000; // B3-37 overall, below relay timeout
+    const page=await loadPage(target.href,"page",fetchImpl,scanDeadline);
     let found=extractStreamLinks(page.text,page.url);
     let partial=page.partial;
     const visited=new Set([page.url]);
     // Only inspect a few same-host JavaScript files or iframe documents.
     // Running scripts requires a browser engine and is not performed here.
-    const resourceRe=/<(?:script|iframe)\b[^>]*?\bsrc\s*=\s*["']([^"']{1,1000})["']/gi;
-    const resources=[];
+    const resourceRe=/<(script|iframe)\b[^>]*?\bsrc\s*=\s*["']([^"']{1,1000})["']/gi;
+    const foundResources=[];
     let item;
-    while((item=resourceRe.exec(page.text))&&resources.length<3){
+    while((item=resourceRe.exec(page.text))&&foundResources.length<12){
       try {
-        const address=new URL(item[1].replace(/&amp;/g,"&"),page.url);
+        const address=new URL(item[2].replace(/&amp;/g,"&"),page.url);
         if(address.host!==new URL(page.url).host || !rejectTarget(address.href) || visited.has(address.href))continue;
-        const kind=item[0].startsWith("<iframe")?"page":"script";
+        // B-31: tag name case-insensitive (uppercase IFRAME is a page).
+        const kind=item[1].toLowerCase()==="iframe"?"page":"script";
         visited.add(address.href);
-        resources.push({url:address.href,kind});
+        foundResources.push({url:address.href,kind});
       } catch{}
     }
-    for(const res of resources) {
-      try{
-        const result=await loadPage(res.url,res.kind,fetchImpl);
-        if(result.partial) partial=true;
-        for(const link of extractStreamLinks(result.text,page.url))
-          if(!found.some(x=>x.url===link.url))found.push(link);
-      }catch{
-        // Optional scripts/iframes may fail independently.
-      }
-      if(found.length>=35)break;
+    // B-31: iframe players first, then scripts, bounded total.
+    const resources=[...foundResources.filter(r=>r.kind==="page"),
+      ...foundResources.filter(r=>r.kind!=="page")].slice(0,4);
+    const resourceResults=await Promise.allSettled(resources.map(res=>
+      loadPage(res.url,res.kind,fetchImpl,scanDeadline)));
+    for(const settled of resourceResults) {
+      if(settled.status!=='fulfilled')continue;
+      const result=settled.value;
+      if(result.partial) partial=true;
+      // B-31: relative links resolve against the resource URL, not page.
+      for(const link of extractStreamLinks(result.text,result.url))
+        if(!found.some(x=>x.url===link.url))found.push(link);
     }
     let playerDiagnostics=null;
     if(!found.length) {

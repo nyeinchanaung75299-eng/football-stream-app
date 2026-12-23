@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../services/error_logging.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -93,13 +94,12 @@ class TvScheduleChannel {
       epgId: _text(json['epg_id']),
       epgSource: _text(json['epg_source']),
       region: _text(json['region']),
+      // A2-22: one malformed programme must not kill the whole guide.
       programmes: rows is List
-          ? rows
-              .whereType<Map>()
-              .map((row) => TvScheduleProgramme.fromJson(
-                    Map<String, dynamic>.from(row),
-                  ))
-              .toList(growable: false)
+          ? [
+              for (final row in rows.whereType<Map>())
+                if (_programmeOrNull(row) case final programme?) programme,
+            ]
           : const [],
     );
   }
@@ -166,14 +166,12 @@ class TvScheduleGuide {
           : _text(json['timezone']),
       updatedAt: DateTime.tryParse(_text(json['updated_at']))?.toUtc(),
       channels: rawChannels is List
-          ? rawChannels
-              .whereType<Map>()
-              .map((row) => TvScheduleChannel.fromJson(
-                    Map<String, dynamic>.from(row),
-                  ))
-              .where(
-                  (channel) => channel.id.isNotEmpty && channel.name.isNotEmpty)
-              .toList(growable: false)
+          ? [
+              for (final row in rawChannels.whereType<Map>())
+                if (_channelOrNull(row) case final channel?)
+                  if (channel.id.isNotEmpty && channel.name.isNotEmpty)
+                    channel,
+            ]
           : const [],
     );
   }
@@ -398,7 +396,8 @@ class TvScheduleService {
           _lastGuide = guide;
         }
         return guide;
-      } catch (_) {
+      } catch (error, stack) {
+        logCaughtError('tv schedule service', error, stack);
         if (generation == _sharedGeneration) {
           _sharedGuide = null;
           _sharedDate = null;
@@ -504,6 +503,24 @@ class TvScheduleService {
     } finally {
       if (ownsClient) client.close();
     }
+  }
+}
+
+TvScheduleProgramme? _programmeOrNull(Map row) {
+  try {
+    return TvScheduleProgramme.fromJson(Map<String, dynamic>.from(row));
+  } catch (error, stack) {
+    logCaughtError('tv schedule programme', error, stack);
+    return null;
+  }
+}
+
+TvScheduleChannel? _channelOrNull(Map row) {
+  try {
+    return TvScheduleChannel.fromJson(Map<String, dynamic>.from(row));
+  } catch (error, stack) {
+    logCaughtError('tv schedule channel', error, stack);
+    return null;
   }
 }
 

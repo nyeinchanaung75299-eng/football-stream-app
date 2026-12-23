@@ -12,6 +12,7 @@ import 'analytics_service.dart';
 import 'backend_endpoint.dart';
 import 'network_endpoints.dart';
 import 'app_theme.dart';
+import 'admin_settings.dart';
 import 'screens/auth_gate.dart';
 import 'services/error_logging.dart';
 import 'screens/startup_gate.dart';
@@ -79,6 +80,8 @@ Future<void> main() async {
   runApp(const FootballAdminApp());
   unawaited(VpnRoute.initialize());
   unawaited(_loadTheme());
+  unawaited(AdminSettings.instance.load().catchError(
+      (Object e, StackTrace s) => logCaughtError('admin settings load', e, s)));
   unawaited(AnalyticsService.initialize());
 }
 
@@ -96,7 +99,8 @@ bool _backendIsInitialized() {
   try {
     Supabase.instance.client;
     return true;
-  } catch (_) {
+  } catch (error, stack) {
+    logCaughtError('main', error, stack);
     return false;
   }
 }
@@ -132,7 +136,8 @@ Future<void> _initializeBackendOnce() async {
     try {
       preferences = await SharedPreferences.getInstance();
       preferred = preferences.getString(routeKey);
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('main', error, stack);
       // Private storage might be unavailable; connection still proceeds.
     }
     final url = AdminIdentity.firebaseEnabled ? directUrl : await resolveSupabaseUrl(
@@ -150,12 +155,18 @@ Future<void> _initializeBackendOnce() async {
     );
     if (preferences != null) {
       try {
-        unawaited(preferences.setString(routeKey, url).catchError((_) => false));
-      } catch (_) {
+        unawaited(preferences.setString(routeKey, url).catchError(
+            (Object e, StackTrace s) {
+          logCaughtError('admin auth route save', e, s);
+          return false;
+        }));
+      } catch (error, stack) {
+        logCaughtError('main', error, stack);
         // A storage failure must not delay a verified Admin Auth route.
       }
     }
-  } catch (_) {
+  } catch (error, stack) {
+    logCaughtError('main', error, stack);
     // Some SDK failures happen after the client is constructed (for example,
     // a stored session cannot be restored over the current network). Let the
     // AuthGate recover through its login flow instead of retrying initialization.
@@ -173,21 +184,29 @@ class FootballAdminApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: AppThemeController.instance,
+      animation: Listenable.merge([
+        AppThemeController.instance,
+        AdminSettings.instance.compact,
+      ]),
       builder: (context, _) {
         return ValueListenableBuilder<bool>(
           valueListenable: AnalyticsService.readyListenable,
           builder: (context, analyticsReady, _) => MaterialApp(
           debugShowCheckedModeBanner: false,
           title: 'NCA Admin',
-          theme: AppTheme.light(),
-          darkTheme: AppTheme.dark(),
+          theme: AppTheme.light(compact: AdminSettings.instance.compact.value),
+          darkTheme: AppTheme.dark(compact: AdminSettings.instance.compact.value),
           themeMode: AppThemeController.instance.mode,
           navigatorObservers: analyticsReady ? [PosthogObserver()] : const [],
-          builder: (context, child) => MediaQuery.withClampedTextScaling(
-            minScaleFactor: 0.85,
-            maxScaleFactor: 1.3,
-            child: child ?? const SizedBox.shrink(),
+          builder: (context, child) =>
+              ValueListenableBuilder<double>(
+            valueListenable: AdminSettings.instance.fontScale,
+            builder: (context, fontScale, _) =>
+                MediaQuery.withClampedTextScaling(
+              minScaleFactor: AppTheme.minTextScale * fontScale,
+              maxScaleFactor: AppTheme.maxTextScale * fontScale,
+              child: child ?? const SizedBox.shrink(),
+            ),
           ),
           home: const StartupGate(
               initialize: _initializeBackend, child: AuthGate()),

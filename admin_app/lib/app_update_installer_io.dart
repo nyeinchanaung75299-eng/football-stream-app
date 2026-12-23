@@ -1,3 +1,4 @@
+import 'services/error_logging.dart';
 import 'package:flutter/services.dart';
 import 'apk_action.dart';
 import 'dart:ui' show Rect;
@@ -47,8 +48,15 @@ Future<void> downloadAndInstallApk(
     received = 0;
   }
   int? total;
+  // A2-33: overall deadline; cancellation is terminal, never retried.
+  final deadline = DateTime.now().add(const Duration(minutes: 10));
+  bool cancelled() => isCancelled?.call() == true;
   try {
     for (var attempt = 0; attempt < 3; attempt++) {
+      if (cancelled()) throw StateError('APK download cancelled.');
+      if (DateTime.now().isAfter(deadline)) {
+        throw StateError('APK download timed out. Try again.');
+      }
       try {
         final request = http.Request('GET', uri);
         request.headers['Accept'] = 'application/vnd.android.package-archive';
@@ -95,8 +103,11 @@ Future<void> downloadAndInstallApk(
           await for (final chunk in response.stream.timeout(
             const Duration(seconds: 20),
           )) {
-            if (isCancelled?.call() == true) {
+            if (cancelled()) {
               throw StateError('APK download cancelled.');
+            }
+            if (DateTime.now().isAfter(deadline)) {
+              throw StateError('APK download timed out. Try again.');
             }
             sink.add(chunk);
             received += chunk.length;
@@ -115,7 +126,10 @@ Future<void> downloadAndInstallApk(
           throw StateError('APK download was incomplete.');
         }
         break;
-      } catch (_) {
+      } catch (error, stack) {
+        logCaughtError('app update installer io', error, stack);
+        // A2-33: cancel/deadline are terminal.
+        if (cancelled() || DateTime.now().isAfter(deadline)) rethrow;
         // Transient network/idle failure: keep received bytes and retry with
         // a matching Content-Range. A hash mismatch never starts an install.
         if (attempt == 2) rethrow;
@@ -138,7 +152,7 @@ Future<void> downloadAndInstallApk(
     Future<void> cleanup() async {
       try {
         if (await file.exists()) await file.delete();
-      } catch (_) {}
+      } catch (error) { logCaughtError('admin apk install', error); }
     }
     // Export only after hash verification. Android's document picker and
     // FileProvider require no photo/storage permission.

@@ -4,6 +4,7 @@ import argparse,hashlib,json,os,re,shutil,subprocess,xml.etree.ElementTree as ET
 from pathlib import Path
 from customer_profile import prepare,load_profile
 from platform_versions import MEDIA3_ARTIFACTS,MEDIA3_VERSION
+from configure_viewer_android import WIDGET_LAYOUT,WIDGET_INFO,WIDGET_STRINGS
 
 def run(args,cwd):
  cmd=[str(x) for x in args]
@@ -43,6 +44,18 @@ def android(app,kind,p,mode):
   for host in [p['hosts'][role] for role in ['fawa41','fawa44','fawa55','fawa59']]+['193.47.62.41','193.47.62.44','193.47.62.55','193.47.62.59']:
    ET.SubElement(allowed,'domain',{'includeSubdomains':'false'}).text=host
   path=android/'app/src/main/res/xml/network_security_config.xml';path.parent.mkdir(parents=True,exist_ok=True);ET.ElementTree(network).write(path,encoding='unicode')
+ if kind=='viewer':
+  res=android/'app/src/main/res'
+  (res/'layout').mkdir(parents=True,exist_ok=True);(res/'layout/nca_match_widget.xml').write_text(WIDGET_LAYOUT)
+  (res/'xml').mkdir(parents=True,exist_ok=True);(res/'xml/nca_match_widget_info.xml').write_text(WIDGET_INFO)
+  (res/'values').mkdir(parents=True,exist_ok=True);(res/'values/nca_widget_strings.xml').write_text(WIDGET_STRINGS)
+  widget=ET.SubElement(application,'receiver',{ns+'name':'.MatchWidgetProvider',ns+'exported':'true',ns+'label':name+' Match'})
+  filt=ET.SubElement(widget,'intent-filter');ET.SubElement(filt,'action',{ns+'name':'android.appwidget.action.APPWIDGET_UPDATE'})
+  ET.SubElement(widget,'meta-data',{ns+'name':'android.appwidget.provider',ns+'resource':'@xml/nca_match_widget_info'})
+ if kind=='viewer':
+  for permission in ['FOREGROUND_SERVICE','FOREGROUND_SERVICE_MEDIA_PLAYBACK']:
+   if not any(e.get(ns+'name')=='android.permission.'+permission for e in root.findall('uses-permission')):ET.SubElement(root,'uses-permission',{ns+'name':'android.permission.'+permission})
+  ET.SubElement(application,'service',{ns+'name':'.PlaybackForegroundService',ns+'exported':'false',ns+'foregroundServiceType':'mediaPlayback'})
  if kind=='viewer':ET.SubElement(application,'activity',{ns+'name':'.NativePlayerActivity',ns+'exported':'false',ns+'screenOrientation':'unspecified',ns+'configChanges':'orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden',ns+'supportsPictureInPicture':'true',ns+'resizeableActivity':'true',ns+'theme':'@style/LaunchTheme'})
  tree.write(manifest,encoding='unicode')
  from configure_android_permissions import configure

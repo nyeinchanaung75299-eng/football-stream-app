@@ -3,8 +3,14 @@ description: Shared Viewer/Admin code (Q2-18) - single copy, no fix-twice drift.
 publish_to: none
 version: 0.1.0
 environment:
-  sdk: ^3.13.0
-  flutter: ">=3.50.0"
+  sdk: ">=3.13.0 <4.0.0" # same constraint as both apps (Q3-19)
+  flutter: ">=3.50.3"
 dependencies:
   flutter:
     sdk: flutter
+  shared_preferences: ^2.5.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0

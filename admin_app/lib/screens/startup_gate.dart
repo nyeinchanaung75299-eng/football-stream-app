@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../services/error_logging.dart';
 
 import 'package:flutter/material.dart';
 import 'login_page.dart';
@@ -25,7 +26,8 @@ class _StartupGateState extends State<StartupGate> {
   Future<void> _initializeOnce() async {
     try {
       await widget.initialize();
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('startup gate', error, stack);
       _initializationFailed = true;
       rethrow;
     }

@@ -18,8 +18,8 @@ void main() {
       'url': 'https://stream.example/live.mpd',
       'healthStatus': 'unknown',
     });
-    expect(status.summary, contains('HTTP: NOT TESTED'));
-    expect(status.summary, contains('Video: NOT VERIFIED'));
+    expect(status.http, 'NOT TESTED');
+    expect(status.video, 'NOT VERIFIED');
   });
 
   test('HTTP status and confirmed video are independent', () {

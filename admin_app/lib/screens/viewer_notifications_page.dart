@@ -1,10 +1,26 @@
 import 'package:flutter/material.dart';
+import '../services/error_logging.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
 import '../services/function_gateway.dart';
 import '../widgets/unsaved_changes_guard.dart';
 import '../widgets/admin_feedback.dart';
+import '../services/myanmar_time.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// Audience count from the preview response. The gateway may deliver
+/// the count as int, double or string depending on route; accept all
+/// (an int-only check previously showed a false "could not verify").
+int? parseAudienceCount(Object? value) {
+  final parsed = switch (value) {
+    int v => v,
+    num v => v.toInt(),
+    String v => int.tryParse(v.trim()),
+    _ => null,
+  };
+  return parsed != null && parsed >= 0 ? parsed : null;
+}
 
 class ViewerNotificationsPage extends StatefulWidget {
   const ViewerNotificationsPage({
@@ -34,11 +50,32 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
   final _imageFocus = FocusNode();
   final _testCodeFocus = FocusNode();
   bool _requireTestCode = false;
+  final _exit = FormExitHandle();
   String _destination = 'home';
   bool _busy = false;
   dynamic _lastReport;
   bool _previewing = false;
   String? _status;
+
+  @override
+  void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((prefs) {
+      final saved = prefs.getString('nca_admin_test_device_code');
+      if (mounted && saved != null && _testCode.text.isEmpty) {
+        setState(() => _testCode.text = saved);
+        _exit.resetBaseline(); // A2-38: async population is not an edit
+      }
+    }).catchError((Object e, StackTrace s) { logCaughtError('test code load', e, s); });
+    _testCode.addListener(() {
+      final code = _testCode.text.trim();
+      if (RegExp(r'^[0-9a-f-]{36}$', caseSensitive: false).hasMatch(code)) {
+        SharedPreferences.getInstance()
+            .then((p) => p.setString('nca_admin_test_device_code', code))
+            .catchError((Object e, StackTrace s) { logCaughtError('test code save', e, s); return false; });
+      }
+    });
+  }
 
   Future<dynamic> _load() => Supabase.instance.client
       .rpc('viewer_notification_report')
@@ -134,8 +171,9 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
     final int? count;
     try {
       final preview = await _invoke({'action': 'preview_audience'});
-      count = preview['count'] is int ? preview['count'] as int : null;
-    } catch (_) {
+      count = parseAudienceCount(preview['count']);
+    } catch (error, stack) {
+      logCaughtError('viewer notifications page', error, stack);
       if (mounted) {
         setState(() {
           _previewing = false;
@@ -227,7 +265,14 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
       if (response['state'] != 'accepted')
         return 'The request is recorded. Check the report.';
       _requests.remove(key);
-      return 'Firebase accepted the notification.';
+      // A2-15: clear the form so the same announcement cannot be
+      // re-sent with one accidental tap.
+      _title.clear();
+      _body.clear();
+      _image.clear();
+      _destination = 'home';
+      _exit.resetBaseline();
+      return 'Firebase accepted the notification. Form cleared.';
     });
   }
 
@@ -283,6 +328,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
   Widget build(BuildContext context) {
     final blocked = _busy || _previewing;
     return UnsavedChangesGuard(
+      handle: _exit,
       controllers: [_title, _body, _image, _testCode],
       dirty: () => _destination != 'home',
       busy: blocked,
@@ -372,7 +418,7 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
                   },
                   decoration: const InputDecoration(
                     labelText: 'Test device code *',
-                    helperText: 'Paste the installation code shown on the test Viewer device (Settings). Announcements must be enabled there.',
+                    helperText: 'Paste once — saved on this Admin device. On your Viewer device open Settings and long-press "What\'s new" to copy its test code (announcements must be enabled there).',
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -468,9 +514,9 @@ class _ViewerNotificationsPageState extends State<ViewerNotificationsPage> {
                                   row['opened'].toString() +
                                   ' · ' +
                                   row['state'].toString() +
-                                  (row['created_at'] == null
+                                  (DateTime.tryParse('${row['created_at']}') == null
                                       ? ''
-                                      : ' · ${row['created_at']}'),
+                                      : ' · ${myanmarLabel(DateTime.parse('${row['created_at']}'))}'),
                             ),
                           ),
                       ],

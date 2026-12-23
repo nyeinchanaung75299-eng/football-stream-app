@@ -13,10 +13,10 @@ import { REPOSITORY_TREE_SOURCES } from '../supabase/functions/_shared/repositor
 export const PREVIOUS_MIRROR_URL =
   'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public/repository-trees.json';
 export const MAX_TREE_BYTES = 8 * 1024 * 1024;
-export const MAX_PREVIOUS_BYTES = 2 * 1024 * 1024;
+export const MAX_PREVIOUS_BYTES = 8 * 1024 * 1024; // B3-61 output can exceed old cap
 export const RETAIN_MAX_AGE_MS = 6 * 60 * 60000;
 const RETRY_STATUSES = new Set([403, 429, 502, 503, 504]);
-const MAX_RETRY_AFTER_MS = 65000;
+const MAX_RETRY_AFTER_MS = 15000;
 
 export async function readBoundedJson(response, limit) {
   const declared = Number(response.headers.get('content-length') || 0);
@@ -173,6 +173,7 @@ export async function publishRepositoryTrees({
       if (!validTree(data)) throw Error('Incomplete repository metadata');
       repositories[repo] = {
         sha: data.sha,
+        fetched_at: new Date(now).toISOString(), // B2-22 per-repo stamp
         truncated: false,
         tree: data.tree
           .filter(row => row && row.type === 'blob' && typeof row.path === 'string')

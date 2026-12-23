@@ -35,11 +35,15 @@ verify_jwt = false
 [functions.public-highlights]
 verify_jwt = false
 
+# Admin live-session verified in code; per-admin test/broadcast cooldowns.
 [functions.viewer-notify]
 verify_jwt = false
 
-# Source listings and the published feed use public reads. Protected source
-# resolution, Admin calls, and scheduled writes verify credentials in code.
+# soco-links: viewer-public read-only mode or verified Admin/trusted refresh.
+# public-feed-lines: FEED_SYNC_SECRET required (fail closed, B3-02).
+# source-match-list / football-fixtures / channel-source-sync /
+# auto-match-channels: verified Admin session (or pulse/cron secret where
+# noted in code) + per-admin rate limits in code (B3-16).
 [functions.soco-links]
 verify_jwt = false
 

@@ -39,7 +39,7 @@ String compactStreamLineTitle({
     _ => '',
   };
   if (type.isNotEmpty &&
-      !RegExp('\\b' + type + '\\b', caseSensitive: false).hasMatch(title)) {
+      !RegExp('\\b$type\\b', caseSensitive: false).hasMatch(title)) {
     title = '$title ($type)';
   }
   return title;

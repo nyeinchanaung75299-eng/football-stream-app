@@ -3,14 +3,14 @@ import 'package:intl/intl.dart';
 
 /// Visual tokens from the user's My Channels Match Guide reference site.
 abstract final class FootballGuideColors {
-  static const background = Color(0xFF080D17);
-  static const surface = Color(0xFF121A29);
-  static const card = Color(0xFF18283B);
-  static const inner = Color(0xFF1D3245);
-  static const border = Color(0xFF314258);
-  static const mint = Color(0xFF54E6C1);
-  static const text = Color(0xFFF0F5FF);
-  static const muted = Color(0xFF9EB2C9);
+  static const background = Color(0xFF050B09);
+  static const surface = Color(0xFF0A1210);
+  static const card = Color(0xFF0D1713);
+  static const inner = Color(0xFF122019);
+  static const border = Color(0xFF2A3A34);
+  static const mint = Color(0xFF35E58D);
+  static const text = Color(0xFFEDF7F0);
+  static const muted = Color(0xFF9DB4A8);
 }
 
 class FootballGuideAiring {
@@ -127,7 +127,7 @@ class FootballMatchGuideCard extends StatelessWidget {
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
                     color: Theme.of(context).brightness == Brightness.dark ? FootballGuideColors.inner : Theme.of(context).colorScheme.surfaceContainerHighest,
-                    border: Border.all(color: const Color(0xFF305067)),
+                    border: Border.all(color: const Color(0xFF1E332A)),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Column(
@@ -153,7 +153,7 @@ class FootballMatchGuideCard extends StatelessWidget {
                         '${airing.source} • ${_clock(airing.when)} MMT'
                         '${airing.region.isEmpty ? '' : ' • ${airing.region.toUpperCase()}'}',
                         style: const TextStyle(
-                          color: Color(0xFFA9D7D2),
+                          color: Color(0xFF8FE3B8),
                           fontSize: 12,
                           height: 1.5,
                         ),

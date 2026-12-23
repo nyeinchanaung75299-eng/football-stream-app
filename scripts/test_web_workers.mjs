@@ -92,11 +92,49 @@ test('W-43 altare serves catalogue with zero KV and HEAD/OPTIONS', async () => {
 test('W-37/W-38/W-39 web-entry caches stamped assets, deep-links, secures admin', () => {
   const cfg = JSON.parse(readFileSync(new URL('../vercel/web-entry/vercel.json', import.meta.url)));
   const headerText = JSON.stringify(cfg.headers);
-  assert.match(headerText, /immutable/);
+  // W3-1: build-stamped ?v= assets are immutable for a year so repeat
+  // visits cost zero Vercel bandwidth. A junk ?v= only ever caches under
+  // its own key; the shell always references the real build stamp.
+  assert.match(headerText, /max-age=31536000, s-maxage=31536000, immutable/);
   assert.match(headerText, /frame-ancestors 'none'/);
   assert.match(headerText, /X-Content-Type-Options/);
-  assert.equal(cfg.redirects, undefined);
-  assert.ok(cfg.rewrites.some(r => r.source.includes('admin/:path') &&
-    r.destination.endsWith('/admin/index.html')));
+  // W3-1: admin redirects to the Cloudflare mirror instead of consuming
+  // Vercel bandwidth; W3-5 root deep links boot the viewer shell.
+  assert.ok(cfg.redirects.some(r => r.source === '/admin' &&
+    r.destination.includes('/admin/')));
+  assert.ok(!cfg.rewrites.some(r => r.destination.includes('/admin/')),
+    'admin must not be proxied through Vercel');
   assert.ok(cfg.rewrites.some(r => r.source === '/' && r.destination.endsWith('/index.html')));
+  assert.ok(cfg.rewrites.some(r => r.source === '/:path([^.]*)'));
+  // W3-6/B3: long ?v= cache only on asset extensions, never HTML/JSON.
+  const immutable = cfg.headers.filter(h =>
+    h.headers.some(x => x.value.includes('immutable')));
+  assert.ok(immutable.length >= 1);
+  for (const rule of immutable) {
+    assert.ok(!/html|json/.test(rule.source), rule.source);
+    // ?v=-stamped assets, or the path-addressed canvaskit-<build>/ dir.
+    assert.ok(rule.has?.some(h => h.type === 'query' && h.key === 'v') ||
+      rule.source.includes('canvaskit-:build'), rule.source);
+  }
+  // W3-5: exact admin paths deny framing too.
+  for (const source of ['/admin', '/football-stream-app/admin']) {
+    assert.ok(cfg.headers.some(h => h.source === source &&
+      h.headers.some(x => x.key === 'X-Frame-Options' && x.value === 'DENY')), source);
+  }
+});
+
+test('Q-1 health endpoints publish BUILD_SHA on viewer-proxy/backup/altare', async () => {
+  const vp = await viewerProxy.fetch(
+    new Request('https://nca.example/health'), { BUILD_SHA: 'abc123' });
+  assert.equal((await vp.json()).sha, 'abc123');
+  const bk = await backup.fetch(new Request('https://backup.example/health'),
+    { BUILD_SHA: 'def456', PUBLIC_API: { fetch: async () => { throw new Error('must not proxy'); } } });
+  const bkBody = await bk.json();
+  assert.equal(bkBody.sha, 'def456');
+  assert.equal(bkBody.service, 'nca-network-backup');
+  const al = await altare.fetch(new Request('https://altare.example/health'),
+    { BUILD_SHA: 'ghi789' }, {});
+  assert.equal((await al.json()).sha, 'ghi789');
+  const unstamped = await viewerProxy.fetch(new Request('https://nca.example/health'), {});
+  assert.equal((await unstamped.json()).sha, null);
 });

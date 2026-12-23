@@ -2,6 +2,8 @@ import 'dart:async';
 import '../viewer_notifications.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../error_logging.dart';
+import '../disabled_sources_bridge.dart';
 import '../viewer_navigation.dart';
 import '../widgets/premium_bottom_nav.dart';
 import '../widgets/tab_swipe_region.dart';
@@ -26,11 +28,16 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
   int _slideDirection = 1;
   final Set<int> _visited = {0};
   final _notifications = ViewerNotifications.instance;
+  bool _userSelected = false;
+  final Map<int, Widget> _pageCache = {};
+  final Map<int, bool> _pageCacheActive = {};
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    initDisabledSources();
+    disabledSources.addListener(_onDisabledSources);
     _notifications.destination.addListener(_openNotification);
     WidgetsBinding.instance.addPostFrameCallback((_) => _openNotification());
     // V31: restore the last tab across process death (not when a deep
@@ -39,9 +46,17 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
 
   }
 
+  bool _isDisabled(int index) =>
+      index != 0 && disabledSources.value.contains(viewerSourceTabs[index]);
+
+  void _onDisabledSources() {
+    if (mounted && _isDisabled(_index)) _select(0);
+  }
+
   void _openNotification() {
     final destination = _notifications.destination.value;
     if (!mounted || destination == null) return;
+    _userSelected = true; // V3-13: notification wins over tab restore
     _notifications.destination.value = null;
     _select(switch (destination) {
       'live2' => viewerSourceIndex('repository'),
@@ -63,6 +78,7 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    disabledSources.removeListener(_onDisabledSources);
     _notifications.destination.removeListener(_openNotification);
     super.dispose();
   }
@@ -71,15 +87,27 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
     try {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getInt('viewer_last_tab_v1');
-      if (!mounted || saved == null || _index != 0) return;
-      if (saved > 0 && saved < viewerSourceTabs.length) _select(saved);
+      // V3-13: let Live paint/load first; restore must not add startup
+      // network for a tab the user may not even look at, and must never
+      // override a notification/user selection.
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      if (!mounted || saved == null || _index != 0 || _userSelected) return;
+      if (saved > 0 && saved < viewerSourceTabs.length) {
+        _select(saved, fromRestore: true);
+      }
     } catch (error) {
       debugPrint('[tabs] restore failed: $error');
     }
   }
 
-  void _select(int index) {
-    if (index == _index || index < 0 || index >= viewerSourceTabs.length) return;
+  void _select(int index, {bool fromRestore = false}) {
+    if (!fromRestore) _userSelected = true;
+    if (index < 0 || index >= viewerSourceTabs.length) return;
+    if (_isDisabled(index)) {
+      // Swipe/restore/notification onto a kill-switched tab lands on Live.
+      index = 0;
+    }
+    if (index == _index) return;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _slideDirection = index > _index ? 1 : -1;
@@ -89,10 +117,25 @@ class _ViewerTabsPageState extends State<ViewerTabsPage> with WidgetsBindingObse
     unawaited(
       SharedPreferences.getInstance()
           .then((prefs) => prefs.setInt('viewer_last_tab_v1', index))
-          .catchError((Object _) => false),
+          .catchError((Object e, StackTrace s) {
+        logCaughtError('viewer last tab save', e, s);
+        return false;
+      }),
     );
   }
-  Widget _page(int index) => switch (index) {
+  Widget _page(int index) {
+    // V3-13: reuse the page widget between builds; only an active-flag
+    // change recreates it, so inactive tabs are not rebuilt each frame.
+    final active = _index == index;
+    final cached = _pageCache[index];
+    if (cached != null && _pageCacheActive[index] == active) return cached;
+    final page = _buildPage(index);
+    _pageCache[index] = page;
+    _pageCacheActive[index] = active;
+    return page;
+  }
+
+  Widget _buildPage(int index) => switch (index) {
     0 => HomePage(backendReady: widget.backendReady, initialMatchId: widget.initialMatchId,
       active: _index == 0, onTabSelected: _select),
     6 => ChannelsPage(active: _index == 6, onTabSelected: _select),

@@ -198,7 +198,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('Old Live'), findsNothing);
       expect(find.textContaining('New All'), findsOneWidget);
-      expect(loads, 2);
+      expect(loads, 3); // auto-load + Live + All (A3-20)
       expect(tester.takeException(), isNull);
     },
         () => MockClient((request) async {
@@ -243,7 +243,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
       expect(find.text('Select Stream Quality'), findsOneWidget);
-      await tester.tap(find.text('ADD'));
+      await tester.tap(find.text('Add'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
       expect(find.text('Choose NCA match'), findsOneWidget);
@@ -253,7 +253,7 @@ void main() {
       expect(healthChecks, 0);
       expect(health.isCompleted, isFalse);
       expect(find.text('Select Stream Quality'), findsOneWidget);
-      expect(find.text('ADDED ✓'), findsOneWidget);
+      expect(find.text('Added ✓'), findsOneWidget);
       health.complete(jsonResponse({'health_status': 'healthy'}));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);

@@ -3,12 +3,12 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 // Provided by the Supabase Edge Runtime; not in the JSR type package.
 declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
-import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
+import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2.49.1";
 import { probeStreamFirstChunk } from "../_shared/stream_probe.mjs";
 import { probeChannelMedia } from "../_shared/channel_media_probe.mjs";
-import { sourceHash } from "../_shared/darkbyte_catalog.mjs";
 import { readLimitedJson } from "../_shared/limited_body.mjs";
 import { sameSecret, sameSecretDigest, secretAttemptAllowed, noteSecretFailure } from "../_shared/secret_compare.mjs";
+import { allowRate } from "../_shared/rate_limit.mjs";
 
 type LinkRow = {
   id: string;
@@ -61,11 +61,14 @@ Deno.serve(async (req) => {
     const pulse = req.headers.get('x-nca-channel-source-key');
     let healthWorker = false;
     if (pulse && /^[a-f\d]{64}$/i.test(pulse)) {
+      if (!secretAttemptAllowed("stream-health-pulse", req)) return json({error:"Too many attempts."},429);
       const {data: auth} = await admin.from('channel_source_sync_auth').select('secret_sha256').eq('id',1).maybeSingle();
       healthWorker = await sameSecretDigest(pulse, auth?.secret_sha256 || "");
+      if (!healthWorker) noteSecretFailure("stream-health-pulse", req);
       cronAuthorized ||= healthWorker;
     }
     let adminAuthorized = false;
+    let adminActor = "admin";
 
     if (!cronAuthorized && anonKey) {
       const authHeader = req.headers.get("Authorization") ?? "";
@@ -74,6 +77,7 @@ Deno.serve(async (req) => {
           authorization: authHeader, base: supabaseUrl, key: anonKey,
         });
         adminAuthorized = verified.ok;
+        if (verified.actorId) adminActor = verified.actorId;
       }
     }
 
@@ -84,6 +88,11 @@ Deno.serve(async (req) => {
     let body;
     try { body = await readLimitedJson(req, { limit: 16384, strict: true, allowEmpty: true, fallback: {} }); }
     catch (error: any) { return json({ error: "Invalid health request." }, error?.status || 400); }
+    // B-23: direct admin calls rate-limited per actor; all=true tighter.
+    if (adminAuthorized && !cronAuthorized &&
+        !allowRate("stream-health-admin", adminActor, body?.all === true ? 4 : 20)) {
+      return json({ error: "Too many health requests. Try again shortly." }, 429);
+    }
     const linkId = body?.link_id?.toString();
     const matchId = body?.match_id?.toString();
     const channelLineId = body?.channel_line_id?.toString();
@@ -91,29 +100,82 @@ Deno.serve(async (req) => {
     const checkAll = body?.all === true || cronAuthorized;
 
     const rpc = async (name: string, fields: Record<string,unknown> = {}) => {
-      const {data,error} = await admin.rpc(name,fields); if(error)throw new Error('Health operation failed');return data;
+      const {data,error} = await admin.rpc(name,fields);
+      if(error){
+        // Keep the Postgres code/message for server logs (the 2026-12-21
+        // start_job 500 was undiagnosable from "stream-health failed"
+        // alone); the client response stays generic.
+        const failure = new Error('Health operation failed: ' + name);
+        (failure as any).code = error.code || null;
+        (failure as any).detail = String(error.message || '').slice(0, 200);
+        throw failure;
+      }
+      return data;
     };
     const action = String(body.action || '');
     if (healthWorker && action !== 'work') return json({error:'Worker access only'},403);
     if (action === 'work') {
       if (!cronAuthorized) return json({error:'Worker authorization required'},403);
+      // B2-17: one global work chain at a time (DB lease cap).
+      const workOwner = crypto.randomUUID();
+      const workClaim = await admin.rpc('claim_maintenance_lease',
+        {p_name:'stream-health-work',p_owner:workOwner,p_ttl_seconds:120});
+      if (workClaim.error || workClaim.data !== true)
+        return json({ok:true,skipped:true,reason:'work_already_running'});
+      const releaseWork = async () => {
+        await admin.rpc('release_maintenance_lease',
+          {p_name:'stream-health-work',p_owner:workOwner}).then(()=>{},()=>{});
+      };
+      try {
       const items = await rpc('claim_channel_health_items',{p_limit:24}) || [];
-      let cursor=0;
+      // Per-item isolation: one probe/finish failure must not abandon
+      // the rest of the claimed batch (they would sit in 'checking'
+      // until lease expiry) or kill the self-invocation chain. A
+      // failed finish leaves the item leased; the claim RPC caps
+      // attempts so a poison item cannot loop forever.
+      let cursor=0, processed=0, failedItems=0;
       await Promise.all(Array.from({length:6},async()=>{while(cursor<items.length){
         const item=items[cursor++];
-        const result=item.configuration ? await probeChannelMedia(item.configuration) : {
-          health_status:'unknown',http_status:0,latency_ms:0,manifest_status:'not_tested',segment_status:'not_tested',drm_status:'unknown',detail:'Line removed',
-        };
-        await rpc('finish_channel_health_item',{p_item:item.item_id,p_hash:item.config_hash,p_result:result});
+        try {
+          let result;
+          try {
+            result=item.configuration ? await probeChannelMedia(item.configuration) : {
+              health_status:'unknown',http_status:0,latency_ms:0,manifest_status:'not_tested',segment_status:'not_tested',drm_status:'unknown',detail:'Line removed',
+            };
+          } catch {
+            result={health_status:'unknown',http_status:0,latency_ms:0,
+              manifest_status:'unavailable',segment_status:'not_tested',
+              drm_status:'unknown',detail:'Media check error'};
+          }
+          // B2-3: fencing token = claim attempts.
+          const finish = await admin.rpc('finish_channel_health_item',
+            {p_item:item.item_id,p_hash:item.config_hash,p_result:result,
+             p_attempts:item.attempts ?? null});
+          if (finish.error && ['PGRST202','42883'].includes(finish.error.code || '')) {
+            await rpc('finish_channel_health_item',{p_item:item.item_id,p_hash:item.config_hash,p_result:result});
+          } else if (finish.error) {
+            const failure = new Error('Health operation failed: finish');
+            (failure as any).code = finish.error.code || null;
+            throw failure;
+          }
+          processed++;
+        } catch (itemError) {
+          failedItems++;
+          console.error(JSON.stringify({event:'channel_health_item_failed',
+            item_id:item.item_id ?? null,
+            code:(itemError as any)?.code || null}));
+        }
       }}));
       const job=await rpc('channel_health_job_status');
       // B2-29: self-invocation chain is budgeted by count and deadline so
       // a claim/finish failure cannot create an unbounded cost chain. The
       // scheduled worker re-kicks a still-running job after the budget.
-      const chain=Math.max(0,Math.min(1000,Number(body.chain)||0));
+      // B3-30: server-derived chain budget; caller values only shrink it.
+      const chain=Math.max(0,Math.min(40,Number(body.chain)||0));
       const deadline=Number(body.deadline)||0;
-      const chainDeadline=deadline>Date.now()&&deadline<Date.now()+15*60000
+      const chainDeadline=deadline>Date.now()&&deadline<Date.now()+10*60000
         ?deadline:Date.now()+10*60000;
+      await releaseWork();
       if(items.length && job.status==='running' && chain<40 && Date.now()<chainDeadline){
         const next=fetch(supabaseUrl+'/functions/v1/stream-health',{method:'POST',
           headers:{'Content-Type':'application/json',...(pulse?{'x-nca-channel-source-key':pulse}:{'x-cron-secret':cronSecret||''})},
@@ -122,7 +184,8 @@ Deno.serve(async (req) => {
         }).then(response=>response.body?.cancel()).catch(()=>{});
         EdgeRuntime.waitUntil(next);
       }
-      return json({ok:true,processed:items.length,job});
+      return json({ok:true,processed,failed:failedItems,claimed:items.length,job});
+      } finally { await releaseWork(); }
     }
     if (action) {
       if(!adminAuthorized)return json({error:'Admin access required'},403);
@@ -132,11 +195,21 @@ Deno.serve(async (req) => {
       }
       if(action==='job_status')return json({ok:true,job:await rpc('channel_health_job_status')});
       if(['pause_job','resume_job','cancel_job'].includes(action)){
+        if(!/^[a-f\d-]{36}$/i.test(String(body.job_id||'')))return json({error:'Invalid job id'},400);
         const status=action==='pause_job'?'paused':action==='resume_job'?'running':'cancelled';
-        const {error}=await admin.from('channel_health_jobs').update({status,updated_at:new Date().toISOString()})
-          .eq('id',String(body.job_id)).in('status',['running','paused']);
+        const {data:changed,error}=await admin.from('channel_health_jobs').update({status,updated_at:new Date().toISOString()})
+          .eq('id',String(body.job_id)).in('status',['running','paused']).select('id');
         if(error)throw new Error('Could not change scan state');
-        if(status==='running')await rpc('request_channel_health_worker');
+        if(!changed?.length)return json({error:'Job not found or already finished'},404); // B3-30 no false success
+        if(status==='running'){
+          // The job is already durably running; a failed kick is picked
+          // up by the 2-minute recovery cron and must not 500 the Admin.
+          try { await rpc('request_channel_health_worker'); }
+          catch (kickError) {
+            console.error(JSON.stringify({event:'channel_health_kick_failed',
+              code:(kickError as any)?.code || null}));
+          }
+        }
         return json({ok:true,job:await rpc('channel_health_job_status')});
       }
       if(action==='preview' || action==='record_playback'){
@@ -155,8 +228,21 @@ Deno.serve(async (req) => {
         if(body.version!==version)return json({error:'Source changed; test the current line'},409);
         const status=String(body.status);
         if(!['verified','failed','unsupported'].includes(status))return json({error:'Invalid playback result'},400);
-        if(status==='verified' && !(Number(body.frames)>0 && Number(body.width)>0 && Number(body.height)>0 && Number(body.advanced)>0.2))
+        if(status==='verified' && !(Number(body.frames)>=10 && Number(body.frames)<=100000 &&
+            Number(body.width)>=16 && Number(body.width)<=7680 && Number(body.height)>=16 &&
+            Number(body.height)<=4320 && Number(body.advanced)>0.2 && Number(body.advanced)<=86400))
           return json({error:'Decoded video frames required'},400);
+        // B-23: atomic check+write RPC; pre-migration fallback.
+        const recorded=await admin.rpc('record_channel_playback',
+          {p_id:id,p_version:version,p_status:status,
+           p_device:String(body.device||'Admin').slice(0,30)});
+        if(!recorded.error){
+          if(recorded.data!==true)
+            return json({error:'Source changed; test the current line'},409);
+          return json({ok:true});
+        }
+        if(!['PGRST202','42883'].includes(recorded.error.code||''))
+          throw new Error('Could not store playback result');
         const {error:updateError}=await admin.from('channel_lines').update({playback_status:status,playback_device:String(body.device||'Admin').slice(0,30),last_playback_checked_at:new Date().toISOString()}).eq('id',id);
         if(updateError)throw new Error('Could not store playback result');
         return json({ok:true});
@@ -183,15 +269,8 @@ Deno.serve(async (req) => {
       const { data, error } = await channelQuery;
       if (error) throw error;
       const lines = (data ?? []) as ChannelLineRow[];
-      const results: Record<string, unknown>[] = [];
-
-      for (let offset = 0; offset < lines.length; offset += 4) {
-        const chunk = lines.slice(offset, offset + 4);
-        const checked = await Promise.all(
-          chunk.map((line) => checkChannelLine(admin, line)),
-        );
-        results.push(...checked);
-      }
+      const results = await mapPool(lines, 6,
+        (line) => checkChannelLine(admin, line));
 
       if (channelLineId && results.length === 1) {
         return json({ ok: true, ...results[0] });
@@ -210,6 +289,7 @@ Deno.serve(async (req) => {
         "id,match_id,stream_url,referer,origin,use_webview,webview_url",
       )
       .eq("is_active", true)
+      .order("last_checked_at", { ascending: true, nullsFirst: true }) // B3-30 rotation
       .order("priority", { ascending: true })
       .limit(checkAll ? 100 : 30);
 
@@ -229,15 +309,8 @@ Deno.serve(async (req) => {
 
     const links = (data ?? []) as LinkRow[];
 
-    const results: Record<string, unknown>[] = [];
-
-    for (let offset = 0; offset < links.length; offset += 4) {
-      const chunk = links.slice(offset, offset + 4);
-      const checked = await Promise.all(
-        chunk.map((link) => checkLink(admin, link)),
-      );
-      results.push(...checked);
-    }
+    const results = await mapPool(links, 6,
+      (link) => checkLink(admin, link));
 
     if (linkId && results.length === 1) {
       return json({ ok: true, ...results[0] });
@@ -250,8 +323,12 @@ Deno.serve(async (req) => {
       results,
     });
   } catch (error) {
-    console.error("stream-health failed");
-    return json({ ok: false, error: "Stream health check failed." }, 500);
+    console.error(JSON.stringify({event:'stream-health failed',
+      code:(error as any)?.code || null,
+      detail:String((error as any)?.detail || (error as any)?.message || '')
+        .slice(0, 200)}));
+    return json({ ok: false, error: "Stream health check failed.",
+      code: (error as any)?.code || 'health_failed' }, 500);
   }
 });
 
@@ -278,7 +355,10 @@ async function checkLink(
     if (link.referer) headers["Referer"] = link.referer;
     if (link.origin) headers["Origin"] = link.origin;
 
-    const result = await probeStreamFirstChunk(url, { headers });
+    const result = await probeStreamFirstChunk(url, { headers,
+      // A WebView page is HTML by design; media lines get the
+      // probe's HTML-page guard.
+      validateFirstChunk: link.use_webview ? () => true : null });
     health = result.status;
     statusCode = result.httpStatus;
     latency = result.latencyMs;
@@ -287,7 +367,7 @@ async function checkLink(
 
   const checkedAt = new Date().toISOString();
 
-  await admin
+  const { error: saveError } = await admin
     .from("stream_links")
     .update({
       health_status: health,
@@ -295,6 +375,10 @@ async function checkLink(
       last_checked_at: checkedAt,
     })
     .eq("id", link.id);
+  if (saveError) {
+    console.error(JSON.stringify({event:'stream_health_save_failed',
+      code:saveError.code || null}));
+  }
 
   return {
     id: link.id,
@@ -304,6 +388,7 @@ async function checkLink(
     http_status: statusCode,
     checked_at: checkedAt,
     detail,
+    persisted: !saveError,
   };
 }
 
@@ -318,7 +403,7 @@ async function checkChannelLine(
   const after = await admin.rpc('channel_line_config_hash',{p_id:line.id});
   if(before.error || after.error || before.data!==after.data)return {id:line.id,channel_id:line.channel_id,health_status:'unknown',detail:'Source changed during check'};
 
-  await admin
+  const { error: saveError } = await admin
     .from("channel_lines")
     .update({
       health_status: result.health,
@@ -337,7 +422,26 @@ async function checkChannelLine(
     http_status: result.statusCode,
     checked_at: checkedAt,
     manifest_status:media.manifest_status,segment_status:media.segment_status,drm_status:media.drm_status,
+    persisted: !saveError,
   };
+}
+
+// Bounded worker pool: a slow line occupies one slot instead of
+// stalling a whole sequential wave; result order is preserved.
+async function mapPool<T, R>(
+  items: T[], concurrency: number, work: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  await Promise.all(Array.from(
+    { length: Math.min(concurrency, items.length) },
+    async () => {
+      while (cursor < items.length) {
+        const index = cursor++;
+        results[index] = await work(items[index]);
+      }
+    }));
+  return results;
 }
 
 function healthSummary(results: Record<string, unknown>[]) {

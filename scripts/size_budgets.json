@@ -1,1 +1,12 @@
-{"_comment": "Q2-13/W-49 size budgets (bytes). Ceilings are deliberately generous first measurements so the gate catches payload creep without false-red CI; tighten from the sizes printed in CI after the first green run, never raise silently. Icons/font ceilings are exact post-compression values (Q2-33/V30). First CI run measured 114342815 bytes including ~50MB of mirrored APK downloads under releases/ (now excluded); web bundle (viewer+admin nested) measured 91177819 bytes excluding releases/, ceiling set to 96MiB.", "apk_arm64_bytes": 104857600, "font_ttf_bytes": 196608, "icon_png_bytes": 262144, "web_bundle_bytes": 100663296, "web_main_js_gzip_bytes": 8388608}
+{
+  "_comment": "Q2-13/W-49/W3-23/Q3-10 size budgets (bytes). web_bundle_bytes is the whole viewer+admin tree (92MiB, measured 91177819 excluding releases/); viewer/admin_initial_load_gzip_bytes are the per-app first-load payload (index+bootstrap+main.dart.js+CanvasKit+bundled fonts, gzip) a Myanmar mobile user actually downloads. APK ceiling 45MiB is the telegram delivery cap (MAX_APK_BYTES); a larger APK cannot be delivered by the bot, so CI must fail before publish. Viewer main.dart.js gzip ceiling 6MiB (W3-23), admin 8MiB (Q3-10, admin bundle previously unchecked). Tighten from CI logs, never raise silently. Q-16: channel_logos_total_bytes 1.5MiB (measured ~0.77MB); vendor engines/manifest/icons in viewer initial load, missing required part fails.",
+  "apk_arm64_bytes": 47185920,
+  "font_ttf_bytes": 196608,
+  "icon_png_bytes": 262144,
+  "web_bundle_bytes": 96468992,
+  "web_main_js_gzip_bytes": 6291456,
+  "admin_main_js_gzip_bytes": 8388608,
+  "viewer_initial_load_gzip_bytes": 10485760,
+  "admin_initial_load_gzip_bytes": 10485760,
+  "channel_logos_total_bytes": 1572864
+}

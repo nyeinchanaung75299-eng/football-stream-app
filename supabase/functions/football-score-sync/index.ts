@@ -1,5 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { createClient } from "jsr:@supabase/supabase-js@2";
+import { createClient } from "jsr:@supabase/supabase-js@2.49.1";
 import { probeStreamFirstChunk } from "../_shared/stream_probe.mjs";
 import { readLimitedJson } from "../_shared/limited_body.mjs";
 import { verifyAdminSession } from "../_shared/admin_session.mjs";
@@ -65,13 +65,14 @@ Deno.serve(async (req) => {
         "claim_maintenance_lease",
         { p_name: "football-score-sync", p_owner: leaseOwner, p_ttl_seconds: 240 },
       );
-      if (!leaseError && claimed === false) {
+      if (leaseError || claimed !== true) { // B3-29 fail closed
         maintenanceRunning = false;
         return json({ ok: false, skipped: "already_running" }, 409);
       }
-      leaseClaimed = !leaseError && claimed === true;
+      leaseClaimed = true;
     } catch (_) {
-      leaseClaimed = false;
+      maintenanceRunning = false;
+      return json({ ok: false, skipped: "lease_unavailable" }, 409);
     }
     try {
     const now = new Date();
@@ -146,7 +147,10 @@ async function hideStaleMatches(client: any, now: Date) {
       is_featured: false,
       is_live: false,
     })
-    .in("id", ids);
+    .in("id", ids)
+    .eq("is_active", true).eq("publish_state", "published")
+    .eq("is_featured", true).eq("is_live", false)
+    .lt("kickoff_at", cutoff); // B2-18 predicate re-check
 
   if (updateError) {
     console.error("Stale-match cleanup update failed");
@@ -157,16 +161,19 @@ async function hideStaleMatches(client: any, now: Date) {
 }
 
 async function disableExpiredStreams(client: any, now: Date) {
+  // B3-29: bounded batch (500/run); next cron continues.
+  const { data: expired, error: selectError } = await client
+    .from("stream_links").select("id")
+    .eq("is_active", true).not("expires_at", "is", null)
+    .lt("expires_at", now.toISOString()).order("expires_at").limit(500);
+  if (selectError) return { disabled: 0, error: true };
+  const ids = (expired ?? []).map((row: any) => row.id);
+  if (!ids.length) return { disabled: 0 };
   const { data: rows, error } = await client
     .from("stream_links")
-    .update({
-      is_active: false,
-      health_status: "failed",
-    })
-    .eq("is_active", true)
-    .not("expires_at", "is", null)
-    .lt("expires_at", now.toISOString())
-    .select("id");
+    .update({ is_active: false, health_status: "failed" })
+    .in("id", ids).eq("is_active", true)
+    .lt("expires_at", now.toISOString()).select("id"); // B2-18
 
   if (error) {
     console.error("Expired-stream cleanup failed");
@@ -188,7 +195,7 @@ async function syncStreamHealth(
     .from("matches").select("id", { count: "exact", head: true })
     .eq("is_active", true).eq("publish_state", "published").eq("is_featured", true);
   const windows = Math.max(1, Math.ceil((matchCount || 0) / 200));
-  const windowOffset = (Math.floor(now.getTime() / 300000) % windows) * 200;
+  const windowOffset = (Math.floor(now.getTime() / 60000) % windows) * 200; // B3-29 rotates every minute, not tied to 5-min cron
   const { data: matches, error: matchError } = await client
     .from("matches")
     .select("id")
@@ -225,7 +232,7 @@ async function syncStreamHealth(
     .eq("is_active", true)
     .in("match_id", matchIds)
     .order("last_checked_at", { ascending: true, nullsFirst: true })
-    .limit(12);
+    .limit(force ? 48 : 24); // B3-29 oldest-checked first, larger rotating batch
 
   if (!force) {
     linkQuery = linkQuery.or(
@@ -275,7 +282,7 @@ async function probeStreamLink(
   const url = link.use_webview ? link.webview_url : link.stream_url;
 
   if (!url) {
-    await updateHealth(client, link.id, "failed", 0);
+    await updateHealth(client, link, "failed", 0);
     return "failed";
   }
 
@@ -288,28 +295,33 @@ async function probeStreamLink(
 
   const result = await probeStreamFirstChunk(url, {
     headers, timeoutMs: 6500, slowMs: 2800,
+    validateFirstChunk: link.use_webview ? () => true : null,
   });
   const status = result.status;
   const latency = result.latencyMs;
 
-  await updateHealth(client, link.id, status, latency);
+  await updateHealth(client, link, status, latency);
   return status;
 }
 
 async function updateHealth(
   client: any,
-  id: string,
+  link: any,
   status: string,
   latency: number,
 ) {
-  const { error } = await client
+  let query = client
     .from("stream_links")
     .update({
       health_status: status,
       health_latency_ms: latency,
       last_checked_at: new Date().toISOString(),
     })
-    .eq("id", id);
+    .eq("id", link.id).eq("is_active", true);
+  query = link.use_webview
+    ? query.eq("webview_url", link.webview_url)
+    : query.eq("stream_url", link.stream_url); // B2-18 config still current
+  const { error } = await query;
 
   if (error) {
     console.error("Health update failed");

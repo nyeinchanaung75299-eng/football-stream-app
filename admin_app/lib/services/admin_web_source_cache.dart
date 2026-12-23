@@ -56,6 +56,14 @@ class AdminWebSourceCache {
     _userId = userId;
   }
 
+  /// Settings "Clear cache": drop cached data but keep the signed-in
+  /// user bound, so recent-source remembering keeps working.
+  static void clearKeepingUser() {
+    final userId = _userId;
+    clear();
+    _userId = userId;
+  }
+
   /// Also invalidates the generation captured by any still-running request.
   static void clear() {
     _sessionEpoch++;

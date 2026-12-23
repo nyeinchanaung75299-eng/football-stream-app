@@ -120,13 +120,18 @@ function cardEntry(card,force=false){
   const page=publicSourceUrl(address,'https://dasfootball.com/');
   const title=clean(card.title);
   if(!page||new URL(page).hostname!=='dasfootball.com'||!/highlights/i.test(new URL(page).pathname)||!title||excluded.test(title))return null;
-  const id='dasfootball:'+page,old=entryCache.get(id);
+  const id='dasfootball:'+page;
+  let old=entryCache.get(id);
+  // B-27: entry cache TTL 10m + size cap.
+  if(old&&Date.now()-(old._cached_at||0)>600000){entryCache.delete(id);old=null;}
   const logo=card.thumbnailUrl||card.thumbnail_url||card.homeTeam?.logoUrl;
   const entry={...old,id,provider:'dasfootball',title,source_page_url:page,
     league:clean(card.categoryName)||old?.league||null,
     thumbnail_url:publicSourceUrl(logo,'https://dasfootball.com/')||old?.thumbnail_url||null,
     published_at:card.publishedAt||old?.published_at||null,lines:force?[]:old?.lines||[],
     links_checked_at:force?null:old?.links_checked_at};
+  entry._cached_at=Date.now();
+  if(entryCache.size>=3000)entryCache.delete(entryCache.keys().next().value);
   entryCache.set(id,entry);return entry;
 }
 // A successful HTTP request does not prove the publisher added a new highlight.
@@ -265,6 +270,33 @@ function lazyNormalTabVideoUrls(html,page) {
   return urls.size===1?[...urls]:[];
 }
 
+// Extended HL / Full Match availability is plainly published tab metadata,
+// but neither variant publishes a direct MP4/HLS URL: Extended plays through
+// the publisher's /api/members/watch endpoint (download is Gold-only) and
+// Full Match renders only for signed-in Gold members. Report availability
+// for a source-page fallback; never extract or replay the members endpoint.
+function matchTabAvailability(html,visible,page){
+  const id=new URL(page).pathname.match(/-(\d+)\/$/)[1];
+  for(const row of publisherComponentRows(html)){
+    for(const [,,,tabs] of publisherElements(row)){
+      if(tabs.fixtureId!=='bsd-'+id||!Array.isArray(tabs.videos))continue;
+      return {
+        extended_available:tabs.extendedHighlights===true&&tabs.videos.some(
+          item=>item?.kind==='highlights'&&/^extended\s+highlights?$/i.test(clean(item.label))),
+        full_available:tabs.fullMatch===true&&tabs.videos.some(
+          item=>item?.kind==='full'&&/^full\s+match$/i.test(clean(item.label))),
+      };
+    }
+  }
+  const labels=[...visible.matchAll(/(<button\b[^>]*>)([\s\S]*?)<\/button>/gi)]
+    .filter(([,tag])=>htmlAttribute(tag,'role')==='tab')
+    .map(([, ,label])=>clean(label));
+  return {
+    extended_available:labels.some(label=>/^extended\s+(?:hl|highlights?)$/i.test(label)),
+    full_available:labels.some(label=>/^full\s+match$/i.test(label)),
+  };
+}
+
 // A match with a single Highlights player can publish its direct URL in
 // JSON-LD and leave the rendered video tag's src empty until Play is pressed.
 function singlePlayerFixtureName(html,visible,page){
@@ -339,14 +371,32 @@ export function publicNormalMatchMetadata(html,page,options){
   const lines=licensedNormalMp4(html,page,{...options,normalPanelUrls,singlePlayerName});
   return {id:'dasfootball:'+page,provider:'dasfootball',title:title.slice(0,240),
     source_page_url:page,match_date:match[2],published_at:null,
-    highlight_variant:'normal',source_page_only:lines.length===0,lines};
+    highlight_variant:'normal',source_page_only:lines.length===0,lines,
+    ...matchTabAvailability(html,visible,page)};
 }
 async function discoverNormalMatchPages(fetcher,query='',deadline=Date.now()+5500){
   const remaining=()=>Math.max(0,deadline-Date.now());
   if(remaining()<100)return [];
-  const {text}=await readPublicSource('https://dasfootball.com/',{fetcher,kind:'html',timeoutMs:Math.min(1800,remaining()),allowedHosts:['dasfootball.com']});
+  // Homepage alone can link only today's unfinished fixture; recent
+  // date pages link the latest finished matches with Normal HL tabs.
+  const day=offset=>new Date(Date.now()+390*60000-offset*86400000)
+    .toISOString().slice(0,10);
+  const base=highlightSources[0].url;
+  const sources=[base,base+'?date='+day(0),base+'?date='+day(1),
+    base+'?date='+day(2)];
+  const texts=await Promise.all(sources.map(async url=>{
+    try{
+      const {text}=await readPublicSource(url,{fetcher,kind:'html',
+        timeoutMs:Math.min(1800,remaining()),allowedHosts:['dasfootball.com']});
+      return text;
+    }catch{return '';}
+  }));
   const words=query.toLowerCase().split(/\s+/).filter(Boolean);
-  const pages=publicNormalMatchCandidates(text).filter(page=>words.every(word=>page.toLowerCase().includes(word))).slice(0,6);
+  const pages=[...new Set(texts.flatMap(text=>publicNormalMatchCandidates(text)))]
+    .filter(page=>words.every(word=>page.toLowerCase().includes(word)))
+    .sort((a,b)=>(b.match(/-(\d{4}-\d{2}-\d{2})-\d+\/$/)?.[1]||'')
+      .localeCompare(a.match(/-(\d{4}-\d{2}-\d{2})-\d+\/$/)?.[1]||''))
+    .slice(0,6);
   if(remaining()<100)return [];
   const rows=await Promise.all(pages.map(async page=>{
     try{
@@ -401,6 +451,7 @@ export function parseDateHighlightMetadata(html,{now=Date.now()}={}){
   return [...rows.values()].sort((a,b)=>b.published_at.localeCompare(a.published_at));
 }
 const dailyMetadataCache=new Map(),dailyMetadataFlights=new Map();
+const candidateMetadataCache=new Map();
 const myanmarDay=time=>new Date(time+390*60000).toISOString().slice(0,10);
 function recentAdminHighlights(data,dates,now,query){
  const entries=data.entries.filter(row=>{
@@ -421,12 +472,20 @@ async function dateMetadataPage(date,fetcher,force,now){
       const {text}=await readPublicSource('https://dasfootball.com/?date='+date,
         {fetcher,kind:'html',timeoutMs:3000,allowedHosts:['dasfootball.com']});
       const rows=parseDateHighlightMetadata(text,{now});
-      if(!rows.length&&previous?.rows.length)return {...previous,stale:true};
-      const result={rows,time:now,stale:false};
+      // Recent date pages can omit the ItemList entirely while still
+      // linking the fixtures (seen 2026-12-21/22: Chelsea vs Aston Villa
+      // linked, no ItemList, so the catalogue stopped at Dec 20 matches).
+      // Keep those match links as candidates; adminDateCatalogue verifies
+      // Normal HL availability on each page before listing it.
+      const candidates=publicNormalMatchCandidates(text)
+        .filter(page=>page.includes('-'+date+'-'));
+      if(!rows.length&&!candidates.length&&previous?.rows.length)
+        return {...previous,stale:true};
+      const result={rows,candidates,time:now,stale:false};
       dailyMetadataCache.set(date,result);
       while(dailyMetadataCache.size>8)dailyMetadataCache.delete(dailyMetadataCache.keys().next().value);
       return result;
-    }catch{return previous?{...previous,stale:true}:{rows:[],stale:true};}
+    }catch{return previous?{...previous,stale:true}:{rows:[],candidates:[],stale:true};}
   })();
   dailyMetadataFlights.set(date,task);
   try{return await task;}finally{if(dailyMetadataFlights.get(date)===task)dailyMetadataFlights.delete(date);}
@@ -452,7 +511,34 @@ async function adminDateCatalogue(fetcher,force,{offset,query,now}){
     const old=matches.get(row.match_id);
     if(!old||old.published_at<row.published_at)matches.set(row.match_id,row);
   }
-  const modern=[...matches.values()].sort((a,b)=>b.published_at.localeCompare(a.published_at));
+  // Verify candidate fixtures from recent date pages that the ItemList
+  // omitted. Only pages that plainly show a Normal Highlights tab are
+  // listed; metadata is cached 5 minutes like the date pages.
+  const known=new Set([...matches.values()].map(row=>row.id));
+  const candidatePages=[...new Set(pages.flatMap(page=>page.candidates||[]))]
+    .filter(page=>!known.has('dasfootball:'+page))
+    .filter(page=>words.every(word=>page.toLowerCase().includes(word)))
+    .slice(0,6);
+  const candidateRows=(await Promise.all(candidatePages.map(async page=>{
+    const hit=candidateMetadataCache.get(page);
+    if(!force&&hit&&now-hit.time<300000)return hit.row;
+    try{
+      const {text}=await readPublicSource(page,
+        {fetcher,kind:'html',timeoutMs:2500,allowedHosts:['dasfootball.com']});
+      const row=publicNormalMatchMetadata(text,page);
+      candidateMetadataCache.set(page,{row,time:now});
+      while(candidateMetadataCache.size>32)
+        candidateMetadataCache.delete(candidateMetadataCache.keys().next().value);
+      return row;
+    }catch{return hit?.row||null;}
+  }))).filter(row=>row&&dates.includes(row.match_date));
+  for(const row of candidateRows){
+    const matchId=new URL(row.source_page_url).pathname.match(/-(\d+)\/$/)?.[1];
+    if(matchId&&!matches.has(matchId))matches.set(matchId,row);
+  }
+  const stamp=row=>Date.parse(row.published_at||'')||
+    Date.parse((row.match_date||'')+'T23:59:59Z')||0;
+  const modern=[...matches.values()].sort((a,b)=>stamp(b)-stamp(a));
   if(!modern.length){
     if (offset === 0 && (legacy.unavailable || !legacy.entries.length ||
         (!query && (legacy.publisher_age_hours === null || legacy.publisher_age_hours >= 36)))) {
@@ -461,7 +547,7 @@ async function adminDateCatalogue(fetcher,force,{offset,query,now}){
     }
     return legacy;
   }
-  for(const row of modern)entryCache.set(normalCacheKey(row.id,true),row);
+  for(const row of modern){row._cached_at=Date.now();entryCache.set(normalCacheKey(row.id,true),row);}
   // Deduplicate old article and new match metadata only on title AND fixture date.
   // Keep old entry (and its existing links) when the same fixture is already present.
   const key=(title,date)=>clean(title).toLowerCase().replace(/[^a-z0-9]+/g,'')+'|'+date;
@@ -470,7 +556,7 @@ async function adminDateCatalogue(fetcher,force,{offset,query,now}){
     return key(row.title,date||'');
   }));
   const entries=[...modern.filter(row=>!oldFixtures.has(key(row.title,row.match_date))),...legacy.entries]
-    .sort((a,b)=>(Date.parse(b.published_at||'')||0)-(Date.parse(a.published_at||'')||0));
+    .sort((a,b)=>stamp(b)-stamp(a));
   const freshness=highlightCatalogueFreshness(entries,now);
   const warnings=[...freshness.warnings];
   if(legacy.unavailable||legacy.stale)warnings.push('Legacy catalogue refresh incomplete.');
@@ -535,7 +621,7 @@ async function catalogue(fetcher,force=false,{offset=0,query='',includeNormal=fa
         normal=[...new Map([...previousNormal,...normal].filter(row=>
           !newestLegacyDate||row.match_date>=newestLegacyDate).map(row=>[row.id,row])).values()]
           .sort((a,b)=>b.match_date.localeCompare(a.match_date)).slice(0,12);
-        for(const row of normal)entryCache.set(row.id,row);
+        for(const row of normal){row._cached_at=Date.now();entryCache.set(row.id,row);}
       }
       if(legacyError&&!normal.length)throw legacyError;
       if(!legacyEntries.length&&previous?.entries?.length){
@@ -625,7 +711,15 @@ export async function footballHighlights(body,{fetcher=fetch,includeDateCatalogu
       let fresh=null;
       try{
         const {text}=await readPublicSource(modernPage,{fetcher,kind:'html',timeoutMs:3500,allowedHosts:['dasfootball.com']});
-        fresh=publicNormalMatchMetadata(text,modernPage,{allowPublisherMp4:includeDateCatalogue});
+        // Added 2026-12-22: plainly published Normal Highlights MP4
+        // (JSON-LD contentUrl / Highlights tab panel, unsigned, no DRM)
+        // is imported for Viewer too, not Admin only. Verified on the
+        // Chelsea vs Aston Villa page the same day: Extended HL has no
+        // direct MP4/HLS anywhere in the page (panel, Next.js data,
+        // JSON-LD) and plays only via /api/members/watch with Gold-only
+        // download; Full Match renders only for signed-in Gold members.
+        // Both stay source-page only (availability flags, no extraction).
+        fresh=publicNormalMatchMetadata(text,modernPage,{allowPublisherMp4:true});
       }catch{/* Keep known fixture metadata if page fetch fails. */}
       if(!entry&&!fresh){
         // A cold isolate can lack the catalogue entry. An unavailable source
@@ -640,11 +734,13 @@ export async function footballHighlights(body,{fetcher=fetch,includeDateCatalogu
           lines:[],details_status:'unavailable'
         }};
       }
-      const lines=includeDateCatalogue&&fresh?.lines.length
-        ? await resolveNormalQualities(fresh.lines,fetcher) : fresh?.lines||[];
+      const lines=fresh?.lines.length
+        ? await resolveNormalQualities(fresh.lines,fetcher) : [];
       entry={...fresh,...entry,id,source_page_url:modernPage,
-        source_page_only:lines.length===0,lines,links_checked_at:fresh?new Date().toISOString():null};
-      entryCache.set(cacheKey,entry);
+        source_page_only:lines.length===0,lines,links_checked_at:fresh?new Date().toISOString():null,
+        ...(fresh?{extended_available:fresh.extended_available,
+          full_available:fresh.full_available}:{})};
+      entry._cached_at=Date.now();entryCache.set(cacheKey,entry);
     }
     if(action==='check'){
       const line=entry.lines.find(item=>item.id===body.line_id);
@@ -660,6 +756,7 @@ export async function footballHighlights(body,{fetcher=fetch,includeDateCatalogu
   }
   if(!page||new URL(page).hostname!=='dasfootball.com'||!/^[\w/-]+highlights[\w/-]*\/?$/i.test(new URL(page).pathname))throw Error('Invalid highlight entry');
   let entry=entryCache.get(body.entry_id);
+  if(entry&&Date.now()-(entry._cached_at||0)>600000){entryCache.delete(body.entry_id);entry=null;}
   if(!entry||!entry.lines.length&&!entry.links_checked_at||entry.links_checked_at&&Date.now()-Date.parse(entry.links_checked_at)>300000){
     const {text}=await readPublicSource(page,{fetcher,kind:'html',timeoutMs:5500,allowedHosts:['dasfootball.com']});
     const extracted=parseDasHighlights(text,{includeEmbeds:true,sourcePage:page}).find(row=>row.source_page_url.replace(/\/+$/,'')===page.replace(/\/+$/,''));
@@ -676,7 +773,7 @@ export async function footballHighlights(body,{fetcher=fetch,includeDateCatalogu
         }));
       }catch{entry.lines=[];}
     }
-    entryCache.set(body.entry_id,entry);
+    entry._cached_at=Date.now();entryCache.set(body.entry_id,entry);
   }
   if (action==='details') {
     if (!entry.links_checked_at || Date.now()-Date.parse(entry.links_checked_at)>300000) {

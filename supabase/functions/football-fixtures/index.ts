@@ -1,11 +1,14 @@
 import { verifyAdminSession } from "../_shared/admin_session.mjs";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { createClient } from "jsr:@supabase/supabase-js@2";
-import { englishFootballName } from "../_shared/football_names.mjs";
+import { createClient } from "jsr:@supabase/supabase-js@2.49.1";
+import { englishDisplayFootballName, englishFootballName } from "../_shared/football_names.mjs";
 import { readLimitedJson } from "../_shared/limited_body.mjs";
+import { allowRate } from "../_shared/rate_limit.mjs";
 
 // Provider quota cache (B2-24): 2-minute single-result cache per mode/date.
 const fixtureCache = new Map<string, { until: number; body: any }>();
+const fixtureInflight = new Map<string, Promise<void>>(); // B-21 single-flight
+let deletedFixtureCache: { until: number; ids: Set<number> } | null = null;
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
@@ -35,7 +38,8 @@ Deno.serve(async (req) => {
     // Compatibility: some existing installs stored a football-data.org token
     // in API_FOOTBALL_KEY. We still try API-Football first, then reuse that
     // token as the football-data.org fallback only when no dedicated key exists.
-    const footballDataFallbackKey = footballDataKey ?? apiFootballKey;
+    // B3-33: never cross-send a provider key to another provider.
+    const footballDataFallbackKey = footballDataKey;
 
     if (!apiFootballKey && !footballDataKey) {
       return json(
@@ -67,20 +71,40 @@ Deno.serve(async (req) => {
     const date =
       typeof body.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
         ? body.date
-        : new Date().toISOString().slice(0, 10);
+        : yangonDate(new Date().toISOString()); // B2-9 Yangon civil date
     // Bound the provider window (B2-24): no arbitrary historical scans.
     const dateMs = Date.parse(date + "T00:00:00Z");
     if (!Number.isFinite(dateMs) || Math.abs(dateMs - Date.now()) > 31 * 86400000) {
       return json({ error: "Fixture date is outside the supported window." }, 400);
     }
+    if (!allowRate("football-fixtures-admin", verified.actorId || "admin", 30)) { // B-2
+      return json({ error: "Too many fixture requests." }, 429);
+    }
+    const startedAt = Date.now();
     const cacheKey = mode + ":" + date;
-    const cached = fixtureCache.get(cacheKey);
+    let cached = fixtureCache.get(cacheKey);
     if (cached && cached.until > Date.now()) return json(cached.body);
+    // B-21: join an in-flight fill for the same mode/date, then recheck.
+    const pendingFill = fixtureInflight.get(cacheKey);
+    if (pendingFill) {
+      await pendingFill.catch(() => {});
+      cached = fixtureCache.get(cacheKey);
+      if (cached && cached.until > Date.now()) return json(cached.body);
+    }
+    let releaseFill: () => void = () => {};
+    fixtureInflight.set(cacheKey, new Promise<void>((resolve) => { releaseFill = resolve; }));
+    try {
+    if (fixtureCache.size > 64) for (const [k, v] of fixtureCache) if (v.until <= Date.now()) fixtureCache.delete(k);
 
     // Paginate deleted-fixture suppression deterministically (B2-24);
     // overflow fails safe instead of silently un-suppressing fixtures.
     const deletedRows: any[] = [];
-    for (let offset = 0; ; offset += 1000) {
+    const deletedFromCache = Boolean(deletedFixtureCache && deletedFixtureCache.until > Date.now());
+    if (deletedFromCache) {
+      deletedRows.push(...[...deletedFixtureCache!.ids].map((id) => ({ external_fixture_id: id })));
+    }
+    // B-21: an empty deleted set is cached too (no refetch every time).
+    for (let offset = 0; !deletedFromCache; offset += 1000) {
       if (offset >= 10000) throw new Error("Deleted fixture list exceeds budget");
       const { data: page, error: pageError } = await userClient
         .from("matches")
@@ -98,8 +122,11 @@ Deno.serve(async (req) => {
         .map((row: any) => Number(row.external_fixture_id))
         .filter((id: number) => Number.isFinite(id)),
     );
+    deletedFixtureCache = { until: Date.now() + 300000, ids: deletedFixtureIds };
 
     const failures: Array<{ provider: string; error: string }> = [];
+    let providerSucceeded = false; // B2-8 zero fixtures can be a real empty day
+    const cacheTtl = mode === "live" ? 30000 : 120000; // B-21 live 30s
 
     if (apiFootballKey) {
       try {
@@ -109,15 +136,12 @@ Deno.serve(async (req) => {
           date,
           deletedFixtureIds,
         );
+        providerSucceeded = true;
         if (result.fixtures.length > 0) {
           const body = { ...result, provider: "api_football", fallback_used: false };
-          fixtureCache.set(cacheKey, { until: Date.now() + 120000, body });
+          fixtureCache.set(cacheKey, { until: Date.now() + cacheTtl, body });
           return json(body);
         }
-        failures.push({
-          provider: "api_football",
-          error: "provider returned 0 fixtures",
-        });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         failures.push({ provider: "api_football", error: message });
@@ -125,7 +149,7 @@ Deno.serve(async (req) => {
       }
     }
 
-    if (footballDataFallbackKey) {
+    if (footballDataFallbackKey && Date.now() - startedAt < 40000) {
       try {
         const result = await loadFootballDataFixtures(
           footballDataFallbackKey,
@@ -133,18 +157,15 @@ Deno.serve(async (req) => {
           date,
           deletedFixtureIds,
         );
+        providerSucceeded = true;
         if (result.fixtures.length > 0) {
           const body = { ...result, provider: "football_data_org",
             fallback_used: failures.length > 0,
-            compatibility_key_used: !footballDataKey && Boolean(apiFootballKey),
+            compatibility_key_used: false,
             primary_failure: failures[0]?.error ?? null };
-          fixtureCache.set(cacheKey, { until: Date.now() + 120000, body });
+          fixtureCache.set(cacheKey, { until: Date.now() + cacheTtl, body });
           return json(body);
         }
-        failures.push({
-          provider: "football_data_org",
-          error: "provider returned 0 fixtures",
-        });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         failures.push({ provider: "football_data_org", error: message });
@@ -153,6 +174,7 @@ Deno.serve(async (req) => {
     }
 
     try {
+      if (Date.now() - startedAt > 45000) throw new Error("Fixture deadline exceeded");
       const sourceResult = await loadSourceFallbackFixtures({
         supabaseUrl,
         anonKey,
@@ -162,6 +184,7 @@ Deno.serve(async (req) => {
         deletedFixtureIds,
       });
 
+      providerSucceeded = true;
       if (sourceResult.fixtures.length > 0) {
         return json({
           ...sourceResult,
@@ -170,17 +193,20 @@ Deno.serve(async (req) => {
           primary_failures: failures,
         });
       }
-
-      failures.push({
-        provider: "source_fallback",
-        error: "Soco/YYZB returned 0 fixtures for the selected date.",
-      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       failures.push({ provider: "source_fallback", error: message });
       console.error("Soco/YYZB fixture fallback failed:", message);
     }
 
+    if (providerSucceeded) {
+      // B2-8: a provider answered successfully with no fixtures:
+      // empty success (cached briefly), not a 502.
+      const body = { fixtures: [], results: 0, provider: "none",
+        fallback_used: failures.length > 0, empty: true };
+      fixtureCache.set(cacheKey, { until: Date.now() + 60000, body });
+      return json(body);
+    }
     const correlationId = crypto.randomUUID();
     console.error("football-fixtures providers failed", JSON.stringify({
       correlationId, providers: failures.map(f => f.provider),
@@ -193,6 +219,10 @@ Deno.serve(async (req) => {
       },
       502,
     );
+    } finally {
+      fixtureInflight.delete(cacheKey);
+      releaseFill();
+    }
   } catch (error) {
     const correlationId = crypto.randomUUID();
     console.error("football-fixtures failed", JSON.stringify({
@@ -274,10 +304,10 @@ async function loadSourceFallbackFixtures(args: {
           status_short: statusShort,
           status_long: row?.match_status ?? row?.status ?? null,
           is_live: isLive,
-          league_name: englishFootballName(row?.league ?? "Football", "league"),
+          league_name: englishDisplayFootballName(row?.league ?? "Football", "league"),
           league_logo: null,
-          home_name: englishFootballName(row?.home_team ?? "Home"),
-          away_name: englishFootballName(row?.away_team ?? "Away"),
+          home_name: englishDisplayFootballName(row?.home_team ?? "Home"),
+          away_name: englishDisplayFootballName(row?.away_team ?? "Away"),
           ...(row?.original_home_team ? { original_home_team: row.original_home_team } : {}),
           ...(row?.original_away_team ? { original_away_team: row.original_away_team } : {}),
           home_logo: row?.home_logo ?? row?.home_logo_url ?? null,
@@ -355,10 +385,10 @@ function sourceFixtureDedupKey(fixture: any) {
   return [
     minute,
     "names",
-    canonicalTeamName(/^(?:Home|Away) team \(/.test(String(fixture?.home_name ?? ""))
-      ? fixture?.original_home_team ?? fixture?.home_name : fixture?.home_name),
-    canonicalTeamName(/^(?:Home|Away) team \(/.test(String(fixture?.away_name ?? ""))
-      ? fixture?.original_away_team ?? fixture?.away_name : fixture?.away_name),
+    // Identity comes from the original provider name when retained; the
+    // display name may be a pinyin fallback for a new Chinese club.
+    canonicalTeamName(fixture?.original_home_team ?? fixture?.home_name),
+    canonicalTeamName(fixture?.original_away_team ?? fixture?.away_name),
   ].join("|");
 }
 
@@ -387,7 +417,11 @@ function canonicalTeamName(value: unknown) {
   // Repair this known historical country translation without deleting
   // arbitrary unknown Han text from mixed proper names (A未知甲 != A未知乙).
   text = text.replace(/uzbekistan斯坦/g, "uzbekistan");
-  if (/[\u3400-\u9fff]/.test(text)) return text.replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim();
+  // Match a retained Chinese identity against the other source's pinyin
+  // display fallback for the same new club (A未知甲 == A Weizhijia).
+  if (/[\u3400-\u9fff]/.test(text)) {
+    text = englishDisplayFootballName(value).normalize("NFKC").toLowerCase();
+  }
 
   const latinKey = text
     .replace(/\b(?:fc|cf|sc|afc)\b/g, " ")
@@ -481,6 +515,7 @@ async function loadApiFootballFixtures(
     url.searchParams.set("live", "all");
   } else {
     url.searchParams.set("date", date);
+    url.searchParams.set("timezone", "Asia/Yangon"); // B2-9 civil date
   }
 
   const response = await fetch(url, {
@@ -557,7 +592,8 @@ async function loadFootballDataFixtures(
     url.searchParams.set("dateFrom", dateOffset(now, -1));
     url.searchParams.set("dateTo", dateOffset(now, 1));
   } else {
-    url.searchParams.set("dateFrom", date);
+    // B2-9: UTC window widened, filtered to the Yangon civil date below.
+    url.searchParams.set("dateFrom", dateOffset(new Date(date + "T00:00:00Z"), -1));
     url.searchParams.set("dateTo", date);
   }
 
@@ -577,7 +613,8 @@ async function loadFootballDataFixtures(
     .map((row: any) => mapFootballDataFixture(row))
     .filter((row: any) => row != null)
     .filter((row: any) => !deletedFixtureIds.has(Number(row.fixture_id)))
-    .filter((row: any) => mode !== "live" || row.is_live === true);
+    .filter((row: any) => mode !== "live" || row.is_live === true)
+    .filter((row: any) => mode === "live" || yangonDate(String(row.kickoff_at ?? "")) === date);
 
   sortFixtures(fixtures);
 

@@ -48,3 +48,8 @@ test('a missing media URL HTTP 404 still reports a failed media check, not video
  assert.equal(result.http_status,404);
  assert.equal(result.playback_status,undefined);
 });
+test('HTTP 304 is inconclusive, not a redirect loop or a dead line',async()=>{
+ const result=await probeChannelMedia(line,{fetcher:async()=>new Response(null,{status:304})});
+ assert.equal(result.health_status,'unknown');
+ assert.equal(result.http_status,304);
+});

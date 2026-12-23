@@ -1,14 +1,17 @@
 import 'dart:async';
+import 'error_logging.dart';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'analytics_service.dart';
 import 'app_update_installer.dart';
 import 'network_endpoints.dart';
+import 'viewer_helpers.dart';
 import 'viewer_language.dart';
 
 const _vpnFreeViewerOrigin = vpnFreeViewerOrigin;
@@ -118,7 +121,28 @@ class AppUpdateService {
   @visibleForTesting
   static List<String> get manifestUrls => _manifestUrls;
 
-  static Future<String> versionSummary() async {
+  static String? _versionSummaryCache;
+  static DateTime? _versionSummaryAt;
+  static Future<String>? _versionSummaryInFlight;
+
+  static Future<String> versionSummary() {
+    // V3-37: static cache + in-flight dedupe (Home/Combat share it).
+    final cached = _versionSummaryCache;
+    final at = _versionSummaryAt;
+    if (cached != null &&
+        at != null &&
+        DateTime.now().difference(at) < const Duration(minutes: 30)) {
+      return Future.value(cached);
+    }
+    return _versionSummaryInFlight ??= _versionSummary().then((value) {
+      _versionSummaryCache = value;
+      _versionSummaryAt = DateTime.now();
+      _versionSummaryInFlight = null;
+      return value;
+    });
+  }
+
+  static Future<String> _versionSummary() async {
     try {
       final info = await PackageInfo.fromPlatform();
       final currentVersion = info.version.trim().isEmpty
@@ -133,9 +157,9 @@ class AppUpdateService {
         return 'Installed $installed';
       }
 
-      final decoded = await _fetchNewestManifest(
+      final decoded = (await _fetchNewestManifest(
         timeout: const Duration(seconds: 5),
-      );
+      )).manifest;
       if (decoded == null) {
         return 'Installed $installed • Latest unavailable';
       }
@@ -148,59 +172,58 @@ class AppUpdateService {
           ? 'V$latestVersion'
           : 'V$latestVersion ($latestBuild)';
       return 'Installed $installed • Latest $latest';
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('app_update_service', error, stack);
       return 'Version unavailable';
     }
   }
 
-  static bool _sawAbiMismatch = false;
 
   /// V13: query every mirror and take the newest valid manifest, so a
   /// stale first mirror cannot hide a newer release. Mirrors are
   /// GitHub/Cloudflare only (no Vercel), and checks are throttled.
-  static Future<Map<String, dynamic>?> _fetchNewestManifest({
+  static Future<({Map<String, dynamic>? manifest, bool abiMismatch})>
+      _fetchNewestManifest({
     Duration timeout = const Duration(seconds: 8),
   }) async {
-    // 5-minute cache bucket instead of a millisecond buster: still fresh
-    // enough for releases, but CDN-cacheable between checks.
+    // V3-37: mirrors are tried sequentially; the atomic raw feed leads
+    // and a valid manifest stops the search (no parallel triple fetch,
+    // no no-cache header defeating the bucket).
     final bucket = DateTime.now().millisecondsSinceEpoch ~/ 300000;
-    final results = await Future.wait(
-      _manifestUrls.map((base) async {
-        try {
-          final response = await http
-              .get(
-                Uri.parse('$base?t=$bucket'),
-                headers: const {
-                  'Accept': 'application/json',
-                  'Cache-Control': 'no-cache',
-                },
-              )
-              .timeout(timeout);
-          if (response.statusCode < 200 || response.statusCode >= 300) {
-            return null;
-          }
-          final decoded = jsonDecode(response.body);
-          if (decoded is! Map) return null;
-          final candidate = Map<String, dynamic>.from(decoded);
-          if (viewerReleaseAbiMismatch(candidate)) _sawAbiMismatch = true;
-          return validViewerRelease(candidate) ? candidate : null;
-        } catch (_) {
-          return null;
+    var abiMismatch = false;
+    Map<String, dynamic>? best;
+    var bestBuild = -1;
+    // V2-32: check every mirror and keep the highest build_number; a
+    // stale first mirror must not hide a newer release.
+    for (final base in _manifestUrls) {
+      try {
+        final response = await http
+            .get(
+              Uri.parse('$base?t=$bucket'),
+              headers: const {'Accept': 'application/json'},
+            )
+            .timeout(timeout);
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          continue;
         }
-      }),
-    );
-    Map<String, dynamic>? newest;
-    var newestBuild = -1;
-    for (final candidate in results) {
-      if (candidate == null) continue;
-      final build =
-          int.tryParse(candidate['build_number']?.toString() ?? '') ?? 0;
-      if (build > newestBuild) {
-        newestBuild = build;
-        newest = candidate;
+        final decoded = jsonDecode(response.body);
+        if (decoded is! Map) continue;
+        final candidate = Map<String, dynamic>.from(decoded);
+        if (viewerReleaseAbiMismatch(candidate)) abiMismatch = true;
+        if (validViewerRelease(candidate)) {
+          final build =
+              int.tryParse(candidate['build_number']?.toString() ?? '') ?? 0;
+          if (build > bestBuild) {
+            best = candidate;
+            bestBuild = build;
+          }
+        }
+      } catch (error, stack) {
+        logCaughtError('app_update_service', error, stack);
+        continue;
       }
     }
-    return newest;
+    return (manifest: best, abiMismatch: abiMismatch);
   }
 
   static Future<void> check(BuildContext context, {bool force = false}) async {
@@ -235,8 +258,8 @@ class AppUpdateService {
     try {
       final info = await PackageInfo.fromPlatform();
       final currentBuild = int.tryParse(info.buildNumber) ?? 0;
-      _sawAbiMismatch = false;
-      final data = await _fetchNewestManifest();
+      final fetched = await _fetchNewestManifest();
+      final data = fetched.manifest;
       // Only a completed manifest fetch starts the 6h throttle; a failed
       // check (offline) may retry on the next resume.
       if (data != null) _lastCheckAt = DateTime.now();
@@ -250,7 +273,7 @@ class AppUpdateService {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                _sawAbiMismatch
+                fetched.abiMismatch
                     ? viewerText(
                         context,
                         'The latest update does not support this phone\u2019s CPU.',
@@ -266,6 +289,20 @@ class AppUpdateService {
 
       final latestBuild =
           int.tryParse(data['build_number']?.toString() ?? '') ?? 0;
+      // V-25: cache the manifest release notes for What's New even when
+      // already on the latest build (previously a hardcoded stale list).
+      final manifestNotes =
+          sanitiseReleaseNotes(data['notes']?.toString() ?? '');
+      if (manifestNotes.isNotEmpty) {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(whatsNewNotesPrefsKey, manifestNotes);
+          await prefs.setString(whatsNewVersionPrefsKey,
+              data['version_name']?.toString().trim() ?? '');
+        } catch (error, stack) {
+          logCaughtError('whats new notes cache', error, stack);
+        }
+      }
       if (latestBuild <= currentBuild && !force) return;
 
       final version = data['version_name']?.toString().trim().isNotEmpty == true
@@ -302,6 +339,20 @@ class AppUpdateService {
         return;
       }
       if (!context.mounted) return;
+      // V-29: per-version Later snooze (24h), mandatory/force bypass.
+      if (!force && !mandatory && latestBuild > currentBuild) {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          final snoozedBuild = prefs.getInt('nca_update_snooze_build');
+          final snoozedUntil = prefs.getInt('nca_update_snooze_until_ms') ?? 0;
+          if (snoozedBuild == latestBuild &&
+              DateTime.now().millisecondsSinceEpoch < snoozedUntil) {
+            return;
+          }
+        } catch (error, stack) {
+          logCaughtError('update snooze read', error, stack);
+        }
+      }
 
       await AnalyticsService.capture(
         'update available',
@@ -314,7 +365,11 @@ class AppUpdateService {
         },
       );
 
-      await showDialog<void>(
+      // V3-8: mandatory loop — cancel/fail returns to this dialog;
+      // Save/Share are not offered for mandatory updates.
+      while (true) {
+        ApkAction? chosen;
+        await showDialog<void>(
         context: context,
         barrierDismissible: !mandatory,
         builder: (dialogContext) => PopScope(
@@ -348,15 +403,28 @@ class AppUpdateService {
           actions: [
             if (!mandatory)
               TextButton(
-                onPressed: () => Navigator.pop(dialogContext),
+                onPressed: () async {
+                  try {
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.setInt('nca_update_snooze_build', latestBuild);
+                    await prefs.setInt(
+                        'nca_update_snooze_until_ms',
+                        DateTime.now()
+                            .add(const Duration(hours: 24))
+                            .millisecondsSinceEpoch);
+                  } catch (error, stack) {
+                    logCaughtError('update snooze save', error, stack);
+                  }
+                  if (dialogContext.mounted) Navigator.pop(dialogContext);
+                },
                 child: Text(viewerText(dialogContext, 'Later', 'နောက်မှ')),
               ),
-            // Save/Share are secondary: one overflow menu, plain labels.
+            if (!mandatory)
             PopupMenuButton<ApkAction>(
               tooltip: viewerText(dialogContext, 'More options', 'နောက်ထပ်'),
               onSelected: (action) {
+                chosen = action;
                 Navigator.pop(dialogContext);
-                _download(context, apkUrl, apkSha256, action: action);
               },
               itemBuilder: (_) => [
                 PopupMenuItem(
@@ -381,8 +449,8 @@ class AppUpdateService {
                       'version': version,
                     },
                   );
+                  chosen = ApkAction.install;
                   Navigator.pop(dialogContext);
-                  _download(context, apkUrl, apkSha256);
                 },
                 icon: const Icon(Icons.download_rounded),
                 label: Text(viewerText(dialogContext, 'Update now', 'အခု update လုပ်မယ်')),
@@ -390,8 +458,14 @@ class AppUpdateService {
           ],
           ),
         ),
-      );
-    } catch (_) {
+        );
+        if (chosen == null || !context.mounted) break;
+        final installed =
+            await _download(context, apkUrl, apkSha256, action: chosen!);
+        if (!mandatory || installed) break;
+      }
+    } catch (error, stack) {
+      logCaughtError('app_update_service', error, stack);
       await AnalyticsService.capture(
         'update check failed',
         properties: {'manual': force, 'reason': 'unexpected_error'},
@@ -406,13 +480,13 @@ class AppUpdateService {
     }
   }
 
-  static Future<void> _download(
+  static Future<bool> _download(
     BuildContext context,
     String apkUrl,
     String apkSha256, {
     ApkAction action = ApkAction.install,
   }) async {
-    if (_downloading || !context.mounted) return;
+    if (_downloading || !context.mounted) return false;
     _downloading = true;
     final progress = ValueNotifier<double>(0);
     final cancellation = ApkDownloadCancellation();
@@ -470,31 +544,32 @@ class AppUpdateService {
         'update download completed',
         properties: {'sha256_verified': true},
       );
+      return true;
     } on ApkDownloadCancelled {
       await AnalyticsService.capture('update download cancelled');
     } catch (error) {
       final cause = error.toString().toLowerCase();
-      final (reason, message) = switch (cause) {
+      final (reason, messageEn, messageMy) = switch (cause) {
         _ when cause.contains('abi_mismatch') => (
-            'abi_mismatch', 'This APK does not support your phone’s CPU architecture.'),
+            'abi_mismatch', 'This APK does not support your phone’s CPU architecture.', 'ဒီ APK က ဒီဖုန်း CPU နှင့် မကိုက်ပါ။'),
         _ when cause.contains('signature_mismatch') => (
-            'signature_mismatch', 'This APK is signed differently from the installed NCA app. Download the official NCA update.'),
+            'signature_mismatch', 'This APK is signed differently from the installed NCA app. Download the official NCA update.', 'ဒီ APK လက်မှတ် မတူပါ။ တရားဝင် NCA update ကို ဒေါင်းလုဒ်လုပ်ပါ။'),
         _ when cause.contains('package_mismatch') => (
-            'package_mismatch', 'This update is for a different app. Download the NCA Viewer update.'),
+            'package_mismatch', 'This update is for a different app. Download the NCA Viewer update.', 'ဒီ update က အခြား app အတွက်ဖြစ်သည်။ NCA Viewer update ကို ဒေါင်းလုဒ်လုပ်ပါ။'),
         _ when cause.contains('unsupported_android') => (
-            'unsupported_android', 'This update requires a newer Android version.'),
+            'unsupported_android', 'This update requires a newer Android version.', 'ဒီ update အတွက် Android version အသစ် လိုသည်။'),
         _ when cause.contains('sha-256') || cause.contains('verified') => (
-            'sha256_verification_failed', 'APK verification failed. Download it again.'),
+            'sha256_verification_failed', 'APK verification failed. Download it again.', 'APK အတည်ပြုမှု မအောင်မြင်ပါ။ ပြန်ဒေါင်းလုဒ်လုပ်ပါ။'),
         _ when cause.contains('incomplete') || cause.contains('empty') => (
-            'incomplete_download', 'APK download was incomplete. Tap Retry to download it again.'),
+            'incomplete_download', 'APK download was incomplete. Tap Retry to download it again.', 'APK ဒေါင်းလုဒ် မပြည့်စုံပါ။ Retry နှိပ်ပြီး ပြန်ဒေါင်းပါ။'),
         _ when cause.contains('installer') => (
-            'installer_unavailable', 'Android could not open the installer. Check permission to install apps from this source.'),
-        _ => ('download_failed', 'Update download failed. Check your connection and try again.'),
+            'installer_unavailable', 'Android could not open the installer. Check permission to install apps from this source.', 'Android installer ဖွင့်မရပါ။ app install ခွင့်ပြုချက် စစ်ပါ။'),
+        _ => ('download_failed', 'Update download failed. Check your connection and try again.', 'Update ဒေါင်းလုဒ် မအောင်မြင်ပါ။ အင်တာနက် စစ်ပြီး ပြန်စမ်းပါ။'),
       };
       await AnalyticsService.capture('update download failed', properties: {'reason': reason});
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(message),
+          content: Text(viewerText(context, messageEn, messageMy)),
           action: SnackBarAction(label: viewerText(context, 'Retry', 'ပြန်စမ်းမယ်'), onPressed: () => check(context, force: true)),
         ));
       }
@@ -504,5 +579,6 @@ class AppUpdateService {
       progress.dispose();
       _downloading = false;
     }
+    return false;
   }
 }

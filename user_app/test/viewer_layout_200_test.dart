@@ -79,7 +79,6 @@ void main() {
             leagues: const ['Premier League'],
             league: null,
             visibleCount: 3,
-            showStreamRoomFilter: true,
             onQueryChanged: (_) {},
             onTodayChanged: (_) {},
             onLeagueChanged: (_) {},

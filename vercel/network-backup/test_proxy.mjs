@@ -156,14 +156,15 @@ test('Admin authorization stays with the original Worker and unsupported proxy t
 });
 
 test('TV schedule metadata forwards through Vercel without requiring VPN access to the client Worker', async () => {
+  const today = new Date().toISOString().slice(0, 10);
   await withFetch(async (url, init) => {
-    assert.equal(String(url), worker + '/tv-schedule?date=2026-11-01&days=8');
+    assert.equal(String(url), worker + '/tv-schedule'); // defaults stripped
     assert.equal(init.method, 'GET');
     assert.equal(init.headers.has('Authorization'), false);
     return Response.json({ channels: [], channel_count: 0 });
   }, async () => {
     const response = await proxy(new Request(origin +
-      '/tv-schedule?date=2026-11-01&days=8'));
+      '/tv-schedule?date=' + today + '&days=8'));
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { channels: [], channel_count: 0 });
   });
@@ -269,11 +270,17 @@ test('The header timeout does not cut a healthy continuous media stream after 20
     return new Response(new ReadableStream({ start(controller) { stream = controller; } }), { headers: { 'Content-Type': 'video/x-flv' } });
   }, async () => {
     const response = await proxy(new Request(origin + '/p/test-token/video.flv'));
-    t.mock.timers.tick(30000);
+    // W3-14: a healthy stream keeps making progress, which re-arms the
+    // 30s idle bound; only a stalled/slow-trickle body is cut.
+    t.mock.timers.tick(25000);
     assert.equal(signal.aborted, false);
+    const reading = response.arrayBuffer();
     stream.enqueue(Uint8Array.from([70, 76, 86]));
+    await Promise.resolve();
+    t.mock.timers.tick(25000);
+    assert.equal(signal.aborted, false);
     stream.close();
-    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), Uint8Array.from([70, 76, 86]));
+    assert.deepEqual(new Uint8Array(await reading), Uint8Array.from([70, 76, 86]));
   });
 });
 
@@ -307,9 +314,14 @@ test('Metadata body stalls time out and public service probes cannot claim an OA
   }), { headers: { 'Content-Type': 'application/json' } }), async () => {
     const pending = proxy(new Request(origin + '/matches'));
     await new Promise(resolve => setImmediate(resolve));
-    t.mock.timers.tick(20000);
+    // W3-15: headers return immediately (no first-chunk await); a stalled
+    // body then fails the stream on the idle timeout instead of a 504.
     const response = await pending;
-    assert.equal(response.status, 504);
+    assert.equal(response.status, 200);
+    const reading = response.text();
+    const rejection = assert.rejects(reading);
+    t.mock.timers.tick(30000);
+    await rejection;
     assert.equal(JSON.stringify(logged).includes('fixture-token'), false);
   });
   const targets = [];
@@ -322,7 +334,9 @@ test('Metadata body stalls time out and public service probes cannot claim an OA
     assert.equal(result.scope, 'service-reachability-via-vercel');
     // W-33: irrelevant PostHog/Google Drive probes are gone.
     assert.equal(result.results.some(row => row.service === 'google-drive'), false);
-    assert.equal(targets.length, 3);
+    // W-16: web-entry + lite + admin mirror are probed too (HEAD).
+    assert.equal(targets.length, 5);
+    assert.ok(result.results.some(row => row.service === 'vercel-relay' && row.self));
     assert.equal(JSON.stringify(result).includes('connected'), false);
   });
 });
@@ -507,4 +521,212 @@ test('W-36 channel logo HEAD/OPTIONS and negative cache', async () => {
   const missing = await logoHead(new Request(origin + '/api/channel-logo?id=bad'));
   assert.equal(missing.status, 404);
   assert.match(missing.headers.get('Vercel-CDN-Cache-Control'), /s-maxage=300/);
+});
+
+test('W3-13 empty client IP is bounded, not fail-open', async () => {
+  let calls = 0;
+  await withFetch(async () => { calls++; return Response.json({ ok: true }); },
+    async () => {
+      let limited = 0;
+      // service-health cap is 10/min/IP; the shared no-IP bucket is x8.
+      for (let i = 0; i < 90; i++) {
+        const response = await proxy(new Request(origin + '/service-health'));
+        if (response.status === 429) limited++;
+        await response.body?.cancel();
+      }
+      assert.ok(limited > 0, 'no-IP requests must eventually rate-limit');
+    });
+});
+
+test('#76 aggregate /p/ byte budget bounds one token+IP per minute', async () => {
+  process.env.RELAY_MEDIA_BYTES_PER_MINUTE = '2048';
+  try {
+    await withFetch(async () => new Response(new Uint8Array(1500),
+      { headers: { 'Content-Type': 'video/mp2t' } }), async () => {
+      const url = origin + '/p/bytebudgettoken123456/segment.ts';
+      const first = await proxy(new Request(url,
+        { headers: { 'x-real-ip': '203.0.113.55' } }));
+      assert.equal(first.status, 200);
+      await first.arrayBuffer();
+      const second = await proxy(new Request(url,
+        { headers: { 'x-real-ip': '203.0.113.55' } }));
+      // Second response starts (budget not yet exhausted) but its
+      // stream errors once the aggregate cap is crossed.
+      await assert.rejects(second.arrayBuffer());
+      const third = await proxy(new Request(url,
+        { headers: { 'x-real-ip': '203.0.113.55' } }));
+      assert.equal(third.status, 429, 'exhausted budget refused pre-fetch');
+      await third.body?.cancel();
+    });
+  } finally { delete process.env.RELAY_MEDIA_BYTES_PER_MINUTE; }
+});
+
+test('#76 empty-IP credentialed bucket uses the small multiplier', async () => {
+  await withFetch(async () => Response.json({ ok: true }), async () => {
+    let limited = 0;
+    // relay-auth cap 48/min; no-IP credentialed multiplier is x2=96,
+    // not the public x8=384.
+    for (let i = 0; i < 110; i++) {
+      const response = await proxy(new Request(origin + '/auth/v1/otp',
+        { method: 'POST', body: '{}' }));
+      if (response.status === 429) limited++;
+      await response.body?.cancel();
+    }
+    assert.ok(limited > 0, 'no-IP auth must limit at the small bucket');
+  });
+});
+
+test('W-1/W-6/W-13/W2-7 middleware direct proxy, logo XOR, encoding', async () => {
+  const { default: middleware } = await import('./middleware.js');
+  const direct = middleware(new Request(
+    origin + '/api/proxy?route=matches&x=random'));
+  assert.equal(direct.status, 308);
+  assert.equal(direct.headers.get('location'), origin + '/matches?x=random');
+  const clearkey = middleware(new Request(
+    origin + '/api/proxy?route=p%2Ftok123%2Fclearkey',
+    { method: 'POST', body: '{}' }));
+  assert.equal(clearkey.headers.get('location'), origin + '/p/tok123/clearkey');
+  assert.equal(middleware(new Request(
+    origin + '/api/proxy?route=evil/path')).status, 404);
+  assert.equal(middleware(new Request(origin + '/api/proxy')).status, 404);
+  const logo = middleware(new Request(origin +
+    '/api/channel-logo?team=2964&id=123e4567-e89b-12d3-a456-426614174000&url=https://x.example/a.png&v=abcdef0123456789abcdef01'));
+  assert.equal(logo.headers.get('location'),
+    origin + '/api/channel-logo?team=2964');
+  const encoded = middleware(new Request(
+    origin + '/highlights?query=arsenal%20fc'));
+  assert.equal(encoded.headers.get('location'),
+    origin + '/highlights?query=arsenal+fc');
+  const redirect = middleware(new Request(origin + '/matches?junk=1'));
+  const maxAge = Number(/max-age=(\d+)/.exec(
+    redirect.headers.get('cache-control'))[1]);
+  assert.ok(maxAge >= 1 && maxAge <= 3600, 'redirect cache bounded (W2-7)');
+});
+
+test('W2-1/W-10/W2-8/W2-9/W2-10/W2-12 proxy cache and date rules', async () => {
+  const seen = [];
+  await withFetch(async (url) => {
+    seen.push(String(url));
+    return Response.json({ ok: true },
+      { headers: { ETag: '"abc"' } });
+  }, async () => {
+    const future = new Date(Date.now() + 5 * 86400000)
+      .toISOString().slice(0, 10);
+    const guide = await proxy(new Request(
+      origin + '/tv-schedule?date=' + future,
+      { headers: { 'x-real-ip': '203.0.113.201' } }));
+    assert.equal(guide.status, 200);
+    await guide.body.cancel();
+    assert.ok(seen[0].includes('date=' + future),
+      'future guide date kept (W2-1)');
+    const noCache = await proxy(new Request(origin + '/matches', {
+      headers: { 'x-real-ip': '203.0.113.202',
+        'Cache-Control': 'no-cache' } }));
+    assert.doesNotMatch(noCache.headers.get('cache-control') || '',
+      /public/, 'no-cache must not get public cache headers (W-10)');
+    await noCache.body.cancel();
+    const ranged = await proxy(new Request(origin + '/matches', {
+      headers: { 'x-real-ip': '203.0.113.203', Range: 'bytes=0-9' } }));
+    assert.doesNotMatch(ranged.headers.get('cache-control') || '',
+      /public/, 'Range response not shared-cached (W2-8)');
+    assert.equal(ranged.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(ranged.headers.get('content-security-policy'), /sandbox/);
+    await ranged.body.cancel();
+    for (const path of ['/highlights?refresh=1', '/highlights?query=arsenal']) {
+      const response = await proxy(new Request(origin + path,
+        { headers: { 'x-real-ip': '203.0.113.204' } }));
+      assert.doesNotMatch(response.headers.get('cache-control') || '',
+        /public/, path + ' not CDN-cached (W2-10)');
+      await response.body.cancel();
+    }
+  });
+  await withFetch(async () => new Response(null,
+    { status: 304, headers: { ETag: '"abc"' } }), async () => {
+    const response = await proxy(new Request(origin + '/matches',
+      { headers: { 'x-real-ip': '203.0.113.205',
+        'If-None-Match': '"abc"' } }));
+    assert.equal(response.status, 304);
+    assert.match(response.headers.get('cache-control') || '', /public/,
+      '304 keeps cache headers (W2-9)');
+  });
+});
+
+test('W2-4/W2-11 reports cap and duplicate grant_type', async () => {
+  let calls = 0;
+  await withFetch(async () => { calls++; return Response.json({ ok: true }); },
+    async () => {
+      let limited = 0;
+      for (let i = 0; i < 25; i++) {
+        const response = await proxy(new Request(origin + '/reports', {
+          method: 'POST', body: '{}',
+          headers: { 'x-real-ip': '203.0.113.210',
+            'Content-Type': 'application/json' } }));
+        if (response.status === 429) limited++;
+        await response.body?.cancel();
+      }
+      assert.ok(limited >= 5, 'reports capped at 20/min (W2-4)');
+      const dup = await proxy(new Request(
+        origin + '/auth/v1/token?grant_type=password&grant_type=refresh_token',
+        { method: 'POST', body: '{}',
+          headers: { 'x-real-ip': '203.0.113.211' } }));
+      assert.equal(dup.status, 400);
+    });
+});
+
+test('W2-2 IPv6 :: is a real identity, not the empty-IP bucket', async () => {
+  await withFetch(async () => Response.json({ ok: true }), async () => {
+    let limited = 0;
+    for (let i = 0; i < 15; i++) {
+      const response = await proxy(new Request(origin + '/service-health',
+        { headers: { 'x-real-ip': '::' } }));
+      if (response.status === 429) limited++;
+      await response.body?.cancel();
+    }
+    assert.ok(limited > 0, ':: hits the normal 10/min cap, not x8');
+  });
+});
+
+test('W2-15 manifest origin spelling variants rewrite to relay', async () => {
+  await withFetch(async () => new Response(
+    '#EXTM3U\nHTTPS://FOOTBALL-API.NYEINCHANAUNG.US.CI:443/p/tok/a.ts\n' +
+    'https://football-api.nyeinchanaung.ccwu.cc./p/tok/b.ts\n',
+    { headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } }),
+  async () => {
+    const response = await proxy(new Request(origin + '/p/tok/index.m3u8',
+      { headers: { 'x-real-ip': '203.0.113.220' } }));
+    const text = await response.text();
+    assert.ok(text.includes(origin + '/p/tok/a.ts'), text);
+    assert.ok(text.includes(origin + '/p/tok/b.ts'), text);
+  });
+});
+
+test('W2-16/W2-17 logo magic, length and dimension caps', async () => {
+  const { GET: logoGet } = await import('./api/channel-logo.js');
+  await withFetch(async () => new Response('<html>not an image</html>####',
+    { headers: { 'Content-Type': 'image/png' } }), async () => {
+    const response = await logoGet(new Request(
+      origin + '/api/channel-logo?team=2964',
+      { headers: { 'x-real-ip': '203.0.113.230' } }));
+    await assert.rejects(response.arrayBuffer());
+  });
+  await withFetch(async () => new Response(
+    Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'),
+    { headers: { 'Content-Type': 'image/png',
+      'Content-Length': String(600 * 1024) } }), async () => {
+    const response = await logoGet(new Request(
+      origin + '/api/channel-logo?team=2964',
+      { headers: { 'x-real-ip': '203.0.113.231' } }));
+    assert.equal(response.status, 502);
+  });
+  const huge = Buffer.alloc(33);
+  Buffer.from('89504e470d0a1a0a', 'hex').copy(huge);
+  huge.writeUInt32BE(2000, 16); huge.writeUInt32BE(10, 20);
+  await withFetch(async () => new Response(huge,
+    { headers: { 'Content-Type': 'image/png' } }), async () => {
+    const response = await logoGet(new Request(origin +
+      '/api/channel-logo?url=' +
+      encodeURIComponent('https://images.fotmob.com/image_resources/logo/teamlogo/1.png'),
+      { headers: { 'x-real-ip': '203.0.113.232' } }));
+    assert.equal(response.status, 502, 'dimension cap (W2-16)');
+  });
 });

@@ -13,7 +13,10 @@ class ProfileTests(unittest.TestCase):
      # A-28: the publishable key lives in network_endpoints.dart.
      endpoints=(Path(tmp)/name/app/'lib/network_endpoints.dart').read_text()
      self.assertNotIn('woggzixprvyjnfjzsglz',endpoints)
-     self.assertIn(f'sb_publishable_placeholder_{name}',endpoints)
+     # Shared literals moved to nca_shared (#39); key must be transformed there.
+     shared=(Path(tmp)/name/'packages/nca_shared/lib/network_endpoints.dart').read_text()
+     self.assertNotIn('woggzixprvyjnfjzsglz',shared)
+     self.assertIn(f'sb_publishable_placeholder_{name}',shared)
     home=(Path(tmp)/name/'user_app/lib/telegram_links.dart').read_text()
     self.assertNotIn('NyeinCHANAUNG7',home);self.assertIn(f'Demo{name.upper()}TVSupport',home)
     identity=(Path(tmp)/name/'admin_app/lib/services/admin_identity.dart').read_text()
@@ -42,7 +45,7 @@ class ProfileTests(unittest.TestCase):
    for name,color in (('a','2878D0'),('b','C04080')):
     theme=(Path(tmp)/name/'user_app/lib/app_theme.dart').read_text()
     self.assertIn('Color(0xFF'+color+')',theme)
-    for original in ('0xFF22D67B','0xFF0F9D58','0xFF35E58D','0xFF27C77D','0xFF19BFA2'):
+    for original in ('0xFF22D67B','0xFF0F9D58','0xFF35E58D','0xFF27C77D','0xFF19BFA2','0xFF0B6B45','0xFF2EE59D'):
      self.assertNotIn('Color('+original+')',theme)
  def test_production_alias_and_unknown_field_rejected(self):
   p=json.loads((ROOT/'customer_profiles/demo-a.json').read_text())
@@ -59,9 +62,13 @@ class ProfileTests(unittest.TestCase):
    profile=Path(tmp)/'profile.json'
    for logo in [str(ROOT/'customer_profiles/assets/demo-a.png'),'customer_profiles/../customer_profiles/assets/demo-a.png']:
     p['logo_png']=logo;profile.write_text(json.dumps(p))
-    with self.assertRaises(ValueError):load_profile(profile)
+    with self.assertRaises(ValueError):
+     load_profile(profile)
  def test_binary_scan_rejects_production_markers_and_unknown_types(self):
-  with self.assertRaises(ValueError):scan_binary('icon.png',b'\x89PNG woggzixprvyjnfjzsglz')
-  with self.assertRaises(ValueError):scan_binary('payload.bin',b'\x00\x01')
+  with self.assertRaises(ValueError):
+    scan_binary('icon.png',b'\x89PNG woggzixprvyjnfjzsglz')
+  with self.assertRaises(ValueError):
+    scan_binary('payload.bin',b'\x00\x01')
   scan_binary('icon.png',b'\x89PNG clean')
-if __name__=='__main__':unittest.main()
+if __name__=='__main__':
+ unittest.main()

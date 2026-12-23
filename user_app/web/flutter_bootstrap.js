@@ -18,6 +18,14 @@ if (version) {
 
 try {
   Promise.resolve(_flutter.loader.load({
+    // W3-16: the stamp step renames canvaskit/ to canvaskit-<build>/ so
+    // the engine files are build-addressed and immutable-cacheable
+    // instead of an unstamped mixed-version risk. Unstamped local runs
+    // keep the default canvaskit/ directory.
+    config: version ? {
+      canvasKitBaseUrl: new URL('canvaskit-' + version + '/',
+        document.baseURI).href,
+    } : {},
     onEntrypointLoaded: async (engineInitializer) => {
       try {
         const appRunner = await engineInitializer.initializeEngine();

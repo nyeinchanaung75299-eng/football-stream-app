@@ -1,4 +1,5 @@
 import '../services/admin_identity.dart';
+import '../services/error_logging.dart';
 import '../widgets/admin_feedback.dart';
 import 'dart:async';
 
@@ -29,6 +30,8 @@ class _LoginPageState extends State<LoginPage> {
   String? passwordError;
   bool _slowSignIn = false;
   int _generation = 0;
+  int _cancelledGeneration = -1;
+  bool _resetting = false;
 
   @override
   void dispose() {
@@ -57,19 +60,23 @@ class _LoginPageState extends State<LoginPage> {
     });
     final watch = Stopwatch()..start();
     final slow = Timer(const Duration(seconds: 8), () {
-      if (mounted) setState(() => _slowSignIn = true);
+      if (mounted && generation == _generation) {
+        setState(() => _slowSignIn = true);
+      }
     });
     final route = Uri.tryParse(selectedBackend ?? '')?.host;
     unawaited(AnalyticsService.capture('admin login attempted'));
     try {
-      await AdminIdentity.signIn(address, secret)
-          // Allow the Auth relay to finish waiting on Supabase.
-          .timeout(const Duration(seconds: 45));
-      if (generation != _generation) {
-        // Cancelled while signing in: do not suddenly enter Dashboard.
-        await AdminIdentity.signOut();
-        return;
-      }
+      final signInFuture = AdminIdentity.signIn(address, secret);
+      // A3-5: late success after cancel/timeout signs out ONLY if no newer
+      // attempt has started (never kill a newer session).
+      unawaited(signInFuture.then((_) async {
+        if (_cancelledGeneration == generation && _generation == generation + 1) {
+          await AdminIdentity.signOut();
+        }
+      }, onError: (_) {}));
+      await signInFuture.timeout(const Duration(seconds: 45));
+      if (generation != _generation) return;
       password.clear();
       unawaited(
         AnalyticsService.capture(
@@ -82,7 +89,21 @@ class _LoginPageState extends State<LoginPage> {
         ),
       );
     } catch (error) {
-      if (generation != _generation) return;
+      if (error is TimeoutException && generation == _generation) {
+        // Deterministic: timed-out attempt is cancelled; late success is
+        // signed out by the handler above unless a newer attempt started.
+        _cancelledGeneration = generation;
+        _generation++;
+      }
+      if (generation != _generation) {
+        // A2-32: cancelled/superseded attempt must not touch UI state
+        // owned by a newer attempt. Timeout message only when this
+        // attempt itself timed out (generation was just bumped above).
+        if (error is TimeoutException && mounted && !loading) {
+          setState(() => signInError = 'Sign-in timed out. Try again.');
+        }
+        return;
+      }
       password.clear();
       final issue = classifySignInError(error);
       final status = adminAuthHttpStatus(error);
@@ -261,7 +282,7 @@ class _LoginPageState extends State<LoginPage> {
                                 widget.connecting
                                     ? 'Please wait…'
                                     : loading
-                                    ? 'SIGNING IN...'
+                                    ? 'Signing in…'
                                     : signInError == null
                                     ? 'Sign in'
                                     : 'Try again',
@@ -271,6 +292,7 @@ class _LoginPageState extends State<LoginPage> {
                           if (loading)
                             TextButton(
                               onPressed: () => setState(() {
+                                _cancelledGeneration = _generation;
                                 _generation++;
                                 loading = false;
                                 _slowSignIn = false;
@@ -278,7 +300,7 @@ class _LoginPageState extends State<LoginPage> {
                               child: const Text('Cancel sign-in'),
                             ),
                           TextButton(
-                            onPressed: loading || widget.connecting
+                            onPressed: loading || widget.connecting || _resetting
                                 ? null
                                 : () async {
                                     final address = email.text.trim();
@@ -288,6 +310,8 @@ class _LoginPageState extends State<LoginPage> {
                                           'Enter your admin email first.');
                                       return;
                                     }
+                                    // A2-32: one reset request at a time.
+                                    setState(() => _resetting = true);
                                     try {
                                       await AdminIdentity.resetPassword(
                                               address)
@@ -297,10 +321,15 @@ class _LoginPageState extends State<LoginPage> {
                                         setState(() => signInError =
                                             'Password reset email sent. Check your inbox.');
                                       }
-                                    } catch (_) {
+                                    } catch (error, stack) {
+                                      logCaughtError('login page', error, stack);
                                       if (mounted) {
                                         setState(() => signInError =
                                             'Could not send reset email. Try again later.');
+                                      }
+                                    } finally {
+                                      if (mounted) {
+                                        setState(() => _resetting = false);
                                       }
                                     }
                                   },

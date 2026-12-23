@@ -1,6 +1,8 @@
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'error_logging.dart';
+
 String viewerText(BuildContext context, String english, String burmese) =>
     Localizations.localeOf(context).languageCode == 'my' ? burmese : english;
 
@@ -30,7 +32,9 @@ class ViewerLanguageController extends ChangeNotifier {
         _ => null,
       };
       notifyListeners();
-    } catch (_) {}
+    } catch (error, stack) {
+      logCaughtError('viewer language', error, stack);
+    }
   }
 
   Future<void> setChoice(String choice) async {
@@ -44,6 +48,8 @@ class ViewerLanguageController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_key, choice);
-    } catch (_) {}
+    } catch (error, stack) {
+      logCaughtError('viewer language', error, stack);
+    }
   }
 }

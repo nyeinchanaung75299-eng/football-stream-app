@@ -1,9 +1,11 @@
 import 'dart:async';
+import '../services/error_logging.dart';
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../admin_settings.dart';
 import '../analytics_service.dart';
 import '../services/match_paging.dart';
 import '../services/myanmar_time.dart';
@@ -13,6 +15,9 @@ import '../widgets/resilient_logo.dart';
 import '../widgets/admin_feedback.dart';
 import 'admin_activity_page.dart';
 import 'live_links_page.dart';
+
+
+import '../services/admin_improvements.dart';
 
 enum _MatchFilter { all, upcoming, live, finished }
 
@@ -49,11 +54,23 @@ class _EditLivePageState extends State<EditLivePage> {
     super.dispose();
   }
 
-  Future<List<Map<String, dynamic>>> _load() async {
-    final data = await loadAdminMatches(Supabase.instance.client,
-        columns:
-            'id,league,home_team,away_team,home_logo_url,away_logo_url,kickoff_at,sort_order,is_live,is_finished,status_short,is_active,is_featured,publish_state,deleted_at,updated_at,stream_links(count)');
+  Future<List<Map<String, dynamic>>> _load({int? generation}) async {
+    final data = await loadAdminMatches(
+      Supabase.instance.client,
+      columns: 'id,league,home_team,away_team,home_logo_url,away_logo_url,kickoff_at,sort_order,is_live,is_finished,status_short,is_active,is_featured,publish_state,deleted_at,updated_at,stream_links(count)',
+        // A3-24: paint first page while later pages load in background.
+        onFirstPage: (first) {
+        if (mounted &&
+            _allRows == null &&
+              (generation == null || generation == _reloadGeneration)) {
+            setState(() => _allRows = _prepare(first));
+          }
+      },
+    );
+    return _prepare(data);
+  }
 
+  List<Map<String, dynamic>> _prepare(List<Map<String, dynamic>> data) {
     final rows = List<Map<String, dynamic>>.from(data)
         .where((row) => row['deleted_at'] == null)
         .toList();
@@ -64,9 +81,9 @@ class _EditLivePageState extends State<EditLivePage> {
       final bOrder = (b['sort_order'] as num?)?.toInt() ?? 0;
       final byOrder = aOrder.compareTo(bOrder);
       if (byOrder != 0) return byOrder;
-      return '${a['home_team'] ?? ''}'
-          .toLowerCase()
-          .compareTo('${b['home_team'] ?? ''}'.toLowerCase());
+      return '${a['home_team'] ?? ''}'.toLowerCase().compareTo(
+        '${b['home_team'] ?? ''}'.toLowerCase(),
+      );
     });
     return rows;
   }
@@ -81,7 +98,7 @@ class _EditLivePageState extends State<EditLivePage> {
       _loading = _allRows == null;
     });
     try {
-      final rows = await _load();
+      final rows = await _load(generation: generation);
       if (mounted && generation == _reloadGeneration) {
         setState(() {
           _allRows = rows;
@@ -142,23 +159,32 @@ class _EditLivePageState extends State<EditLivePage> {
       );
       if (copyToHighlights == null || !mounted) return;
 
-      final deleted = await Supabase.instance.client.rpc(
+      final deleted = await Supabase.instance.client
+          .rpc(
         copyToHighlights
             ? 'move_live_match_to_highlights'
             : 'permanently_delete_match',
         params: {'p_match_id': id},
-      ).timeout(const Duration(seconds: 15));
+          )
+          .timeout(const Duration(seconds: 15));
       if (deleted is! Map || deleted['deleted'] != true) {
         throw StateError('Match deletion was not confirmed.');
       }
-      unawaited(AnalyticsService.capture('match deleted',
-          properties: {'match_id': id}));
+      unawaited(
+        AnalyticsService.capture('match deleted', properties: {'match_id': id}),
+      );
       _message(
-          copyToHighlights ? 'Match moved to Highlights.' : 'Match deleted.');
+        copyToHighlights ? 'Match moved to Highlights.' : 'Match deleted.',
+      );
       _reload();
-    } catch (_) {
-      unawaited(AnalyticsService.capture('match delete failed',
-          properties: {'match_id': id}));
+    } catch (error, stack) {
+      logCaughtError('edit live page', error, stack);
+      unawaited(
+        AnalyticsService.capture(
+          'match delete failed',
+          properties: {'match_id': id},
+        ),
+      );
       _message('Could not delete the match. Refresh and try again.');
     } finally {
       _deletingMatches.remove(id);
@@ -195,45 +221,56 @@ class _EditLivePageState extends State<EditLivePage> {
     if (confirmed != true || !mounted) return;
 
     try {
-      // Snapshot first so Undo can restore the exact rows (Admin-6/28).
-      final snapshot = await Supabase.instance.client
-          .from('stream_links')
-          .select(
-              'id,match_id,label,resolution,stream_type,stream_url,referer,origin,key_id,key_data,use_webview,webview_url,is_active,sort_order,channel_id,channel_line_id')
-          .eq('match_id', id)
-          .timeout(const Duration(seconds: 12));
-      final savedRows = List<Map<String, dynamic>>.from(snapshot);
+      // A3-3: paginate snapshot (PostgREST 1000-row cap) before delete.
+      final savedRows = <Map<String, dynamic>>[];
+      for (var offset = 0;; offset += 500) {
+        final page = await Supabase.instance.client
+            .from('stream_links')
+            .select(
+              'id,match_id,label,resolution,stream_type,stream_url,referer,origin,key_id,key_data,use_webview,webview_url,is_active,sort_order,channel_id,channel_line_id',
+            )
+            .eq('match_id', id)
+            .order('id')
+            .range(offset, offset + 499)
+            .timeout(const Duration(seconds: 12));
+        savedRows.addAll(List<Map<String, dynamic>>.from(page));
+        if (page.length < 500) break;
+      }
       final deletedRows = await Supabase.instance.client
           .from('stream_links')
           .delete()
           .eq('match_id', id)
           .select('id')
           .timeout(const Duration(seconds: 12));
-      if (deletedRows.length != savedRows.length) {
-        throw StateError('Link deletion was not fully confirmed.');
-      }
-      unawaited(AnalyticsService.capture(
+      // Mismatch (concurrent change): still offer Undo for snapshot rows.
+      final mismatch = deletedRows.length != savedRows.length;
+      unawaited(
+        AnalyticsService.capture(
         'match live links deleted',
         properties: {'match_id': id},
-      ));
+        ),
+      );
       if (mounted) {
         showAdminMessage(
           context,
-          'Live links deleted.',
+          mismatch
+              ? 'Live links deleted (count changed during delete). Undo restores the snapshot.'
+              : 'Live links deleted.',
           actionLabel: savedRows.isEmpty ? null : 'Undo',
           onAction: () async {
             try {
               await Supabase.instance.client
                   .from('stream_links')
-                  .upsert(savedRows,
-                      onConflict: 'id', ignoreDuplicates: true)
+                  .upsert(savedRows, onConflict: 'id', ignoreDuplicates: true)
                   .timeout(const Duration(seconds: 12));
               _message('Live links restored.');
             } catch (error) {
               if (mounted) {
-                showAdminError(context,
+                showAdminError(
+                  context,
                     'Could not restore the links. Add them again manually.',
-                    error);
+                  error,
+                );
               }
             }
             _reload();
@@ -243,8 +280,11 @@ class _EditLivePageState extends State<EditLivePage> {
       _reload();
     } catch (error) {
       if (mounted) {
-        showAdminError(context,
-            'Could not delete live links. Refresh and try again.', error);
+        showAdminError(
+          context,
+          'Could not delete live links. Refresh and try again.',
+          error,
+        );
       }
     }
   }
@@ -262,10 +302,8 @@ class _EditLivePageState extends State<EditLivePage> {
   Future<void> _openLinks(String matchId) async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
-        builder: (_) => LiveLinksPage(
-          initialMatchId: matchId,
-          showUploadForm: false,
-        ),
+        builder: (_) =>
+            LiveLinksPage(initialMatchId: matchId, showUploadForm: false),
       ),
     );
     _reload();
@@ -290,7 +328,9 @@ class _EditLivePageState extends State<EditLivePage> {
             ),
           ],
         ),
-        body: AdminMaxWidth(child: Builder(builder: (context) {
+    body: AdminMaxWidth(
+      child: Builder(
+        builder: (context) {
           if (_allRows == null && _loading) {
             return const Center(child: CircularProgressIndicator());
           }
@@ -307,14 +347,15 @@ class _EditLivePageState extends State<EditLivePage> {
               ? all.length
               : all.where((m) => _matchFilter(m) == filter).length;
           final rows = all.where((match) {
-            if (_filter != _MatchFilter.all &&
-                _matchFilter(match) != _filter) return false;
+            if (_filter != _MatchFilter.all && _matchFilter(match) != _filter)
+              return false;
             final text =
                 "${match['home_team']} ${match['away_team']} ${match['league']}"
                     .toLowerCase();
             return _query.split(RegExp(r'\s+')).every(text.contains);
           }).toList();
-          return Column(children: [
+          return Column(
+            children: [
             if (_refreshing) const LinearProgressIndicator(),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
@@ -342,19 +383,40 @@ class _EditLivePageState extends State<EditLivePage> {
               ),
             ),
             const SizedBox(height: 8),
-            Wrap(spacing: 8, children: [
-              for (final filter in _MatchFilter.values)
-                ChoiceChip(
-                  label: Text('${switch (filter) {
-                    _MatchFilter.all => 'All',
-                    _MatchFilter.upcoming => 'Upcoming',
-                    _MatchFilter.live => 'Live',
-                    _MatchFilter.finished => 'Finished',
-                  }} (${countFor(filter)})'),
-                  selected: _filter == filter,
-                  onSelected: (_) => setState(() => _filter = filter),
-                ),
-            ]),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                children: [
+                  for (final filter in _MatchFilter.values) ...[
+                    Expanded(
+                      child: ChoiceChip(
+                        visualDensity: VisualDensity.compact,
+                        labelPadding: EdgeInsets.zero,
+                        padding: const EdgeInsets.symmetric(horizontal: 2),
+                        label: SizedBox(
+                          width: double.infinity,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              '${switch (filter) {
+                                _MatchFilter.all => 'All',
+                                _MatchFilter.upcoming => 'Upcoming',
+                                _MatchFilter.live => 'Live',
+                                _MatchFilter.finished => 'Finished',
+                              }} (${countFor(filter)})',
+                            ),
+                          ),
+                        ),
+                        selected: _filter == filter,
+                        onSelected: (_) => setState(() => _filter = filter),
+                      ),
+                    ),
+                    if (filter != _MatchFilter.values.last)
+                      const SizedBox(width: 6),
+                  ],
+                ],
+              ),
+            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
               child: Align(
@@ -393,7 +455,8 @@ class _EditLivePageState extends State<EditLivePage> {
                         physics: const AlwaysScrollableScrollPhysics(),
                         padding: const EdgeInsets.fromLTRB(12, 10, 12, 28),
                         itemCount: rows.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 8),
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 8),
                         itemBuilder: (context, index) {
                           final match = rows[index];
                           final id = match['id'].toString();
@@ -408,8 +471,11 @@ class _EditLivePageState extends State<EditLivePage> {
                       ),
               ),
             ),
-          ]);
-        })),
+            ],
+          );
+        },
+      ),
+    ),
       );
 }
 
@@ -431,7 +497,6 @@ class _LiveEditCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final kickoff = myanmarTime(_kickoffOf(match));
     final status = _matchFilter(match);
     final counts = match['stream_links'];
     final linkCount = counts is List && counts.isNotEmpty && counts.first is Map
@@ -460,14 +525,35 @@ class _LiveEditCard extends StatelessWidget {
                     ),
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 2),
-            _StatusPill(label: switch (status) {
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              alignment: WrapAlignment.end,
+              children: [
+                _StatusPill(
+                  label: switch (status) {
               _MatchFilter.finished => 'FINISHED',
               _MatchFilter.live => 'LIVE',
               _ => 'SCHEDULED',
-            }),
+                  },
+                ),
+                // #81: flag stale LIVE for manual review; never auto-end it.
+                if (isStaleLive(
+                  isLive: match['is_live'] == true,
+                  isFinished: adminMatchIsFinished(match),
+                  kickoff: _kickoffOf(match),
+                  now: DateTime.now(),
+                ))
+                  const _StatusPill(label: 'STALE LIVE?'),
+                if ((match['publish_state'] ?? 'published') != 'published')
+                  const _StatusPill(label: 'DRAFT'),
+              ],
+                  ),
+                ),
+              ],
+            ),
             const SizedBox(height: 2),
             Row(
               crossAxisAlignment: CrossAxisAlignment.center,
@@ -480,35 +566,49 @@ class _LiveEditCard extends StatelessWidget {
                 ),
                 SizedBox(
                   width: 92,
-                  child: Column(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: colors.primaryContainer,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          DateFormat('h:mm a', 'en_US').format(kickoff),
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: colors.onPrimaryContainer,
-                            fontWeight: FontWeight.w900,
+                  // A-15: rebuild on zone change and label the zone, so a
+                  // UTC/Device choice never looks like Myanmar time here.
+                  child: ValueListenableBuilder<String>(
+                    valueListenable: AdminSettings.instance.timeZone,
+                    builder: (_, zone, __) {
+                      final kickoff = AdminSettings.displayTimeFor(
+                          zone, _kickoffOf(match));
+                      return Column(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.primaryContainer,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              DateFormat('h:mm a', 'en_US').format(kickoff),
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: colors.onPrimaryContainer,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        DateFormat('dd MMM', 'en_US').format(kickoff),
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
+                          const SizedBox(height: 4),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              DateFormat('dd MMM', 'en_US').format(kickoff) +
+                                  AdminSettings.zoneSuffixFor(zone),
+                              maxLines: 1,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
                   ),
                 ),
                 Expanded(
@@ -520,22 +620,44 @@ class _LiveEditCard extends StatelessWidget {
               ],
             ),
             const Divider(height: 17),
-            Wrap(
-              spacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            Row(
               children: [
-                TextButton.icon(
-                  onPressed: onEditMatch,
-                  icon: const Icon(Icons.edit_outlined),
-                  label: const Text('Edit match'),
+                Expanded(
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                    ),
+                    onPressed: onEditMatch,
+                    icon: const Icon(Icons.edit_outlined, size: 18),
+                    label: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('Edit match', maxLines: 1),
+                    ),
+                  ),
                 ),
-                TextButton.icon(
-                  onPressed: onEditLinks,
-                  icon: const Icon(Icons.link),
-                  label: Text(linkCount == null ? 'Links' : 'Links (' + linkCount.toString() + ')'),
+                Expanded(
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                    ),
+                    onPressed: onEditLinks,
+                    icon: const Icon(Icons.link, size: 18),
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        linkCount == null
+                            ? 'Links'
+                            : 'Links (${linkCount.toString()})',
+                        maxLines: 1,
+                      ),
+                    ),
+                  ),
                 ),
                 PopupMenuButton<bool>(
                   tooltip: 'Remove match or links',
+                  padding: EdgeInsets.zero,
                   onSelected: (match) {
                     if (match) {
                       onDeleteMatch();
@@ -545,7 +667,10 @@ class _LiveEditCard extends StatelessWidget {
                   },
                   itemBuilder: (_) => const [
                     PopupMenuItem(value: true, child: Text('Remove match')),
-                    PopupMenuItem(value: false, child: Text('Delete all links')),
+                    PopupMenuItem(
+                      value: false,
+                      child: Text('Delete all links'),
+                    ),
                   ],
                 ),
               ],
@@ -648,20 +773,24 @@ class _EditMatchPage extends StatefulWidget {
 
 class _EditMatchPageState extends State<_EditMatchPage> {
   final _formExit = FormExitHandle();
-  late final league =
-      TextEditingController(text: '${widget.match['league'] ?? ''}');
-  late final home =
-      TextEditingController(text: '${widget.match['home_team'] ?? ''}');
-  late final away =
-      TextEditingController(text: '${widget.match['away_team'] ?? ''}');
+  late final league = TextEditingController(
+    text: '${widget.match['league'] ?? ''}',
+  );
+  late final home = TextEditingController(
+    text: '${widget.match['home_team'] ?? ''}',
+  );
+  late final away = TextEditingController(
+    text: '${widget.match['away_team'] ?? ''}',
+  );
   late final homeLogo = TextEditingController(
-      text:
-          originalRepositoryLogoUrl('${widget.match['home_logo_url'] ?? ''}'));
+    text: originalRepositoryLogoUrl('${widget.match['home_logo_url'] ?? ''}'),
+  );
   late final awayLogo = TextEditingController(
-      text:
-          originalRepositoryLogoUrl('${widget.match['away_logo_url'] ?? ''}'));
-  late final order =
-      TextEditingController(text: '${widget.match['sort_order'] ?? 0}');
+    text: originalRepositoryLogoUrl('${widget.match['away_logo_url'] ?? ''}'),
+  );
+  late final order = TextEditingController(
+    text: '${widget.match['sort_order'] ?? 0}',
+  );
   late DateTime kickoff = myanmarTime(_kickoffOf(widget.match));
   late bool live = widget.match['is_live'] == true;
   late bool active = widget.match['is_active'] == true;
@@ -725,35 +854,62 @@ class _EditMatchPageState extends State<_EditMatchPage> {
     if (_form.currentState?.validate() != true) return;
     if (DateTime.tryParse('${widget.match['kickoff_at'] ?? ''}') == null &&
         kickoff == myanmarTime(_kickoffOf(widget.match))) {
-      showAdminError(context,
+      showAdminError(
+        context,
           'This match has no valid kickoff time. Pick a date and time first.',
-          StateError('invalid kickoff'));
+        StateError('invalid kickoff'),
+      );
       return;
     }
     if (home.text.trim().toLowerCase() == away.text.trim().toLowerCase()) {
-      showAdminError(context, 'Home and away teams must be different.',
-          StateError('same team'));
+      showAdminError(
+        context,
+        'Home and away teams must be different.',
+        StateError('same team'),
+      );
       return;
     }
     setState(() => saving = true);
     try {
-      var update = Supabase.instance.client.from('matches').update({
-            'league': league.text.trim(),
-            'home_team': home.text.trim(),
-            'away_team': away.text.trim(),
-            'home_logo_url': homeLogo.text.trim().isEmpty
-                ? null
-                : originalRepositoryLogoUrl(homeLogo.text.trim()),
-            'away_logo_url': awayLogo.text.trim().isEmpty
-                ? null
-                : originalRepositoryLogoUrl(awayLogo.text.trim()),
-            'kickoff_at': myanmarWallToUtc(kickoff).toIso8601String(),
-            'sort_order': int.parse(order.text.trim()),
-            'is_featured': featured,
-            'publish_state': published ? 'published' : 'draft',
-            'is_live': live,
-            'is_active': active,
-          }).eq('id', widget.match['id']);
+      // A2-3: null/unknown stored state must not be rewritten by an
+      // unrelated edit. A field is only sent when it held a valid
+      // value or the admin actually changed its switch.
+      final m = widget.match;
+      final payload = <String, dynamic>{
+        'league': league.text.trim(),
+        'home_team': home.text.trim(),
+        'away_team': away.text.trim(),
+        'kickoff_at': myanmarWallToUtc(kickoff).toIso8601String(),
+        if (m['sort_order'] is num || order.text.trim() != '0')
+          'sort_order': int.parse(order.text.trim()),
+        if (m['is_featured'] is bool || featured != (m['is_featured'] != false))
+          'is_featured': featured,
+        if (const {'published', 'draft'}.contains(m['publish_state']) ||
+            published != ((m['publish_state'] ?? 'published') == 'published'))
+          'publish_state': published ? 'published' : 'draft',
+        if (m['is_live'] is bool || live != (m['is_live'] == true))
+          'is_live': live,
+        if (m['is_active'] is bool || active != (m['is_active'] == true))
+          'is_active': active,
+      };
+      // Logo fields: omit when untouched so URL normalisation cannot
+      // rewrite a stored logo the admin never edited.
+      if (homeLogo.text !=
+          originalRepositoryLogoUrl('${m['home_logo_url'] ?? ''}')) {
+        payload['home_logo_url'] = homeLogo.text.trim().isEmpty
+            ? null
+            : originalRepositoryLogoUrl(homeLogo.text.trim());
+      }
+      if (awayLogo.text !=
+          originalRepositoryLogoUrl('${m['away_logo_url'] ?? ''}')) {
+        payload['away_logo_url'] = awayLogo.text.trim().isEmpty
+            ? null
+            : originalRepositoryLogoUrl(awayLogo.text.trim());
+      }
+      var update = Supabase.instance.client
+          .from('matches')
+          .update(payload)
+          .eq('id', widget.match['id']);
       // Optimistic concurrency: refuse to overwrite a newer edit (A-19).
       final expectedUpdatedAt = widget.match['updated_at']?.toString();
       if (expectedUpdatedAt != null && expectedUpdatedAt.isNotEmpty) {
@@ -764,9 +920,11 @@ class _EditMatchPageState extends State<_EditMatchPage> {
           .timeout(const Duration(seconds: 12));
       if (saved.isEmpty) {
         throw StateError(
-            'This match changed on the server. Refresh and edit again.');
+          'This match changed on the server. Refresh and edit again.',
+        );
       }
-      unawaited(AnalyticsService.capture(
+      unawaited(
+        AnalyticsService.capture(
         'match updated',
         properties: {
           'match_id': widget.match['id'].toString(),
@@ -775,12 +933,16 @@ class _EditMatchPageState extends State<_EditMatchPage> {
           'is_live': live,
           'is_active': active,
         },
-      ));
+        ),
+      );
       if (mounted) _formExit.savedPop(context, true);
     } catch (error) {
       if (mounted) {
-        showAdminError(context,
-            'Match update failed. Refresh and try again.', error);
+        showAdminError(
+          context,
+          'Match update failed. Refresh and try again.',
+          error,
+        );
       }
     } finally {
       if (mounted) setState(() => saving = false);
@@ -790,9 +952,7 @@ class _EditMatchPageState extends State<_EditMatchPage> {
   Widget _twoColumns(Widget left, Widget right) => LayoutBuilder(
         builder: (context, constraints) {
           if (constraints.maxWidth < 340) {
-            return Column(
-              children: [left, const SizedBox(height: 10), right],
-            );
+        return Column(children: [left, const SizedBox(height: 10), right]);
           }
           return Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -819,8 +979,11 @@ class _EditMatchPageState extends State<_EditMatchPage> {
               ((widget.match['publish_state'] ?? 'published') == 'published'),
       child: Scaffold(
         appBar: AppBar(title: const Text('Live Edit')),
-        body: AdminMaxWidth(child: SafeArea(
-          child: Form(key: _form, child: SingleChildScrollView(
+      body: AdminMaxWidth(
+        child: SafeArea(
+          child: Form(
+            key: _form,
+            child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
             child: Column(
               children: [
@@ -839,8 +1002,9 @@ class _EditMatchPageState extends State<_EditMatchPage> {
                     validator: (v) => (v ?? '').trim().isEmpty
                         ? 'Enter the home team.'
                         : null,
-                    decoration:
-                        const InputDecoration(labelText: 'Home team *'),
+                      decoration: const InputDecoration(
+                        labelText: 'Home team *',
+                      ),
                   ),
                   TextFormField(
                     controller: away,
@@ -853,8 +1017,9 @@ class _EditMatchPageState extends State<_EditMatchPage> {
                           ? 'Choose a different team.'
                           : null;
                     },
-                    decoration:
-                        const InputDecoration(labelText: 'Away team *'),
+                      decoration: const InputDecoration(
+                        labelText: 'Away team *',
+                      ),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -870,15 +1035,17 @@ class _EditMatchPageState extends State<_EditMatchPage> {
                       if (text.isEmpty) return null;
                       final uri = Uri.tryParse(text);
                       return uri != null &&
-                              (uri.scheme == 'https' || uri.scheme == 'http') &&
+                                (uri.scheme == 'https' ||
+                                    uri.scheme == 'http') &&
                               uri.host.isNotEmpty &&
                               uri.userInfo.isEmpty &&
                               !text.contains(RegExp(r'\s'))
                           ? null
                           : 'Enter an HTTP(S) logo URL.';
                     },
-                    decoration:
-                        const InputDecoration(labelText: 'Home logo URL'),
+                      decoration: const InputDecoration(
+                        labelText: 'Home logo URL',
+                      ),
                   ),
                   TextFormField(
                     controller: awayLogo,
@@ -891,15 +1058,17 @@ class _EditMatchPageState extends State<_EditMatchPage> {
                       if (text.isEmpty) return null;
                       final uri = Uri.tryParse(text);
                       return uri != null &&
-                              (uri.scheme == 'https' || uri.scheme == 'http') &&
+                                (uri.scheme == 'https' ||
+                                    uri.scheme == 'http') &&
                               uri.host.isNotEmpty &&
                               uri.userInfo.isEmpty &&
                               !text.contains(RegExp(r'\s'))
                           ? null
                           : 'Enter an HTTP(S) logo URL.';
                     },
-                    decoration:
-                        const InputDecoration(labelText: 'Away logo URL'),
+                      decoration: const InputDecoration(
+                        labelText: 'Away logo URL',
+                      ),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -912,16 +1081,22 @@ class _EditMatchPageState extends State<_EditMatchPage> {
                   OutlinedButton.icon(
                     onPressed: saving ? null : _pickTime,
                     icon: const Icon(Icons.schedule_rounded),
-                    label: Text(DateFormat('h:mm a', 'en_US').format(kickoff)),
+                      label: Text(
+                        DateFormat('h:mm a', 'en_US').format(kickoff),
+                      ),
                   ),
                 ),
                 const SizedBox(height: 10),
                 const SizedBox(height: 10),
                 _twoColumns(
                   AdminLogoPreview(
-                      controller: homeLogo, label: 'Home logo preview'),
+                      controller: homeLogo,
+                      label: 'Home logo preview',
+                    ),
                   AdminLogoPreview(
-                      controller: awayLogo, label: 'Away logo preview'),
+                      controller: awayLogo,
+                      label: 'Away logo preview',
+                    ),
                 ),
                 const SizedBox(height: 10),
                 TextFormField(
@@ -936,8 +1111,9 @@ class _EditMatchPageState extends State<_EditMatchPage> {
                         ? 'Enter a valid whole number.'
                         : null;
                   },
-                  decoration:
-                      const InputDecoration(labelText: 'Display order *'),
+                    decoration: const InputDecoration(
+                      labelText: 'Display order *',
+                    ),
                 ),
                 const SizedBox(height: 8),
                 _twoColumns(
@@ -993,9 +1169,12 @@ class _EditMatchPageState extends State<_EditMatchPage> {
                 ),
               ],
             ),
-          )),
-        )),
-      ));
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 DateTime _kickoffOf(Map<String, dynamic> match) =>
@@ -1006,7 +1185,8 @@ String _matchSummary(Map<String, dynamic> match) {
   final kickoff = DateTime.tryParse('${match['kickoff_at'] ?? ''}');
   final league = '${match['league'] ?? ''}'.trim();
   final countRows = match['stream_links'];
-  final count = countRows is List && countRows.isNotEmpty && countRows.first is Map
+  final count =
+      countRows is List && countRows.isNotEmpty && countRows.first is Map
       ? (countRows.first as Map)['count']
       : null;
   return [

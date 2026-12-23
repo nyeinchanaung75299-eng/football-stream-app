@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/error_logging.dart';
 import '../services/myanmar_time.dart';
 import '../services/connected_channel_source.dart';
 import 'channels_page.dart';
@@ -30,7 +31,7 @@ class _RepositoryChannelUpdatesPageState extends State<RepositoryChannelUpdatesP
       final result=await source.request('sync');refresh();
       if(mounted)(ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(SnackBar(content:Text(
         '${result['updated_lines']??0} updated • ${result['repaired']??0} published-key repairs • ${result['missing_or_ambiguous']??0} missing/ambiguous')));
-    }catch(_){if(mounted)(ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(content:Text('Source check unavailable. Saved lines were kept.')));}
+    }catch(error,stack){logCaughtError('repository channel updates',error,stack);if(mounted)(ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(content:Text('Source check unavailable. Saved lines were kept.')));}
     finally{if(mounted)setState(()=>working=false);}
   }
   @override

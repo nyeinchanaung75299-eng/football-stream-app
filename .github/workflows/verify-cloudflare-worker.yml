@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "cloudflare/**"
+      - "supabase/functions/_shared/**" # Q2-3 shared imports
       - "scripts/test_web_workers.mjs"
       - "scripts/test_protected_dash_proxy.mjs"
       - "scripts/test_supabase_relay.mjs"
@@ -17,6 +18,10 @@ on:
       - "scripts/test_website_stream_scanner.mjs"
       - "scripts/test_browser_stream_scanner.mjs"
       - ".github/workflows/verify-cloudflare-worker.yml"
+
+concurrency:
+  group: verify-cloudflare-worker-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -32,6 +37,8 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24.22.3"
+          cache: npm
+          cache-dependency-path: cloudflare/public-api/package-lock.json
       - name: Verify source clocks and safe imported-line renewal
         run: node --test scripts/test_imported_source_refresh.mjs scripts/test_fawa_catalog.mjs
 

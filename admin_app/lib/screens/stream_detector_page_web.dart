@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../services/error_logging.dart';
 import '../widgets/admin_feedback.dart';
 
 import 'package:flutter/material.dart';
@@ -234,7 +235,8 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
           const SnackBar(content: Text('Could not open source website.')),
         );
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('stream detector page web', error, stack);
       if (mounted) {
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('Could not open source website.')),
@@ -652,6 +654,9 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                       keyboardType: TextInputType.url,
                       autocorrect: false,
                       enableSuggestions: false,
+                      // A2-31: header edits invalidate the checked result.
+                      onChanged: (_) =>
+                          setState(() => _manualResult = null),
                       decoration: const InputDecoration(
                           labelText: 'Referer (optional)'),
                     ),
@@ -660,6 +665,8 @@ class _StreamDetectorPageState extends State<StreamDetectorPage> {
                       keyboardType: TextInputType.url,
                       autocorrect: false,
                       enableSuggestions: false,
+                      onChanged: (_) =>
+                          setState(() => _manualResult = null),
                       decoration:
                           const InputDecoration(labelText: 'Origin (optional)'),
                     ),

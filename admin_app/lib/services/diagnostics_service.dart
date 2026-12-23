@@ -1,4 +1,5 @@
 import 'admin_identity.dart';
+import '../services/error_logging.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -71,7 +72,8 @@ class DiagnosticsService {
         detail: await action(),
         ms: watch.elapsedMilliseconds,
       );
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('diagnostics service', error, stack);
       // Never copy SDK errors, JWTs, passwords, or protected playback URLs.
       return DiagnosticResult(
         id: id,
@@ -87,16 +89,42 @@ class DiagnosticsService {
 
   static List<DiagnosticResult>? _cached;
   static DateTime? _cachedAt;
+  static String? _cachedKey;
+  static DateTime? get cachedAt => _cachedAt;
+
+  // A2-18: cache is bound to the signed-in admin and selected route,
+  // so an account/VPN switch never reuses another context's results.
+  static String get _cacheKey {
+    String? userId;
+    try {
+      userId = AdminIdentity.userId;
+    } catch (error, stack) {
+      // Supabase/Firebase not initialised (tests, early startup).
+      logCaughtError('diagnostics cache key', error, stack);
+      userId = null;
+    }
+    return '${userId ?? ''}|${selectedBackend ?? ''}';
+  }
+
+  /// Settings > Clear cache: drop the 5-minute diagnostics reuse.
+  static void clearCache() {
+    _cached = null;
+    _cachedAt = null;
+    _cachedKey = null;
+  }
+
+  static bool get hasFreshCache =>
+      _cached != null &&
+      _cachedAt != null &&
+      _cachedKey == _cacheKey &&
+      DateTime.now().difference(_cachedAt!) < const Duration(minutes: 5);
 
   Future<List<DiagnosticResult>> run({
     required void Function(DiagnosticResult) onResult,
     bool force = false,
   }) async {
     // A-06: reuse a run for 5 minutes instead of re-probing every host.
-    if (!force &&
-        _cached != null &&
-        _cachedAt != null &&
-        DateTime.now().difference(_cachedAt!) < const Duration(minutes: 5)) {
+    if (!force && hasFreshCache) {
       for (final result in _cached!) {
         onResult(result);
       }
@@ -109,7 +137,9 @@ class DiagnosticsService {
       for (final base in publicDataApiBases()) {
         try {
           return await _getJson('$base/service-health');
-        } catch (_) {}
+        } catch (error) {
+          debugPrint('[diagnostics] service-health base failed (${error.runtimeType})');
+        }
       }
       throw StateError('service-health unavailable');
     }();
@@ -135,6 +165,17 @@ class DiagnosticsService {
         return 'Admin role and database read OK${host == null || host.isEmpty ? '' : ' via $host'}. Writes are not performed.';
       }),
       _check('vercel', 'Vercel · Backup API', () async {
+        // A3-11: only spend Vercel when CF/independent are unreachable.
+        for (final base in [cloudflarePublicBase, cloudflarePublicBaseAlt, independentPublicBase]) {
+          try {
+            final h = await _getJson('$base/health');
+            if (h is Map && (h['ok'] == true || h['status'] == 'ok')) {
+              return 'Not probed: Cloudflare/independent reachable, Vercel backup kept in reserve.';
+            }
+          } catch (error) {
+            debugPrint('[diagnostics] health base failed (${error.runtimeType})');
+          }
+        }
         final health = await _getJson('$vercelBackupBase/health');
         if (health is! Map || health['ok'] != true) {
           throw const FormatException('Invalid health response');
@@ -149,7 +190,9 @@ class DiagnosticsService {
             feed = await _getJson('$base/matches');
             feedBase = base;
             break;
-          } catch (_) {}
+          } catch (error) {
+            debugPrint('[diagnostics] matches base failed (${error.runtimeType})');
+          }
         }
         if (feedBase == null) throw StateError('matches unavailable');
         final rows =
@@ -201,6 +244,7 @@ class DiagnosticsService {
     }));
     _cached = results;
     _cachedAt = DateTime.now();
+    _cachedKey = _cacheKey;
     return results;
   }
 
@@ -227,7 +271,8 @@ class DiagnosticsService {
             '${date == null ? '' : ' · ${date.toUtc().toIso8601String()}'}.'
             ' A newer build may still be running. This is not a device playback test.',
       );
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('diagnostics service', error, stack);
       return DiagnosticResult(
         id: id,
         title: title,

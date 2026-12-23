@@ -25,6 +25,13 @@ export const VIEWER_BOT_ENV_KEYS = [
   'TG_VIEWER_BOT_USERNAME',
   'TG_VIEWER_WEBHOOK_SECRET',
   'TG_VIEWER_WEBHOOK_SECRET_PREV',
+  'TG_VIEWER_WEBHOOK_SECRET_PREV_EXPIRES_AT',
+  // T3-1: release-manifest verification keys must reach the handler or
+  // signature/cert-pin checks can never enable in production.
+  'NCA_RELEASE_MANIFEST_PUBLIC_KEY',
+  'NCA_EXPECTED_SIGNING_CERT_SHA256',
+  'NCA_MIN_VIEWER_BUILD',
+  'NCA_MIN_ADMIN_BUILD',
 ];
 
 export const ADMIN_BOT_ENV_KEYS = [
@@ -35,9 +42,14 @@ export const ADMIN_BOT_ENV_KEYS = [
   'TG_ADMIN_USER_IDS',
   'TG_ADMIN_WEBHOOK_SECRET',
   'TG_ADMIN_WEBHOOK_SECRET_PREV',
+  'TG_ADMIN_WEBHOOK_SECRET_PREV_EXPIRES_AT',
   // T10 private source-backup storage selection.
   'PROJECT_BACKUP_BUCKET',
   'PROJECT_BACKUP_PRIVATE_ONLY',
+  'NCA_RELEASE_MANIFEST_PUBLIC_KEY',
+  'NCA_EXPECTED_SIGNING_CERT_SHA256',
+  'NCA_MIN_VIEWER_BUILD',
+  'NCA_MIN_ADMIN_BUILD',
 ];
 
 // telegram-connect registers BOTH bots' webhooks, so it legitimately
@@ -53,4 +65,6 @@ export const TELEGRAM_CONNECT_ENV_KEYS = [
   'TG_ADMIN_WEBHOOK_SECRET',
   'TG_VIEWER_BOT_TOKEN',
   'TG_VIEWER_WEBHOOK_SECRET',
+  'TG_VIEWER_BOT_USERNAME',
+  'TG_ADMIN_BOT_USERNAME',
 ];

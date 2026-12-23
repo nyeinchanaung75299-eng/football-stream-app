@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'error_logging.dart';
+import 'image_host_guard.dart';
+import 'viewer_helpers.dart';
+import 'viewer_preferences.dart';
 import 'dart:convert' show utf8;
 import 'dart:typed_data' show BytesBuilder;
-import 'dart:ui';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
@@ -36,21 +39,27 @@ class ViewerNotifications {
       await _preferences.setBool('nca_push_permission_requested', true);
       await FirebaseMessaging.instance.requestPermission();
       await _syncRegistration();
-    } catch (_) {}
+    } catch (error) {
+      debugPrint('[notifications] permission request failed (${error.runtimeType})');
+    }
   }
 
   Future<void> dismissRationale() async {
     rationalePending.value = false;
     try {
       await _preferences.setBool('nca_push_permission_requested', true);
-    } catch (_) {}
+    } catch (error) {
+      debugPrint('[notifications] rationale dismiss persist failed (${error.runtimeType})');
+    }
   }
 
   /// Recovery path after denial: Android notification settings.
   Future<void> openNotificationSettings() async {
     try {
       await _system.invokeMethod<void>('openNotificationSettings');
-    } catch (_) {}
+    } catch (error) {
+      debugPrint('[notifications] open settings failed (${error.runtimeType})');
+    }
   }
   late SharedPreferences _preferences;
   late Future<void> _backend;
@@ -91,7 +100,7 @@ class ViewerNotifications {
           final version = info.version.trim();
           return version.isEmpty ? null : version;
         })
-        .catchError((Object _) => null);
+        .catchError((Object e, StackTrace s) { logCaughtError('app version', e, s); return null; });
     _installationId = _preferences.getString('nca_install_id');
     _installationSecret = _preferences.getString('nca_install_secret');
     if (_installationId == null) {
@@ -151,14 +160,36 @@ class ViewerNotifications {
     if (data != null) _open(data);
   }
 
+  final Set<String> _shownForegroundIds = {};
+
   Future<void> _show(RemoteMessage message) async {
     final notification = message.notification;
     if (notification == null) return;
+    // V2-30: foreground dedupe by campaign/message id.
+    final dedupeId =
+        message.data['campaign_id']?.toString() ?? message.messageId;
+    if (dedupeId != null && !_shownForegroundIds.add(dedupeId)) return;
+    if (_shownForegroundIds.length > 50) {
+      _shownForegroundIds.remove(_shownForegroundIds.first);
+    }
+    // F4#73 quiet hours: suppress foreground alerts at night. (System
+    // tray delivery while the app is killed is OS/FCM-controlled.)
+    final prefs = ViewerPreferences.instance;
+    await prefs.load();
+    if (prefs.quietHours &&
+        inQuietHours(DateTime.now(), prefs.quietStartHour, prefs.quietEndHour)) {
+      return;
+    }
     final id = message.data['campaign_id']?.toString() ?? message.messageId;
     try {
       final image = await _loadImage(
         notification.android?.imageUrl ?? message.data['image_url']?.toString(),
       );
+      // V2-30: recheck quiet hours after the image load.
+      if (prefs.quietHours &&
+          inQuietHours(DateTime.now(), prefs.quietStartHour, prefs.quietEndHour)) {
+        return;
+      }
       await _system.invokeMethod<void>('show', {
         'id': id ?? const Uuid().v4(),
         'title': notification.title ?? 'NCA',
@@ -178,8 +209,11 @@ class ViewerNotifications {
         uri.scheme != 'https' ||
         uri.host.isEmpty ||
         uri.userInfo.isNotEmpty ||
-        _isPrivateHost(uri.host))
+        _isPrivateHost(uri.host)) {
       return null;
+    }
+    // V-21: a public hostname must not resolve to a private address.
+    if (await imageHostResolvesToPrivate(uri.host)) return null;
     final client = http.Client();
     try {
       return await (() async {
@@ -197,32 +231,72 @@ class ViewerNotifications {
         }
         return bytes.takeBytes();
       })().timeout(const Duration(seconds: 4));
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('viewer_notifications', error, stack);
       return null;
     } finally {
       client.close();
     }
   }
 
-  /// V43: notification images come from the campaign payload; never fetch
-  /// loopback/private-network hosts from it. (A full host allowlist needs
-  /// the operator's image host list, which is not in the repo.)
+  /// V43/V-21: notification images come from the campaign payload; never
+  /// fetch loopback/private-network hosts from it, literally or via DNS
+  /// rebinding (image_host_guard). A full host allowlist still needs the
+  /// operator's image host list, which is not in the repo.
   static bool _isPrivateHost(String host) {
-    final h = host.toLowerCase();
-    if (h == 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) {
+    var h = host.toLowerCase().trim();
+    if (h.startsWith('[') && h.endsWith(']')) h = h.substring(1, h.length - 1);
+    if (h.endsWith('.')) h = h.substring(0, h.length - 1); // trailing dot
+    if (h == 'localhost' ||
+        h.endsWith('.local') ||
+        h.endsWith('.internal') ||
+        h.endsWith('.home.arpa')) {
       return true;
     }
-    final parts = h.split('.').map(int.tryParse).toList();
-    if (parts.length == 4 && parts.every((part) => part != null)) {
-      final a = parts[0]!, b = parts[1]!;
-      return a == 10 ||
-          a == 127 ||
-          (a == 172 && b >= 16 && b <= 31) ||
-          (a == 192 && b == 168) ||
-          (a == 169 && b == 254) ||
-          a == 0;
+    // Integer / hex / octal IPv4 forms (2130706433, 0x7f000001, 0177.0.0.1).
+    int? parsePart(String p) {
+      if (p.startsWith('0x')) return int.tryParse(p.substring(2), radix: 16);
+      if (p.length > 1 && p.startsWith('0')) {
+        return int.tryParse(p, radix: 8);
+      }
+      return int.tryParse(p);
     }
-    return h == '::1' || h.startsWith('fe80:') || h.startsWith('fc') && h.contains(':');
+    bool privateV4(int a, int b) =>
+        a == 10 ||
+        a == 127 ||
+        (a == 172 && b >= 16 && b <= 31) ||
+        (a == 192 && b == 168) ||
+        (a == 169 && b == 254) ||
+        (a == 100 && b >= 64 && b <= 127) ||
+        (a == 192 && b == 0) ||
+        (a == 198 && (b == 18 || b == 19)) ||
+        a == 0 ||
+        a >= 240;
+    final single = parsePart(h);
+    if (single != null && !h.contains('.') && !h.contains(':')) {
+      return privateV4((single >> 24) & 0xff, (single >> 16) & 0xff);
+    }
+    final parts = h.split('.').map(parsePart).toList();
+    if (parts.length == 4 && parts.every((part) => part != null)) {
+      return privateV4(parts[0]!, parts[1]!);
+    }
+    if (h.contains(':')) {
+      // IPv6: loopback, unspecified, link-local fe80::/10,
+      // unique-local fc00::/7 (incl. fd00::/8), v4-mapped private.
+      if (h == '::1' || h == '::') return true;
+      final first = int.tryParse(h.split(':').first, radix: 16) ?? 0;
+      if ((first & 0xffc0) == 0xfe80) return true;
+      if ((first & 0xfe00) == 0xfc00) return true;
+      if (h.startsWith('::ffff:')) {
+        final tail = h.substring(7).split('.').map(parsePart).toList();
+        if (tail.length == 4 && tail.every((p) => p != null)) {
+          return privateV4(tail[0]!, tail[1]!);
+        }
+        return true;
+      }
+      return false;
+    }
+    return false;
   }
 
   void _enableCrashReporting() {
@@ -356,18 +430,16 @@ class ViewerNotifications {
           lastRecordedMs,
           isUtc: true,
         );
-        final elapsed = now.difference(lastRecorded);
-        if (!elapsed.isNegative && elapsed < const Duration(minutes: 15)) {
-          // V15: compare the full Myanmar date, not day-of-month only
-          // (the 15th of last month is not today).
-          const myanmarOffset = Duration(hours: 6, minutes: 30);
-          final current = now.add(myanmarOffset);
-          final last = lastRecorded.add(myanmarOffset);
-          if (last.year == current.year &&
-              last.month == current.month &&
-              last.day == current.day) {
-            return;
-          }
+        // V3-38: at most one activity write per Myanmar day (unless the
+        // app version changed, handled by the version check above).
+        const myanmarOffset = Duration(hours: 6, minutes: 30);
+        final current = now.add(myanmarOffset);
+        final last = lastRecorded.add(myanmarOffset);
+        if (!now.difference(lastRecorded).isNegative &&
+            last.year == current.year &&
+            last.month == current.month &&
+            last.day == current.day) {
+          return;
         }
       }
       await _backend;
@@ -393,7 +465,8 @@ class ViewerNotifications {
         'nca_activity_recency_ms',
         now.millisecondsSinceEpoch,
       );
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('viewer_notifications', error, stack);
       // An analytics failure must never delay the Viewer.
     } finally {
       _recordingActivity = false;
@@ -481,7 +554,8 @@ class ViewerNotifications {
           await _preferences.setString('nca_push_token_version', version);
         }
         await messaging.setDeliveryMetricsExportToBigQuery(true);
-      } catch (_) {
+      } catch (error, stack) {
+      logCaughtError('viewer_notifications', error, stack);
         // Recheck permission and registration again the next time Viewer opens.
       }
     }
@@ -511,15 +585,17 @@ class ViewerNotifications {
     final seen =
         _preferences.getStringList('nca_campaign_opened_v1') ?? <String>[];
     if (seen.contains(id)) return;
+    // V3-38: mark seen only after the RPC succeeds, so a failed count
+    // can be retried on the next tap.
+    if (!await _noteOpened(id)) return;
     seen.add(id);
     while (seen.length > 20) {
       seen.removeAt(0);
     }
     await _preferences.setStringList('nca_campaign_opened_v1', seen);
-    await _noteOpened(id);
   }
 
-  Future<void> _noteOpened(String id) async {
+  Future<bool> _noteOpened(String id) async {
     try {
       await _backend;
       await Supabase.instance.client
@@ -531,6 +607,10 @@ class ViewerNotifications {
             params: {'p_campaign_id': id, ..._installationParams()},
           )
           .timeout(const Duration(seconds: 8));
-    } catch (_) {}
+      return true;
+    } catch (error, stack) {
+      logCaughtError('viewer_notifications', error, stack);
+      return false;
+    }
   }
 }

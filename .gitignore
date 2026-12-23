@@ -39,3 +39,10 @@ customer_profiles/private/
 .vercel/
 supabase/.temp/
 local.properties
+
+# Q3-32: generated artefacts that must never be committed
+user_app/web/vendor/
+admin_app/web/vendor/
+.wrangler/
+**/.wrangler/
+*.log

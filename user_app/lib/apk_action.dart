@@ -1,18 +1,1 @@
-import 'dart:async';
-
-enum ApkAction { install, save, share }
-
-class ApkDownloadCancellation {
-  final _request = Completer<void>();
-
-  Future<void> get signal => _request.future;
-  bool get isCancelled => _request.isCompleted;
-
-  void cancel() {
-    if (!isCancelled) _request.complete();
-  }
-}
-
-class ApkDownloadCancelled implements Exception {
-  const ApkDownloadCancelled();
-}
+export 'package:nca_shared/apk_action.dart';

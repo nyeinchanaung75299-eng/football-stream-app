@@ -9,22 +9,24 @@ export async function sourceHash(value){
  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value));
  return [...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,'0')).join('');
 }
-export function publicSourceUrl(value,{httpsOnly=false}={}){
+export function publicSourceUrlMedia(value,{httpsOnly=false}={}){ // B3-39 media policy: URL object, media ports
  if(typeof value!=='string'||value.length>4096||/[\r\n]/.test(value))return null;
  try{
   const u=new URL(value.trim().replace(/&amp;/g,'&'));
   if(!(httpsOnly?u.protocol==='https:':['http:','https:'].includes(u.protocol))||u.username||u.password)return null;
-  const host=u.hostname.replace(/^\[|\]$/g,'').toLowerCase();
+  const host=u.hostname.replace(/^\[|\]$/g,'').toLowerCase().replace(/\.+$/,''); // B2-2 trailing-dot private host
   // B2-21: no single-label/intranet names, pseudo-TLDs, or arbitrary ports.
   // Only standard web ports plus the media ports these public catalogues
   // actually use (7059/7060 relays, common streaming 8000/8080/8443/8888).
   const MEDIA_PORTS=new Set(['','80','443','1935','554','7000','7059','7060','8000','8080','8081','8443','8888']);
   if(!MEDIA_PORTS.has(u.port))return null;
-  if(host.includes(':')||/(^|\.)(localhost|local|internal|invalid|test|example|onion|lan|home|corp)$/.test(host))return null;
+  if(host.includes(':')||/(^|\.)(localhost|local|internal|invalid|test|example|onion|lan|home|corp|alt|arpa)$/.test(host))return null;
   if(!/^\d+\.\d+\.\d+\.\d+$/.test(host)&&!host.includes('.'))return null;
   if(/^\d+\.\d+\.\d+\.\d+$/.test(host)){
-   const [a,b]=host.split('.').map(Number);
-   if(a===0||a===10||a===127||a>=224||a===169&&b===254||a===172&&b>=16&&b<=31||a===192&&b===168||a===100&&b>=64&&b<=127)return null;
+   const [a,b,c]=host.split('.').map(Number);
+   if(a===0||a===10||a===127||a>=224||a===169&&b===254||a===172&&b>=16&&b<=31||
+      a===192&&b===168||a===100&&b>=64&&b<=127||a===192&&b===0&&c<=2||
+      a===198&&b===51&&c===100||a===203&&b===0&&c===113||a===198&&(b===18||b===19))return null;
   }
   return u;
  }catch{return null;}
@@ -33,7 +35,7 @@ function enabled(row){return row&&row.visible!==false&&![0,'0',false].includes(r
 export function configuration(item){
  const raw=item?.link??item?.url??item?.stream_url;
  if(typeof raw!=='string')return null;
- const [address,...extras]=raw.split('|');const media=publicSourceUrl(address);
+ const [address,...extras]=raw.split('|');const media=publicSourceUrlMedia(address);
  if(!media)return null;
  const params=new URLSearchParams(extras.join('|'));
  const headers={};for(const [key,value] of params){
@@ -43,7 +45,7 @@ export function configuration(item){
  for(const field of ['referer','origin']){
   const declared=item[field]??item.headers?.[field]??item.headers?.[field==='referer'?'Referer':'Origin'];
   if(typeof declared==='string')headers[field]=declared;
-  const parsed=publicSourceUrl(headers[field]);
+  const parsed=publicSourceUrlMedia(headers[field]);
   headers[field]=parsed?(field==='origin'?parsed.origin:parsed.href):null;
   if(headers[field]?.length>2048)return null;
  }
@@ -82,10 +84,10 @@ export async function parseDarkbyteFile(path,payload,stats=null){
   const event=row.teamA&&row.teamB?clean(row.teamA.name)+' vs '+clean(row.teamB.name):null;
   const parent=clean(event||row.title||row.name);if(!parent)continue;
   if(row.playlist_url){
-   const target=publicSourceUrl(row.playlist_url);if(!target)continue;
+   const target=publicSourceUrlMedia(row.playlist_url);if(!target)continue;
    const id='db:p'+provider+':playlist:'+(await sourceHash(target.href)).slice(0,28);
    groups.set(id,{id,provider,kind:'playlist',name:parent.slice(0,120),category:'Playlists',
-    image_url:publicSourceUrl(row.image||row.logo,{httpsOnly:true})?.href||null,
+    image_url:publicSourceUrlMedia(row.image||row.logo,{httpsOnly:true})?.href||null,
     source_file:path,playlist_url:target.href,streams:[],unsupported_count:0});
    continue;
   }
@@ -94,7 +96,7 @@ export async function parseDarkbyteFile(path,payload,stats=null){
   if(!original.length){
    const id='db:p'+provider+':'+kind+':'+(await sourceHash(provider+':'+kind+':'+identity(parent)+':'+clean(row.date))).slice(0,28);
    groups.set(id,{id,provider,kind,name:parent.slice(0,120),category,
-    image_url:publicSourceUrl(row.image||row.logo||row.eventLogo,{httpsOnly:true})?.href||null,
+    image_url:publicSourceUrlMedia(row.image||row.logo||row.eventLogo,{httpsOnly:true})?.href||null,
     source_file:path,streams:[],unsupported_count:1,event_meta:kind==='event'?publishedEventMeta(row):{}});
   }
   for(const [index,item] of original.entries()){
@@ -103,10 +105,13 @@ export async function parseDarkbyteFile(path,payload,stats=null){
    const base=[provider,kind,identity(parent),kind==='event'?clean(row.date)+' '+clean(row.time):'',identity(label)].join(':');
    const id='db:p'+provider+':'+kind+':'+(await sourceHash(base)).slice(0,28);
    const entry=groups.get(id)||{id,provider,kind,name:(kind==='event'?parent+' • '+label:label).slice(0,120),category,
-    image_url:publicSourceUrl(item.logo||row.image||row.logo||row.eventLogo,{httpsOnly:true})?.href||null,
+    image_url:publicSourceUrlMedia(item.logo||row.image||row.logo||row.eventLogo,{httpsOnly:true})?.href||null,
     source_file:path,streams:[],unsupported_count:0,event_meta:kind==='event'?publishedEventMeta(row):{}};
    const config=configuration(item);
-   if(config&&!entry.streams.some(line=>line.stream_url===config.stream_url)){
+   // B2-24: identity is URL+type+headers+key, so a rotated-key line
+   // with the same URL is not dropped as a duplicate.
+   const lineIdentity=c=>JSON.stringify([c.stream_url,c.stream_type,c.referer,c.origin,c.key_id,c.key_data]);
+   if(config&&entry.streams.length<20&&!entry.streams.some(line=>lineIdentity(line)===lineIdentity(config))){
     const lineId=(await sourceHash(identity(label)+':'+config.stream_type+':'+entry.streams.length)).slice(0,24);
     entry.streams.push({id:lineId,label:label.slice(0,100),...config});
    }else if(!config)entry.unsupported_count++;
@@ -131,8 +136,9 @@ export async function readJson(target,{fetcher,signal,limit=3*1024*1024}){
  }finally{clearTimeout(timer);controller.abort();}
 }
 export function isDarkbyteHighlightPath(path){return /highlight/i.test(String(path||''));}
-export async function fetchDarkbyteCatalog({fetcher=fetch,revision=null,tree:providedTree=null,includeHighlights=true}={}){
+export async function fetchDarkbyteCatalog({fetcher=fetch,revision=null,tree:providedTree=null,includeHighlights=true,signal=null}={}){
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),28000);
+ if(signal)signal.addEventListener('abort',()=>controller.abort(),{once:true}); // B3-41 caller deadline
  try{
   const options={fetcher,signal:controller.signal};
   const [tree]=providedTree?[providedTree]:await readRepositoryTrees(['darkbyteprojects/iptv_png'],options);const sha=tree.sha;
@@ -159,7 +165,9 @@ export async function fetchDarkbyteCatalog({fetcher=fetch,revision=null,tree:pro
    for(const entry of parsed||[]){
       const old=entries.get(entry.id);
       if(!old)entries.set(entry.id,entry);
-      else for(const line of entry.streams)if(!old.streams.some(item=>item.stream_url===line.stream_url)){
+      else for(const line of entry.streams)if(!old.streams.some(item=>
+       JSON.stringify([item.stream_url,item.stream_type,item.referer,item.origin,item.key_id,item.key_data])===
+       JSON.stringify([line.stream_url,line.stream_type,line.referer,line.origin,line.key_id,line.key_data]))){
        old.streams.push({...line,id:(await sourceHash(identity(line.label)+':'+line.stream_type+':'+old.streams.length)).slice(0,24)});
       }
      }
@@ -170,3 +178,6 @@ export async function fetchDarkbyteCatalog({fetcher=fetch,revision=null,tree:pro
   return {revision:sha,unchanged:false,entries:list,complete:failedPaths.length===0,failed_files:failedPaths.length,failed_paths:failedPaths.sort(),encrypted_skipped_files:parseStats.encrypted_skipped,encrypted_skipped_paths:parseStats.encrypted_paths.sort()};
  }finally{clearTimeout(timer);controller.abort();}
 }
+
+// Back-compat alias; new code should name the policy explicitly.
+export const publicSourceUrl = publicSourceUrlMedia;

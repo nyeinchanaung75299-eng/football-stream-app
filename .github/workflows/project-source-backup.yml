@@ -3,11 +3,11 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['admin_app/**', 'user_app/**', 'scripts/**', 'supabase/**', 'cloudflare/**', 'vercel/**', 'customer_profiles/**', 'docs/**', '.github/**', '*.md']
+    paths: ['admin_app/**', 'user_app/**', 'packages/**', 'public/**', 'tools/**', 'scripts/**', 'supabase/**', 'cloudflare/**', 'vercel/**', 'customer_profiles/**', 'docs/**', '.github/**', '*.md', '*.toml', '*.yaml', '*.yml', '*.json', 'Makefile', 'pyproject.toml', 'LICENSE']
 permissions:
   contents: write
 concurrency:
-  group: source-backup
+  group: feed-writers # Q3-7: one group for every feed-branch writer
   cancel-in-progress: false
 jobs:
   backup:
@@ -15,6 +15,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Create and verify source snapshot (secret scan fails closed)
         run: |
           python3 scripts/project_backup.py --output /tmp/project-backup
@@ -31,24 +33,46 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          # T3-30: single bucket source; must match the bot's
+          # PROJECT_BACKUP_BUCKET Edge secret (default project-backups).
+          PROJECT_BACKUP_BUCKET: ${{ vars.PROJECT_BACKUP_BUCKET || 'project-backups' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_SERVICE_ROLE_KEY" ]; then
-            for file in NCA-project-source.zip source-latest.json; do
-              curl --fail --silent --show-error \
-                -X POST "$SUPABASE_URL/storage/v1/object/project-backups/$file" \
-                -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
-                -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+            # Q3-27: key via curl config file, never argv (process list).
+            umask 077
+            printf 'header = "apikey: %s"\nheader = "Authorization: Bearer %s"\n' \
+              "$SUPABASE_SERVICE_ROLE_KEY" "$SUPABASE_SERVICE_ROLE_KEY" > /tmp/curl-auth.conf
+            trap 'rm -f /tmp/curl-auth.conf' EXIT
+            # T3-30: versioned zip first, manifest pointer last.
+            ZIP=$(python3 scripts/backup_manifest_filename.py /tmp/project-backup/source-latest.json)
+            for file in "$ZIP" source-latest.json; do
+              curl --fail --silent --show-error --config /tmp/curl-auth.conf \
+                -X POST "$SUPABASE_URL/storage/v1/object/$PROJECT_BACKUP_BUCKET/$file" \
                 -H "x-upsert: true" \
                 --data-binary "@/tmp/project-backup/$file" > /dev/null
             done
-            echo "Published to private Supabase Storage bucket project-backups."
+            rm -f /tmp/curl-auth.conf
+            trap - EXIT
+            echo "Published to private Supabase Storage bucket $PROJECT_BACKUP_BUCKET."
             exit 0
           fi
+          # Q3-27: once the owner sets the PROJECT_BACKUP_PRIVATE_ONLY
+          # repo variable to 1 (private path verified), the public
+          # fallback fails instead of staying green forever.
+          if [ "${{ vars.PROJECT_BACKUP_PRIVATE_ONLY }}" = "1" ]; then
+            echo "::error::PROJECT_BACKUP_PRIVATE_ONLY=1 but private backup secrets are not configured; refusing public feed publish."
+            exit 1
+          fi
           echo "::warning::Private backup storage secrets not configured; publishing legacy public feed copy (T10 migration pending)."
+          echo "### Backup is still PUBLIC (Q3-27)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Set SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY + private bucket, verify one private publish, then set repo variable PROJECT_BACKUP_PRIVATE_ONLY=1 to fail closed." >> "$GITHUB_STEP_SUMMARY"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git fetch origin feed
           git worktree add --detach /tmp/source-feed FETCH_HEAD
           mkdir -p /tmp/source-feed/public/project-backup
-          cp /tmp/project-backup/* /tmp/source-feed/public/project-backup/
+          ZIP=$(python3 scripts/backup_manifest_filename.py /tmp/project-backup/source-latest.json)
+          cp "/tmp/project-backup/$ZIP" /tmp/project-backup/source-latest.json /tmp/source-feed/public/project-backup/
           cd /tmp/source-feed
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'

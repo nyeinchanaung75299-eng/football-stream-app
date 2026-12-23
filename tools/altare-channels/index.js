@@ -107,6 +107,12 @@ async function refreshCatalogue(env) {
 
 export default {
   async fetch(request, env, ctx) {
+    // Q-1: deployed-SHA health for drift-check (--var BUILD_SHA).
+    if (new URL(request.url).pathname === '/health') {
+      return Response.json({ ok: true, service: 'nca-altare-channels',
+        sha: env.BUILD_SHA || null, now: new Date().toISOString() },
+        { headers: publicHeaders });
+    }
     if (new URL(request.url).pathname !== '/channels') {
       return errorResponse('Use /channels to read the catalogue.', 404);
     }

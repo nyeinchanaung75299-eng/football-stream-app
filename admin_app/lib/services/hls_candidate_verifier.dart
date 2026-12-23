@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../services/error_logging.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'stream_detector_service.dart';
@@ -49,7 +50,8 @@ class HlsCandidateVerifier {
     _active.add(client);
     try {
       return await _playlist(client, uri, stream, 0).timeout(timeout);
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('hls candidate verifier', error, stack);
       return const HlsCandidateCheck(false, 'Playlist could not be verified');
     } finally {
       _active.remove(client);
@@ -73,7 +75,9 @@ class HlsCandidateVerifier {
     final response = await client.send(request);
     if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
       final location = response.headers['location'];
-      unawaited(response.stream.drain<void>().catchError((Object _) {}));
+      unawaited(response.stream.drain<void>().catchError(
+          (Object e, StackTrace s) =>
+              logCaughtError('hls playlist drain', e, s)));
       if (location == null || redirects >= 2)
         return const HlsCandidateCheck(
             false, 'Playlist redirect could not be verified');
@@ -81,7 +85,9 @@ class HlsCandidateVerifier {
           redirects: redirects + 1);
     }
     if (response.statusCode != 200 && response.statusCode != 206) {
-      unawaited(response.stream.drain<void>().catchError((Object _) {}));
+      unawaited(response.stream.drain<void>().catchError(
+          (Object e, StackTrace s) =>
+              logCaughtError('hls playlist drain', e, s)));
       return HlsCandidateCheck(
           false, 'HTTP ${response.statusCode} — not verified',
           httpStatus: response.statusCode);

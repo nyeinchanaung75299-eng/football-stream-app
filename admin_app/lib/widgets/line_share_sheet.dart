@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
@@ -29,8 +30,10 @@ class _LineShareSheetState extends State<LineShareSheet> {
   String? error;
   bool copied = false;
   bool _reveal = false;
+  Timer? _revealTimer;
+  @override void dispose() { _revealTimer?.cancel(); super.dispose(); }
   bool includeKeys = false; // keys off by default (A-84)
-  bool includeHeaders = true;
+  bool includeHeaders = false; // headers off by default too (T3-6)
   LineSharePayload get payload => widget.payload
       .filtered(includeKeys: includeKeys, includeHeaders: includeHeaders);
 
@@ -160,6 +163,7 @@ class _LineShareSheetState extends State<LineShareSheet> {
                 dense: true,
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Include Referer/Origin'),
+                subtitle: const Text('Off by default — headers are secrets'),
                 value: includeHeaders,
                 onChanged: (v) => setState(() { includeHeaders = v; copied = false; }),
               ),
@@ -172,16 +176,24 @@ class _LineShareSheetState extends State<LineShareSheet> {
               Align(
                 alignment: Alignment.centerLeft,
                 child: TextButton.icon(
-                  onPressed: () => setState(() => _reveal = !_reveal),
+                  onPressed: () => setState(() {
+                    _reveal = !_reveal;
+                    _revealTimer?.cancel();
+                    if (_reveal) {
+                      _revealTimer = Timer(const Duration(seconds: 15), () {
+                        if (mounted) setState(() => _reveal = false);
+                      });
+                    }
+                  }),
                   icon: Icon(
                       _reveal ? Icons.visibility_off : Icons.visibility),
-                  label: Text(_reveal ? 'Hide keys' : 'Show keys'),
+                  label: Text(_reveal ? 'Hide secrets' : 'Show secrets'),
                 ),
               ),
             const SizedBox(height: 12),
             if (payload.containsSecrets)
               const Text(
-                'Contains stream keys: shared as a .txt file only, '
+                'Contains stream secrets: shared as a .txt file only, '
                 'never as a Telegram link.',
                 style: TextStyle(fontWeight: FontWeight.w700),
               ),
@@ -203,7 +215,7 @@ class _LineShareSheetState extends State<LineShareSheet> {
               Expanded(
                   child: OutlinedButton.icon(
                       onPressed: () async {
-                        if (widget.payload.hasSecrets &&
+                        if (payload.hasSecrets &&
                             !await confirmSecretCopy(context)) {
                           return;
                         }
@@ -238,7 +250,7 @@ class _LineShareSheetState extends State<LineShareSheet> {
                         text: widget.payload.textWithoutKeys));
                     if (mounted) setState(() => copied = true);
                   },
-                  child: const Text('Copy without keys')),
+                  child: const Text('Copy without keys/headers')),
             TextButton(
                 onPressed: () => Navigator.pop(context),
                 child: const Text('Cancel')),

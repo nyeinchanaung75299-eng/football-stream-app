@@ -5,7 +5,7 @@ const _protectedPlaybackHosts = <String>{
   'football-api.nyeinchanaung.ccwu.cc',
   'football-public-api.nyeinchanaung75299-eng.workers.dev',
   'nca-network-backup-test.vercel.app',
-  'nca25-live-relay.vercel.app',
+  vercelBackupHost,
 };
 const _relayTransports = {'vercel-fallback', 'cloudflare-fallback'};
 
@@ -63,6 +63,13 @@ Uri? _derivedLicenseUri(Uri? streamUri) {
 /// stream URL (and paired with the fallback route), so a route switch
 /// never sends the license request to the route that just failed and
 /// never adds traffic to the other transport.
+String _licenseIdentity(Map<String, dynamic> row) {
+  final raw = '${row['clearkeyLicenseUrl'] ?? row['clearkey_license_url'] ?? ''}';
+  final uri = Uri.tryParse(raw);
+  // Same token on another route host is the same license.
+  return uri != null && uri.path.startsWith('/p/') ? uri.path : raw;
+}
+
 List<Map<String, dynamic>> playbackSources(
   List<Map<String, dynamic>> sources, {
   bool? useVercel,
@@ -73,7 +80,7 @@ List<Map<String, dynamic>> playbackSources(
   final output = <Map<String, dynamic>>[];
   final seen = <String>{};
   final originals = sources.where(isVisiblePlaybackLine).toList();
-  for (final source in originals.isEmpty ? sources.take(1) : originals) {
+  for (final source in originals.isEmpty ? sources : originals) {
     final row = Map<String, dynamic>.from(source);
     final raw = _sourceUrl(row);
     final uri = Uri.tryParse(raw);
@@ -90,22 +97,55 @@ List<Map<String, dynamic>> playbackSources(
     // Cloudflare leads and Vercel is the gated recovery route (which is
     // what keeps no-VPN DASH ClearKey working via POST /p/<token>/clearkey
     // after a verified Cloudflare failure).
+    // V3-1: preserve the verified Cloudflare alias (ccwu.cc) instead of
+    // rewriting playback to the possibly-blocked primary (us.ci). Order:
+    // verified/response Cloudflare alias -> primary -> gated Vercel.
+    final verified = lastVerifiedPublicApiBase;
+    final responseBase = uri == null
+        ? null
+        : uri.host == Uri.parse(cloudflarePublicBaseAlt).host
+        ? cloudflarePublicBaseAlt
+        : uri.host == Uri.parse(cloudflarePublicBase).host
+        ? cloudflarePublicBase
+        : null;
+    final cloudflareLead =
+        (verified == cloudflarePublicBaseAlt ||
+            verified == cloudflarePublicBase)
+        ? verified!
+        : (preferResponseRoute && responseBase != null)
+        ? responseBase
+        : cloudflarePublicBase;
     final relay = useVercel ??
         ((preferResponseRoute &&
                 uri?.host == Uri.parse(vercelBackupBase).host) ||
-            lastVerifiedPublicApiBase == vercelBackupBase ||
+            verified == vercelBackupBase ||
             (routeKnownUnavailable(cloudflarePublicBase) &&
+                routeKnownUnavailable(cloudflarePublicBaseAlt) &&
                 !routeKnownUnavailable(vercelBackupBase)));
+    final leadBase = relay ? vercelBackupBase : cloudflareLead;
     final url = protected
-        ? uri
-              .replace(
-                host: Uri.parse(
-                  relay ? vercelBackupBase : cloudflarePublicBase,
-                ).host,
-              )
-              .toString()
+        ? uri.replace(host: Uri.parse(leadBase).host).toString()
         : raw;
-    final identity = protected ? uri.replace(host: Uri.parse(cloudflarePublicBase).host).toString() : url;
+    // V3-30: identity includes headers/key/resolution so lines that only
+    // differ by Referer/Origin/ClearKey are not collapsed into one.
+    final headers = row['headers'];
+    String headerValue(String name) => headers is Map
+        ? (headers[name] ?? headers[name.toLowerCase()] ?? '').toString()
+        : '';
+    final identity =
+        '${protected ? uri.replace(host: Uri.parse(cloudflarePublicBase).host).toString() : url}'
+        '|${headerValue('Referer')}${row['referer'] ?? ''}|${headerValue('Origin')}${row['origin'] ?? ''}'
+        '|${headerValue('User-Agent')}${row['userAgent'] ?? row['user_agent'] ?? ''}'
+        '|${row['keyId'] ?? row['key_id'] ?? ''}'
+        '|${row['resolution'] ?? row['quality'] ?? ''}'
+        // V-27: UA/type/license/blocked/label differences must not collapse.
+        '|${row['streamType'] ?? row['stream_type'] ?? ''}'
+        '|${_licenseIdentity(row)}'
+        '|${row['hasClearKey'] ?? row['has_clearkey'] ?? ''}'
+        '|${row['blockedReason'] ?? row['blocked_reason'] ?? ''}'
+        // Protected aliases of one token are one line whatever the
+        // label; direct lines keep label in identity.
+        '|${protected ? '' : row['label'] ?? ''}';
     if (!seen.add(identity)) continue;
     if (row.containsKey('url')) row['url'] = url;
     if (row.containsKey('stream_url')) row['stream_url'] = url;
@@ -125,6 +165,8 @@ List<Map<String, dynamic>> playbackSources(
     // solely from our fixed protected hosts, retaining the opaque token.
     row.remove('routeFallbackUrl');
     row.remove('routeFallbackLicenseUrl');
+    row.remove('routeFallback2Url');
+    row.remove('routeFallback2LicenseUrl');
 
     // Backend-3 ClearKey normalization (camelCase for every player).
     // Accept both the new additive fields and a legacy inline pair.
@@ -143,6 +185,15 @@ List<Map<String, dynamic>> playbackSources(
     var licenseUri = _trustedLicenseUri(
       row['clearkeyLicenseUrl'] ?? row['clearkey_license_url'],
     );
+    // V2-9: license token must be the stream's own /p/<token>/ segment;
+    // a mismatched token is dropped (derived below only if flagged).
+    if (licenseUri != null && protected) {
+      final streamSeg = uri.pathSegments;
+      if (streamSeg.length < 2 ||
+          licenseUri.pathSegments[1] != streamSeg[1]) {
+        licenseUri = null;
+      }
+    }
     if (licenseUri == null && flaggedClearKey && protected) {
       licenseUri = _derivedLicenseUri(uri);
     }
@@ -167,21 +218,33 @@ List<Map<String, dynamic>> playbackSources(
                   : licenseUri)
               .toString();
 
-    final fallbackBase = relay ? cloudflarePublicBase : vercelBackupBase;
-    if (protected &&
-        useVercel == null &&
-        // V8: never attach a fallback route already known to be blocked
-        // this session; it only adds a watchdog delay per line.
-        !routeKnownUnavailable(fallbackBase) &&
-        (!fallbackForDrmOnly || hasClearKey)) {
-      final fallbackUri = uri.replace(
-        host: Uri.parse(fallbackBase).host,
-      );
-      row['routeFallbackUrl'] = fallbackUri.toString();
-      if (licenseUri != null) {
-        row['routeFallbackLicenseUrl'] = licenseUri
-            .replace(host: fallbackUri.host)
-            .toString();
+    // V-27: full chain Cloudflare primary -> alt -> gated Vercel (or
+    // Vercel -> Cloudflare lead -> other Cloudflare when Vercel leads).
+    // Explicit useVercel still gets a Cloudflare recovery route; an
+    // explicit no-Vercel choice never gains a Vercel fallback.
+    final otherCloudflare = cloudflareLead == cloudflarePublicBaseAlt
+        ? cloudflarePublicBase
+        : cloudflarePublicBaseAlt;
+    final chain = relay
+        ? [cloudflareLead, otherCloudflare]
+        : [
+            otherCloudflare,
+            if (useVercel != false) vercelBackupBase,
+          ];
+    if (protected && (!fallbackForDrmOnly || hasClearKey)) {
+      var slot = 0;
+      for (final base in chain) {
+        if (base == leadBase || routeKnownUnavailable(base)) continue;
+        slot++;
+        final fallbackUri = uri.replace(host: Uri.parse(base).host);
+        final suffix = slot == 1 ? '' : '2';
+        row['routeFallback${suffix}Url'] = fallbackUri.toString();
+        if (licenseUri != null) {
+          row['routeFallback${suffix}LicenseUrl'] = licenseUri
+              .replace(host: fallbackUri.host)
+              .toString();
+        }
+        if (slot == 2) break;
       }
     }
     output.add(row);
@@ -195,7 +258,3 @@ String _sourceUrl(Map<String, dynamic> source) =>
 bool isVisiblePlaybackLine(Map<String, dynamic> source) =>
     !_relayTransports.contains(source['transport']);
 
-List<int> visiblePlaybackIndices(List<Map<String, dynamic>> sources) => [
-  for (var index = 0; index < sources.length; index++)
-    if (isVisiblePlaybackLine(sources[index])) index,
-];

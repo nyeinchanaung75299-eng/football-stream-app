@@ -51,10 +51,10 @@ test("T3/T22 dedup: completion-PATCH failure still 200; read-only skips claim; e
     { mode: "viewer", env, fetcher });
   assert.equal((await bot(req("/unsubscribe", { update_id: 1 }))).status, 200);
   assert.equal(handled, 1);
-  assert.equal((await bot(req("/today", { update_id: 2 }))).status, 200);
+  assert.equal((await bot(req("/start", { update_id: 2 }))).status, 200);
   assert.equal(claims, 1, "read-only command must not claim");
   assert.equal(telegramUpdateNeedsDedup("admin", "/build"), "expensive");
-  assert.equal(telegramUpdateNeedsDedup("admin", "/health"), null);
+  assert.equal(telegramUpdateNeedsDedup("admin", "/health"), "expensive"); // T3-14
   assert.equal(telegramUpdateNeedsDedup("viewer", "/apk"), "mutation");
   const down = withTelegramUpdateDedup(
     async () => Response.json({ ok: true }),
@@ -250,7 +250,9 @@ test("T26/T30 forgetme deletes reminders+reports; Myanmar help", async () => {
     } });
   const reply = await features.handle("/forgetme", 42, "my");
   assert.match(reply.text, /ဖျက်ပြီးပါပြီ/);
-  assert.deepEqual(calls.map(c => c.method), ["DELETE", "DELETE"]);
+  assert.deepEqual(calls.map(c => c.method),
+    ["DELETE","DELETE","DELETE","DELETE","DELETE","DELETE"]); // favorites, reminders, reports, cooldown, sweep (T-11/T2-8)
+  assert.match(calls[0].url, /nca_viewer_favorites/); // favorites first
   _resetRateLimits();
   const sent = [];
   const handler = createViewer({ mode: "viewer", env,

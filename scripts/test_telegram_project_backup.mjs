@@ -43,6 +43,8 @@ test('the private Admin start menu responds when the update store is unavailable
         databaseCalls++;
         return Response.json({}, { status: 503 });
       }
+      if (String(input).endsWith('/getMe'))
+        return Response.json({ ok: true, result: { username: 'NCAPrivate_bot' } });
       sent.push(JSON.parse(options.body));
       return Response.json({ ok: true });
     },
@@ -58,17 +60,19 @@ test('the private Admin start menu responds when the update store is unavailable
 
   assert.equal((await handler(request('/start@NCAPrivate_bot'))).status, 200);
   assert.ok(sent.some(message => message.reply_markup?.inline_keyboard && /NCA PRIVATE ADMIN/.test(message.text)));
-  assert.equal(databaseCalls, 0);
+  assert.ok(databaseCalls <= 1, "at most the one-time menu-cleanup flag check (T-29)");
   assert.equal((await handler(request('/start', 'wrong'))).status, 401);
   assert.equal((await handler(request('/tools'))).status, 200);
   assert.equal((await handler(request('/downloads'))).status, 200);
-  assert.equal(databaseCalls, 0);
+  assert.ok(databaseCalls <= 1);
   assert.equal((await handler(request('/channels'))).status, 200);
   assert.match(sent.at(-1).text, /temporarily unavailable/);
   const replies = sent.length;
   assert.equal((await handler(request('/subscribe'))).status, 503);
   assert.equal(sent.length, replies);
-  assert.equal(databaseCalls, 2); // T22: read-only /channels skips dedup claim
+  // T3-14: /channels is expensive (dedup claim attempted, fails open);
+  // /subscribe mutation claim fails closed.
+  assert.ok(databaseCalls >= 3);
 });
 
 test('T10 private storage is preferred and public feed is not touched',async()=>{

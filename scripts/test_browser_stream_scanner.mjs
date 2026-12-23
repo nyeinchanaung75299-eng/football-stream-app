@@ -307,3 +307,24 @@ test("browser confirms an HTTPS HLS response on public port 7059 after HTTP 206"
   assert.equal(result.diagnostics.confirmedMediaResponses,1);
   assert.equal(result.diagnostics.failedMediaResponses,0);
 });
+
+test("B2-34 shared Cache API counter blocks scans past the daily cap",async()=>{
+  // Another isolate in the colo already used the whole allowance:
+  // the in-isolate count alone would still allow this scan.
+  const day=new Date(Date.now()+6.5*3600000).toISOString().slice(0,10);
+  const store=new Map([["https://browser-budget.invalid/"+day,"100"]]);
+  globalThis.caches={default:{
+    match:async(req)=>store.has(req.url)?new Response(store.get(req.url)):undefined,
+    put:async(req,res)=>store.set(req.url,await res.text()),
+  }};
+  try{
+    let launches=0;
+    const result=await handleBrowserStreamScan(request(),env,{
+      fetchImpl:authFetch,allowRequest:async()=>true,
+      capture:async()=>{launches++;return {links:[]};},
+    });
+    assert.equal(result.status,429);
+    assert.equal((await result.json()).code,"browser_daily_budget");
+    assert.equal(launches,0);
+  }finally{delete globalThis.caches;}
+});

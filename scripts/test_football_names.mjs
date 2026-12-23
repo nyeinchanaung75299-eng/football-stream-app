@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
-import { englishFootballName, firstFootballName, sourceFootballNames, englishSourceDisplayName, englishStreamerName, priorityEuropeanAliases } from '../supabase/functions/_shared/football_names.mjs';
+import { englishDisplayFootballName, englishFootballName, firstFootballName, sourceFootballNames, englishSourceDisplayName, englishStreamerName, priorityEuropeanAliases } from '../supabase/functions/_shared/football_names.mjs';
 import { sourceLogo } from '../supabase/functions/_shared/source_team_logos.mjs';
 import { sourceMatchRows } from '../supabase/functions/_shared/source_match_rows.mjs';
 
@@ -91,10 +91,11 @@ test('strict source display prefers actual provider English, skips bad fields, a
   const skipped = sourceFootballNames({ ...row, hostNameEn: '未知英文标签', hostName: '切尔西' }, true);
   assert.equal(skipped.home_team, 'Chelsea');
   const unknown = sourceFootballNames({ scheduleId: 'stable-1', subCateId: 999, hostName: '未知甲', guestName: '未知乙', subCateName: '未知联赛' }, true);
-  assert.equal(unknown.home_team, '未知甲');
-  assert.equal(unknown.away_team, '未知乙');
-  assert.equal(unknown.league, '未知联赛');
-  assert.equal(unknown.original_away_team, undefined);
+  assert.equal(unknown.home_team, 'Weizhijia');
+  assert.equal(unknown.away_team, 'Weizhiyi');
+  assert.equal(unknown.league, 'Weizhi League');
+  assert.equal(unknown.original_home_team, '未知甲');
+  assert.equal(unknown.original_away_team, '未知乙');
   const another = sourceFootballNames({ scheduleId: 'stable-2', hostName: '未知甲', guestName: '未知乙' }, true);
   assert.equal(unknown.home_team, another.home_team, 'club names cannot depend on a match ID');
   assert.notEqual(sourceFootballNames({ hostName: '未知甲' }, true).home_team, sourceFootballNames({ hostName: '未知乙' }, true).home_team);
@@ -113,7 +114,8 @@ test('all football leagues remain represented and unmapped YYZB names retain the
     ['GAIS Gothenburg', 'AIK Solna', 'Swedish Allsvenskan']);
   assert.deepEqual([values[1].home_team, values[1].away_team], ['Mjallby AIF','Kalmar FF']);
   assert.deepEqual([values[2].home_team, values[2].away_team, values[2].league],
-    ['全新未知队甲', '全新未知队乙', '未知地方杯赛']);
+    ['Quanxinweizhiduijia', 'Quanxinweizhiduiyi', 'Weizhidefang Cup']);
+  assert.equal(values[2].original_home_team, '全新未知队甲');
   assert.equal(englishFootballName('ITA D1','league'), 'Italian Serie A');
   assert.equal(englishFootballName('ACL Elite','league'), 'AFC Champions League Elite');
   const missing = sourceFootballNames({scheduleId:'no-names'}, true);
@@ -494,4 +496,39 @@ test('every curated European Chinese alias resolves without untranslated charact
     assert.equal(englishFootballName(mapped), expected, 'stable alias: ' + raw);
     assert.equal(/\p{Script=Han}/u.test(mapped), false, 'Chinese characters remain in ' + raw);
   }
+});
+
+test('YYZB 2026-12-22 screenshot names resolve to correct English clubs/leagues', () => {
+  const cases = [
+    ['越南联', '黄安嘉莱', '河静红林', 'Vietnam V.League 1', 'Hoang Anh Gia Lai', 'Hong Linh Ha Tinh'],
+    ['伊朗甲', '克尔曼', '帕尔斯布什尔', 'Iran Azadegan League', 'Mes Kerman', 'Pars Jonoubi Jam Bushehr'],
+    ['印尼超', '德瓦FC', '巴厘联', 'Indonesia Super League', 'Dewa United', 'Bali United'],
+    ['阿曼联', '迪赫弗', '巴赫拉', 'Oman Professional League', 'Dhofar', 'Bahla'],
+    ['土杯', '伊斯坦布尔巴萨克塞尔', '布尔萨体育', 'Turkish Cup', 'Istanbul Basaksehir', 'Bursaspor'],
+    ['泰超', '曼谷联合队', '清莱联', 'Thai League 1', 'Bangkok United', 'Chiangrai United'],
+  ];
+  for (const [league, home, away, el, eh, ea] of cases) {
+    const r = sourceFootballNames({scheduleId: 1, subCateName: league, hostName: home, guestName: away}, true);
+    assert.deepEqual([r.league, r.home_team, r.away_team], [el, eh, ea]);
+  }
+});
+
+test('new unknown Chinese YYZB names auto-translate for display, curated names win', () => {
+  const cases = [
+    ['斯莫尔', 'Simoer'], ['叶斯尔约特', 'Yesieryuete'], ['迪拜祈祷', 'Dubai Qidao'],
+    ['吉达里比亚', 'Jeddah Libiya'], ['赫克莫古特拉仲', 'Hekimoglu Trabzon'],
+    ['艾沙镇', 'Isa Town'], ['茨普帕', 'Chippa United'], ['黄安嘉莱', 'Hoang Anh Gia Lai'],
+    ['新城联', 'Xincheng United'], ['ABC青年队', 'ABC Youth'],
+  ];
+  for (const [raw, expected] of cases) {
+    assert.equal(englishDisplayFootballName(raw), expected, raw);
+    assert.equal(/\p{Script=Han}/u.test(englishDisplayFootballName(raw)), false, raw);
+  }
+  assert.equal(englishDisplayFootballName('未知联赛', 'league'), 'Weizhi League');
+  assert.equal(englishDisplayFootballName('某国超', 'league'), 'Mouguo Premier League');
+  assert.equal(englishDisplayFootballName('某国甲', 'league'), 'Mouguo Division 1');
+  assert.equal(englishDisplayFootballName('切尔西U21女足'), 'Chelsea U21 Women');
+  assert.notEqual(englishDisplayFootballName('未知甲'), englishDisplayFootballName('未知乙'));
+  assert.equal(englishFootballName('斯莫尔'), '斯莫尔', 'identity normalizer unchanged');
+  assert.equal(englishDisplayFootballName('ရန်ကုန်'), 'ရန်ကုန်', 'Myanmar names untouched');
 });

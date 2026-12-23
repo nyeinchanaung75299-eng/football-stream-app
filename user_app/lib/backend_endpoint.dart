@@ -1,13 +1,16 @@
 import 'dart:async';
+import 'error_logging.dart';
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show debugPrint;
 
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'network_endpoints.dart';
 
 const vpnFreeSupabaseRelays = <String>[
   cloudflarePublicBase,
-  'https://supabase-api.nyeinchanaung.ccwu.cc',
-  'https://supabase-api.nyeinchanaung.us.ci',
+  supabaseRelayAltBase,
+  supabaseRelayBase,
   vercelBackupBase,
 ];
 
@@ -27,6 +30,59 @@ void _rememberSelection(String base, String direct) {
   _selectedAt = DateTime.now();
   _selectedForDirect = direct;
   _selectedVpn = VpnRoute.active;
+  // V3-9: persist the verified backend so cold starts skip the race
+  // (and the gated Vercel probe) while it is still fresh.
+  unawaited(() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('nca_backend_base_v1', base);
+      await prefs.setInt(
+          'nca_backend_at_v1', _selectedAt!.millisecondsSinceEpoch);
+      await prefs.setString('nca_backend_direct_v1', direct);
+      final vpn = VpnRoute.active;
+      if (vpn == null) {
+        await prefs.remove('nca_backend_vpn_v1');
+      } else {
+        await prefs.setBool('nca_backend_vpn_v1', vpn);
+      }
+    } catch (error) {
+      debugPrint('[backend] persist failed: $error');
+    }
+  }());
+}
+
+Future<String?> _restorePersistedSelection(String direct) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final base = prefs.getString('nca_backend_base_v1');
+    final at = prefs.getInt('nca_backend_at_v1');
+    if (base == null || at == null) return null;
+    if (prefs.getString('nca_backend_direct_v1') != direct) return null;
+    if (!vpnFreeSupabaseRelays.contains(base) && base != direct) return null;
+    final when = DateTime.fromMillisecondsSinceEpoch(at);
+    final ttl = base == vercelBackupBase
+        ? const Duration(minutes: 30)
+        : const Duration(hours: 12);
+    final age = DateTime.now().difference(when);
+    if (age.isNegative || age > ttl) {
+      await prefs.remove('nca_backend_base_v1');
+      await prefs.remove('nca_backend_at_v1');
+      return null;
+    }
+    final savedVpn = prefs.getBool('nca_backend_vpn_v1');
+    final currentVpn = VpnRoute.active;
+    if (savedVpn != null && currentVpn != null && savedVpn != currentVpn) {
+      return null;
+    }
+    _selectedBackend = base;
+    _selectedAt = when;
+    _selectedForDirect = direct;
+    _selectedVpn = currentVpn;
+    return base;
+  } catch (error, stack) {
+      logCaughtError('backend_endpoint', error, stack);
+    return null;
+  }
 }
 
 void resetBackendSelectionForTest() {
@@ -47,9 +103,12 @@ Future<String> resolveSupabaseUrl({
       cachedAt != null &&
       _selectedForDirect == normalizedDirect &&
       _selectedVpn == VpnRoute.active &&
+      !DateTime.now().difference(cachedAt).isNegative &&
       DateTime.now().difference(cachedAt) < _selectionTtl) {
     return cached;
   }
+  final persisted = await _restorePersistedSelection(normalizedDirect);
+  if (persisted != null) return persisted;
   final candidates = <({String base, Uri health, bool direct})>[
     for (final relay in vpnFreeSupabaseRelays)
       (
@@ -118,7 +177,8 @@ Future<String> resolveSupabaseUrl({
           _rememberSelection(candidate.base, normalizedDirect);
           completer.complete(candidate.base);
         }
-      } catch (_) {
+      } catch (error, stack) {
+      logCaughtError('backend_endpoint', error, stack);
         // Another relay/direct candidate may still work.
       } finally {
         client.close();

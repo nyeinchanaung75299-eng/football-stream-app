@@ -1,0 +1,136 @@
+name: Compare NCA Admin and Viewer Web startup (Web only)
+
+on:
+  pull_request:
+    branches: [main]
+    types: [labeled]
+  # Q3-14: no weekly schedule; perf label / manual only (4 web builds).
+  workflow_dispatch:
+    inputs:
+      baseline_sha:
+        description: 'Exact pre-change commit (default: merge-base with main)'
+        type: string
+        required: false
+        default: ''
+
+concurrency:
+  group: benchmark-web-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  compare-web:
+    name: Compare cold/warm first Flutter frames, P50/P95 and bytes
+    if: github.event_name != 'pull_request' || github.event.label.name == 'perf'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BASELINE_SHA_INPUT: ${{ inputs.baseline_sha }}
+      NCA_BENCHMARK_SAMPLES: '20' # Q-15: n=10 was noise-dominated
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          channel: stable
+          flutter-version: "3.50.3"
+          cache: true
+
+      - name: Set up Node 24
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24.22.3"
+
+      - name: Validate browser benchmark script
+        run: node --check scripts/compare_admin_web_startup.mjs
+
+      - name: Checkout immutable pre-change baseline
+        run: |
+          if [ -n "$BASELINE_SHA_INPUT" ]; then
+            BASELINE_SHA="$BASELINE_SHA_INPUT"
+          elif git rev-parse --verify origin/main >/dev/null 2>&1; then
+            BASELINE_SHA="$(git merge-base HEAD origin/main)"
+            if [ "$BASELINE_SHA" = "$(git rev-parse HEAD)" ]; then
+              BASELINE_SHA="$(git rev-parse HEAD^)"
+            fi
+          else
+            BASELINE_SHA="$(git rev-parse HEAD^)"
+          fi
+          echo "Baseline SHA: $BASELINE_SHA"
+          git cat-file -e "${BASELINE_SHA}^{commit}"
+          # Q3-14: a baseline equal to HEAD measures noise, not a change.
+          test "$BASELINE_SHA" != "$(git rev-parse HEAD)"
+          git merge-base --is-ancestor "$BASELINE_SHA" HEAD
+          git worktree add --detach /tmp/nca-web-before "$BASELINE_SHA"
+          echo "Baseline: $(git -C /tmp/nca-web-before rev-parse HEAD)"
+          echo "Candidate: $(git rev-parse HEAD)"
+
+      - name: Build baseline Admin Web (never APK)
+        working-directory: /tmp/nca-web-before/admin_app
+        run: |
+          flutter create --platforms=web .
+          flutter pub get --enforce-lockfile
+          flutter build web --release --base-href "/football-stream-app/admin/" --pwa-strategy=none --no-web-resources-cdn
+          python3 ../scripts/stamp_flutter_web_cache.py build/web baseline-web
+
+      - name: Build candidate Admin Web (never APK)
+        working-directory: admin_app
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter test --platform chrome test/admin_web_source_cache_test.dart test/admin_private_route_guard_test.dart
+          flutter build web --release --base-href "/football-stream-app/admin/" --pwa-strategy=none --no-web-resources-cdn
+          python3 ../scripts/stamp_flutter_web_cache.py build/web candidate-web
+
+      - name: Compare Admin Web P50/P95 (20 cold and 20 warm samples per build)
+        env:
+          NCA_WEB_BASE_PATH: /football-stream-app/admin/
+          NCA_BENCHMARK_OUTPUT: admin-startup-comparison.json
+        run: |
+          export CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -n "$CHROME_BIN"
+          node scripts/compare_admin_web_startup.mjs \
+            /tmp/nca-web-before/admin_app/build/web admin_app/build/web
+
+      - name: Build baseline Viewer Web (never APK)
+        working-directory: /tmp/nca-web-before/user_app
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter build web --release --base-href "/football-stream-app/" --pwa-strategy=none --no-web-resources-cdn
+          python3 ../scripts/stamp_flutter_web_cache.py build/web baseline-web
+
+      - name: Build candidate Viewer Web (never APK)
+        working-directory: user_app
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter build web --release --base-href "/football-stream-app/" --pwa-strategy=none --no-web-resources-cdn
+          python3 ../scripts/stamp_flutter_web_cache.py build/web candidate-web
+
+      - name: Compare Viewer Web P50/P95 (20 cold and 20 warm samples per build)
+        env:
+          NCA_WEB_BASE_PATH: /football-stream-app/
+          NCA_BENCHMARK_OUTPUT: viewer-startup-comparison.json
+        run: |
+          export CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -n "$CHROME_BIN"
+          node scripts/compare_admin_web_startup.mjs \
+            /tmp/nca-web-before/user_app/build/web user_app/build/web
+
+      - name: Retain Admin and Viewer benchmark results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nca-web-startup-comparison
+          path: |
+            admin-startup-comparison.json
+            viewer-startup-comparison.json
+          retention-days: 7
+          if-no-files-found: warn
+
+      # No Android generation, APK compilation, signing or release operations.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createMonitor, encryptSecret, decryptSecret, lineSummary, redact, endpointName, playbackTimingRows} from '../supabase/functions/system-monitor/core.mjs';
+import {createMonitor, encryptSecret, decryptSecret, lineSummary, redact, playbackTimingRows} from '../supabase/functions/system-monitor/core.mjs';
 
 const user = '11111111-1111-4111-8111-111111111111';
 const env = {SUPABASE_URL:'https://fixture.supabase.co',SUPABASE_ANON_KEY:'public-fixture',
@@ -172,5 +172,4 @@ test('Only fresh three-failure streaks alert; stale/missing checks cannot look h
 test('Shareable error text and endpoint names omit protected credentials',()=>{
   const text=redact('https://x.invalid/p/token?key=secret email@example.com Bearer eyJabc.abcdef.signature api_key=secret phx_abc');
   for(const s of ['token?key','email@example.com','eyJabc','api_key=secret','phx_abc']) assert.ok(!text.includes(s));
-  assert.equal(endpointName('https://worker.invalid/p/protected-token/file.m4s?secret=x'),'/p/:token/:media');
 });

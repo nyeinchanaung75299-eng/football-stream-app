@@ -22,11 +22,20 @@ on:
       - "scripts/platform_versions.py"
       - "scripts/sign_release_manifest.py"
       - "scripts/check_release_notes.py"
+      - "scripts/version_code.py"
+      - "scripts/ci_retry_gradle_429.sh"
+      - "scripts/run_admin_coverage_chunks.sh"
+      - "scripts/check_coverage_floor.py"
+      - "scripts/check_analyzer_infos.py"
+      - "scripts/stamp_flutter_web_cache.py"
+      - ".github/actions/**"
+      - "Makefile"
   push:
-    branches: [ "main", "master" ]
+    branches: [ "main" ]
     paths:
       - "user_app/**"
       - "admin_app/**"
+      - "packages/**"
       - "scripts/test_web_player.mjs"
       - "scripts/generate_embedded_player.py"
       - "scripts/write_android_release_metadata.py"
@@ -35,6 +44,9 @@ on:
       - "scripts/verify_android_permissions.py"
       - "scripts/test_configure_android_permissions.py"
       - ".github/workflows/build-apks.yml"
+      - "scripts/version_code.py"
+      - "scripts/ci_retry_gradle_429.sh"
+      - ".github/actions/**"
 
 permissions:
   contents: read
@@ -44,8 +56,42 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  gate:
+    # Q2-18: single publish-mode decision; publish job consumes this
+    # output instead of re-deriving the token expression.
+    name: Publish mode gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      publish_mode: ${{ steps.mode.outputs.publish_mode }}
+    steps:
+      - name: Decide publish mode
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PUBLISH_UPDATE: ${{ inputs.publish_update }}
+          PUBLISH_ADMIN_ONLY: ${{ inputs.publish_admin_only }}
+          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          mode=none
+          if [ "$REF" = "refs/heads/main" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$PUBLISH_UPDATE" = "true" ]; then mode=both;
+            elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$PUBLISH_ADMIN_ONLY" = "true" ]; then mode=admin-only;
+            elif [ "$EVENT_NAME" = "push" ]; then
+              case "$HEAD_MESSAGE" in
+                "[publish-update]"*) mode=both ;;
+                "[publish-admin-only]"*) mode=admin-only ;;
+              esac
+            fi
+          fi
+          echo "publish_mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "publish_mode=$mode"
   verify-ios:
-    if: ${{ github.event_name != 'pull_request' && !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
+    needs: gate
+    if: ${{ github.event_name != 'pull_request' && needs.gate.outputs.publish_mode != 'admin-only' }}
     permissions:
       contents: read
     name: Verify iOS Viewer simulator build
@@ -76,26 +122,35 @@ jobs:
           flutter-version: "3.50.3"
           cache: true
 
-      - name: Create iOS platform and compile Viewer
+      - name: Create iOS platform for Viewer
+        uses: ./.github/actions/generate-platform
+        with:
+          app-dir: user_app
+          platforms: ios
+      - name: Compile Viewer for iOS simulator
         working-directory: user_app
         run: |
-          HAD_WIDGET_TEST=false
-          if [ -e test/widget_test.dart ]; then HAD_WIDGET_TEST=true; fi
-          flutter create --platforms=ios .
-          if [ "$HAD_WIDGET_TEST" = false ]; then rm -f test/widget_test.dart; fi
           python3 ../scripts/configure_ios_viewer.py .
+          python3 ../scripts/verify_generated_platform.py ios-viewer .
           python3 ../scripts/generate_embedded_player.py --check
           node ../scripts/test_web_player.mjs
-          flutter pub get
+          flutter pub get --enforce-lockfile
           flutter build ios --simulator --debug --no-codesign
 
   build:
+    needs: gate
     if: ${{ github.event_name != 'pull_request' }}
-    # Q2-03: write token lives only in this job (publish steps); the
-    # signing key is decoded only after pub get/analyze/test below.
+    # Q3-9: this job holds the signing key but NO write token; the
+    # publish job below holds the write token but never sees signing
+    # secrets. The key is decoded only after pub get/analyze/test.
+    outputs:
+      admin_signing_ready: ${{ steps.release.outputs.admin_signing_ready }}
+      viewer_signing_ready: ${{ steps.release.outputs.viewer_signing_ready }}
+      admin_version: ${{ steps.release.outputs.admin_version }}
+      viewer_version: ${{ steps.release.outputs.viewer_version }}
+      build_number: ${{ steps.release.outputs.build_number }}
     permissions:
-      contents: write
-      actions: write
+      contents: read
       id-token: write
       attestations: write
     runs-on: ubuntu-24.04
@@ -103,6 +158,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Q3-9: write token must not sit in .git/config during
+          # pub get/analyze/test/Gradle; publish steps re-add it below.
+          persist-credentials: false
 
       - name: Set up Node 24
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -123,11 +182,27 @@ jobs:
             echo "NCA_${app^^}_VERSION=$version" >> "$GITHUB_ENV"
           done
 
+      - name: Release identity gate before building (Q3-25)
+        if: ${{ github.ref == 'refs/heads/main' && needs.gate.outputs.publish_mode != 'none' }}
+        env:
+          ADMIN_ONLY: ${{ needs.gate.outputs.publish_mode == 'admin-only' }}
+        run: |
+          if [ "$ADMIN_ONLY" = "true" ]; then
+            python3 scripts/check_release_notes.py --admin
+          else
+            python3 scripts/check_release_notes.py
+          fi
+
       - name: Set up Java 21
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: "21"
+          cache: gradle
+          cache-dependency-path: |
+            admin_app/pubspec.lock
+            user_app/pubspec.lock
+            .github/workflows/build-apks.yml
 
       - name: Check native source session races
         run: java scripts/test_native_source_sessions.java
@@ -145,31 +220,63 @@ jobs:
           cache: true
 
       - name: Create Android platform for Admin
+        uses: ./.github/actions/generate-platform
+        with:
+          app-dir: admin_app
+          platforms: android
+      - name: Configure generated Admin Android project
         working-directory: admin_app
         run: |
-          HAD_WIDGET_TEST=false
-          if [ -e test/widget_test.dart ]; then HAD_WIDGET_TEST=true; fi
-          flutter create --platforms=android .
           python3 ../scripts/configure_gradle_distribution.py android/gradle/wrapper/gradle-wrapper.properties
-          # The generated counter test targets MyApp, which is not this app.
-          if [ "$HAD_WIDGET_TEST" = false ]; then rm -f test/widget_test.dart; fi
           python3 ../scripts/configure_admin_android.py .
           python3 ../scripts/verify_generated_platform.py admin .
 
       - name: Get Admin dependencies
         working-directory: admin_app
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Configure Admin APK inspector
         working-directory: admin_app
         run: python3 ../scripts/configure_apk_inspector.py com.example.football_admin
 
       - name: Verify Admin source
+        timeout-minutes: 25
         working-directory: admin_app
         run: |
           flutter analyze --no-fatal-infos
           if find test -type f -name '*_test.dart' -print -quit 2>/dev/null | grep -q .; then
-            flutter test
+            # Publish run 50860051462 Verify Admin took 22 min per attempt:
+            # two failing tests each burned a 600s pumpAndSettle timeout
+            # while the rest of the suite ran in ~2 min (passes locally in
+            # seconds). Bound each attempt and retry ONLY a hang (timeout
+            # exit 124/137): a real test failure still fails immediately,
+            # so no test is weakened or masked. --concurrency=2 lowers
+            # tester load on the 4-core runner; --timeout caps any single
+            # test; expanded reporter names the hanging suite in the log.
+            test_status=1
+            for attempt in 1 2; do
+              echo "::group::Admin flutter test attempt $attempt/2"
+              set +e
+              timeout --signal=TERM --kill-after=30s 600s \
+                flutter test --concurrency=2 --timeout=120s --reporter=expanded
+              test_status=$?
+              set -e
+              echo "::endgroup::"
+              if [ "$test_status" -eq 0 ]; then
+                break
+              fi
+              if [ "$test_status" -ne 124 ] && [ "$test_status" -ne 137 ]; then
+                break
+              fi
+              echo "::warning::Admin flutter test hung (exit $test_status) on attempt $attempt/2; killing stray testers and retrying."
+              pkill -TERM -f flutter_tester 2>/dev/null || true
+              sleep 5
+              pkill -KILL -f flutter_tester 2>/dev/null || true
+            done
+            if [ "$test_status" -ne 0 ]; then
+              echo "Admin flutter test failed with exit $test_status." >&2
+              exit "$test_status"
+            fi
           else
             echo "No Admin tests found; analyze gate passed."
           fi
@@ -180,19 +287,25 @@ jobs:
       - name: Configure stable Admin signing
         working-directory: admin_app
         env:
-          NCA_KEYSTORE_B64: ${{ secrets.NCA_KEYSTORE_B64 }}
-          NCA_KEYSTORE_PASSWORD: ${{ secrets.NCA_KEYSTORE_PASSWORD }}
-          NCA_KEY_ALIAS: ${{ secrets.NCA_KEY_ALIAS }}
-          NCA_KEY_PASSWORD: ${{ secrets.NCA_KEY_PASSWORD }}
+          NCA_PUBLISH_REQUESTED: ${{ needs.gate.outputs.publish_mode != 'none' }}
+          NCA_KEYSTORE_B64: ${{ secrets.NCA_ADMIN_KEYSTORE_B64 || secrets.NCA_KEYSTORE_B64 }}
+          NCA_KEYSTORE_PASSWORD: ${{ secrets.NCA_ADMIN_KEYSTORE_PASSWORD || secrets.NCA_KEYSTORE_PASSWORD }}
+          NCA_KEY_ALIAS: ${{ secrets.NCA_ADMIN_KEY_ALIAS || secrets.NCA_KEY_ALIAS }}
+          NCA_KEY_PASSWORD: ${{ secrets.NCA_ADMIN_KEY_PASSWORD || secrets.NCA_KEY_PASSWORD }}
         run: |
           set -e
           if [ -z "$NCA_KEYSTORE_B64" ] || [ -z "$NCA_KEYSTORE_PASSWORD" ] || [ -z "$NCA_KEY_ALIAS" ] || [ -z "$NCA_KEY_PASSWORD" ]; then
             echo "NCA_ADMIN_SIGNING_READY=false" >> "$GITHUB_ENV"
+            if [ "$NCA_PUBLISH_REQUESTED" = "true" ]; then
+              echo "Cannot publish an Admin update without all four stable signing secrets (Q3-2)." >&2
+              exit 1
+            fi
             echo "Stable signing secrets are not configured. Building fallback Admin APK only."
             exit 0
           fi
-          echo "$NCA_KEYSTORE_B64" | base64 -d > android/app/nca-release.jks
           umask 077
+          echo "$NCA_KEYSTORE_B64" | base64 -d > android/app/nca-release.jks
+          chmod 600 android/app/nca-release.jks
           cat > android/key.properties <<EOF
           storePassword=$NCA_KEYSTORE_PASSWORD
           keyPassword=$NCA_KEY_PASSWORD
@@ -210,15 +323,16 @@ jobs:
           # namespace for BOTH apps; signer + prior versionCode still checked
           # before the updater feed can publish.
           # Preserve the shared Admin/Viewer build-number contract.
-          # The signing gate checks the actual split-ABI versionCode
+          # Q3-10: arm64-only build; base raised 40000->42000 to compensate the
+          # +2000 arm64 split-ABI versionCode offset so codes never go backwards.
+          # The signing gate checks the actual versionCode
           # against the installed Admin release before publishing.
-          BUILD_NUMBER=$((40000 + GITHUB_RUN_NUMBER))
-          test "$BUILD_NUMBER" -gt 32748
-          bash ../scripts/ci_retry_gradle_429.sh flutter build apk --release --split-per-abi \
+          BUILD_NUMBER=$(python3 ../scripts/version_code.py "$GITHUB_RUN_NUMBER")
+          bash ../scripts/ci_retry_gradle_429.sh flutter build apk --release --target-platform android-arm64 \
             --split-debug-info=build/symbols/admin \
             --dart-define=NCA_FIREBASE_ADMIN_AUTH=true \
             --build-name "$NCA_ADMIN_VERSION" --build-number "$BUILD_NUMBER"
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk /tmp/NCA-admin-arm64-v8a-latest.apk
+          cp build/app/outputs/flutter-apk/app-release.apk /tmp/NCA-admin-arm64-v8a-latest.apk
           echo "NCA_ADMIN_BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
           echo "NCA_ADMIN_APK_SHA256=$(sha256sum /tmp/NCA-admin-arm64-v8a-latest.apk | awk '{print $1}')" >> "$GITHUB_ENV"
           echo "NCA_ADMIN_APK_SIZE=$(stat -c%s /tmp/NCA-admin-arm64-v8a-latest.apk)" >> "$GITHUB_ENV"
@@ -230,61 +344,108 @@ jobs:
         with:
           name: NCA-Admin-Release-APKs
           retention-days: 14
-          path: admin_app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          path: admin_app/build/app/outputs/flutter-apk/app-release.apk
 
       - name: Create Android platform for Viewer
-        if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
+        if: ${{ needs.gate.outputs.publish_mode != 'admin-only' }}
+        uses: ./.github/actions/generate-platform
+        with:
+          app-dir: user_app
+          platforms: android
+      - name: Configure generated Viewer Android project
+        if: ${{ needs.gate.outputs.publish_mode != 'admin-only' }}
         working-directory: user_app
-        run: |
-          HAD_WIDGET_TEST=false
-          if [ -e test/widget_test.dart ]; then HAD_WIDGET_TEST=true; fi
-          flutter create --platforms=android .
-          python3 ../scripts/configure_gradle_distribution.py android/gradle/wrapper/gradle-wrapper.properties
-          if [ "$HAD_WIDGET_TEST" = false ]; then rm -f test/widget_test.dart; fi
+        run: python3 ../scripts/configure_gradle_distribution.py android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Configure Viewer Firebase
-        if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
+        if: ${{ needs.gate.outputs.publish_mode != 'admin-only' }}
         working-directory: user_app
         run: python3 ../scripts/configure_viewer_firebase.py
 
       - name: Patch Viewer for Android 12 Media3
-        if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
+        if: ${{ needs.gate.outputs.publish_mode != 'admin-only' }}
         run: |
           python3 scripts/configure_viewer_android.py user_app
           python3 scripts/verify_generated_platform.py viewer user_app
 
-      - name: Snapshot generated platform files (V46 auditability)
-        if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
+      # A3-42: snapshot the generated native trees for audit. Admin
+      # snapshot is unconditional (admin-only publishes skipped it
+      # before); no key.properties/google-services.json/secrets here.
+      - name: Snapshot generated Admin platform files (A3-42)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: generated-admin-platform-snapshot
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            admin_app/android/app/src/main/AndroidManifest.xml
+            admin_app/android/app/build.gradle.kts
+            admin_app/android/settings.gradle.kts
+            admin_app/android/app/src/main/kotlin/com/example/football_admin/MainActivity.kt
+      - name: Snapshot generated Viewer platform files (V46 auditability)
+        if: ${{ needs.gate.outputs.publish_mode != 'admin-only' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: generated-platform-snapshot
           retention-days: 14
           if-no-files-found: warn
           path: |
-            admin_app/android/app/src/main/AndroidManifest.xml
-            admin_app/android/app/build.gradle.kts
             user_app/android/app/src/main/AndroidManifest.xml
             user_app/android/app/build.gradle.kts
+            user_app/android/settings.gradle.kts
+            user_app/android/app/src/main/kotlin/com/example/football_viewer/MainActivity.kt
 
       - name: Get Viewer dependencies
-        if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
+        if: ${{ needs.gate.outputs.publish_mode != 'admin-only' }}
         working-directory: user_app
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Configure Viewer APK inspector
-        if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
+        if: ${{ needs.gate.outputs.publish_mode != 'admin-only' }}
         working-directory: user_app
         run: python3 ../scripts/configure_apk_inspector.py com.example.football_viewer
 
       - name: Verify Viewer source
-        if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
+        timeout-minutes: 25
+        if: ${{ needs.gate.outputs.publish_mode != 'admin-only' }}
         working-directory: user_app
         run: |
           python3 ../scripts/generate_embedded_player.py --check
           node ../scripts/test_web_player.mjs
           flutter analyze --no-fatal-infos
           if find test -type f -name '*_test.dart' -print -quit 2>/dev/null | grep -q .; then
-            flutter test
+            # Publish run 50860051462 Verify Admin took 22 min per attempt:
+            # two failing tests each burned a 600s pumpAndSettle timeout
+            # while the rest of the suite ran in ~2 min (passes locally in
+            # seconds). Bound each attempt and retry ONLY a hang (timeout
+            # exit 124/137): a real test failure still fails immediately,
+            # so no test is weakened or masked. --concurrency=2 lowers
+            # tester load on the 4-core runner; --timeout caps any single
+            # test; expanded reporter names the hanging suite in the log.
+            test_status=1
+            for attempt in 1 2; do
+              echo "::group::Viewer flutter test attempt $attempt/2"
+              set +e
+              timeout --signal=TERM --kill-after=30s 600s \
+                flutter test --concurrency=2 --timeout=120s --reporter=expanded
+              test_status=$?
+              set -e
+              echo "::endgroup::"
+              if [ "$test_status" -eq 0 ]; then
+                break
+              fi
+              if [ "$test_status" -ne 124 ] && [ "$test_status" -ne 137 ]; then
+                break
+              fi
+              echo "::warning::Viewer flutter test hung (exit $test_status) on attempt $attempt/2; killing stray testers and retrying."
+              pkill -TERM -f flutter_tester 2>/dev/null || true
+              sleep 5
+              pkill -KILL -f flutter_tester 2>/dev/null || true
+            done
+            if [ "$test_status" -ne 0 ]; then
+              echo "Viewer flutter test failed with exit $test_status." >&2
+              exit "$test_status"
+            fi
           else
             echo "No Viewer tests found; analyze gate passed."
           fi
@@ -292,14 +453,14 @@ jobs:
       # Q2-03: signing key decoded only after pub get/analyze/test.
       # Publish-requested fail-closed covers dispatch AND push tokens.
       - name: Configure stable Viewer signing
-        if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
+        if: ${{ needs.gate.outputs.publish_mode != 'admin-only' }}
         working-directory: user_app
         env:
-          NCA_KEYSTORE_B64: ${{ secrets.NCA_KEYSTORE_B64 }}
-          NCA_KEYSTORE_PASSWORD: ${{ secrets.NCA_KEYSTORE_PASSWORD }}
-          NCA_KEY_ALIAS: ${{ secrets.NCA_KEY_ALIAS }}
-          NCA_KEY_PASSWORD: ${{ secrets.NCA_KEY_PASSWORD }}
-          NCA_PUBLISH_REQUESTED: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish_update == true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-update]')) }}
+          NCA_KEYSTORE_B64: ${{ secrets.NCA_VIEWER_KEYSTORE_B64 || secrets.NCA_KEYSTORE_B64 }}
+          NCA_KEYSTORE_PASSWORD: ${{ secrets.NCA_VIEWER_KEYSTORE_PASSWORD || secrets.NCA_KEYSTORE_PASSWORD }}
+          NCA_KEY_ALIAS: ${{ secrets.NCA_VIEWER_KEY_ALIAS || secrets.NCA_KEY_ALIAS }}
+          NCA_KEY_PASSWORD: ${{ secrets.NCA_VIEWER_KEY_PASSWORD || secrets.NCA_KEY_PASSWORD }}
+          NCA_PUBLISH_REQUESTED: ${{ needs.gate.outputs.publish_mode == 'both' }}
         run: |
           set -e
           if [ -z "$NCA_KEYSTORE_B64" ] || [ -z "$NCA_KEYSTORE_PASSWORD" ] || [ -z "$NCA_KEY_ALIAS" ] || [ -z "$NCA_KEY_PASSWORD" ]; then
@@ -311,8 +472,9 @@ jobs:
             echo "Stable signing secrets are not configured. Building fallback APK only; no update will be published."
             exit 0
           fi
-          echo "$NCA_KEYSTORE_B64" | base64 -d > android/app/nca-release.jks
           umask 077
+          echo "$NCA_KEYSTORE_B64" | base64 -d > android/app/nca-release.jks
+          chmod 600 android/app/nca-release.jks
           cat > android/key.properties <<EOF
           storePassword=$NCA_KEYSTORE_PASSWORD
           keyPassword=$NCA_KEY_PASSWORD
@@ -323,7 +485,7 @@ jobs:
           echo "NCA_SIGNING_READY=true" >> "$GITHUB_ENV"
 
       - name: Build Viewer release APKs
-        if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
+        if: ${{ needs.gate.outputs.publish_mode != 'admin-only' }}
         working-directory: user_app
         run: |
           python3 ../scripts/configure_android_permissions.py android/app/src/main/AndroidManifest.xml
@@ -332,13 +494,12 @@ jobs:
           # Historic installed builds reached 32748. Use a higher monotonic
           # namespace for BOTH apps; signer + prior versionCode still checked
           # before the updater feed can publish.
-          BUILD_NUMBER=$((40000 + GITHUB_RUN_NUMBER))
-          test "$BUILD_NUMBER" -gt 32748
-          bash ../scripts/ci_retry_gradle_429.sh flutter build apk --release --split-per-abi \
+          BUILD_NUMBER=$(python3 ../scripts/version_code.py "$GITHUB_RUN_NUMBER")
+          bash ../scripts/ci_retry_gradle_429.sh flutter build apk --release --target-platform android-arm64 \
             --split-debug-info=build/symbols/viewer \
             --build-name "$NCA_VIEWER_VERSION" \
             --build-number "$BUILD_NUMBER"
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk /tmp/NCA-arm64-v8a-latest.apk
+          cp build/app/outputs/flutter-apk/app-release.apk /tmp/NCA-arm64-v8a-latest.apk
           APK_SHA256="$(sha256sum /tmp/NCA-arm64-v8a-latest.apk | awk '{print $1}')"
           APK_SIZE="$(stat -c%s /tmp/NCA-arm64-v8a-latest.apk)"
           echo "NCA_BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
@@ -347,12 +508,12 @@ jobs:
           python3 ../scripts/check_size_budgets.py --apk /tmp/NCA-arm64-v8a-latest.apk
 
       - name: Upload Viewer APKs
-        if: ${{ env.NCA_SIGNING_READY == 'true' && !((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
+        if: ${{ env.NCA_SIGNING_READY == 'true' && needs.gate.outputs.publish_mode != 'admin-only' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: NCA-Viewer-Release-APKs
           retention-days: 14
-          path: user_app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          path: user_app/build/app/outputs/flutter-apk/app-release.apk
 
       - name: Upload debug symbols and SBOM (Q2-15)
         if: ${{ env.NCA_SIGNING_READY == 'true' || env.NCA_ADMIN_SIGNING_READY == 'true' }}
@@ -369,21 +530,80 @@ jobs:
         with:
           name: NCA-Release-Symbols-SBOM
           path: /tmp/nca-symbols
-          retention-days: 90
+          retention-days: 14
           if-no-files-found: warn
 
       - name: Attest APK provenance (Q2-15)
         if: ${{ env.NCA_SIGNING_READY == 'true' && env.NCA_ADMIN_SIGNING_READY == 'true' }}
-        continue-on-error: true
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: |
             /tmp/NCA-arm64-v8a-latest.apk
             /tmp/NCA-admin-arm64-v8a-latest.apk
 
-      - name: Release identity gate (Q2-35)
-        if: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && (inputs.publish_update == true || inputs.publish_admin_only == true)) || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, '[publish-update]') || startsWith(github.event.head_commit.message, '[publish-admin-only]')))) }}
-        run: python3 scripts/check_release_notes.py
+
+      - name: Attest Admin APK provenance (admin-only, Q2-14)
+        if: ${{ env.NCA_ADMIN_SIGNING_READY == 'true' && env.NCA_SIGNING_READY != 'true' }}
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: /tmp/NCA-admin-arm64-v8a-latest.apk
+
+      - name: Export release outputs for the publish job (Q3-9)
+        id: release
+        if: always()
+        run: |
+          {
+            echo "admin_signing_ready=${NCA_ADMIN_SIGNING_READY:-false}"
+            echo "viewer_signing_ready=${NCA_SIGNING_READY:-false}"
+            echo "admin_version=${NCA_ADMIN_VERSION:-}"
+            echo "viewer_version=${NCA_VIEWER_VERSION:-}"
+            echo "build_number=${NCA_BUILD_NUMBER:-}"
+          } >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish signed APKs to updater feed
+    # Q2-9: publish waits for iOS verification too (skipped only for
+    # admin-only, where verify-ios is intentionally not run).
+    needs: [gate, build, verify-ios]
+    if: ${{ always() && needs.gate.outputs.publish_mode != 'none' && needs.build.result == 'success' && (needs.verify-ios.result == 'success' || needs.verify-ios.result == 'skipped') }}
+    # Q3-9: write token lives only here; no signing secrets in this job.
+    permissions:
+      contents: write
+      actions: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      NCA_ADMIN_VERSION: ${{ needs.build.outputs.admin_version }}
+      NCA_VIEWER_VERSION: ${{ needs.build.outputs.viewer_version }}
+      NCA_BUILD_NUMBER: ${{ needs.build.outputs.build_number }}
+      NCA_ADMIN_SIGNING_READY: ${{ needs.build.outputs.admin_signing_ready }}
+      NCA_SIGNING_READY: ${{ needs.build.outputs.viewer_signing_ready }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Download signed Admin APK
+        if: ${{ needs.build.outputs.admin_signing_ready == 'true' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: NCA-Admin-Release-APKs
+          path: /tmp/admin-apk
+      - name: Download signed Viewer APK
+        if: ${{ needs.build.outputs.viewer_signing_ready == 'true' && needs.gate.outputs.publish_mode != 'admin-only' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: NCA-Viewer-Release-APKs
+          path: /tmp/viewer-apk
+      - name: Stage APKs at the paths publish steps expect
+        run: |
+          if [ -f /tmp/admin-apk/app-release.apk ]; then cp /tmp/admin-apk/app-release.apk /tmp/NCA-admin-arm64-v8a-latest.apk; fi
+          if [ -f /tmp/viewer-apk/app-release.apk ]; then cp /tmp/viewer-apk/app-release.apk /tmp/NCA-arm64-v8a-latest.apk; fi
+      - name: Configure publish credentials (Q3-9, after all test/build code)
+        if: ${{ github.ref == 'refs/heads/main' && needs.gate.outputs.publish_mode != 'none' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
 
       # NCA Admin-only update: publish only when signing/version/hash checks pass.
       # Publish an Admin-only release when explicitly requested. The Viewer
@@ -391,7 +611,7 @@ jobs:
       - name: Publish signed Admin APK only
         env:
           NCA_MANIFEST_SIGNING_KEY: ${{ secrets.NCA_MANIFEST_SIGNING_KEY }}
-        if: ${{ env.NCA_ADMIN_SIGNING_READY == 'true' && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
+        if: ${{ needs.build.outputs.admin_signing_ready == 'true' && github.ref == 'refs/heads/main' && needs.gate.outputs.publish_mode == 'admin-only' }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -404,27 +624,13 @@ jobs:
           export ANDROID_BUILD_TOOLS="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           test -x "${ANDROID_BUILD_TOOLS}/apksigner"
           test -x "${ANDROID_BUILD_TOOLS}/aapt"
-          PYTHONPATH="${GITHUB_WORKSPACE}/scripts" python3 - <<'PY'
-          import json, os, shutil
-          from pathlib import Path
-          from verify_android_update_signing import check_update
-          from write_android_release_metadata import release_metadata
+          python3 "${GITHUB_WORKSPACE}/scripts/publish_admin_only.py" /tmp/NCA-admin-arm64-v8a-latest.apk
 
-          output = Path('public/releases')
-          candidate = Path('/tmp/NCA-admin-arm64-v8a-latest.apk')
-          tools = Path(os.environ['ANDROID_BUILD_TOOLS'])
-          check_update('Admin', feed_dir=output, new_path=candidate,
-                       apksigner=str(tools/'apksigner'), aapt=str(tools/'aapt'))
-          manifest = release_metadata('Admin',candidate,os.environ['NCA_ADMIN_VERSION'],
-                         apksigner=str(tools/'apksigner'), aapt=str(tools/'aapt'))
-          shutil.copy2(candidate,output/'NCA-admin-arm64-v8a-latest.apk')
-          (output/'admin-latest.json').write_text(
-              json.dumps(manifest,separators=(',',':')),encoding='utf-8')
-          PY
-
-          python3 "${GITHUB_WORKSPACE}/scripts/sign_release_manifest.py" public/releases/admin-latest.json || true
+          rm -f public/releases/admin-latest.json.sig
+          python3 "${GITHUB_WORKSPACE}/scripts/sign_release_manifest.py" public/releases/admin-latest.json
+          if [ -n "${NCA_MANIFEST_SIGNING_KEY:-}" ]; then test -s public/releases/admin-latest.json.sig; fi
           git add public/releases/NCA-admin-arm64-v8a-latest.apk public/releases/admin-latest.json
-          git add public/releases/admin-latest.json.sig 2>/dev/null || true
+          git add -A public/releases/
           if git diff --cached --quiet; then
             echo 'Admin release feed already up to date.'
             exit 0
@@ -446,7 +652,7 @@ jobs:
       - name: Publish in-app updater release
         env:
           NCA_MANIFEST_SIGNING_KEY: ${{ secrets.NCA_MANIFEST_SIGNING_KEY }}
-        if: ${{ env.NCA_SIGNING_READY == 'true' && env.NCA_ADMIN_SIGNING_READY == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_update == true) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[publish-update]'))) }}
+        if: ${{ needs.build.outputs.viewer_signing_ready == 'true' && needs.build.outputs.admin_signing_ready == 'true' && needs.gate.outputs.publish_mode == 'both' }}
         run: |
           set -e
           git config user.name "github-actions[bot]"
@@ -488,10 +694,15 @@ jobs:
             --apksigner "${ANDROID_BUILD_TOOLS}/apksigner" \
             --aapt "${ANDROID_BUILD_TOOLS}/aapt"
 
+          rm -f public/releases/latest.json.sig public/releases/admin-latest.json.sig
           python3 "${GITHUB_WORKSPACE}/scripts/sign_release_manifest.py" \
-            public/releases/latest.json public/releases/admin-latest.json || true
+            public/releases/latest.json public/releases/admin-latest.json
+          if [ -n "${NCA_MANIFEST_SIGNING_KEY:-}" ]; then
+            test -s public/releases/latest.json.sig
+            test -s public/releases/admin-latest.json.sig
+          fi
           git add public/releases/NCA-arm64-v8a-latest.apk public/releases/latest.json
-          git add public/releases/latest.json.sig public/releases/admin-latest.json.sig 2>/dev/null || true
+          git add -A public/releases/
           if [ "$NCA_ADMIN_SIGNING_READY" = "true" ]; then
             git add public/releases/NCA-admin-arm64-v8a-latest.apk public/releases/admin-latest.json
           fi
@@ -502,7 +713,7 @@ jobs:
 
           git commit -m "Publish NCA Android update $NCA_BUILD_NUMBER"
 
-          for attempt in 1 2 3; do
+          for attempt in 1 2; do
             git pull --rebase origin feed || true
             if git push origin feed; then
               exit 0
@@ -513,22 +724,34 @@ jobs:
           echo "Failed to publish in-app updater release."
           exit 1
 
-      - name: Tag published versions (Q2-09)
-        if: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && (inputs.publish_update == true || inputs.publish_admin_only == true)) || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, '[publish-update]') || startsWith(github.event.head_commit.message, '[publish-admin-only]')))) }}
+      - name: Tag published versions (Q2-09/Q3-2)
+        if: ${{ needs.build.outputs.admin_signing_ready == 'true' && github.ref == 'refs/heads/main' && needs.gate.outputs.publish_mode != 'none' }}
+        env:
+          ADMIN_ONLY: ${{ needs.gate.outputs.publish_mode == 'admin-only' }}
         run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          for tag in "viewer-v$NCA_VIEWER_VERSION" "admin-v$NCA_ADMIN_VERSION"; do
-            if git rev-parse "$tag" >/dev/null 2>&1; then
+          # Only tag what this run actually published; a failed tag push
+          # fails the publish run instead of silently losing identity.
+          tags="admin-v$NCA_ADMIN_VERSION"
+          if [ "$ADMIN_ONLY" != "true" ]; then
+            test "$NCA_SIGNING_READY" = "true"
+            tags="viewer-v$NCA_VIEWER_VERSION $tags"
+          fi
+          for tag in $tags; do
+            # Checkout does not fetch tags, so a local rev-parse misses tags
+            # published by earlier runs; check the remote before tagging.
+            if git rev-parse "$tag" >/dev/null 2>&1 || git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
               echo "Tag $tag already exists."
             else
               git tag -a "$tag" -m "Published $tag from $GITHUB_SHA"
-              git push origin "$tag" || echo "::warning::Could not push tag $tag"
+              git push origin "$tag"
             fi
           done
 
       - name: Refresh GitHub Pages release files
-        if: ${{ env.NCA_SIGNING_READY == 'true' && env.NCA_ADMIN_SIGNING_READY == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_update == true) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[publish-update]'))) }}
+        if: ${{ needs.build.outputs.viewer_signing_ready == 'true' && needs.build.outputs.admin_signing_ready == 'true' && needs.gate.outputs.publish_mode == 'both' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run deploy-web.yml --ref "${GITHUB_REF_NAME}"
@@ -538,7 +761,7 @@ jobs:
     name: Record current-main mobile build status
     # Never write release/CI metadata to the production feed from review branches.
     if: ${{ always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-    needs: [verify-ios, build]
+    needs: [gate, verify-ios, build, publish]
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -546,45 +769,22 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Publish mobile CI status to feed
         env:
           VERIFY_IOS_RESULT: ${{ needs.verify-ios.result }}
-          ANDROID_RESULT: ${{ needs.build.result }}
+          ANDROID_RESULT: ${{ needs.publish.result != 'skipped' && needs.publish.result || needs.build.result }}
           HEAD_SHA: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
           RUN_NUMBER: ${{ github.run_number }}
-          ADMIN_ONLY_RELEASE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.publish_admin_only == true && inputs.publish_update != true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-admin-only]'))) }}
+          ADMIN_ONLY_RELEASE: ${{ needs.gate.outputs.publish_mode == 'admin-only' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -e
-          python3 - <<'PY'
-          import json, os
-          from datetime import datetime, timezone
-          from pathlib import Path
-
-          ios = os.environ["VERIFY_IOS_RESULT"]
-          android = os.environ["ANDROID_RESULT"]
-          admin_only = os.environ["ADMIN_ONLY_RELEASE"] == "true"
-          data = {
-              "sha": os.environ["HEAD_SHA"],
-              "run_id": int(os.environ["RUN_ID"]),
-              "run_number": int(os.environ["RUN_NUMBER"]),
-              "workflow": "Build Android APKs",
-              "verify_ios": ios,
-              "android": android,
-              "overall": "success" if android == "success" and
-                  (admin_only or ios == "success") else "failure",
-              "artifacts": ["NCA-Admin-Release-APKs"] if admin_only else [
-                  "NCA-Admin-Release-APKs",
-                  "NCA-Viewer-Release-APKs",
-              ],
-              "updated_at": datetime.now(timezone.utc).isoformat(),
-          }
-          Path("/tmp/mobile-ci.json").write_text(
-              json.dumps(data, separators=(",", ":")),
-              encoding="utf-8",
-          )
-          PY
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          python3 scripts/write_mobile_ci_status.py /tmp/mobile-ci.json
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

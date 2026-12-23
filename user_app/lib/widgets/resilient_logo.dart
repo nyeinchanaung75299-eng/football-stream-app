@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import '../repository_logo.dart';
+import '../viewer_preferences.dart';
 
 /// Keep a failed transport from removing a badge which another route serves.
 ///
@@ -25,10 +26,12 @@ class ResilientLogo extends StatefulWidget {
   final double? width, height;
   final BoxFit fit;
 
-  static final Set<String> _failedHosts = {};
+  // V3-5: failure memory is per-URL (404) or per-host with a short TTL
+  // (transport), never session-long host poisoning from one bad badge.
+  static final Map<String, DateTime> _failedUntil = {};
 
   @visibleForTesting
-  static void resetFailedHostsForTest() => _failedHosts.clear();
+  static void resetFailedHostsForTest() => _failedUntil.clear();
 
   @override
   State<ResilientLogo> createState() => _ResilientLogoState();
@@ -69,8 +72,12 @@ class _ResilientLogoState extends State<ResilientLogo> {
         .toList();
     // Prefer hosts that have not failed this session; keep failed ones as
     // a last resort only when nothing else exists.
+    final now = DateTime.now();
+    ResilientLogo._failedUntil.removeWhere((_, until) => !until.isAfter(now));
     final fresh = all
-        .where((url) => !ResilientLogo._failedHosts.contains(Uri.parse(url).host))
+        .where((url) =>
+            !ResilientLogo._failedUntil.containsKey(url) &&
+            !ResilientLogo._failedUntil.containsKey(Uri.parse(url).host))
         .toList();
     return fresh.isNotEmpty ? fresh : all;
   }
@@ -78,15 +85,32 @@ class _ResilientLogoState extends State<ResilientLogo> {
   void _armTimeout() {
     _timeout?.cancel();
     if (_index >= _urls.length) return;
-    _timeout = Timer(const Duration(seconds: 4), () => _advance(failed: true));
+    _timeout =
+        Timer(const Duration(seconds: 3), () => _advance(failed: true, timedOut: true));
   }
 
-  void _advance({required bool failed}) {
+  void _advance({required bool failed, bool notFound = false, bool timedOut = false}) {
     if (!mounted || _index >= _urls.length) return;
     if (failed) {
-      final host = Uri.tryParse(_urls[_index])?.host;
-      if (host != null && host.isNotEmpty) {
-        ResilientLogo._failedHosts.add(host);
+      final url = _urls[_index];
+      final host = Uri.tryParse(url)?.host;
+      // V-31: cancel/evict the abandoned download, including the
+      // data-saver thumbnail variant actually displayed.
+      unawaited(NetworkImage(url).evict());
+      if (url.contains('img.sofascore.com')) {
+        unawaited(
+            NetworkImage('$url${url.contains('?') ? '&' : '?'}w=128').evict());
+      }
+      if (timedOut) {
+        // A timeout is not host poisoning: remember only this URL briefly.
+        ResilientLogo._failedUntil[url] =
+            DateTime.now().add(const Duration(seconds: 60));
+      } else if (notFound) {
+        ResilientLogo._failedUntil[url] =
+            DateTime.now().add(const Duration(minutes: 10));
+      } else if (host != null && host.isNotEmpty) {
+        ResilientLogo._failedUntil[host] =
+            DateTime.now().add(const Duration(minutes: 5));
       }
     }
     setState(() => _index++);
@@ -99,24 +123,37 @@ class _ResilientLogoState extends State<ResilientLogo> {
     // while loading (no blank pop-in), and keep logos out of semantics;
     // the surrounding card/button carries the accessible label.
     final dpr = MediaQuery.devicePixelRatioOf(context);
-    final cacheW = widget.width == null
-        ? 128
-        : (widget.width! * dpr).ceil().clamp(48, 384);
-    final cacheH = widget.height == null
-        ? cacheW
-        : (widget.height! * dpr).ceil().clamp(48, 384);
+    // Decode by width only: passing cacheWidth AND cacheHeight forces an
+    // exact-size resize that stretches non-square logos (e.g. wide TNT
+    // badges squeezed into a square). Width-only keeps the aspect ratio;
+    // BoxFit.contain then letterboxes inside the display box.
+    final fullCacheW = widget.width == null || !widget.width!.isFinite
+        ? 384
+        : (widget.width! * dpr).ceil().clamp(48, 512);
+    // Data saver (checklist 59): decode logos at half width; the
+    // contain fit keeps the same box, only bytes/sharpness drop.
+    // V-25: low-end mode also decodes smaller logos (less memory/CPU),
+    // not only less animation.
+    final cacheW = ViewerPreferences.instance.dataSaver ||
+            ViewerPreferences.instance.lowEndMode
+        ? (fullCacheW ~/ 2).clamp(48, 512)
+        : fullCacheW;
     if (_index >= _urls.length) {
       return ExcludeSemantics(child: widget.fallback);
     }
+    var displayUrl = _urls[_index];
+    if (ViewerPreferences.instance.dataSaver &&
+        displayUrl.contains('img.sofascore.com')) {
+      displayUrl = '$displayUrl${displayUrl.contains('?') ? '&' : '?'}w=128';
+    }
     return ExcludeSemantics(
       child: Image.network(
-        _urls[_index],
-        key: ValueKey(_urls[_index]),
+        displayUrl,
+        key: ValueKey(displayUrl),
         width: widget.width,
         height: widget.height,
         fit: widget.fit,
         cacheWidth: cacheW,
-        cacheHeight: cacheH,
         filterQuality: FilterQuality.medium,
         webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
         frameBuilder: (_, child, frame, wasSynchronouslyLoaded) {
@@ -130,10 +167,13 @@ class _ResilientLogoState extends State<ResilientLogo> {
             child: widget.fallback,
           );
         },
-        errorBuilder: (_, __, ___) {
+        errorBuilder: (_, error, ___) {
           // Advance after this frame; errorBuilder runs during build.
+          final status = error is NetworkImageLoadException
+              ? error.statusCode
+              : null;
           WidgetsBinding.instance.addPostFrameCallback(
-            (_) => _advance(failed: true),
+            (_) => _advance(failed: true, notFound: status == 404),
           );
           return SizedBox(
             width: widget.width,

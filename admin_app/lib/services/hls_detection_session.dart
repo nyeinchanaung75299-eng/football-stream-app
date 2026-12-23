@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'error_logging.dart';
 import 'hls_candidate_verifier.dart';
 import 'stream_detector_service.dart';
 
@@ -29,6 +30,7 @@ class HlsDetectionSession {
   final _mediaUrls = <String>{};
   Timer? _timer;
   int generation = 0;
+  int revision = 0; // bumped whenever the stream list changes (A-21)
   bool loaded = false, _selected = false, _disposed = false;
   List<DetectedStream> get streams => List.unmodifiable(_streams);
   bool current(int value) => !_disposed && generation == value;
@@ -45,6 +47,7 @@ class HlsDetectionSession {
     _attempts.clear();
     loaded = documentLoaded;
     _selected = false;
+    revision++;
     if (!_disposed) onChanged();
   }
 
@@ -58,6 +61,7 @@ class HlsDetectionSession {
         if (updated.referer != before.referer ||
             updated.origin != before.origin) {
           _streams[existing] = updated;
+          revision++;
           _revisions[stream.url] = (_revisions[stream.url] ?? 0) + 1;
           checks.remove(stream.url);
           _timer?.cancel();
@@ -67,8 +71,26 @@ class HlsDetectionSession {
       }
       return;
     }
-    if (_streams.length >= 100) return;
+    if (_streams.length >= 100) {
+      // A2-30: priority eviction — a DASH/HLS candidate replaces the
+      // oldest lowest-priority (mp4/flv/auto) entry instead of the cap
+      // silently blocking the real stream.
+      int rank(String t) => switch (t) { 'dash' => 0, 'hls' => 1, 'mp4' => 2, _ => 3 };
+      var worst = -1;
+      for (var i = _streams.length - 1; i >= 0; i--) {
+        if (rank(_streams[i].type) > rank(stream.type) &&
+            checks[_streams[i].url]?.live != true) {
+          worst = i;
+          break;
+        }
+      }
+      if (worst < 0) return;
+      final evicted = _streams.removeAt(worst);
+      checks.remove(evicted.url);
+      _mediaUrls.remove(evicted.url);
+    }
     _streams.insert(0, stream);
+    revision++;
     _timer?.cancel();
     onChanged();
     _check(stream);
@@ -85,8 +107,11 @@ class HlsDetectionSession {
     _attempts[stream.url] = (_attempts[stream.url] ?? 0) + 1;
     _pending.add(stream.url);
     unawaited(Future<HlsCandidateCheck>.sync(() => _verify(stream))
-        .catchError((Object _) =>
-            const HlsCandidateCheck(false, 'Playlist could not be verified'))
+        .catchError((Object e, StackTrace s) {
+          logCaughtError('hls detection verify', e, s);
+          return const HlsCandidateCheck(
+              false, 'Playlist could not be verified');
+        })
         .then((result) {
       if (!current(epoch)) return;
       _pending.remove(stream.url);

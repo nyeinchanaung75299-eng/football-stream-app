@@ -6,11 +6,21 @@ import 'viewer_language.dart';
 
 // Surface only locally-authored, fixed source error text. Never echo raw
 // upstream exceptions, private stream URLs, tokens, or response payloads.
-String safeLineLoadError(Object? error) {
+String safeLineLoadError(Object? error, [BuildContext? context]) {
+  // V3-44: localised, fixed text only.
   if (error is TimeoutException) {
-    return 'Loading lines timed out. Check your connection and retry.';
+    return context == null
+        ? 'Loading lines timed out. Check your connection and retry.'
+        : viewerText(
+            context,
+            'Loading lines timed out. Check your connection and retry.',
+            'လိုင်းဖွင့်ရန် အချိန်ကြာနေသည်။ အင်တာနက် စစ်ပြီး ပြန်စမ်းပါ။');
   }
-  return 'Could not load lines. Check your connection and try again.';
+  return context == null
+      ? 'Could not load lines. Check your connection and try again.'
+      : viewerText(context,
+          'Could not load lines. Check your connection and try again.',
+          'လိုင်းများ ဖွင့်မရပါ။ အင်တာနက် စစ်ပြီး ပြန်စမ်းပါ။');
 }
 
 /// Dismissing the loading dialog cancels opening the chooser. Only remove our
@@ -23,6 +33,7 @@ Future<T?> loadPlayerSources<T>(
   void Function()? onCancelled,
   void Function(Object)? onFailure,
 }) async {
+  Future<T>? inFlight;
   while (true) {
     final navigator = Navigator.of(context, rootNavigator: true);
     final route = DialogRoute<void>(
@@ -53,21 +64,36 @@ Future<T?> loadPlayerSources<T>(
     );
     unawaited(navigator.push(route));
     var loadFinished = false;
+    final popped = Completer<void>();
     unawaited(
       route.popped.then((_) {
         if (!loadFinished) onCancelled?.call();
+        if (!popped.isCompleted) popped.complete();
       }),
     );
     T? result;
     Object? failure;
     var cancelled = false;
     try {
-      result = await load().timeout(const Duration(seconds: 9));
+      // V-12: timeout cancels the source operation, so Retry must start
+      // a fresh load — never await the cancelled in-flight future.
+      inFlight ??= load();
+      result = await Future.any<T?>([
+        inFlight.then<T?>((v) => v),
+        // V2-11: Cancel returns immediately, not after load/timeout.
+        popped.future.then<T?>((_) => null),
+      ]).timeout(const Duration(seconds: 9));
+      if (result == null && !route.isActive) {
+        inFlight = null;
+        return null;
+      }
     } on TimeoutException catch (error) {
       onCancelled?.call();
+      inFlight = null;
       failure = error;
     } catch (error) {
       failure = error;
+      inFlight = null;
     } finally {
       loadFinished = true;
       cancelled = !route.isActive;
@@ -84,7 +110,7 @@ Future<T?> loadPlayerSources<T>(
       builder: (dialogContext) => AlertDialog(
         content: Semantics(
           liveRegion: true,
-          child: Text(safeLineLoadError(failure)),
+          child: Text(safeLineLoadError(failure, dialogContext)),
         ),
         actions: [
           TextButton(

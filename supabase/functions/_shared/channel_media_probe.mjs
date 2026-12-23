@@ -9,12 +9,16 @@ export async function probeChannelMedia(line,{fetcher=fetch,timeoutMs=12000,incl
   ...(line.referer?{Referer:line.referer}:{}),...(line.origin?{Origin:line.origin}:{})};
  async function prefix(raw,{segment=false}={}){
   let url=publicSourceUrl(raw);if(!url)throw Error('Invalid media address');
+  let hopHeaders=headers;
   for(let hop=0;hop<4;hop++){
-   const response=await fetcher(url.href,{headers:segment?{...headers,Range:'bytes=0-4095'}:headers,redirect:'manual',signal:controller.signal});
-   if(response.status>=300&&response.status<400){const next=publicSourceUrl(new URL(response.headers.get('location')||'',url).href);await response.body?.cancel();if(!next)throw Error('Invalid media redirect');url=next;continue;}
+   const response=await fetcher(url.href,{headers:segment?{...hopHeaders,Range:'bytes=0-4095'}:hopHeaders,redirect:'manual',signal:controller.signal});
+   if([301,302,303,307,308].includes(response.status)){const next=publicSourceUrl(new URL(response.headers.get('location')||'',url).href);await response.body?.cancel();if(!next)throw Error('Invalid media redirect');
+    // B-30: strip Referer/Origin on cross-origin redirect.
+    if(next.origin!==url.origin){hopHeaders={...hopHeaders};delete hopHeaders.Referer;delete hopHeaders.Origin;}
+    url=next;continue;}
    if(!response.ok){await response.body?.cancel();const error=new Error('HTTP '+response.status);error.http=response.status;throw error;}
    const reader=response.body?.getReader();if(!reader)throw Error('Empty media response');
-   const chunks=[];let bytes=0;try{while(bytes<(segment?4096:262144)){const item=await reader.read();if(item.done)break;chunks.push(item.value);bytes+=item.value.length;}}finally{await reader.cancel().catch(()=>{});}
+   const cap=segment?4096:262144;const chunks=[];let bytes=0;try{while(bytes<cap){const item=await reader.read();if(item.done)break;const take=item.value.subarray(0,cap-bytes);chunks.push(take);bytes+=take.length;}}finally{await reader.cancel().catch(()=>{});}
    if(!bytes)throw Error('Empty media response');
    const data=new Uint8Array(bytes);let at=0;for(const c of chunks){data.set(c,at);at+=c.length;}
    return {url:url.href,status:response.status,text:segment?'':new TextDecoder().decode(data)};
@@ -32,10 +36,20 @@ export async function probeChannelMedia(line,{fetcher=fetch,timeoutMs=12000,incl
   result.manifest_status='valid';let segment=null;
   if(isHls){
    if(/#EXT-X-STREAM-INF:/.test(body.text)){
-    const lines=body.text.split(/\r?\n/);let next=false,child;
-    for(const l of lines){if(l.startsWith('#EXT-X-STREAM-INF:'))next=true;else if(next&&l.trim()&&!l.startsWith('#')){child=l.trim();break;}}
-    if(!child)throw Error('HLS master has no media playlist');
-    body=await prefix(new URL(child,body.url).href);if(!body.text.trimStart().startsWith('#EXTM3U'))throw Error('Invalid HLS media playlist');
+    // B3-40: try variants best-first with fallback, not first only.
+    const variants=[];let bandwidth=0;
+    for(const l of body.text.split(/\r?\n/)){
+     if(l.startsWith('#EXT-X-STREAM-INF:'))bandwidth=Number(l.match(/BANDWIDTH=(\d+)/)?.[1]||0);
+     else if(l.trim()&&!l.startsWith('#')){variants.push({url:l.trim(),bandwidth});bandwidth=0;}
+    }
+    variants.sort((a,b)=>b.bandwidth-a.bandwidth);
+    let lastError=null,ok=false;
+    for(const variant of variants.slice(0,3)){
+     try{const childBody=await prefix(new URL(variant.url,body.url).href);
+      if(!childBody.text.trimStart().startsWith('#EXTM3U'))throw Error('Invalid HLS media playlist');
+      body=childBody;ok=true;break;}catch(error){lastError=error;}
+    }
+    if(!ok)throw lastError||Error('HLS master has no media playlist');
    }
    const encrypted=/#EXT-X-KEY:.*METHOD=(?!NONE)/i.test(body.text);
    result.drm_status=encrypted?'source_key_required':'not_required';
@@ -68,7 +82,7 @@ export async function probeChannelMedia(line,{fetcher=fetch,timeoutMs=12000,incl
   // A server-side timeout, connection refusal, access restriction or
   // temporary upstream/CDN 5xx can happen while the same feed plays on a
   // device/network. Record an inconclusive media check, not a dead video.
-  const transientHttp=[401,403,405,408,425,429,500,502,503,504].includes(error.http);
+  const transientHttp=[304,401,403,405,408,425,429,500,502,503,504].includes(error.http);
   const unsafeAddress=/^(Invalid media address|Invalid media redirect|Too many media redirects)$/.test(String(error?.message||''));
   result.health_status=!unsafeAddress && (controller.signal.aborted || transientHttp ||
     (!error.http && result.manifest_status!=='invalid'))

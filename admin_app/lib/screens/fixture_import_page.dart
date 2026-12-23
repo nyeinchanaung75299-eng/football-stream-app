@@ -1,4 +1,5 @@
 import '../network_endpoints.dart';
+import '../services/error_logging.dart';
 import '../services/admin_identity.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -8,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'live_links_page.dart';
 import 'soco_import_page.dart';
+import 'stream_source_picker_page.dart';
 import '../analytics_service.dart';
 import '../football_english.dart';
 import '../big_match_source_policy.dart';
@@ -34,12 +36,6 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
   static const _pagesColaMirror = '$githubPagesBase/sources/cola.json';
   static const _rawColaMirror = '$rawFeedBase/sources/cola.json';
 
-  static final bool _enableNoVpnFallback =
-      const String.fromEnvironment(
-        'ENABLE_NO_VPN_FALLBACK',
-        defaultValue: '0',
-      ).trim() ==
-      '1';
   DateTime selectedDate = DateTime.now().toUtc()
       .add(const Duration(hours: 6, minutes: 30));
   String mode = 'date';
@@ -107,12 +103,11 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
   @override
   void initState() {
     super.initState();
-    if (fixtureSource == 'repository') {
-      mode = 'all';
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) loadFixtures();
-      });
-    }
+    if (fixtureSource == 'repository') mode = 'all';
+    // A3-20: auto-load default Cola too (no extra tap / blank state).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) loadFixtures();
+    });
   }
 
   @override
@@ -162,14 +157,10 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       try {
         final response = await http
             .get(
-              Uri.parse(url).replace(
-                queryParameters: {
-                  't': DateTime.now().millisecondsSinceEpoch.toString(),
-                },
-              ),
+Uri.parse(url),
               headers: const {'Accept': 'application/json'},
             )
-            .timeout(const Duration(seconds: 18));
+            .timeout(const Duration(seconds: 8));
         if (response.statusCode < 200 || response.statusCode >= 300) {
           throw Exception(
             'ColaTV mirror HTTP ' + response.statusCode.toString(),
@@ -320,21 +311,17 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       return _loadHubFixtures(provider, requestedMode, requestedDate);
     }
     dynamic data;
-    if (!_enableNoVpnFallback) {
+    try {
       data = await FunctionGateway.invoke(
         'source-match-list',
         body: {'source': provider, 'date': DateFormat('yyyy-MM-dd').format(requestedDate)},
       );
-    } else {
-      try {
-        data = await FunctionGateway.invoke(
-          'source-match-list',
-          body: {'source': provider, 'date': DateFormat('yyyy-MM-dd').format(requestedDate)},
-        );
-      } catch (_) {
-        if (provider != 'cola') rethrow;
-        data = await _loadColaMirror();
-      }
+    } catch (error, stack) {
+      // No-VPN mirror fallback (GitHub Pages/raw, never Vercel): only
+      // after the gateway fails, and only Cola has a published mirror.
+      logCaughtError('fixture import page', error, stack);
+      if (provider != 'cola') rethrow;
+      data = await _loadColaMirror();
     }
     if (provider == fixtureSource && provider != 'cola') {
       _sourceFixtureDiagnostic = _diagnoseFixturePayload(data, provider);
@@ -467,7 +454,8 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
           _trustedColaBadgesCache = trusted;
           _trustedColaBadgesCheckedAt = DateTime.now();
           return trusted;
-        } catch (_) {
+        } catch (error, stack) {
+          logCaughtError('fixture import page', error, stack);
           // Cache failures too: no repeated gateway calls per load (A-11).
           _trustedColaBadgesCache = <dynamic>[];
           _trustedColaBadgesCheckedAt = DateTime.now();
@@ -487,7 +475,8 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
           if (trusted is! List) return <dynamic>[];
           _trustedBadgeFixturesCache[fixtureDate] = trusted;
           return trusted;
-        } catch (_) {
+        } catch (error, stack) {
+          logCaughtError('fixture import page', error, stack);
           _trustedBadgeFixturesCache[fixtureDate] = <dynamic>[];
           return <dynamic>[];
         }
@@ -527,8 +516,9 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
     if (rows is! List) {
       throw Exception('No fixture list returned.');
     }
-    return rows
-        .map((e) => Map<String, dynamic>.from(e as Map))
+    // A3-35: skip malformed rows instead of crashing the page.
+    return rows.whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
         .toList();
   }
 
@@ -570,7 +560,8 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
                   if (current()) _sourceFixtureDiagnostic = detail;
                 })
             : await _loadSourceFixtures(provider, requestedMode, requestedDate);
-      } catch (_) {
+      } catch (error, stack) {
+        logCaughtError('fixture import page', error, stack);
         if (provider != 'cola') rethrow;
         rows = const [];
       }
@@ -596,14 +587,20 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
           fixtureSource == 'repository' || fixtureSource == 'combat' ||
           _myanmarKickoff(row['kickoff_at']) != null).toList();
       if (!current()) return;
-      // 32-bit fixture ids can collide; make selection keys unique (A-22).
-      final seenIds = <int>{};
+      // A2-5: selection key is a stable composite of provider, stable
+      // id, teams, kickoff and repository entries — identical across
+      // pages, so page 2 can never collide with (or renumber) page 1.
+      // The publish id stays in stable_fixture_id.
       for (final row in timedRows) {
-        var id = row['fixture_id'] as int;
-        while (!seenIds.add(id)) {
-          id++;
-        }
-        row['fixture_id'] = id;
+        final stable = (row['fixture_id'] as num?)?.toInt() ??
+            int.tryParse('${row['fixture_id']}') ??
+            _stableSourceFixtureId('${row['home_name']}::${row['away_name']}::${row['kickoff_at']}');
+        row['stable_fixture_id'] = stable;
+        row['fixture_id'] = _stableSourceFixtureId(
+          '$fixtureSource::$stable::${row['home_name']}::'
+          '${row['away_name']}::${row['kickoff_at']}::'
+          '${row['repository_entry_ids']}',
+        );
       }
       setState(() {
         _repositoryPage = page;
@@ -612,8 +609,9 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
             : timedRows;
         if (fixtureSource == 'repository' && widget.initialRepositoryEntryId != null) {
           for (final row in timedRows) {
-            if ((row['repository_entry_ids'] as List).contains(widget.initialRepositoryEntryId)) {
-              selectedIds.add(row['fixture_id'] as int);
+            final entryIds = row['repository_entry_ids'];
+            if (entryIds is List && entryIds.contains(widget.initialRepositoryEntryId)) {
+              selectedIds.add((row['fixture_id'] as num).toInt());
             }
           }
         }
@@ -661,6 +659,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
   }
 
   void toggleFixture(int id) {
+    if (importing) return; // A2-29: selection locked during import
     setState(() {
       if (selectedIds.contains(id)) {
         selectedIds.remove(id);
@@ -679,6 +678,21 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
     final ids = <String>{};
     final client = Supabase.instance.client;
     final userId = AdminIdentity.userId;
+    // A3-20: collect missing kickoffs up-front, not mid-publish.
+    final kickoffs = <int, DateTime>{};
+    for (final row in chosen) {
+      var k = DateTime.tryParse(row['kickoff_at']?.toString() ?? '')?.toUtc();
+      if (k == null && row['repository_entry'] is Map) {
+        k = await showModalBottomSheet<DateTime>(
+          context: context, useSafeArea: true, showDragHandle: true,
+          isScrollControlled: true,
+          builder: (_) => RepositoryMatchImportSheet(
+            entry: Map<String, dynamic>.from(row['repository_entry'] as Map)),
+        );
+        if (!mounted || AdminIdentity.userId != userId) return;
+      }
+      if (k != null) kickoffs[(row['fixture_id'] as num).toInt()] = k;
+    }
     var index = 0;
     for (final row in chosen) {
       index++;
@@ -691,30 +705,14 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
             _publishProgress = 'Publishing $index of ${chosen.length}…');
       }
       if (!mounted || AdminIdentity.userId != userId) return;
-      final entryIds = (row['repository_entry_ids'] as List).cast<String>();
+      final entryIds = (row['repository_entry_ids'] is List ? row['repository_entry_ids'] as List : const []).map((e) => e.toString()).toList();
       final title = '${row['home_name']} vs ${row['away_name']}';
       final errorCount = errors.length;
-      DateTime? kickoff = DateTime.tryParse(
-        row['kickoff_at']?.toString() ?? '',
-      )?.toUtc();
+      final kickoff = kickoffs[(row['fixture_id'] as num).toInt()];
       if (kickoff == null) {
-        final raw = row['repository_entry'];
-        if (raw is! Map) continue;
-        kickoff = await showModalBottomSheet<DateTime>(
-          context: context,
-          useSafeArea: true,
-          showDragHandle: true,
-          isScrollControlled: true,
-          builder: (_) => RepositoryMatchImportSheet(
-            entry: Map<String, dynamic>.from(raw),
-          ),
-        );
-        if (!mounted || AdminIdentity.userId != userId) return;
-        if (kickoff == null) {
-          retryIds.add(row['fixture_id'] as int);
-          errors.add('$title: kickoff was not selected');
-          continue;
-        }
+        retryIds.add((row['fixture_id'] as num).toInt());
+        errors.add('$title: kickoff was not selected');
+        continue;
       }
       var matchPublished = false;
       var matchRestored = false;
@@ -722,7 +720,9 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
         if (!mounted || AdminIdentity.userId != userId) return;
         try {
           final combat = row['provider'] == 'combat';
-          final entry = row['repository_entry'] as Map;
+          final rawEntry = row['repository_entry'];
+          if (rawEntry is! Map) { errors.add('$title: source entry missing'); continue; }
+          final entry = rawEntry;
           final response = await client.rpc(combat ? 'publish_combat_match' : 'publish_repository_match', params: {
             if (combat) ...{
               'p_event_id': entryId,
@@ -749,11 +749,12 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
             };
             errors.add('$title: $reason');
           }
-        } catch (_) {
+        } catch (error, stack) {
+          logCaughtError('fixture import page', error, stack);
           errors.add('$title: request failed; check Controls before retrying');
         }
       }
-      if (errors.length > errorCount) retryIds.add(row['fixture_id'] as int);
+      if (errors.length > errorCount) retryIds.add((row['fixture_id'] as num).toInt());
       if (matchPublished) published++;
       if (matchRestored) restored++;
     }
@@ -835,7 +836,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
   Future<void> importSelected() async {
     if (importing || loading) return;
     final chosen = fixtures
-        .where((f) => selectedIds.contains(f['fixture_id'] as int))
+        .where((f) => selectedIds.contains((f['fixture_id'] as num).toInt()))
         .toList();
 
     if (chosen.isEmpty) {
@@ -857,7 +858,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       final payload = chosen
           .map(
             (f) => <String, dynamic>{
-              'fixture_id': f['fixture_id'],
+              'fixture_id': f['stable_fixture_id'] ?? f['fixture_id'],
               'provider': (f['provider'] ?? 'api_football').toString(),
               'league_name': f['league_name'],
               'home_name': f['home_name'],
@@ -882,7 +883,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
       final resultMap = result is Map
           ? Map<String, dynamic>.from(result)
           : const <String, dynamic>{};
-      final savedIds = (resultMap['saved_ids'] as List? ?? const [])
+      final savedIds = (resultMap['saved_ids'] is List ? resultMap['saved_ids'] as List : const [])
           .map((id) => id.toString())
           .where((id) => id.isNotEmpty)
           .toList();
@@ -984,10 +985,13 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
               settings: const RouteSettings(
                 name: '/admin/stream-source-picker',
               ),
-              builder: (_) => SocoImportPage(
-                initialMatchId: savedIds.first,
-                initialSource: fixtureSource,
-              ),
+              builder: (_) => const {'soco','yyzb','cola','fawa','tflix','roxie','crichd'}
+                      .contains(fixtureSource)
+                  ? SocoImportPage(
+                      initialMatchId: savedIds.first,
+                      initialSource: fixtureSource,
+                    )
+                  : const StreamSourcePickerPage(),
             ),
           );
         } else if (streamAction == 'manual' && mounted) {
@@ -1313,7 +1317,9 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
                 ),
                 const Spacer(),
                 TextButton(
-                  onPressed: () async {
+                  onPressed: importing
+                      ? null
+                      : () async {
                     if (selectedIds.length == fixtures.length) {
                       setState(selectedIds.clear);
                       return;
@@ -1341,7 +1347,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
                     setState(() {
                       selectedIds
                         ..clear()
-                        ..addAll(fixtures.map((e) => e['fixture_id'] as int));
+                        ..addAll(fixtures.map((e) => (e['fixture_id'] as num).toInt()));
                     });
                   },
                   child: Text(
@@ -1354,7 +1360,7 @@ class _FixtureImportPageState extends State<FixtureImportPage> {
             ),
             const SizedBox(height: 6),
             ...fixtures.take(_visibleFixtures).map((f) {
-              final id = f['fixture_id'] as int;
+              final id = (f['fixture_id'] as num).toInt();
               final checked = selectedIds.contains(id);
               final kickoff = _myanmarKickoff(f['kickoff_at']);
 

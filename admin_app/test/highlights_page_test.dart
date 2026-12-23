@@ -22,6 +22,9 @@ class FakeHighlights extends HighlightsService {
     'id': 'one',
     'provider': 'dasfootball',
     'title': 'Home vs Away',
+    'source_page_url': 'https://dasfootball.com/match/home-vs-away-2026-11-23-209637/',
+    'extended_available': true,
+    'full_available': true,
     'lines': [
       {
         'id': 'line',
@@ -164,6 +167,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(service.requests, ['catalog', 'details']);
     expect(find.text('Select Stream Quality'), findsOneWidget);
+    // Extended/Full are members/Gold-only: source-page fallback, no line.
+    expect(find.textContaining('Extended HL and Full Match have no direct link'),
+        findsOneWidget);
+    expect(find.text('Open DasFootball page (Extended HL)'), findsOneWidget);
     await tester.tap(find.text('Add'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save as a standalone highlight'));
@@ -173,10 +180,14 @@ void main() {
     expect(find.text('Added ✓'), findsOneWidget);
     await tester.tap(find.text('Copy details'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue')); // A3-15 secret-copy confirm
+    await tester.pumpAndSettle();
     expect(
         copied,
         contains(
             'https://cdn.example.org/video.m3u8\nReferer: https://example.org/match\nOrigin: https://example.org'));
+    await tester.ensureVisible(find.text('Check link'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Check link'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Link reachable • HTTP 206'), findsOneWidget);
