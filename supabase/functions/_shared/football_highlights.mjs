@@ -568,13 +568,12 @@ async function adminDateCatalogue(fetcher,force,{offset,query,now}){
 
 async function catalogue(fetcher,force=false,{offset=0,query='',includeNormal=false,legacy=null}={}) {
   const prefix=(includeNormal?'admin|':'public|')+encodeURIComponent(query)+'|';
-  const key=prefix+offset,previous=cache.get(key);
-  if (!force && previous && Date.now()-Date.parse(previous.updated_at)<300000) return previous;
+  const key=prefix+offset,previousEntry=cache.get(key),previous=previousEntry?.data;
+  if (!force && previous && Date.now()<previousEntry.until) return previous;
   if (inFlight.has(key)) return inFlight.get(key);
   const work=(async()=>{
     try {
       const useFallback=includeNormal&&offset===0;
-      const deadline=Date.now()+6000;
       const timeoutMs=useFallback?3000:5500;
       let cards=[],hasMore=false,nextOffset=offset,legacyError;
       try {
@@ -608,9 +607,13 @@ async function catalogue(fetcher,force=false,{offset=0,query='',includeNormal=fa
       const freshness=!query&&offset===0?highlightCatalogueFreshness(legacyEntries):{warnings:[]};
       let normal=[];
       let fallbackFailed=false;
-      if(useFallback&&(!legacyEntries.length||(!query&&(freshness.publisher_age_hours===null||freshness.publisher_age_hours>=36)))){
+      const normalNeeded=useFallback&&(!legacyEntries.length||(!query&&(freshness.publisher_age_hours===null||freshness.publisher_age_hours>=36)));
+      if(normalNeeded){
         try {
-          normal=await discoverNormalMatchPages(fetcher,query,deadline);
+          // Discovery gets its own deadline starting now. Sharing the
+          // legacy fetch's budget left it under a second after a slow
+          // legacy response, so Normal rows flapped per isolate.
+          normal=await discoverNormalMatchPages(fetcher,query,Date.now()+5500);
         } catch {
           fallbackFailed=true;
         }
@@ -630,17 +633,22 @@ async function catalogue(fetcher,force=false,{offset=0,query='',includeNormal=fa
           'Source returned an empty page; retaining the last successful catalogue.';
         return {...previous,entries,stale:true,warnings:[...new Set([...(previous.warnings||[]),warning])]};
       }
+      const normalMissing=normalNeeded&&!normal.length;
       if(normal.length)freshness.warnings.push('Normal HL match pages show match dates. Upload times and playback may be unverified.');
-      if(fallbackFailed)freshness.warnings.push('Normal HL match pages could not be refreshed.');
+      if(fallbackFailed||normalMissing)freshness.warnings.push('Normal HL match pages could not be refreshed.');
       const entries=[...normal,...legacyEntries];
       const data={entries,...freshness,updated_at:new Date().toISOString(),has_more:hasMore&&nextOffset<5000,next_offset:nextOffset};
-      if(legacyError||fallbackFailed)data.stale=true;
+      if(legacyError||fallbackFailed||normalMissing)data.stale=true;
       // Invalidate subsequent cursors only after the first-page refresh succeeds.
       // A failed refresh must not erase the last known catalogue.
       if(force && offset===0) {
         for(const cachedKey of cache.keys())if(cachedKey.startsWith(prefix))cache.delete(cachedKey);
       }
-      cache.set(key,data);
+      // A legacy-only result while Normal discovery came back empty is
+      // likely a transient timeout, not proof no Normal HL exists:
+      // cache it only briefly so the next request retries discovery
+      // instead of pinning the missing match for the full 5 minutes.
+      cache.set(key,{data,until:Date.now()+(normalMissing?30000:300000)});
       if(cache.size>200)cache.delete(cache.keys().next().value);
       if(searchCache.size>50)searchCache.delete(searchCache.keys().next().value);
       if(entryCache.size>3000)entryCache.delete(entryCache.keys().next().value);

@@ -469,3 +469,30 @@ test('Admin includes overnight highlights from the previous publisher date page'
  assert.deepEqual(result.entries.map(row=>row.title),['Home XI vs Away XI']);
  assert.equal(result.window_days,3);
 });
+
+test('stale legacy-only public catalogue is short-cached and retries Normal discovery',async()=>{
+ const match='https://dasfootball.com/match/chelsea-vs-aston-villa-2026-12-21-209689/';
+ let rounds=0;
+ const fetcher=async url=>{
+  if(url.includes('/api/search/'))return Response.json([]);
+  if(url===match)return new Response('<title>Chelsea vs Aston Villa Highlights</title><button role="tab">Highlights</button><button role="tab">Extended HL</button><button role="tab">Full Match</button>',{headers:{'Content-Type':'text/html'}});
+  if(url==='https://dasfootball.com/'){rounds++;return new Response(rounds<2?'<html></html>':'<a href="'+match+'">Chelsea</a>',{headers:{'Content-Type':'text/html'}});}
+  return new Response('<html></html>',{headers:{'Content-Type':'text/html'}});
+ };
+ const realNow=Date.now;let now=realNow();Date.now=()=>now;
+ try{
+  const request=()=>publicHighlightsRequest(new Request('https://api.example.org/highlights?query=chelsea'),{fetcher});
+  const first=await request();
+  assert.match(first.headers.get('cache-control'),/max-age=10/);
+  const firstBody=await first.json();
+  assert.equal(firstBody.stale,true);assert.deepEqual(firstBody.entries,[]);
+  await (await request()).json();
+  assert.equal(rounds,1);
+  now+=31000;
+  const retried=await (await request()).json();
+  assert.equal(rounds,2);
+  assert.equal(retried.entries[0].title,'Chelsea vs Aston Villa');
+  assert.equal(retried.entries[0].extended_available,true);
+  assert.equal(retried.entries[0].full_available,true);
+ }finally{Date.now=realNow;}
+});
