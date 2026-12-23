@@ -24,6 +24,7 @@ export async function publicHighlightsRequest(request,{fetcher=fetch,trusted=fal
  // no-store); let CDNs/clients cache the catalogue briefly instead of
  // re-invoking the function for every viewer poll.
  const catalogCache='public, max-age=30, s-maxage=60, stale-while-revalidate=120';
+ const catalogHeader=body=>action!=='catalog'?'no-store':body?.stale?'public, max-age=10, s-maxage=10':catalogCache;
  if(request.method==='OPTIONS')return new Response(null,{status:204,headers:cors});
  if(request.method!=='GET')return reply({error:'GET only'},405);
  const params=new URL(request.url).searchParams,action=params.get('action')||'catalog';
@@ -51,11 +52,11 @@ export async function publicHighlightsRequest(request,{fetcher=fetch,trusted=fal
   if(cache.size<256)cache.set('force:'+key,{until:Date.now(),body:null});
  }
  const hit=force?null:cache.get(key);
- if(hit?.body&&hit.until>Date.now())return reply(hit.body,200,action==='catalog'?catalogCache:'no-store');
+ if(hit?.body&&hit.until>Date.now())return reply(hit.body,200,catalogHeader(hit.body));
  const negative=cache.get('neg:'+key);
  if(negative&&negative.until>Date.now())return reply({error:'Highlights temporarily unavailable'},503);
  const pending=inflight.get(key);
- if(pending){try{return reply(await pending,200,action==='catalog'?catalogCache:'no-store');}catch{/* own fill below */}}
+ if(pending){try{const body=await pending;return reply(body,200,catalogHeader(body));}catch{/* own fill below */}}
  if(inflight.size>=64)return reply({error:'Highlights temporarily unavailable'},503);
  const fill=(async()=>{
   // includeNormal: when the legacy homepage feed is stale (>=36h, seen
@@ -70,9 +71,11 @@ export async function publicHighlightsRequest(request,{fetcher=fetch,trusted=fal
  try{
   const body=await fill;
   if(cache.size>128)for(const [k,v] of cache)if(v.until<=Date.now())cache.delete(k);
-  if(cache.size>=256&&!cache.has(key))return reply(body,200,action==='catalog'?catalogCache:'no-store'); // shed, never evict unexpired
-  cache.set(key,{until:Date.now()+60000,body});
-  return reply(body,200,action==='catalog'?catalogCache:'no-store');
+  if(cache.size>=256&&!cache.has(key))return reply(body,200,catalogHeader(body)); // shed, never evict unexpired
+  // A stale catalogue (Normal discovery empty, legacy-only) gets a
+  // short cache so the missing match is retried, not pinned.
+  cache.set(key,{until:Date.now()+(body.stale?10000:60000),body});
+  return reply(body,200,catalogHeader(body));
  }catch{
   if(cache.size<256)cache.set('neg:'+key,{until:Date.now()+10000,body:null});
   return reply({error:'Highlights temporarily unavailable'},503);

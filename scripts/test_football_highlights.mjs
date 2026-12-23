@@ -140,3 +140,46 @@ test('recent date page without ItemList still lists its Normal HL fixture',async
   assert.equal(data.entries[0].title,'Chelsea vs Aston Villa');
   assert.equal(data.entries[0].match_date,'2026-12-21');
 });
+
+test('Normal discovery gets its own deadline after a slow legacy fetch',async()=>{
+ const match='https://dasfootball.com/match/arsenal-vs-liverpool-2026-12-21-209690/';
+ const fetcher=async(url,options)=>{
+  const wait=ms=>new Promise((resolve,reject)=>{
+   const timer=setTimeout(resolve,ms);
+   options?.signal?.addEventListener('abort',()=>{clearTimeout(timer);reject(Error('aborted'));},{once:true});
+  });
+  if(url.includes('/api/search/')){await wait(2700);return Response.json([]);}
+  if(url===match){await wait(2000);return response('<title>Arsenal vs Liverpool Highlights</title><button>Highlights</button>');}
+  await wait(1600);
+  return response(url==='https://dasfootball.com/'?'<a href="'+match+'">Arsenal</a>':'<html></html>');
+ };
+ const data=await footballHighlights({force:true,query:'arsenal'},{fetcher,includeNormal:true});
+ assert.equal(data.entries[0]?.title,'Arsenal vs Liverpool');
+});
+
+test('legacy-only catalogue while Normal discovery is empty is short-cached, then retries',async()=>{
+ const match='https://dasfootball.com/match/chelsea-vs-aston-villa-2026-12-21-209689/';
+ let rounds=0;
+ const fetcher=async url=>{
+  if(url.includes('/api/search/'))return Response.json([]);
+  if(url===match)return response('<title>Chelsea vs Aston Villa Highlights</title><button role="tab">Highlights</button><button role="tab">Extended HL</button><button role="tab">Full Match</button>');
+  if(url==='https://dasfootball.com/'){rounds++;return response(rounds<2?'<html></html>':'<a href="'+match+'">Chelsea</a>');}
+  return response('<html></html>');
+ };
+ const realNow=Date.now;let now=realNow();
+ Date.now=()=>now;
+ try{
+  const first=await footballHighlights({force:true,query:'chelsea'},{fetcher,includeNormal:true});
+  assert.deepEqual(first.entries,[]);
+  assert.equal(first.stale,true);
+  assert(first.warnings.some(w=>w.includes('Normal HL match pages could not be refreshed')));
+  const cached=await footballHighlights({query:'chelsea'},{fetcher,includeNormal:true});
+  assert.deepEqual(cached.entries,[]);assert.equal(rounds,1);
+  now+=31000;
+  const retried=await footballHighlights({query:'chelsea'},{fetcher,includeNormal:true});
+  assert.equal(rounds,2);
+  assert.equal(retried.entries[0].title,'Chelsea vs Aston Villa');
+  assert.equal(retried.entries[0].extended_available,true);
+  assert.equal(retried.entries[0].full_available,true);
+ }finally{Date.now=realNow;}
+});
