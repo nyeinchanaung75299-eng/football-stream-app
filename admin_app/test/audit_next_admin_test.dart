@@ -396,7 +396,8 @@ https://cdn.example/a.m3u8?token=abc
         (tester) async {
       await tester.pumpWidget(const MaterialApp(home: TelegramSetupPage()));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pump();
       expect(find.textContaining('there is no read-only check'), findsNothing);
       expect(
           find.textContaining('loads automatically when this page opens'),

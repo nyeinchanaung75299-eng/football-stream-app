@@ -4,14 +4,14 @@ import json
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 import feed_snapshot_tools as fst
 
-NOW = datetime(2026, 12, 23, 6, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 23, 6, 0, tzinfo=UTC)
 
 
 class ValidateSource(unittest.TestCase):

@@ -7,8 +7,8 @@ RELEASE_NOTES. PYTHONPATH must include scripts/ (the workflow sets it).
 """
 import json
 import os
-from pathlib import Path
 import shutil
+from pathlib import Path
 
 from verify_android_permissions import verify
 from verify_android_update_signing import check_update, digest_file, published_apk

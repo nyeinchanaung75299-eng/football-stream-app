@@ -10,7 +10,7 @@ Subcommands (all take the source name as argv[2]):
 """
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -24,8 +24,8 @@ def _fresh_rows(rows, now):
             try:
                 kickoff = datetime.fromisoformat(str(raw_time).replace("Z", "+00:00"))
                 if kickoff.tzinfo is None:
-                    kickoff = kickoff.replace(tzinfo=timezone.utc)
-                if (now - kickoff.astimezone(timezone.utc)).total_seconds() > 4 * 3600:
+                    kickoff = kickoff.replace(tzinfo=UTC)
+                if (now - kickoff.astimezone(UTC)).total_seconds() > 4 * 3600:
                     continue
             except (TypeError, ValueError):
                 pass
@@ -34,7 +34,7 @@ def _fresh_rows(rows, now):
 
 
 def validate_source(source, base=Path("/tmp/source-feeds"), now=None):
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     data = json.loads((base / f"{source}.json.tmp").read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise SystemExit(f"{source}: invalid source payload")
@@ -53,7 +53,7 @@ def validate_source(source, base=Path("/tmp/source-feeds"), now=None):
             str(data.get("generated_at", "")).replace("Z", "+00:00"))
         if acquired_at.tzinfo is None:
             raise ValueError("Soco acquisition timestamp has no timezone")
-        acquired_at = acquired_at.astimezone(timezone.utc)
+        acquired_at = acquired_at.astimezone(UTC)
         age = (now - acquired_at).total_seconds()
         if age < -60 or age > 15 * 60:
             raise ValueError("Soco acquisition timestamp is stale")
@@ -70,7 +70,7 @@ def validate_source(source, base=Path("/tmp/source-feeds"), now=None):
 
 def repair_mirror(source, base=Path("public/sources"), feed_dir=Path("/tmp/source-feeds"),
                   now=None):
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     path = base / f"{source}.json"
     valid, data = False, None
     if path.is_file() and path.stat().st_size > 0:
