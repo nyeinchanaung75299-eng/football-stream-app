@@ -21,7 +21,7 @@ on:
         required: false
         default: true
   schedule:
-    - cron: "41 * * * *"
+    - cron: "11,41 * * * *"
 
 permissions:
   actions: write
