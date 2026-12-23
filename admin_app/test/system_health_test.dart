@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:football_admin/screens/system_health_page.dart';
 import 'package:football_admin/services/system_monitor_service.dart';
@@ -215,6 +216,37 @@ void main() {
     await tester.pump(const Duration(minutes: 2));
     expect(calls, 1);
   });
+  testWidgets(
+      'bare route (Admin settings entry) renders normal compact text, '
+      'not giant red underlined monospace fallback', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    // No Scaffold wrapper: exactly how Admin settings pushes this page.
+    await tester.pumpWidget(MaterialApp(
+        home: SystemHealthPage(active: true, loader: () async => fixture())));
+    await tester.pumpAndSettle();
+    expect(find.byType(AppBar), findsOneWidget);
+    expect(find.text('System Health'), findsOneWidget);
+    final description = find.textContaining('App errors, affected users');
+    expect(description, findsOneWidget);
+    final paragraph = tester.renderObject<RenderParagraph>(description);
+    final style = paragraph.text.style!;
+    expect(style.color, isNot(Colors.red));
+    expect(style.decoration, isNot(TextDecoration.underline));
+    expect(style.fontFamily, isNot('monospace'));
+    expect(style.fontSize, lessThanOrEqualTo(16));
+    // Below the AppBar/status bar and compact, not overflowing the screen.
+    final rect = tester.getRect(description);
+    expect(rect.top, greaterThanOrEqualTo(kToolbarHeight));
+    expect(rect.height, lessThan(120));
+    expect(rect.width, lessThanOrEqualTo(390));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(minutes: 2));
+  });
+
   test(
       'Report exports retain aggregate counts but omit stack/context/session identifiers',
       () {

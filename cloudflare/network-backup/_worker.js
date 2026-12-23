@@ -63,6 +63,15 @@ export default {
       }, { headers: cors });
       return request.method === "HEAD" ? new Response(null, { headers: reply.headers }) : reply;
     }
+    // Q-1: local health with this Worker's own BUILD_SHA (drift-check);
+    // previously /health proxied public-api, whose SHA says nothing
+    // about this surface. /backend-health still probes upstream.
+    if (path === "/health" && ["GET", "HEAD"].includes(request.method)) {
+      const reply = Response.json({ ok: true, service: "nca-network-backup",
+        sha: env.BUILD_SHA || null, now: new Date().toISOString() },
+        { headers: cors });
+      return request.method === "HEAD" ? new Response(null, { headers: reply.headers }) : reply;
+    }
     const isGet = publicGet(path);
     const isPost = publicPost(path);
     if (!isGet && !isPost) return error("Not found.", 404);

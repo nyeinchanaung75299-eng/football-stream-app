@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:football_admin/screens/combat_sports_page.dart';
@@ -71,4 +73,27 @@ void main() {
         everyElement(isIn(['combat_catalog', 'combat_details'])));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('hanging combat load times out to error with retry, not spinner',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+        home: CombatSportsPage(
+            service: HangingCombat(),
+            loadTimeout: const Duration(milliseconds: 100))));
+    await tester.pump();
+    expect(find.text('Loading combat events…'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pump();
+    expect(find.textContaining('Could not load combat events'),
+        findsOneWidget);
+    expect(find.text('Retry loading events'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+}
+
+class HangingCombat extends ConnectedChannelSource {
+  @override
+  Future<Map<String, dynamic>> request(String action,
+          [Map<String, dynamic> fields = const {}]) =>
+      Completer<Map<String, dynamic>>().future;
 }

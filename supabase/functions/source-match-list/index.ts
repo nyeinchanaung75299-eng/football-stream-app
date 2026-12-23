@@ -1,7 +1,7 @@
 import { websiteMatches, experimentalMatches, isExperimentalFootballSource } from "../_shared/website_sources.mjs";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2.49.1";
-import { englishFootballName, firstFootballName, providerEnglishName, sourceFootballNames, englishStreamerName } from "../_shared/football_names.mjs";
+import { englishDisplayFootballName, firstFootballName, providerEnglishName, sourceFootballNames, englishStreamerName } from "../_shared/football_names.mjs";
 import { sourceMatchRows, isFootballSourceRow, hasPublishedSourceRoom } from "../_shared/source_match_rows.mjs";
 import { sourceLogo } from "../_shared/source_team_logos.mjs";
 import { loadYyzbFootballCatalogue } from '../_shared/yyzb_schedule.mjs';
@@ -426,15 +426,15 @@ function colaMatchRow(slug: string, row: any) {
   ).trim();
   if (!matchId) return null;
 
-  const home = englishFootballName(firstFootballName(
+  const home = englishDisplayFootballName(firstFootballName(
     providerEnglishName(homeNode), row?.homeTeamNameEn,
     homeNode, row?.homeTeamName, row?.home_team, "Home",
   ));
-  const away = englishFootballName(firstFootballName(
+  const away = englishDisplayFootballName(firstFootballName(
     providerEnglishName(awayNode), row?.awayTeamNameEn,
     awayNode, row?.awayTeamName, row?.away_team, "Away",
   ));
-  const league = englishFootballName(firstFootballName(
+  const league = englishDisplayFootballName(firstFootballName(
     providerEnglishName(competitionNode), row?.competitionNameEn,
     competitionNode, row?.competitionName,
     row?.competition, "Football",

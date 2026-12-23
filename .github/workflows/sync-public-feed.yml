@@ -74,68 +74,7 @@ jobs:
                 continue
               fi
 
-              if SOURCE="$source" python3 - <<'PY'
-          import json, os
-          from datetime import datetime, timezone
-          from pathlib import Path
-          source = os.environ["SOURCE"]
-          p = Path(f"/tmp/source-feeds/{source}.json.tmp")
-          data = json.loads(p.read_text(encoding="utf-8"))
-          if not isinstance(data, dict):
-              raise SystemExit(f"{source}: invalid source payload")
-          if data.get("ok") is False:
-              raise SystemExit(f"{source}: source is unavailable")
-          rows = data.get("matches")
-          if not isinstance(rows, list):
-              raise SystemExit(f"{source}: invalid matches payload")
-
-          # Source providers can leave finished matches marked hot/live for
-          # hours. Keep no-timestamp rows (e.g. some Fawa entries), but never
-          # publish a timestamped match more than four hours after kickoff.
-          now = datetime.now(timezone.utc)
-          fresh_rows = []
-          for row in rows:
-              if not isinstance(row, dict):
-                  continue
-              raw_time = row.get("match_time")
-              if raw_time:
-                  try:
-                      kickoff = datetime.fromisoformat(
-                          str(raw_time).replace("Z", "+00:00")
-                      )
-                      if kickoff.tzinfo is None:
-                          kickoff = kickoff.replace(tzinfo=timezone.utc)
-                      if (now - kickoff.astimezone(timezone.utc)).total_seconds() > 4 * 3600:
-                          continue
-                  except (TypeError, ValueError):
-                      pass
-              fresh_rows.append(row)
-          data["matches"] = fresh_rows
-          rows = fresh_rows
-
-          # A cached upstream catalog must retain its real acquisition time;
-          # fetching it again must not extend the mirror's freshness window.
-          acquired_at = now
-          if source == "soco":
-              acquired_at = datetime.fromisoformat(str(data.get("generated_at", "")).replace("Z", "+00:00"))
-              if acquired_at.tzinfo is None:
-                  raise ValueError("Soco acquisition timestamp has no timezone")
-              acquired_at = acquired_at.astimezone(timezone.utc)
-              age = (now - acquired_at).total_seconds()
-              if age < -60 or age > 15 * 60:
-                  raise ValueError("Soco acquisition timestamp is stale")
-          # Keep volatile timestamps in source-status.json, outside the source
-          # catalog, so timestamp-only refreshes do not rebuild the Web bundle.
-          data.pop("generated_at", None)
-          out = Path(f"/tmp/source-feeds/{source}.json")
-          out.write_text(
-              json.dumps(data, ensure_ascii=False, separators=(",", ":")),
-              encoding="utf-8",
-          )
-          Path(f"/tmp/source-feeds/{source}.success").write_text(acquired_at.isoformat())
-          print(f"{source} mirror matches: {len(rows)}")
-          PY
-              then
+              if python3 scripts/feed_snapshot_tools.py validate-source "$source"; then
                 fetched=true
                 break
               fi
@@ -171,6 +110,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           cp scripts/feed_status.py /tmp/feed_status.py
+          cp scripts/feed_snapshot_tools.py /tmp/feed_snapshot_tools.py # Q-13: feed branch has no scripts/
 
           if git ls-remote --exit-code --heads origin feed >/dev/null 2>&1; then
             git fetch origin feed
@@ -192,82 +132,7 @@ jobs:
             # Never publish a zero-byte or malformed mirror. Keep an existing
             # valid last-good snapshot; otherwise self-heal to a valid empty
             # list so Viewer/Admin show "no matches" instead of "Could not load".
-            SOURCE="$source" python3 - <<'PY2'
-          import json, os
-          from datetime import datetime, timezone
-          from pathlib import Path
-
-          source = os.environ["SOURCE"]
-          path = Path(f"public/sources/{source}.json")
-          valid = False
-          data = None
-          if path.is_file() and path.stat().st_size > 0:
-              try:
-                  data = json.loads(path.read_text(encoding="utf-8"))
-                  valid = isinstance(data, dict) and isinstance(data.get("matches"), list)
-              except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-                  valid = False
-
-          if not valid:
-              # Never invent a successful empty match list during an outage.
-              data = {"ok": False, "source": source,
-                      "matches": [], "error": "snapshot_unavailable"}
-              path.write_text(
-                  json.dumps(
-                      data,
-                      ensure_ascii=False,
-                      separators=(",", ":"),
-                  ),
-                  encoding="utf-8",
-              )
-              print(f"{source}: repaired invalid/missing mirror with an empty valid list")
-          else:
-              # A fallback snapshot must not revive long-finished Soco matches
-              # when the upstream schedule server is unavailable.
-              if (source == "soco" and
-                  not data.get("matches") and
-                  Path("/tmp/source-feeds/soco.unavailable").exists()):
-                  data["ok"] = False
-                  data["error"] = "snapshot_unavailable"
-                  path.write_text(
-                      json.dumps(data, ensure_ascii=False, separators=(",", ":")),
-                      encoding="utf-8",
-                  )
-              # Every provider uses a short-horizon snapshot, not a history archive.
-              now = datetime.now(timezone.utc)
-              rows = data["matches"]
-              fresh_rows = []
-              for row in rows:
-                  if not isinstance(row, dict):
-                      continue
-                  raw_time = row.get("match_time")
-                  if raw_time:
-                      try:
-                          kickoff = datetime.fromisoformat(
-                              str(raw_time).replace("Z", "+00:00")
-                          )
-                          if kickoff.tzinfo is None:
-                              kickoff = kickoff.replace(tzinfo=timezone.utc)
-                          if (now - kickoff.astimezone(timezone.utc)).total_seconds() > 4 * 3600:
-                              continue
-                      except (TypeError, ValueError):
-                          pass
-                  fresh_rows.append(row)
-
-              if len(fresh_rows) != len(rows):
-                  data["matches"] = fresh_rows
-                  path.write_text(
-                      json.dumps(
-                          data,
-                          ensure_ascii=False,
-                          separators=(",", ":"),
-                      ),
-                      encoding="utf-8",
-                  )
-                  print(
-                      f"{source}: pruned {len(rows) - len(fresh_rows)} stale mirror matches"
-                  )
-          PY2
+            python3 /tmp/feed_snapshot_tools.py repair-mirror "$source"
           done
 
           python3 /tmp/feed_status.py public /tmp/source-feeds

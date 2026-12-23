@@ -3,6 +3,7 @@ import '../widgets/admin_feedback.dart'; import '../widgets/secret_text.dart';
 import 'dart:async'; import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'; import 'package:intl/intl.dart';
 import '../services/highlights_service.dart';
+import '../widgets/dasfootball_fallback.dart';
 
 /// Session-scoped, lazy direct-link catalogue. No media is downloaded until
 /// the Admin requests extracted links or an explicit first-byte link recheck.
@@ -157,6 +158,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
     }
   }
 
+
   Future<void> _details(Map<String, dynamic> row) async {
     if (_opening) return;
     setState(() => _opening = true);
@@ -184,20 +186,13 @@ class _HighlightsPageState extends State<HighlightsPage> {
     });
     if (entry['source_page_only'] == true) {
       final sourcePage = entry['source_page_url']?.toString() ?? '';
-      final uri = Uri.tryParse(sourcePage);
-      if (uri == null ||
-          uri.scheme != 'https' ||
-          uri.host != 'dasfootball.com' ||
-          uri.userInfo.isNotEmpty ||
-          uri.hasPort ||
-          !uri.path.startsWith('/match/')) {
+      final uri = dasMatchPage(entry);
+      if (uri == null) {
         _notice('Normal highlights page could not be verified.');
         return;
       }
-      await showModalBottomSheet<void>(
-        context: context,
-        showDragHandle: true,
-        useSafeArea: true,
+      await showModalBottomSheet<void>(context: context,
+        showDragHandle: true, useSafeArea: true,
         builder: (sheet) => Padding(
           padding: const EdgeInsets.all(20),
           child: Column(
@@ -209,19 +204,19 @@ class _HighlightsPageState extends State<HighlightsPage> {
               const SizedBox(height: 8),
               const Text('Normal highlights · publisher page'),
               const SizedBox(height: 8),
-              const Text(
-                  'No verified direct video link. Watch on the original source page. Extended highlights are not imported.'),
+              const Text('No verified direct video link. Watch on the original source page.'),
+              if (extendedFullFallback(entry, _notice) != null)
+                extendedFullFallback(entry, _notice)!,
               const SizedBox(height: 8),
               SelectableText(sourcePage),
               const SizedBox(height: 12),
-              FilledButton.icon(
-                icon: const Icon(Icons.copy),
-                onPressed: () {
-                  Navigator.pop(sheet);
-                  _copy(sourcePage);
-                },
-                label: const Text('Copy source page URL'),
-              ),
+              FilledButton.icon(icon: const Icon(Icons.open_in_new),
+                onPressed: () => openDasSourcePage(uri, _notice),
+                label: const Text('Open DasFootball page')),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(icon: const Icon(Icons.copy),
+                onPressed: () { Navigator.pop(sheet); _copy(sourcePage); },
+                label: const Text('Copy source page URL')),
             ],
           ),
         ),
@@ -259,6 +254,8 @@ class _HighlightsPageState extends State<HighlightsPage> {
                         const Text(
                             'Add saves to Highlights. Video playback is not verified.',
                             style: TextStyle(fontSize: 12)),
+                        if (extendedFullFallback(entry, _notice) != null)
+                          extendedFullFallback(entry, _notice)!,
                         for (final line in lines)
                           Card(
                             margin: const EdgeInsets.only(top: 12),

@@ -10,8 +10,10 @@ import '../widgets/admin_feedback.dart';
 import '../widgets/secret_text.dart';
 
 class CombatSportsPage extends StatefulWidget {
-  const CombatSportsPage({super.key, this.service});
+  const CombatSportsPage(
+      {super.key, this.service, this.loadTimeout = const Duration(seconds: 40)});
   final ConnectedChannelSource? service;
+  final Duration loadTimeout;
   @override
   State<CombatSportsPage> createState() => _CombatSportsPageState();
 }
@@ -31,7 +33,7 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
         'page': AdminSubPaging.backendPage(page, pageSize, _backendPageSize),
         'category': category,
         'status': status
-      });
+      }).timeout(widget.loadTimeout);
   void refresh({bool reset = false}) {
     if (reset) page = 0;
     setState(() {
@@ -262,7 +264,14 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
                         retryLabel: 'Retry loading events',
                       );
                     if (!snapshot.hasData)
-                      return const Center(child: CircularProgressIndicator());
+                      return const Center(
+                          child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                            CircularProgressIndicator(),
+                            SizedBox(height: 12),
+                            Text('Loading combat events…'),
+                          ]));
                     final data = snapshot.data!,
                         allRows = (data['entries'] is List ? data['entries'] as List : const [])
                             .whereType<Map>()
