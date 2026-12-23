@@ -305,3 +305,145 @@ bool shouldWarnHdOnMetered({
   required bool metered,
   required Object? resolution,
 }) => warnEnabled && metered && lineHeight(resolution) >= 720;
+
+/// V-19 (partial remainder): apply one realtime `matches` UPDATE to the
+/// already-loaded featured feed instead of refetching the whole feed.
+/// Returns the new row list, or null when the change cannot be applied
+/// locally (a newly-featured row we do not have yet) and the caller must
+/// do its normal debounced refresh. Computed fields the realtime record
+/// does not carry (stream_count, mirror stream_links, ...) are preserved
+/// from the existing row; a row that stops being featured/published is
+/// removed locally. No network, so no Vercel/KV cost.
+List<Map<String, dynamic>>? applyRealtimeMatchUpdate(
+  List<Map<String, dynamic>> rows,
+  Map<String, dynamic> record,
+) {
+  final id = record['id']?.toString().trim() ?? '';
+  if (id.isEmpty) return null;
+  final index = rows.indexWhere((row) => row['id']?.toString() == id);
+  final featured = record['is_featured'];
+  final publishState = record['publish_state']?.toString().trim();
+  final stillVisible = featured != false &&
+      (publishState == null ||
+          publishState.isEmpty ||
+          publishState == 'published');
+  if (index < 0) {
+    // Not in the featured feed: only a row becoming visible needs a
+    // refresh (we lack its computed stream fields); anything else is
+    // irrelevant to this feed and must not trigger a refetch.
+    return (featured == true && stillVisible) ? null : rows;
+  }
+  if (!stillVisible) {
+    return [...rows]..removeAt(index);
+  }
+  final merged = Map<String, dynamic>.from(rows[index]);
+  for (final entry in record.entries) {
+    // Never let a partial realtime record erase computed/local fields.
+    if (entry.value == null &&
+        (entry.key == 'stream_count' ||
+            entry.key == 'public_stream_count' ||
+            entry.key == 'stream_links')) {
+      continue;
+    }
+    merged[entry.key] = entry.value;
+  }
+  return [...rows]..[index] = merged;
+}
+
+/// V-24 (partial remainder): resume position to persist for a highlight,
+/// or null to clear it. Finishing (within 15s of the end, or >=95%)
+/// clears the saved position so the resume prompt does not reappear for
+/// a completed highlight; positions under 10s are not worth resuming.
+int? highlightResumeSeconds({
+  required int positionSeconds,
+  required int durationSeconds,
+}) {
+  if (positionSeconds < 10) return null;
+  if (durationSeconds > 0 &&
+      (positionSeconds >= durationSeconds - 15 ||
+          positionSeconds * 100 >= durationSeconds * 95)) {
+    return null;
+  }
+  return positionSeconds;
+}
+
+/// V-34 (partial remainder): a line must not be shared/opened in another
+/// app when it needs headers, a ClearKey/license, a custom user-agent,
+/// or carries a token (path segment or query parameter). Sharing only
+/// the bare URL would either leak the token or hand the other app a
+/// line that cannot play.
+bool isProtectedShareLine(Map<String, dynamic> source, String url) {
+  bool filled(String key) =>
+      (source[key] ?? '').toString().trim().isNotEmpty;
+  if (filled('referer') ||
+      filled('origin') ||
+      filled('userAgent') ||
+      filled('user_agent') ||
+      filled('keyId') ||
+      filled('key_id') ||
+      filled('keyData') ||
+      filled('key_data') ||
+      filled('clearkeyLicenseUrl') ||
+      filled('clearkey_license_url') ||
+      source['hasClearKey'] == true ||
+      source['has_clearkey'] == true) {
+    return true;
+  }
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null) return true;
+  if (uri.userInfo.isNotEmpty) return true;
+  if (uri.pathSegments.contains('p')) return true;
+  const tokenParams = {
+    'token',
+    'signature',
+    'sig',
+    'expires',
+    'key',
+    'auth',
+    'access_token',
+    'hdnts',
+    'hdnea',
+  };
+  return uri.queryParameters.keys
+      .any((key) => tokenParams.contains(key.toLowerCase()));
+}
+
+/// V-21 (partial remainder): private/reserved IP check on raw address
+/// bytes (4 = IPv4, 16 = IPv6 incl. v4-mapped), used after DNS
+/// resolution so a public hostname resolving to a private address
+/// (DNS rebinding) is rejected before any fetch.
+bool isPrivateIpBytes(List<int> bytes) {
+  bool privateV4(int a, int b) =>
+      a == 10 ||
+      a == 127 ||
+      (a == 172 && b >= 16 && b <= 31) ||
+      (a == 192 && b == 168) ||
+      (a == 169 && b == 254) ||
+      (a == 100 && b >= 64 && b <= 127) ||
+      (a == 192 && b == 0) ||
+      (a == 198 && (b == 18 || b == 19)) ||
+      a == 0 ||
+      a >= 240;
+  if (bytes.length == 4) return privateV4(bytes[0], bytes[1]);
+  if (bytes.length != 16) return true;
+  final allZero = bytes.every((b) => b == 0);
+  if (allZero) return true; // ::
+  final loopback = bytes.take(15).every((b) => b == 0) && bytes[15] == 1;
+  if (loopback) return true; // ::1
+  if ((bytes[0] & 0xfe) == 0xfc) return true; // fc00::/7 unique-local
+  if (bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80) {
+    return true; // fe80::/10 link-local
+  }
+  if (bytes[0] == 0xff) return true; // multicast
+  final v4Mapped = bytes.take(10).every((b) => b == 0) &&
+      bytes[10] == 0xff &&
+      bytes[11] == 0xff;
+  if (v4Mapped) return privateV4(bytes[12], bytes[13]);
+  return false;
+}
+
+/// V-25 (partial remainder): SharedPreferences keys for the release
+/// notes cached from the update manifest, so What's New shows the
+/// actual published notes instead of a hardcoded stale list.
+const whatsNewNotesPrefsKey = 'nca_whats_new_notes';
+const whatsNewVersionPrefsKey = 'nca_whats_new_version';

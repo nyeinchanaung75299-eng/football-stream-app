@@ -80,6 +80,9 @@ PERMISSIONS = (
     "android.permission.REQUEST_INSTALL_PACKAGES",
     "android.permission.POST_NOTIFICATIONS",
     "android.permission.RECEIVE_BOOT_COMPLETED",
+    # V-33: mediaPlayback foreground service for background play.
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
 )
 
 
@@ -107,6 +110,13 @@ def configure_manifest(app_dir: Path) -> None:
     )
     if "NativePlayerActivity" not in source:
         source = source.replace("    </application>", activity + "    </application>")
+    service = (
+        '        <service android:name=".PlaybackForegroundService" '
+        'android:exported="false" '
+        'android:foregroundServiceType="mediaPlayback" />\n'
+    )
+    if "PlaybackForegroundService" not in source:
+        source = source.replace("    </application>", service + "    </application>")
     reminder = '        <receiver android:name=".KickoffReminderReceiver" android:exported="false" />\n'
     if "KickoffReminderReceiver" not in source:
         source = source.replace("    </application>", reminder + "    </application>")

@@ -497,7 +497,6 @@ class _LiveEditCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final kickoff = AdminSettings.instance.displayTime(_kickoffOf(match));
     final status = _matchFilter(match);
     final counts = match['stream_links'];
     final linkCount = counts is List && counts.isNotEmpty && counts.first is Map
@@ -567,35 +566,49 @@ class _LiveEditCard extends StatelessWidget {
                 ),
                 SizedBox(
                   width: 92,
-                  child: Column(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: colors.primaryContainer,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          DateFormat('h:mm a', 'en_US').format(kickoff),
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: colors.onPrimaryContainer,
-                            fontWeight: FontWeight.w900,
+                  // A-15: rebuild on zone change and label the zone, so a
+                  // UTC/Device choice never looks like Myanmar time here.
+                  child: ValueListenableBuilder<String>(
+                    valueListenable: AdminSettings.instance.timeZone,
+                    builder: (_, zone, __) {
+                      final kickoff = AdminSettings.displayTimeFor(
+                          zone, _kickoffOf(match));
+                      return Column(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.primaryContainer,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              DateFormat('h:mm a', 'en_US').format(kickoff),
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: colors.onPrimaryContainer,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        DateFormat('dd MMM', 'en_US').format(kickoff),
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
+                          const SizedBox(height: 4),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              DateFormat('dd MMM', 'en_US').format(kickoff) +
+                                  AdminSettings.zoneSuffixFor(zone),
+                              maxLines: 1,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
                   ),
                 ),
                 Expanded(

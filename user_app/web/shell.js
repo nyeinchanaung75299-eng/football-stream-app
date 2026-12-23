@@ -109,9 +109,11 @@
   // consumer). All idle-time after first frame; no polling.
   // W-5: the producer is the Worker /app-config (kill_switches +
   // banner from get_app_controls), not status.json, whose producer
-  // only ever wrote {ok,updated_at}. Cloudflare origins only: the
-  // banner is non-critical and kill switches are enforced server-side
-  // anyway, so this never spends Vercel quota as a fallback.
+  // only ever wrote {ok,updated_at}. Cloudflare first; the relay is
+  // a last resort ONLY on the Vercel entry itself (no-VPN users whose
+  // Cloudflare hosts are blocked, W-5) and /app-config is CDN-cached
+  // at the relay (s-maxage=60), so this adds no per-user invocation
+  // beyond the shared cache entry. Pages/CF entries never call it.
   (() => {
     const burmese = window.ncaShellBurmese;
     let deferredInstall = null;
@@ -165,10 +167,14 @@
       (window.ncaDisabledSourcesCallbacks ||= []).push(cb);
     };
     const loadStatus = async () => {
+      // Hosts only; one shared scheme prefix builds every origin.
+      // The Vercel relay host joins only on a *.vercel.app entry (W-5).
       const origins = [
-        'https://football-api.nyeinchanaung.us.ci',
-        'https://football-api.nyeinchanaung.ccwu.cc',
-      ];
+        'football-api.nyeinchanaung.us.ci',
+        'football-api.nyeinchanaung.ccwu.cc',
+        ...((window.location?.hostname || '').endsWith('.vercel.app')
+          ? ['nca25-live-relay.vercel.app'] : []),
+      ].map(host => 'https://' + host);
       let status = null;
       for (const origin of origins) {
         try {

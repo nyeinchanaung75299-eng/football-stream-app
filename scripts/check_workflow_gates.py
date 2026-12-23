@@ -214,9 +214,9 @@ def problems() -> tuple[list[str], list[str]]:
                 found.append(
                     f"{name}: timeout-minutes {match.group(1)} > 45 ceiling (Q3-30)"
                 )
-    if inline_python > 4:
+    if inline_python > 0:
         found.append(
-            f"inline Python in workflows = {inline_python} (ceiling 4, Q3-28/Q-13); "
+            f"inline Python in workflows = {inline_python} (ceiling 0, Q3-28/Q-13: all heredocs extracted 2026-12-23); "
             "extract to scripts/ with a test"
         )
     # Q3-4 ratchet: non-blocking steps may only shrink. Ceiling is the
@@ -228,6 +228,14 @@ def problems() -> tuple[list[str], list[str]]:
         found.append(
             f"continue-on-error steps = {coe} (ceiling 9, Q3-4); "
             "make a triage gate blocking instead of adding another"
+        )
+    # Q2-18: publish-token literals live only in the concurrency group
+    # and the gate job; every job/step consumes publish_mode instead.
+    tokens = files.get("build-apks.yml", "").count("[publish-")
+    if tokens > 4:
+        found.append(
+            f"build-apks publish-token literals = {tokens} (ceiling 4, Q2-18); "
+            "use needs.gate.outputs.publish_mode"
         )
     # Cleanup retention for failed/unneeded runs is 1-2 days, so the
     # cleanup schedule must be daily, not weekly.
