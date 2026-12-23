@@ -50,13 +50,17 @@ FEEDS = [
      for code, country in [('IN1','IN'),('IN4','IN'),('IT1','IT'),('FR1','FR'),('BR1','BR'),
                            ('PT1','PT'),('AR1','AR'),('ES1','ES'),('DE1','DE'),('TH1','TH'),
                            ('MY1','MY'),('NL1','NL'),('AE1','AE'),('CZ1','CZ'),('SK1','SK'),
-                           ('PL1','PL'),('UK1','GB'),('US2','US'),('AU1','AU'),('MX1','MX'),('BEIN1','QA')]]
+                           ('PL1','PL'),('UK1','GB'),('US2','US'),('AU1','AU'),('MX1','MX'),('BEIN1','QA'),
+                           ('CA2','CA'),('UY1','UY')]]
 SOURCE_COUNTRIES = {'US2':'US','UK1':'GB','AU1':'AU','CZ1':'CZ','SK1':'SK','MY1':'MY',
-                    'MX1':'MX','CA1':'CA','BR1':'BR','TVDANAS_BA':'BA'}
+                    'MX1':'MX','CA1':'CA','CA2':'CA','UY1':'UY','BR1':'BR','DE1':'DE',
+                    'AE1':'AE','ES1':'ES','IT1':'IT','IN4':'IN','FR1':'FR','TVDANAS_BA':'BA'}
 # Existing operator bindings use these exact XMLTV station IDs already.
 # Publish their programme metadata too, so a cold regional API request does
 # not temporarily hide an already verified NBC/TNT channel.
-SAVED_FEEDS = {code:'share_'+code for code in ('US2','UK1','CZ1','SK1','MY1','BR1','AU1','MX1')}
+SAVED_FEEDS = {code:'share_'+code for code in
+               ('US2','UK1','CZ1','SK1','MY1','BR1','AU1','MX1','CA2','UY1',
+                'DE1','AE1','ES1','IT1','IN4','FR1','BEIN1')}
 # AMC Sport 1/2 and Nova Sport run one shared Czech/Slovak schedule
 # (same Serie A/Supercoppa rights in both countries), but the Slovak
 # epgshare file sometimes publishes the station with no programmes at

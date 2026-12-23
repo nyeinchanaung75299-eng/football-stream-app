@@ -76,6 +76,13 @@ class ChannelEpgTests(unittest.TestCase):
         self.assertEqual(epg.saved_feed('UK1'),'share_UK1')
         self.assertEqual(epg.saved_feed('AU1'),'share_AU1')
         self.assertEqual(epg.saved_feed('MX1'),'share_MX1')
+        self.assertEqual(epg.saved_feed('CA2'),'share_CA2')
+        self.assertEqual(epg.saved_feed('GH:share_CA2'),'share_CA2')
+        self.assertEqual(epg.saved_feed('UY1'),'share_UY1')
+        self.assertEqual(epg.saved_feed('GH:share_UY1'),'share_UY1')
+        feeds={spec[0]:spec for spec in epg.FEEDS}
+        self.assertEqual(feeds['share_CA2'][2],'CA')
+        self.assertEqual(feeds['share_UY1'][2],'UY')
         self.assertIsNone(epg.saved_feed('unknown'))
 
     def test_uk_directory_and_feed_suffix_match_gb_hints_without_changing_ids(self):
