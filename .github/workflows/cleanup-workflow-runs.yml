@@ -1,9 +1,10 @@
 name: Cleanup Old Workflow Runs
 
 # Q2-02: previously triggered by the 5-minute feed sync and deleted
-# nearly all run history, destroying release/audit evidence. Now daily
-# (failed/unneeded retention is 1-2 days, so a weekly cadence let them
-# pile up for up to 8 days and the 200-deletion cap fell behind),
+# nearly all run history, destroying release/audit evidence. Now hourly
+# (owner decision 2026-12-23 07:38 Yangon, replacing the daily 10:11
+# Yangon run; failed/unneeded retention is 1-2 days, so a weekly cadence
+# let them pile up for up to 8 days and the 200-deletion cap fell behind),
 # keeps successful runs younger than 1 day (owner decision
 # 2026-12-22 11:14 Yangon: success retention is also 1 day), keeps the
 # latest run and latest success per workflow and all open-PR head runs,
@@ -20,7 +21,7 @@ on:
         required: false
         default: true
   schedule:
-    - cron: "41 3 * * *"
+    - cron: "41 * * * *"
 
 permissions:
   actions: write

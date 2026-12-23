@@ -237,11 +237,12 @@ def problems() -> tuple[list[str], list[str]]:
             f"build-apks publish-token literals = {tokens} (ceiling 4, Q2-18); "
             "use needs.gate.outputs.publish_mode"
         )
-    # Cleanup retention for failed/unneeded runs is 1-2 days, so the
-    # cleanup schedule must be daily, not weekly.
+    # Cleanup retention for failed/unneeded runs is 1-2 days and the
+    # owner chose hourly cleanup on 2026-12-23, so the cleanup
+    # schedule must run every hour, not daily or weekly.
     cleanup = files.get("cleanup-workflow-runs.yml", "")
-    if not re.search(r'cron:\s*"\d+ \d+ \* \* \*"', cleanup):
-        found.append("cleanup-workflow-runs.yml: schedule is not daily")
+    if not re.search(r'cron:\s*"\d+ \* \* \* \*"', cleanup):
+        found.append("cleanup-workflow-runs.yml: schedule is not hourly")
     # Branch-protection contexts must be real job names, or applying
     # the payload would require a check that never reports and block
     # every merge. Job names are the `name:` lines at job indent.
