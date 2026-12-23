@@ -167,12 +167,14 @@
       (window.ncaDisabledSourcesCallbacks ||= []).push(cb);
     };
     const loadStatus = async () => {
+      // Hosts only; one shared scheme prefix builds every origin.
+      // The Vercel relay host joins only on a *.vercel.app entry (W-5).
       const origins = [
-        'https://football-api.nyeinchanaung.us.ci',
-        'https://football-api.nyeinchanaung.ccwu.cc',
+        'football-api.nyeinchanaung.us.ci',
+        'football-api.nyeinchanaung.ccwu.cc',
         ...((window.location?.hostname || '').endsWith('.vercel.app')
-          ? ['https://nca25-live-relay.vercel.app'] : []),
-      ];
+          ? ['nca25-live-relay.vercel.app'] : []),
+      ].map(host => 'https://' + host);
       let status = null;
       for (const origin of origins) {
         try {

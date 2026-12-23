@@ -66,16 +66,6 @@ class LiveFeedController<T> extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// V-19: replace loaded data with a locally-derived update (e.g. one
-  /// realtime row merged in) without a network refresh. No-op before
-  /// the first successful load, so it can never fabricate a feed.
-  void updateData(T Function(T current) update) {
-    final current = _data;
-    if (_disposed || current == null) return;
-    _data = update(current);
-    notifyListeners();
-  }
-
   void _scheduleAutoRetry() {
     if (_disposed || !_active || _autoRetriesUsed >= autoRetryDelays.length) {
       return;

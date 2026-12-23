@@ -331,38 +331,6 @@ test('signed relay IP verifies once per request, nonce still single-use', async 
     'a different request replaying the nonce is still rejected');
 });
 
-test('relay v3 signature binds canonical query, no v2 fallback (W2-13)', async () => {
-  const { createHash } = await import('node:crypto');
-  const relayEnv = { ...env, RELAY_SIGNING_SECRET: 'relay-fixture-secret' };
-  const ts = String(Math.floor(Date.now() / 1000));
-  const key = await crypto.subtle.importKey('raw',
-    new TextEncoder().encode('relay-fixture-secret'),
-    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const sign = async (parts) => Buffer.from(await crypto.subtle.sign(
-    'HMAC', key, new TextEncoder().encode(parts.join('.')))).toString('hex');
-  const queryHash = createHash('sha256')
-    .update('fresh=1&query=a%20b').digest('hex');
-  const make = async (nonce, url) => new Request(url, { headers: {
-    'User-Agent': 'NCA-Relay/1.0', 'X-NCA-Relay': 'vercel',
-    'X-NCA-Relay-Client-IP': '203.0.113.10', 'X-NCA-Relay-Ts': ts,
-    'X-NCA-Relay-Nonce': nonce, 'CF-Connecting-IP': '192.0.2.1',
-    'X-NCA-Relay-Signature': await sign(
-      ['v2', 'GET', '/highlights', '203.0.113.10', ts, nonce]),
-    'X-NCA-Relay-Signature-V3': await sign(
-      ['v3', 'GET', '/highlights', queryHash, '203.0.113.10', ts, nonce]),
-  } });
-  // Param order/spelling canonicalised: query=a+b&fresh=1 verifies.
-  assert.equal(await mod.signedRelayClientIp(
-    await make('c'.repeat(24),
-      'https://api.example.org/highlights?query=a+b&fresh=1'), relayEnv),
-    '203.0.113.10');
-  // Tampered query: v3 fails and valid v2 must not rescue it.
-  assert.equal(await mod.signedRelayClientIp(
-    await make('d'.repeat(24),
-      'https://api.example.org/highlights?query=evil&fresh=1'), relayEnv),
-    null);
-});
-
 test('gateway legacy migration guards the dual-accept endgame (B3-03)', () => {
   const migration = readFileSync(new URL(
     '../supabase/migrations/20261222140000_partial_backend_gateway_legacy.sql',

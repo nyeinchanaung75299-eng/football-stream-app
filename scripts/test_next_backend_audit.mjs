@@ -46,11 +46,8 @@ test('B-43 cron jobs warn on missing Vault secret, status hides values', async (
   const sql = await readFile(new URL(
     '../supabase/migrations/20261223020000_backend_partial_cron_visibility.sql',
     import.meta.url), 'utf8');
-  for (const name of ['nca_score_sync_cron', 'nca_auto_match_pulse']) {
-    assert.match(sql, new RegExp("raise warning '[\\s\\S]{0,120}?" + name));
-  }
-  assert.match(sql, /maintenance_cron_status\(\)/);
-  assert.match(sql, /vault_secret_seeded boolean/);
+  // One ordered contract: both missing-secret warnings, the
+  // presence-only status function, and its revoke from public roles.
+  assert.match(sql, /raise warning '[\s\S]{0,120}?nca_score_sync_cron[\s\S]*raise warning '[\s\S]{0,120}?nca_auto_match_pulse[\s\S]*maintenance_cron_status\(\)[\s\S]*vault_secret_seeded boolean[\s\S]*revoke all on function nca_private\.maintenance_cron_status\(\)\s*\n?\s*from public, anon, authenticated/);
   assert.doesNotMatch(sql, /select[^;]*decrypted_secret[^;]*maintenance/);
-  assert.match(sql, /revoke all on function nca_private\.maintenance_cron_status\(\)\s*\n?\s*from public, anon, authenticated/);
 });

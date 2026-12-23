@@ -324,9 +324,9 @@ async function proxy(request) {
           .update(["v2", request.method, path, ip, ts, nonce].join(".")).digest("hex"));
       // W2-13: v3 additionally binds the canonical query string, so a
       // captured signature cannot be replayed against different query
-      // params inside its window. The Worker verifies v3 whenever it
-      // is present (W2-13); v2 rides along only so a Worker rollback
-      // keeps the signed per-user limiter identity.
+      // params inside its window. Sent alongside v2 until the Worker
+      // verifier accepts v3 (backend side); dropping v2 first would
+      // silently lose the signed per-user limiter identity.
       const canonicalQuery = [...incoming.searchParams.entries()]
         .sort(([a, av], [b, bv]) => a < b ? -1 : a > b ? 1 :
           av < bv ? -1 : av > bv ? 1 : 0)

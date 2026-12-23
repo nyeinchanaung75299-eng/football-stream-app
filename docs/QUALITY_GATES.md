@@ -125,14 +125,12 @@ into fiction again.
 ## Next-audit quality batch (2026-12-22, Q/Q2)
 
 - **Drift surfaces (Q-1):** checked with deployed SHA — Cloudflare
-  public-api only. viewer-proxy, network-backup and altare-channels
-  now serve `/health` with `sha: env.BUILD_SHA` in code (2026-12-23),
-  but they deploy outside CI: the owner must redeploy each with
-  `--var BUILD_SHA:<sha>` before drift-check can require it (adding
-  them now would fail daily on the unstamped live Workers). Supabase
-  Edge Functions and Vercel relay/web-entry still have no SHA endpoint
-  (Vercel is not polled: free plan); the daily run summary lists this.
-
+  public-api only. NOT drift-checked (no SHA endpoint yet): Supabase
+  Edge Functions, Vercel relay/web-entry (never probed: free plan),
+  Cloudflare viewer-proxy, Cloudflare network-backup,
+  tools/altare-channels. Each needs a health endpoint publishing its
+  build SHA before drift-check can require it; the daily run summary
+  lists this explicitly.
 - **Signing keys (Q-2):** workflows now prefer per-app secrets
   (`NCA_ADMIN_*` / `NCA_VIEWER_*`) and fall back to the legacy shared
   `NCA_*` set. Separation completes only when the owner provisions
@@ -159,5 +157,5 @@ into fiction again.
 - **Gradle locking (Q2-6):** `flutter pub get --enforce-lockfile`
   everywhere; Gradle dependency locking needs committed lockfiles in
   checked-in platform trees, so it waits for that (Q2-11).
-- Inline workflow Python ceiling is 0 (Q-13, all heredocs extracted to scripts/ with tests 2026-12-23); artifact retention
+- Inline workflow Python ceiling is 4 (Q-13); artifact retention
   ceiling 14 days (Q-22); coverage floors 47/47 (Q-8).

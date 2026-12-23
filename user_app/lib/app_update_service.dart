@@ -11,7 +11,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'analytics_service.dart';
 import 'app_update_installer.dart';
 import 'network_endpoints.dart';
-import 'viewer_helpers.dart';
 import 'viewer_language.dart';
 
 const _vpnFreeViewerOrigin = vpnFreeViewerOrigin;
@@ -289,20 +288,6 @@ class AppUpdateService {
 
       final latestBuild =
           int.tryParse(data['build_number']?.toString() ?? '') ?? 0;
-      // V-25: cache the manifest release notes for What's New even when
-      // already on the latest build (previously a hardcoded stale list).
-      final manifestNotes =
-          sanitiseReleaseNotes(data['notes']?.toString() ?? '');
-      if (manifestNotes.isNotEmpty) {
-        try {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setString(whatsNewNotesPrefsKey, manifestNotes);
-          await prefs.setString(whatsNewVersionPrefsKey,
-              data['version_name']?.toString().trim() ?? '');
-        } catch (error, stack) {
-          logCaughtError('whats new notes cache', error, stack);
-        }
-      }
       if (latestBuild <= currentBuild && !force) return;
 
       final version = data['version_name']?.toString().trim().isNotEmpty == true

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'error_logging.dart';
-import 'image_host_guard.dart';
 import 'viewer_helpers.dart';
 import 'viewer_preferences.dart';
 import 'dart:convert' show utf8;
@@ -212,8 +211,6 @@ class ViewerNotifications {
         _isPrivateHost(uri.host)) {
       return null;
     }
-    // V-21: a public hostname must not resolve to a private address.
-    if (await imageHostResolvesToPrivate(uri.host)) return null;
     final client = http.Client();
     try {
       return await (() async {
@@ -239,10 +236,9 @@ class ViewerNotifications {
     }
   }
 
-  /// V43/V-21: notification images come from the campaign payload; never
-  /// fetch loopback/private-network hosts from it, literally or via DNS
-  /// rebinding (image_host_guard). A full host allowlist still needs the
-  /// operator's image host list, which is not in the repo.
+  /// V43: notification images come from the campaign payload; never fetch
+  /// loopback/private-network hosts from it. (A full host allowlist needs
+  /// the operator's image host list, which is not in the repo.)
   static bool _isPrivateHost(String host) {
     var h = host.toLowerCase().trim();
     if (h.startsWith('[') && h.endsWith(']')) h = h.substring(1, h.length - 1);

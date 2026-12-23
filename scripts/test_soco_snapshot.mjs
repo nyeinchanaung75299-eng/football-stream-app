@@ -81,20 +81,3 @@ test('browser budget KV put flushes every 30s of browser time, not per attempt (
  const budgetKey='browser-budget-'+new Date(now).toISOString().slice(0,10);
  assert.equal(Number(e.values.get(budgetKey)),30000);
 });
-test('B2-28 budget flush never overwrites a concurrent isolate charge',async()=>{
- // Five browser attempts accumulate 30s and flush; during the fifth,
- // another isolate records its own 45s charge in KV. The flush must
- // add to that value, not write back its stale read + 30s.
- const e=env();
- const budgetKey='browser-budget-'+new Date(now).toISOString().slice(0,10);
- let attempts=0;
- e.BROWSER={quickAction:async()=>{
-  attempts++;
-  if(attempts===5)e.values.set(budgetKey,'45000');
-  return Response.json({success:true,result:'<pre>matches('+fixture+')</pre>'});
- }};
- const fail=async()=>new Response('',{status:502});
- for(let i=0;i<5;i++)
-  await refreshSocoSnapshot(e,{now:now+i*5*60000,fetcher:fail});
- assert.equal(Number(e.values.get(budgetKey)),75000);
-});

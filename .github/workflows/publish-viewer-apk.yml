@@ -89,7 +89,35 @@ jobs:
           for attempt in 1 2 3; do
             git fetch origin feed:refs/remotes/origin/feed
             git -C "$FEED_DIR" switch --detach origin/feed
-            python3 "$GITHUB_WORKSPACE/scripts/publish_viewer_feed.py"
+            python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+
+          from verify_android_permissions import verify
+          from verify_android_update_signing import check_update, digest_file, published_apk
+          from write_android_release_metadata import release_metadata
+
+          feed = Path(os.environ['FEED_DIR']) / 'public/releases'
+          apk = Path(os.environ['APK'])
+          previous = published_apk(feed, 'Viewer')
+          if digest_file(previous) == digest_file(apk):
+              print('This signed Viewer build is already published.')
+          else:
+              tools = Path(os.environ['TOOLS_DIR'])
+              aapt = str(tools / 'aapt')
+              apksigner = str(tools / 'apksigner')
+              verify(apk, aapt)
+              check_update('Viewer', feed_dir=feed, new_path=apk, apksigner=apksigner, aapt=aapt)
+              manifest = release_metadata('Viewer', apk, os.environ['VIEWER_VERSION'],
+                                          apksigner=apksigner, aapt=aapt)
+              manifest['notes'] = os.environ['RELEASE_NOTES']
+              shutil.copy2(apk, previous)
+              (feed / 'latest.json').write_text(
+                  json.dumps(manifest, separators=(',', ':')) + '\n', encoding='utf-8')
+              print(f"Published Viewer manifest for build {manifest['build_number']}.")
+          PY
             rm -f "$FEED_DIR/public/releases/latest.json.sig"
             python3 "$GITHUB_WORKSPACE/scripts/sign_release_manifest.py" \
               "$FEED_DIR/public/releases/latest.json"

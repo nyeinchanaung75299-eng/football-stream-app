@@ -50,9 +50,8 @@ class NativePlayer {
   // segment fetch (no token burn, no Vercel traffic), skipped entirely
   // under data-saver.
   static void prewarm({required List<Map<String, dynamic>> sources}) {
-    // V2-27/V-25: bounded TTL host set; skip on metered/data-saver/low-end.
+    // V2-27: bounded TTL host set; skip on metered/data-saver.
     if (ViewerPreferences.instance.dataSaver ||
-        ViewerPreferences.instance.lowEndMode ||
         viewerConnectivityCached().metered) {
       return;
     }
@@ -113,27 +112,6 @@ class NativePlayer {
           'at': DateTime.now().toUtc().toIso8601String(),
         });
         unawaited(flushLineReports());
-      }
-      // V-24 (partial remainder): Android now reports the highlight
-      // position at session end (previously only iOS saved it), and a
-      // completed highlight clears the resume prompt.
-      if (event == 'playback session ended' &&
-          properties['viewer_tab']?.toString() == 'hl') {
-        final matchId = properties['match_id']?.toString() ?? '';
-        final position = properties['position_seconds'];
-        final duration = properties['duration_seconds'];
-        if (matchId.isNotEmpty && position is num) {
-          final resume = highlightResumeSeconds(
-            positionSeconds: position.toInt(),
-            durationSeconds: duration is num ? duration.toInt() : 0,
-          );
-          if (resume != null) {
-            await ViewerPreferences.instance
-                .saveHighlightPosition(matchId, resume);
-          } else if (position >= 10) {
-            await ViewerPreferences.instance.clearHighlightPosition(matchId);
-          }
-        }
       }
       final watchedSeconds = properties['watched_seconds'];
       if (watchedSeconds is num && watchedSeconds > 0) {

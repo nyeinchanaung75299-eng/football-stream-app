@@ -302,21 +302,14 @@ async function deliverApk({ kind, chatId, token, fetcher, now, env, release, cha
   // (below), so a failed attempt cannot poison the rollback guard.
   const ageDays = Number.isFinite(publishedAt)
     ? Math.max(0, Math.floor((now() - publishedAt) / 86400000)) : null;
-  // T-31: whole caption follows viewer language, not only last line.
-  const my = lang === 'my';
   const caption = "📦 " + release.label + " v" + manifest.version_name +
     "\nARM64 • Build " + manifest.build_number +
     (manifestVerified
-      ? (my ? "\nRelease manifest signature စစ်ပြီး၊ SHA-256 ကိုက်ညီပါသည်။\n"
-            : "\nRelease manifest signature verified; SHA-256 matches.\n")
-      : (my ? "\nSHA-256 သည် NCA release feed manifest နှင့် ကိုက်ညီပါသည်။\n"
-            : "\nSHA-256 matches the NCA release feed manifest.\n")) +
+      ? "\nRelease manifest signature verified; SHA-256 matches.\n"
+      : "\nSHA-256 matches the NCA release feed manifest.\n") +
     // T2-18: stale-release warning in the caption.
-    (ageDays === null ? "" : (my
-      ? ageDays + " ရက်အကြာက ထုတ်ထားသည်" +
-        (ageDays > 7 ? " ⚠️ ကြာနေပြီ — build အသစ် ရှိနိုင်ပါသည်" : "") + "။\n"
-      : "Published " + ageDays + " day(s) ago" +
-        (ageDays > 7 ? " ⚠️ stale — a newer build may exist" : "") + ".\n")) +
+    (ageDays === null ? "" : "Published " + ageDays + " day(s) ago" +
+      (ageDays > 7 ? " ⚠️ stale — a newer build may exist" : "") + ".\n") +
     (lang === 'my'
       ? "လက်ရှိ app ပေါ် install လုပ်လျှင် signing certificate တူမှသာ ရပါမည်။"
       : "Install over an existing app only when its signing certificate matches.");

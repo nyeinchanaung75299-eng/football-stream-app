@@ -3519,13 +3519,7 @@ async function verifySignedRelayClientIp(request, env) {
   if (!secret || !isRelayedRequest(request)) return null;
   const ip = request.headers.get("X-NCA-Relay-Client-IP")?.trim() || "";
   const ts = request.headers.get("X-NCA-Relay-Ts")?.trim() || "";
-  const signatureV2 = request.headers.get("X-NCA-Relay-Signature")?.trim() || "";
-  // W2-13: the relay also sends a v3 signature binding the canonical
-  // query string. When present it is authoritative (no v2 fallback,
-  // or a captured v2 could be replayed with tampered query params);
-  // v2-only requests stay accepted for relay rollback.
-  const signatureV3 = request.headers.get("X-NCA-Relay-Signature-V3")?.trim() || "";
-  const signature = signatureV3 || signatureV2;
+  const signature = request.headers.get("X-NCA-Relay-Signature")?.trim() || "";
   const nonce = request.headers.get("X-NCA-Relay-Nonce")?.trim() || "";
   if (!ip || ip.length > 64 || !/^\d{10}$/.test(ts) ||
       !/^[a-f0-9]{64}$/.test(signature)) return null;
@@ -3540,22 +3534,7 @@ async function verifySignedRelayClientIp(request, env) {
     if (age > 60) return null;
     nonceKey = nonce + ":" + ts;
     if (RELAY_NONCES.has(nonceKey)) return null;
-    const url = new URL(request.url);
-    if (signatureV3) {
-      const canonicalQuery = [...url.searchParams.entries()]
-        .sort(([a, av], [b, bv]) => a < b ? -1 : a > b ? 1 :
-          av < bv ? -1 : av > bv ? 1 : 0)
-        .map(([name, value]) =>
-          encodeURIComponent(name) + "=" + encodeURIComponent(value))
-        .join("&");
-      const queryDigest = await crypto.subtle.digest("SHA-256",
-        new TextEncoder().encode(canonicalQuery));
-      const queryHash = Array.from(new Uint8Array(queryDigest),
-        (byte) => byte.toString(16).padStart(2, "0")).join("");
-      message = ["v3", request.method, url.pathname, queryHash, ip, ts, nonce].join(".");
-    } else {
-      message = ["v2", request.method, url.pathname, ip, ts, nonce].join(".");
-    }
+    message = ["v2", request.method, new URL(request.url).pathname, ip, ts, nonce].join(".");
   } else if (env?.RELAY_LEGACY_SIGNATURE === '1') {
     if (age > 180) return null;
     message = ip + "." + ts;

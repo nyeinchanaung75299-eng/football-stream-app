@@ -351,8 +351,6 @@ dashboard later.
 B-43 maintenance cron: the migration schedules
 `nca-football-score-sync` (`*/5`) and `nca-auto-match-channels`
 (`*/15`), but each job is a no-op until its Vault secret exists.
-Since `20261223020000` a missing secret raises a WARNING naming the
-seed step (visible in Postgres logs) instead of failing silently.
 Seed once (values must match the Edge secrets):
 
 ```sql
@@ -366,8 +364,7 @@ The auto-match pulse value's SHA-256 must be the row in
 `nca_epg_auto_sync_auth` (existing setup). After seeding, unschedule
 any dashboard-created duplicates for these two functions; the
 in-function leases prevent double maintenance meanwhile. Verify:
-`select * from nca_private.maintenance_cron_status();` (both rows
-`active` and `vault_secret_seeded` true; no secret values returned)
-and one manual report from the app
+`select jobname, schedule, active from cron.job
+where jobname like 'nca-%';` and one manual report from the app
 (Admin line-report inbox shows it), one Channel Health scan, and
 `/matches` freshness (`mirror_stale` absent when the feed is fresh).

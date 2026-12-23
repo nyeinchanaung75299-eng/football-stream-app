@@ -122,19 +122,3 @@ test('W-37/W-38/W-39 web-entry caches stamped assets, deep-links, secures admin'
       h.headers.some(x => x.key === 'X-Frame-Options' && x.value === 'DENY')), source);
   }
 });
-
-test('Q-1 health endpoints publish BUILD_SHA on viewer-proxy/backup/altare', async () => {
-  const vp = await viewerProxy.fetch(
-    new Request('https://nca.example/health'), { BUILD_SHA: 'abc123' });
-  assert.equal((await vp.json()).sha, 'abc123');
-  const bk = await backup.fetch(new Request('https://backup.example/health'),
-    { BUILD_SHA: 'def456', PUBLIC_API: { fetch: async () => { throw new Error('must not proxy'); } } });
-  const bkBody = await bk.json();
-  assert.equal(bkBody.sha, 'def456');
-  assert.equal(bkBody.service, 'nca-network-backup');
-  const al = await altare.fetch(new Request('https://altare.example/health'),
-    { BUILD_SHA: 'ghi789' }, {});
-  assert.equal((await al.json()).sha, 'ghi789');
-  const unstamped = await viewerProxy.fetch(new Request('https://nca.example/health'), {});
-  assert.equal((await unstamped.json()).sha, null);
-});

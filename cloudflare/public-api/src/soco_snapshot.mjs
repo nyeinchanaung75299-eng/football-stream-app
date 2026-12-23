@@ -113,14 +113,9 @@ async function refreshSocoSnapshotOnce(env,{fetcher=fetch,now=Date.now()}={}){
   if(accumulated>=30000){
    // B-37/B2-28: KV budget is a soft cap (read-modify-write, no extra
    // puts); on put failure keep the pending accounting instead of
-   // losing it, so the cap is not silently exceeded. Re-read right
-   // before the flush (one extra KV read on the rare flush path, no
-   // extra write) and never write back less than a concurrent
-   // isolate already recorded, so its charge is not lost.
+   // losing it, so the cap is not silently exceeded.
    try{
-    const fresh=Number(await env.SOURCE_SNAPSHOTS.get(budgetKey))||0;
-    await env.SOURCE_SNAPSHOTS.put(budgetKey,
-     String(Math.max(spent,fresh)+accumulated),
+    await env.SOURCE_SNAPSHOTS.put(budgetKey,String(spent+accumulated),
      {expirationTtl:172800});
     budgetPuts=1;BROWSER_BUDGET_PENDING=null;
    }catch(error){

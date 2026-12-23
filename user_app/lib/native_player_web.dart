@@ -54,8 +54,7 @@ class NativePlayer {
   }
 
   static void prewarm({required List<Map<String, dynamic>> sources}) {
-    // V-25: low-end mode skips prewarm work entirely.
-    if (sources.isEmpty || ViewerPreferences.instance.lowEndMode) return;
+    if (sources.isEmpty) return;
     _prewarmFootballPlayer(jsonEncode(sources).toJS);
   }
 

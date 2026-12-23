@@ -468,12 +468,12 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
     const now=clock().getTime();
     const from=new Date(now+fromMs).toISOString();
     const to=new Date(now+toMs).toISOString();
-    // T2-11: paginate (databaseAll) instead of a silent limit=300 that
-    // dropped later-kickoff matches from alerts/readiness entirely.
-    return databaseAll("matches?select=id,league,home_team,away_team,kickoff_at,is_live,is_finished,is_featured,home_score,away_score,status_short,is_active,publish_state&is_active=eq.true&publish_state=eq.published&deleted_at=is.null&kickoff_at=gte."+from+"&kickoff_at=lt."+to+"&order=kickoff_at.asc,id.asc",env,1000);
+    const rows=await database("matches?select=id,league,home_team,away_team,kickoff_at,is_live,is_finished,is_featured,home_score,away_score,status_short,is_active,publish_state&is_active=eq.true&publish_state=eq.published&deleted_at=is.null&kickoff_at=gte."+from+"&kickoff_at=lt."+to+"&order=kickoff_at.asc&limit=300",env);
+    rows.truncated = rows.length >= 300;
+    return rows;
   }
   const truncatedNote = rows => rows?.truncated
-    ? "\n⚠️ Fixture list truncated at 1000; later matches may be missing." : "";
+    ? "\n⚠️ Fixture list truncated at 300; later matches may be missing." : "";
   async function fixtureById(id){
     const rows=await database("matches?select=id,league,home_team,away_team,kickoff_at,is_live,is_finished,is_featured,home_score,away_score,status_short,is_active,publish_state&id=eq."+id+"&publish_state=eq.published&deleted_at=is.null&limit=1",env);
     return rows[0]||null;
@@ -1138,7 +1138,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       const featuredSoon=ms.filter(m=>m.is_featured===true && !m.is_finished &&
         Date.parse(m.kickoff_at)-clock().getTime()>=15*60000 &&
         Date.parse(m.kickoff_at)-clock().getTime()<=45*60000)
-        .sort((a,b)=>Date.parse(a.kickoff_at)-Date.parse(b.kickoff_at)); // T2-11 no slice: deadline-bounded, claim-deduped
+        .sort((a,b)=>Date.parse(a.kickoff_at)-Date.parse(b.kickoff_at)).slice(0,15);
       if(featuredSoon.length){
         const [assignments,channelRows,lines]=await Promise.all([
           mappings(),allChannels(),lineStatuses(),
@@ -1174,20 +1174,20 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
         Date.parse(m.kickoff_at)>=nowMs-30*60000 &&
         Date.parse(m.kickoff_at)<=nowMs+15*60000)
         .sort((a,b)=>Number(b.is_featured===true)-Number(a.is_featured===true)||
-          Date.parse(a.kickoff_at)-Date.parse(b.kickoff_at)); // T2-11
+          Date.parse(a.kickoff_at)-Date.parse(b.kickoff_at)).slice(0,25);
       for(const m of kickoffSoon){
         if(Date.now()>deadline)break;
         const startedAgo=Math.round((nowMs-Date.parse(m.kickoff_at))/60000);
         await Promise.allSettled(prefs.filter(x=>x.football_enabled).map(p =>
             notify(p.chat_id,"football","match:"+m.id+":kickoff",
-              (startedAgo>0?"⏰ MATCH STARTED "+startedAgo+"m AGO (ပွဲစပြီးပါပြီ)":"⏰ UPCOMING MATCH (ပွဲစတော့မည်)")+"\n"+
+              (startedAgo>0?"⏰ MATCH STARTED "+startedAgo+"m AGO":"⏰ UPCOMING MATCH")+"\n"+
               displayMatch(m)+"\n"+text(m.league,70)+"\n"+matchTime(m)+
               "\nChannel assignments: /broadcasts")));
       }
       const liveNow=ms.filter(m=>m.is_live===true||m.is_finished)
         .sort((a,b)=>Number(b.is_live===true)-Number(a.is_live===true)||
           Number(b.is_featured===true)-Number(a.is_featured===true)||
-          Date.parse(b.kickoff_at)-Date.parse(a.kickoff_at)); // T2-11
+          Date.parse(b.kickoff_at)-Date.parse(a.kickoff_at)).slice(0,50);
       // NEW-T4: durable score debounce. The in-isolate map alone lost
       // the baseline on every cold start (goals between isolates were
       // silently baselined, never alerted). nca_bot_score_state keeps
@@ -1197,19 +1197,15 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
       try {
         const ids=liveNow.map(m=>m.id).filter(uuidValid);
         if(ids.length){
-          // T2-11: chunk in.() so >50 live matches cannot overflow URL.
-          let rows=[];
-          for(let i=0;i<ids.length;i+=100){
-            const chunk=ids.slice(i,i+100);
-            try {
-              rows.push(...await database(
-                "nca_bot_score_state?select=match_id,total_goals,home_score,away_score&match_id=in.("+
-                chunk.join(",")+")",env));
-            } catch (_) {
-              rows.push(...await database(
-                "nca_bot_score_state?select=match_id,total_goals&match_id=in.("+
-                chunk.join(",")+")",env));
-            }
+          let rows;
+          try {
+            rows=await database(
+              "nca_bot_score_state?select=match_id,total_goals,home_score,away_score&match_id=in.("+
+              ids.join(",")+")",env);
+          } catch (_) {
+            rows=await database(
+              "nca_bot_score_state?select=match_id,total_goals&match_id=in.("+
+              ids.join(",")+")",env);
           }
           storedScores=new Map(rows.map(r=>[r.match_id,
             {total:Number(r.total_goals),home:r.home_score,away:r.away_score}]));
@@ -1236,7 +1232,7 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
             ":"+String(seen??"-")+">"+String(m.home_score??"-")+":"+String(m.away_score??"-");
           const results=await Promise.allSettled(prefs.filter(x=>x.football_enabled).map(p =>
               notify(p.chat_id,"football","match:"+m.id+":"+marker,
-                (isFinal?"🏁 FULL TIME (ပွဲပြီးပါပြီ)":isCorrection?"✏️ SCORE CORRECTION (ဂိုးပြင်ဆင်ချက်)":"⚽ GOAL (ဂိုးဝင်ပါပြီ)")+"\n"+displayMatch(m)+"\n"+
+                (isFinal?"🏁 FULL TIME":isCorrection?"✏️ SCORE CORRECTION":"⚽ GOAL")+"\n"+displayMatch(m)+"\n"+
                 text(m.league,70)+"\n"+matchTime(m)+
                 "\nScore: "+String(m.home_score??"-")+" - "+String(m.away_score??"-")+
                 "\nChannel assignments: /broadcasts")));

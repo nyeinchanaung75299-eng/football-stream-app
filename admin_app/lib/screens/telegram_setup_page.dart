@@ -21,17 +21,6 @@ class _TelegramSetupPageState extends State<TelegramSetupPage> {
   String? result;
   bool connected = false;
 
-  @override
-  void initState() {
-    super.initState();
-    // A2-17: show the current webhook state on open (read-only status
-    // check, no re-registration) instead of a blank page that invites
-    // an overwrite Connect tap.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) checkStatus();
-    });
-  }
-
   Future<void> openBot(String url) async {
     final ok = await launchUrl(Uri.parse(url),
         mode: LaunchMode.externalApplication);
@@ -173,10 +162,10 @@ class _TelegramSetupPageState extends State<TelegramSetupPage> {
             ),
             const SizedBox(height: 12),
             const Text(
-              'Current webhook state loads automatically when this page '
-              'opens (read-only check, nothing is changed). Connect '
-              're-registers (overwrites) both webhooks, so only connect '
-              'when you mean to replace the current registration.',
+              'Current webhook state is not shown here: there is no '
+              'read-only check, and Connect re-registers (overwrites) '
+              'both webhooks. Only connect when you mean to replace '
+              'the current registration.',
               style: TextStyle(fontSize: 12),
             ),
             const SizedBox(height: 20),

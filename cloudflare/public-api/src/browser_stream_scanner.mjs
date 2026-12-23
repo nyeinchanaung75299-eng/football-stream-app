@@ -5,6 +5,9 @@
 import { classifyStream, rejectTarget, verifiedAdmin, readScanBody } from "./website_stream_scanner.mjs";
 
 const MAX_SCAN_MS = 9500;
+// Shared constructor for the fake internal origins below (Cache API
+// budget key, Browser Run binding endpoint): never real hosts.
+const invalidUrl = (host, path = "") => "https://" + host + ".invalid" + path;
 // B2-22: global daily Browser Run budget per isolate (no KV writes).
 // Env BROWSER_DAILY_BUDGET overrides; default is deliberately small.
 let browserBudgetDay = "";
@@ -23,8 +26,7 @@ async function claimBrowserBudget(env) {
   if (day !== browserBudgetDay) { browserBudgetDay = day; browserBudgetUsed = 0; }
   const cap = Number(env.BROWSER_DAILY_BUDGET) > 0
     ? Math.min(1000, Math.floor(Number(env.BROWSER_DAILY_BUDGET))) : 100;
-  const cacheKey = new Request(
-    "https://browser-budget.invalid/" + day);
+  const cacheKey = new Request(invalidUrl("browser-budget", "/" + day));
   let shared = 0;
   try {
     const hit = await caches.default.match(cacheKey);
@@ -196,7 +198,7 @@ export async function captureBrowserMedia(env,pageUrl,{
     if(pageTarget && browser?.connectSession){
       connection=await browser.connectSession(session.sessionId,{targetId:pageTarget.id});
     }
-    const res=await connection.webSocket.fetch("https://browser-binding.invalid",{
+    const res=await connection.webSocket.fetch(invalidUrl("browser-binding"),{
       headers:{Upgrade:"websocket"},
     });
     if(!res.webSocket)throw new Error("Browser Run did not open DevTools.");

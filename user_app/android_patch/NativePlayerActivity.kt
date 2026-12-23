@@ -8,12 +8,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
-import android.app.Service
-import android.content.pm.ServiceInfo
-import android.media.MediaMetadata
-import android.media.session.MediaSession
-import android.media.session.PlaybackState
-import android.os.IBinder
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -126,15 +120,6 @@ class NativePlayerActivity : Activity() {
         private var activePlayer = WeakReference<NativePlayerActivity>(null)
         private val sourceSessions = PlaybackSourceSessions()
 
-        // V-33: notification/MediaSession pause reaches the live player.
-        fun pauseFromBackgroundNotification() {
-            val activity = activePlayer.get() ?: return
-            activity.runOnUiThread {
-                activity.player?.pause()
-                activity.stopBackgroundPlayback()
-            }
-        }
-
         fun prepareOpeningSession(sessionId: String) {
             sourceSessions.begin(sessionId)
         }
@@ -242,7 +227,6 @@ class NativePlayerActivity : Activity() {
     private var activeGeneration = 0
     private val routeStage = mutableMapOf<Int, Int>()
     private var backgroundReceiver: BroadcastReceiver? = null
-    private var mediaSession: MediaSession? = null
 
     private data class QualityOption(
         val label: String,
@@ -1044,26 +1028,11 @@ class NativePlayerActivity : Activity() {
         val source = sources.optJSONObject(selectedServerIndex)
         val url = routeOverrides[selectedServerIndex]
             ?: source?.optString("url").orEmpty()
-        // V-34 (partial remainder): also user-agent/key/token-query lines,
-        // matching the Dart isProtectedShareLine guard.
-        val tokenQuery = Regex(
-            "[?&](token|signature|sig|expires|key|auth|access_token|hdnts|hdnea)=",
-            RegexOption.IGNORE_CASE
-        ).containsMatchIn(url)
-        return url.contains("/p/") || tokenQuery ||
-            url.substringAfter("://", "").substringBefore("/").contains("@") ||
+        return url.contains("/p/") ||
             !source?.optString("referer").isNullOrBlank() ||
             !source?.optString("origin").isNullOrBlank() ||
-            !source?.optString("userAgent").isNullOrBlank() ||
-            !source?.optString("user_agent").isNullOrBlank() ||
-            !source?.optString("keyId").isNullOrBlank() ||
-            !source?.optString("key_id").isNullOrBlank() ||
-            !source?.optString("keyData").isNullOrBlank() ||
-            !source?.optString("key_data").isNullOrBlank() ||
             source?.optBoolean("hasClearKey") == true ||
-            source?.optBoolean("has_clearkey") == true ||
-            !source?.optString("clearkeyLicenseUrl").isNullOrBlank() ||
-            !source?.optString("clearkey_license_url").isNullOrBlank()
+            !source?.optString("clearkeyLicenseUrl").isNullOrBlank()
     }
 
     private fun openOnTvOrExternal() {
@@ -1072,6 +1041,11 @@ class NativePlayerActivity : Activity() {
         if (!url.startsWith("https://") || protectedLine()) {
             showStatus(playerText("This protected line cannot be opened in another app",
                 "ဒီ protected line ကို အခြား app တွင် ဖွင့်မရပါ"))
+            return
+        }
+        if (!url.startsWith("https://")) {
+            showStatus(playerText("This line cannot be opened on a TV app",
+                "ဒီလိုင်းကို TV app တွင် ဖွင့်မရပါ"))
             return
         }
         val view = Intent(Intent.ACTION_VIEW).apply {
@@ -1096,6 +1070,11 @@ class NativePlayerActivity : Activity() {
         if (!url.startsWith("https://") || protectedLine()) {
             showStatus(playerText("This protected line cannot be shared",
                 "ဒီ protected line ကို share မရပါ"))
+            return
+        }
+        if (!url.startsWith("https://")) {
+            showStatus(playerText("This line cannot be shared",
+                "ဒီလိုင်းကို မျှဝေမရပါ"))
             return
         }
         val send = Intent(Intent.ACTION_SEND).apply {
@@ -2436,17 +2415,9 @@ class NativePlayerActivity : Activity() {
         val watched = if (openingStartedAt > 0L)
             ((SystemClock.elapsedRealtime() - openingStartedAt) / 1000L)
                 .coerceIn(0L, 86400L) else 0L
-        // V-24: highlight resume position for Dart (id/seconds only,
-        // never a stream URL); duration lets Dart clear on completion.
-        val source = sources.optJSONObject(selectedServerIndex)
         emitPlaybackEvent("playback session ended", mapOf(
             "watched_seconds" to watched,
-            "resolution" to "${player?.videoSize?.height ?: 0}p",
-            "match_id" to intent.getStringExtra("matchId").orEmpty(),
-            "viewer_tab" to source?.optString("viewerTab").orEmpty(),
-            "position_seconds" to ((player?.currentPosition ?: 0L) / 1000L),
-            "duration_seconds" to
-                ((player?.duration ?: 0L).coerceAtLeast(0L) / 1000L)
+            "resolution" to "${player?.videoSize?.height ?: 0}p"
         ))
     }
 
@@ -2454,7 +2425,10 @@ class NativePlayerActivity : Activity() {
         emitSessionEnd()
         backgroundReceiver?.let { try { unregisterReceiver(it) } catch (_: Throwable) {} }
         backgroundReceiver = null
-        stopBackgroundPlayback()
+        runCatching {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
+                ?.cancel(4101)
+        }
         pipReceiver?.let {
             try { unregisterReceiver(it) } catch (_: Throwable) {}
         }
@@ -2504,48 +2478,7 @@ class NativePlayerActivity : Activity() {
         super.onPause()
     }
 
-    // V-33 (partial remainder): background play runs as a mediaPlayback
-    // foreground service with a MediaSession, so the OS does not kill
-    // playback and the user can pause from the notification / system
-    // media controls. Any failure falls back to the previous plain
-    // ongoing notification; playback itself is never interrupted.
     private fun showBackgroundNotification() {
-        val title = intent.getStringExtra("title")
-            ?: playerText("Playing", "ဖွင့်ထားသည်")
-        runCatching {
-            if (mediaSession == null) {
-                mediaSession = MediaSession(this, "nca_player").apply {
-                    setCallback(object : MediaSession.Callback() {
-                        override fun onPause() = pauseFromBackgroundNotification()
-                        override fun onStop() = pauseFromBackgroundNotification()
-                    })
-                    setMetadata(MediaMetadata.Builder()
-                        .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-                        .build())
-                    setPlaybackState(PlaybackState.Builder()
-                        .setState(PlaybackState.STATE_PLAYING,
-                            player?.currentPosition ?: 0L, 1f)
-                        .setActions(PlaybackState.ACTION_PAUSE or
-                            PlaybackState.ACTION_STOP)
-                        .build())
-                    isActive = true
-                }
-            }
-        }
-        val serviceIntent = Intent(this, PlaybackForegroundService::class.java)
-            .putExtra("title", title)
-            .putExtra("text", playerText("Background play", "နောက်ခံတွင် ဖွင့်ထားသည်"))
-            .putExtra("pauseLabel", playerText("Pause", "ခဏရပ်"))
-        val started = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(serviceIntent)
-            } else {
-                startService(serviceIntent)
-            }
-            true
-        }.getOrDefault(false)
-        if (started) return
-        // Fallback: plain ongoing notification (pre-V-33 behaviour).
         runCatching {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE)
                 as NotificationManager
@@ -2559,7 +2492,7 @@ class NativePlayerActivity : Activity() {
                     override fun onReceive(context: Context?, intent: Intent?) {
                         if (intent?.action == "nca.player.PAUSE") {
                             player?.pause()
-                            stopBackgroundPlayback()
+                            manager.cancel(4101)
                         }
                     }
                 }
@@ -2583,38 +2516,28 @@ class NativePlayerActivity : Activity() {
             val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                 Notification.Builder(this, "nca_playback")
             else @Suppress("DEPRECATION") Notification.Builder(this)
-            manager.notify(4101, builder
+            val notification = builder
                 .setSmallIcon(android.R.drawable.ic_media_play)
-                .setContentTitle(title)
+                .setContentTitle(intent.getStringExtra("title")
+                    ?: playerText("Playing", "ဖွင့်ထားသည်"))
                 .setContentText(playerText("Background play", "နောက်ခံတွင် ဖွင့်ထားသည်"))
                 .setContentIntent(openIntent)
                 .setOngoing(true)
                 .addAction(Notification.Action.Builder(
                     android.R.drawable.ic_media_pause,
                     playerText("Pause", "ခဏရပ်"), pauseIntent).build())
-                .build())
+                .build()
+            manager.notify(4101, notification)
         }
-    }
-
-    private fun stopBackgroundPlayback() {
-        runCatching {
-            stopService(Intent(this, PlaybackForegroundService::class.java))
-        }
-        runCatching {
-            (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
-                ?.cancel(4101)
-        }
-        runCatching {
-            mediaSession?.isActive = false
-            mediaSession?.release()
-        }
-        mediaSession = null
     }
 
     override fun onResume() {
         super.onResume()
         activityResumed = true
-        stopBackgroundPlayback()
+        runCatching {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
+                ?.cancel(4101)
+        }
         if (pausedForBackground) {
             pausedForBackground = false
             showStatus(playerText(
@@ -2650,63 +2573,5 @@ class NativePlayerActivity : Activity() {
             return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         }
         return clean.replace("+", "-").replace("/", "_").trimEnd('=')
-    }
-}
-
-// V-33: mediaPlayback foreground service for background play. Declared
-// in the generated manifest by scripts/configure_viewer_android.py (and
-// customer_build.py) with foregroundServiceType="mediaPlayback".
-class PlaybackForegroundService : Service() {
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_PAUSE) {
-            NativePlayerActivity.pauseFromBackgroundNotification()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        val title = intent?.getStringExtra("title") ?: "Playing"
-        val text = intent?.getStringExtra("text") ?: "Background play"
-        val pauseLabel = intent?.getStringExtra("pauseLabel") ?: "Pause"
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE)
-            as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(NotificationChannel(
-                "nca_playback", "Playback", NotificationManager.IMPORTANCE_LOW))
-        }
-        val openIntent = PendingIntent.getActivity(
-            this, 4101,
-            Intent(this, NativePlayerActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val pauseIntent = PendingIntent.getService(
-            this, 4102,
-            Intent(this, PlaybackForegroundService::class.java)
-                .setAction(ACTION_PAUSE),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-            Notification.Builder(this, "nca_playback")
-        else @Suppress("DEPRECATION") Notification.Builder(this)
-        val notification = builder
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setContentIntent(openIntent)
-            .setOngoing(true)
-            .addAction(Notification.Action.Builder(
-                android.R.drawable.ic_media_pause, pauseLabel, pauseIntent).build())
-            .build()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(4101, notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        } else {
-            startForeground(4101, notification)
-        }
-        return START_NOT_STICKY
-    }
-
-    companion object {
-        const val ACTION_PAUSE = "nca.player.PAUSE_SERVICE"
     }
 }

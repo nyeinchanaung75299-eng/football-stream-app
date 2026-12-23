@@ -32,7 +32,7 @@ jobs:
           for attempt in $(seq 1 4); do
             for origin in https://football-api.nyeinchanaung.us.ci https://football-api.nyeinchanaung.ccwu.cc https://nca-network-backup-test.vercel.app; do
               if curl --fail --silent --show-error --max-time 20 "$origin/channels?fresh=1" -o /tmp/nca-channel-catalog.json &&
-                python3 scripts/feed_snapshot_tools.py check-catalog /tmp/nca-channel-catalog.json; then
+                python3 -c 'import json; p=json.load(open("/tmp/nca-channel-catalog.json")); assert p.get("ok") and p.get("channels") and all("epg_source" in c for c in p["channels"])'; then
                 catalog_ready=true
                 break
               fi

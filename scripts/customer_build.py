@@ -52,10 +52,6 @@ def android(app,kind,p,mode):
   widget=ET.SubElement(application,'receiver',{ns+'name':'.MatchWidgetProvider',ns+'exported':'true',ns+'label':name+' Match'})
   filt=ET.SubElement(widget,'intent-filter');ET.SubElement(filt,'action',{ns+'name':'android.appwidget.action.APPWIDGET_UPDATE'})
   ET.SubElement(widget,'meta-data',{ns+'name':'android.appwidget.provider',ns+'resource':'@xml/nca_match_widget_info'})
- if kind=='viewer':
-  for permission in ['FOREGROUND_SERVICE','FOREGROUND_SERVICE_MEDIA_PLAYBACK']:
-   if not any(e.get(ns+'name')=='android.permission.'+permission for e in root.findall('uses-permission')):ET.SubElement(root,'uses-permission',{ns+'name':'android.permission.'+permission})
-  ET.SubElement(application,'service',{ns+'name':'.PlaybackForegroundService',ns+'exported':'false',ns+'foregroundServiceType':'mediaPlayback'})
  if kind=='viewer':ET.SubElement(application,'activity',{ns+'name':'.NativePlayerActivity',ns+'exported':'false',ns+'screenOrientation':'unspecified',ns+'configChanges':'orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden',ns+'supportsPictureInPicture':'true',ns+'resizeableActivity':'true',ns+'theme':'@style/LaunchTheme'})
  tree.write(manifest,encoding='unicode')
  from configure_android_permissions import configure

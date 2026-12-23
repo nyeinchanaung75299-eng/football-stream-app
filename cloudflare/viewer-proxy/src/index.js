@@ -7,7 +7,7 @@ function notFound() {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request) {
     // Static mirror only: no writes, no credential forwarding.
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: {
@@ -26,14 +26,6 @@ export default {
       });
     }
     const incoming = new URL(request.url);
-    // Q-1: deployed-SHA health for drift-check (stamp --var BUILD_SHA
-    // at deploy; null until the owner redeploys with the var).
-    if (incoming.pathname === "/health") {
-      return Response.json({ ok: true, service: "nca-viewer-proxy",
-        sha: env?.BUILD_SHA || null, now: new Date().toISOString() },
-        { headers: { "cache-control": "no-store",
-          "Access-Control-Allow-Origin": "*" } });
-    }
     // W-41: normalise before the prefix check so encoded traversal
     // (%2e%2e, %2f, backslashes) cannot slip past a literal ".." test.
     let decoded;
