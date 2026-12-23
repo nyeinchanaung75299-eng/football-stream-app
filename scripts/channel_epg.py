@@ -23,11 +23,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 RAW = 'https://raw.githubusercontent.com/'
-# B2-38 memory budgets: per-feed decompressed cap lowered from 256MB and
-# feeds are parsed two at a time, so concurrent decompression stays
-# bounded; retained programmes are capped per channel and in total
-# instead of keeping every programme dict until the end of the feed.
-MAX_XML_BYTES = 64 * 1024 * 1024
+# B2-38 memory budgets: feeds are parsed two at a time and retained
+# programmes are capped per channel and in total, so the decompressed
+# cap only bounds streaming parse work. It must stay above the largest
+# saved-binding feeds (share_US2 ~78MB, talk_freetv ~81MB, share_CA2
+# ~68MB on 2026-12-23): at 64MB those feeds were dropped whole and
+# every channel bound to them silently lost its guide.
+MAX_XML_BYTES = 96 * 1024 * 1024
 MAX_XML_PROGRAMMES = 1_000_000
 MAX_XML_CHANNELS = 20_000
 MAX_RETAINED_PER_CHANNEL = 240
@@ -49,14 +51,22 @@ FEEDS = [
 ] + [('share_'+code, 'https://epgshare01.online/epgshare01/epg_ripper_'+code+'.xml.gz', country)
      for code, country in [('IN1','IN'),('IN4','IN'),('IT1','IT'),('FR1','FR'),('BR1','BR'),
                            ('PT1','PT'),('AR1','AR'),('ES1','ES'),('DE1','DE'),('TH1','TH'),
-                           ('MY1','MY'),('NL1','NL'),('AE1','AE'),('CZ1','CZ'),('SK1','SK'),
+                           ('MY1','MY'),('NL1','NL'),('AE1','AE'),('CZ1','CZ'),('SK1','SK'),('CA2','CA'),('UY1','UY'),
                            ('PL1','PL'),('UK1','GB'),('US2','US'),('AU1','AU'),('MX1','MX'),('BEIN1','QA')]]
 SOURCE_COUNTRIES = {'US2':'US','UK1':'GB','AU1':'AU','CZ1':'CZ','SK1':'SK','MY1':'MY',
-                    'MX1':'MX','CA1':'CA','BR1':'BR','TVDANAS_BA':'BA'}
+                    'MX1':'MX','CA1':'CA','CA2':'CA','UY1':'UY','BR1':'BR','TVDANAS_BA':'BA'}
 # Existing operator bindings use these exact XMLTV station IDs already.
 # Publish their programme metadata too, so a cold regional API request does
 # not temporarily hide an already verified NBC/TNT channel.
-SAVED_FEEDS = {code:'share_'+code for code in ('US2','UK1','CZ1','SK1','MY1','BR1','AU1','MX1')}
+# Any epgshare code with a feed above is a publishable saved source;
+# the old short list silently skipped DE1/AE1/IT1/IN4/BEIN1-style
+# bindings unless they were stored with the GH: prefix. CA1 is the
+# legacy operator label for the Canadian file now published as CA2.
+SAVED_FEEDS = {code:'share_'+code for code in
+               ('US2','UK1','CZ1','SK1','MY1','BR1','AU1','MX1','DE1','AE1',
+                'IT1','ES1','FR1','IN1','IN4','NL1','PL1','PT1','AR1','TH1',
+                'BEIN1','CA2','UY1')}
+SAVED_FEEDS['CA1'] = 'share_CA2'
 # AMC Sport 1/2 and Nova Sport run one shared Czech/Slovak schedule
 # (same Serie A/Supercoppa rights in both countries), but the Slovak
 # epgshare file sometimes publishes the station with no programmes at

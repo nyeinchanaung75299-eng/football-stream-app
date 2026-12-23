@@ -76,7 +76,15 @@ class ChannelEpgTests(unittest.TestCase):
         self.assertEqual(epg.saved_feed('UK1'),'share_UK1')
         self.assertEqual(epg.saved_feed('AU1'),'share_AU1')
         self.assertEqual(epg.saved_feed('MX1'),'share_MX1')
+        # Bare epgshare codes publish too; CA1 is the legacy CA2 label.
+        self.assertEqual(epg.saved_feed('DE1'),'share_DE1')
+        self.assertEqual(epg.saved_feed('CA2'),'share_CA2')
+        self.assertEqual(epg.saved_feed('CA1'),'share_CA2')
+        self.assertEqual(epg.saved_feed('UY1'),'share_UY1')
         self.assertIsNone(epg.saved_feed('unknown'))
+        self.assertIsNone(epg.saved_feed('IC_CA'))
+        # Largest saved feeds (US2/FreeTV/CA2) exceed the old 64MB cap.
+        self.assertGreater(epg.MAX_XML_BYTES, 81*1024*1024)
 
     def test_uk_directory_and_feed_suffix_match_gb_hints_without_changing_ids(self):
         official,aliases=epg.official_directory(b'id,name,alt_names,country,closed,replaced_by\nMUTV.uk,MUTV,,UK,,\n')
