@@ -5,47 +5,22 @@
 import { classifyStream, rejectTarget, verifiedAdmin, readScanBody } from "./website_stream_scanner.mjs";
 
 const MAX_SCAN_MS = 9500;
-// Shared constructor for the fake internal origins below (Cache API
-// budget key, Browser Run binding endpoint): never real hosts.
-const invalidUrl = (host, path = "") => "https://" + host + ".invalid" + path;
 // B2-22: global daily Browser Run budget per isolate (no KV writes).
 // Env BROWSER_DAILY_BUDGET overrides; default is deliberately small.
 let browserBudgetDay = "";
 let browserBudgetUsed = 0;
-async function claimBrowserBudget(env) {
-  // B2-34: SOFT cap with no KV write added; day boundary is
-  // Asia/Yangon so the local day is not split by UTC midnight. The
-  // in-isolate count is backed by a Cache API counter shared by all
-  // isolates in the colo (cache puts are not KV writes), so isolate
-  // churn no longer multiplies the daily allowance; the higher of
-  // the two counts wins and any cache failure falls back to the
-  // in-isolate count alone. Still soft: another colo, or an evicted
-  // cache entry, can each grant a fresh allowance.
-  const yangonNow = Date.now() + 6.5 * 3600000;
-  const day = new Date(yangonNow).toISOString().slice(0, 10);
+function claimBrowserBudget(env) {
+  // B2-34: per-isolate SOFT cap (no KV write added); day boundary is
+  // Asia/Yangon so the local day is not split by UTC midnight.
+  const day = new Date(Date.now() + 6.5 * 3600000).toISOString().slice(0, 10);
   if (day !== browserBudgetDay) { browserBudgetDay = day; browserBudgetUsed = 0; }
   const cap = Number(env.BROWSER_DAILY_BUDGET) > 0
     ? Math.min(1000, Math.floor(Number(env.BROWSER_DAILY_BUDGET))) : 100;
-  const cacheKey = new Request(invalidUrl("browser-budget", "/" + day));
-  let shared = 0;
-  try {
-    const hit = await caches.default.match(cacheKey);
-    if (hit) shared = Math.max(0, Math.floor(Number(await hit.text())) || 0);
-  } catch { /* Cache API unavailable (tests/local): in-isolate only */ }
-  const used = Math.max(browserBudgetUsed, shared);
-  if (used >= cap) {
-    browserBudgetUsed = used;
+  if (browserBudgetUsed >= cap) {
     console.warn(JSON.stringify({event:"browser_run_daily_budget_exhausted",day,cap}));
     return false;
   }
-  browserBudgetUsed = used + 1;
-  try {
-    const secondsToMidnight = Math.max(60,
-      Math.floor((86400000 - (yangonNow % 86400000)) / 1000));
-    await caches.default.put(cacheKey, new Response(
-      String(browserBudgetUsed),
-      {headers:{"Cache-Control":"public, max-age=" + secondsToMidnight}}));
-  } catch { /* in-isolate count above still applies */ }
+  browserBudgetUsed += 1;
   return true;
 }
 const FIRST_MEDIA_GRACE_MS = 3000;
@@ -198,7 +173,7 @@ export async function captureBrowserMedia(env,pageUrl,{
     if(pageTarget && browser?.connectSession){
       connection=await browser.connectSession(session.sessionId,{targetId:pageTarget.id});
     }
-    const res=await connection.webSocket.fetch(invalidUrl("browser-binding"),{
+    const res=await connection.webSocket.fetch("https://browser-binding.invalid",{
       headers:{Upgrade:"websocket"},
     });
     if(!res.webSocket)throw new Error("Browser Run did not open DevTools.");
@@ -365,7 +340,7 @@ export async function handleBrowserStreamScan(request,env,{fetchImpl=fetch,allow
   if(raw?.authorized!==true)return response({error:"Page inspection permission required."},400);
   const target=rejectTarget(raw?.url);
   if(!target)return response({error:"A public HTTP(S) page URL is required."},400);
-  if(!await claimBrowserBudget(env)){ // B3-37 validate before claiming budget
+  if(!claimBrowserBudget(env)){ // B3-37 validate before claiming budget
     return response({error:"Daily browser scan budget reached. Please try tomorrow.",code:"browser_daily_budget"},429);
   }
   try{

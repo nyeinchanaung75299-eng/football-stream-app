@@ -69,17 +69,19 @@ assert.doesNotMatch(sources, /_recentSourceLists/,
 // During the playback rollback trial use the last pre-#106 streaming script.
 // Keep source/security and fallback assertions even while milestone telemetry
 // from #106 is intentionally not included in this version.
-// Ordered combined contracts (one source-text assert per surface):
-// guarded source selection, playback-failure fallback, browser check.
-assert.match(webAll,
-  /function sourceSupport\(source\)[\s\S]*playback line failed[\s\S]*shaka\.Player\.isBrowserSupported\(\)/,
-  'source selection, fallback and browser capability checks must remain');
-// Source-discovery + line-selection timing instrumentation.
-assert.match(home, /watchToSourcesClock[\s\S]*chooser_ms/,
-  'retain discovery and line-selection timing');
-// Stale-hide/disable, 15-minute probe spacing, capped probe batches.
-assert.match(maintenance,
-  /hideStaleMatches\(client, now\)[\s\S]*disableExpiredStreams\(client, now\)[\s\S]*15 \* 60 \* 1000[\s\S]*\.limit\(force \? 48 : 24\)/,
-  'maintenance hide/disable, probe spacing and batch cap (B3-29)');
+assert.match(webAll, /function sourceSupport\(source\)/,
+  'platform-specific source selection must remain guarded');
+assert.match(webAll, /playback line failed/,
+  'failed lines must still reach the fallback system');
+assert.match(webAll, /shaka\.Player\.isBrowserSupported\(\)/,
+  'browser capability checks must remain present');
+assert.match(home, /watchToSourcesClock/,
+  'retain source discovery instrumentation outside the rolled-back player');
+assert.match(home, /chooser_ms/,
+  'retain human line-selection timing');
+assert.match(maintenance, /15 \* 60 \* 1000/, 'avoid repeat probes within 15 minutes');
+assert.match(maintenance, /\.limit\(force \? 48 : 24\)/, 'cap routine probe batches (B3-29)');
+assert.match(maintenance, /hideStaleMatches\(client, now\)/);
+assert.match(maintenance, /disableExpiredStreams\(client, now\)/);
 
 console.log('NCA performance regression guards passed.');
