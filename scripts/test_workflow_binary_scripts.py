@@ -12,7 +12,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
