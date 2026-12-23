@@ -229,15 +229,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     _armSleepTimer();
     // F1#32 save highlight position periodically (local only).
     _positionSaveTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-      final seconds = _player.state.position.inSeconds;
-      final isHighlight = widget.sources.isNotEmpty &&
-          widget.sources[_selectedIndex.clamp(0, widget.sources.length - 1)]
-                  ['viewerTab'] ==
-              'hl';
-      if (seconds > 10 && widget.matchId.isNotEmpty && isHighlight) {
-        unawaited(ViewerPreferences.instance
-            .saveHighlightPosition(widget.matchId, seconds));
-      }
+      _persistHighlightPosition();
       // F3#59 session data estimate while playing.
       if (_playing) {
         ViewerPreferences.instance.addSessionDataMb(estimateDataMb(
@@ -251,6 +243,29 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       _errorText = 'No stream line is available for this match.';
     } else {
       unawaited(_openLine(_selectedIndex, userSelected: true));
+    }
+  }
+
+  /// V-24 (partial remainder): persist the highlight resume position,
+  /// clearing it on completion so a finished highlight does not prompt
+  /// to resume at the end next time.
+  void _persistHighlightPosition() {
+    if (widget.matchId.isEmpty || widget.sources.isEmpty) return;
+    final isHighlight = widget.sources[
+            _selectedIndex.clamp(0, widget.sources.length - 1)]['viewerTab'] ==
+        'hl';
+    if (!isHighlight) return;
+    final position = _player.state.position.inSeconds;
+    final resume = highlightResumeSeconds(
+      positionSeconds: position,
+      durationSeconds: _player.state.duration.inSeconds,
+    );
+    if (resume != null) {
+      unawaited(ViewerPreferences.instance
+          .saveHighlightPosition(widget.matchId, resume));
+    } else if (position >= 10) {
+      unawaited(
+          ViewerPreferences.instance.clearHighlightPosition(widget.matchId));
     }
   }
 
@@ -1047,11 +1062,8 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
           .toString()
           .trim();
       final uri = Uri.tryParse(url);
-      final protected = url.contains('/p/') ||
-          (source['referer'] ?? '').toString().trim().isNotEmpty ||
-          (source['origin'] ?? '').toString().trim().isNotEmpty ||
-          source['hasClearKey'] == true ||
-          (source['clearkeyLicenseUrl'] ?? '').toString().trim().isNotEmpty;
+      // V-34 (partial remainder): also user-agent/key/token-query lines.
+      final protected = isProtectedShareLine(source, url);
       if (uri == null || uri.scheme != 'https' || protected) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -1068,30 +1080,6 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       } else {
         await launchUrl(uri, mode: LaunchMode.externalApplication);
       }
-      return;
-    }
-    if (action == 'share_tv') {
-      // Cast fallback: iOS AirPlay mirroring is system-level; in-app we
-      // hand the current line to the share sheet (TV apps / VLC / etc).
-      // True Chromecast needs a Cast receiver + unprotected stream,
-      // which tokenized/ClearKey lines are not — see docs.
-      if (widget.sources.isEmpty) return;
-      final url =
-          (widget.sources[_selectedIndex]['url'] ?? '').toString().trim();
-      final uri = Uri.tryParse(url);
-      if (uri == null || uri.scheme != 'https') return;
-      await SharePlus.instance.share(ShareParams(
-          text: url, title: widget.title, subject: widget.title));
-      return;
-    }
-    if (action == 'external') {
-      // F1#39 external player (user explicitly chooses to leave NCA).
-      if (widget.sources.isEmpty) return;
-      final url =
-          (widget.sources[_selectedIndex]['url'] ?? '').toString().trim();
-      final uri = Uri.tryParse(url);
-      if (uri == null || uri.scheme != 'https') return;
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
       return;
     }
     // F1#42 audio/subtitle track picker from the stream itself.
@@ -1142,15 +1130,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     _switchTimer?.cancel();
     _sleepTimer?.cancel();
     _positionSaveTimer?.cancel();
-    final endSeconds = _player.state.position.inSeconds;
-    final endIsHighlight = widget.sources.isNotEmpty &&
-        widget.sources[_selectedIndex.clamp(0, widget.sources.length - 1)]
-                ['viewerTab'] ==
-            'hl';
-    if (endSeconds > 10 && widget.matchId.isNotEmpty && endIsHighlight) {
-      unawaited(ViewerPreferences.instance
-          .saveHighlightPosition(widget.matchId, endSeconds));
-    }
+    _persistHighlightPosition();
     // Restore the pre-player policy (the app itself has no orientation
     // lock, including after a portrait-only channel).
     unawaited(

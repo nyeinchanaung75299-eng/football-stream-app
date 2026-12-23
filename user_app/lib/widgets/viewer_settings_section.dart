@@ -78,8 +78,8 @@ class ViewerSettingsSection extends StatelessWidget {
             ),
             toggle(
               Icons.phone_android_outlined,
-              'Low-end mode (less animation)',
-              'ဖုန်းအဟောင်း mode (animation လျှော့)',
+              'Low-end mode (less animation, smaller logos)',
+              'ဖုန်းအဟောင်း mode (animation/logo လျှော့)',
               prefs.lowEndMode,
               (v) => prefs.update(() => prefs.lowEndMode = v),
             ),
@@ -233,25 +233,43 @@ class ViewerSettingsSection extends StatelessWidget {
   }
 }
 
-Future<void> showWhatsNew(BuildContext context) => showDialog<void>(
-  context: context,
-  builder: (dialog) => AlertDialog(
-    title: Text(viewerText(dialog, "What's new", 'အသစ်ပါဝင်တာ')),
-    content: Text(
-      viewerText(
-        dialog,
-        '• Faster loading and more reliable lines\n• Voice search for teams and channels\n• Data saver, font size, sleep timer\n• Report a broken line\n• Share match / add to calendar',
-        '• ပိုမြန်ပြီး လိုင်းများ ပိုတည်ငြိမ်\n• အသင်း/ချန်နယ် အသံဖြင့် ရှာရန်\n• Data saver, စာလုံးအရွယ်, sleep timer\n• ပျက်နေသော line တိုင်ကြားရန်\n• ပွဲ share / calendar ထည့်ရန်',
+Future<void> showWhatsNew(BuildContext context) async {
+  // V-25 (partial remainder): show the release notes cached from the
+  // update manifest; never a hardcoded list that goes stale per release.
+  String notes = '';
+  String version = '';
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    notes = prefs.getString(whatsNewNotesPrefsKey)?.trim() ?? '';
+    version = prefs.getString(whatsNewVersionPrefsKey)?.trim() ?? '';
+  } catch (error) {
+    debugPrint('[settings] whats new read failed: ${error.runtimeType}');
+  }
+  if (!context.mounted) return;
+  await showDialog<void>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      title: Text(viewerText(dialog, "What's new", 'အသစ်ပါဝင်တာ')),
+      content: Text(
+        notes.isNotEmpty
+            ? (version.isEmpty ? notes : 'NCA $version\n\n$notes')
+            : viewerText(
+                dialog,
+                'Release notes for this version are not available yet. '
+                    'They appear here after the next update check.',
+                'ဒီ version ရဲ့ release notes မရသေးပါ။ '
+                    'နောက် update check ပြီးရင် ဒီမှာ ပေါ်လာမယ်။',
+              ),
       ),
+      actions: [
+        FilledButton(
+          onPressed: () => Navigator.pop(dialog),
+          child: Text(viewerText(dialog, 'OK', 'ရပြီ')),
+        ),
+      ],
     ),
-    actions: [
-      FilledButton(
-        onPressed: () => Navigator.pop(dialog),
-        child: Text(viewerText(dialog, 'OK', 'ရပြီ')),
-      ),
-    ],
-  ),
-);
+  );
+}
 
 /// F5#78 three-screen onboarding, skippable.
 Future<void> showOnboarding(BuildContext context) async {

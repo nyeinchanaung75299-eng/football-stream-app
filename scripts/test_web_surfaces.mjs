@@ -195,7 +195,9 @@ test("W-3/W-9/W2-31 web-entry mic, root HTML cache, CSP, share URL", () => {
       h.value.includes("s-maxage=60")), source + " HTML cache rule missing");
   }
   assert.ok(all.includes("object-src 'none'") &&
-    all.includes("base-uri 'self'"));
+    all.includes("base-uri 'self'") &&
+    all.includes("worker-src 'self' blob:") &&
+    all.includes("manifest-src 'self'"));
   const html = read("user_app/web/index.html");
   assert.ok(!html.includes('rel="canonical"') &&
     !html.includes('property="og:url"'),
@@ -230,7 +232,7 @@ test("W-15/W-17/W2-24 admin i18n, dead CSS/docs, safe-area", () => {
 // vm with a minimal DOM stub (same approach as test_web_player.mjs).
 import vm from "node:vm";
 
-function shellHarness({ fetchImpl } = {}) {
+function shellHarness({ fetchImpl, hostname } = {}) {
   const handlers = new Map();
   const timers = [];
   const storage = new Map();
@@ -265,6 +267,7 @@ function shellHarness({ fetchImpl } = {}) {
     isSecureContext: true,
     webkitSpeechRecognition: Recognition,
     ncaShellBurmese: true,
+    location: { hostname: hostname || "example.github.io" },
     addEventListener(type, fn) {
       handlers.set(type, [...(handlers.get(type) || []), fn]);
     },
@@ -317,6 +320,36 @@ test("W-8/W-5 install bar after first frame; app-config banner/kill-switch", asy
   h.fire("beforeinstallprompt", { preventDefault() {} });
   h.fire("beforeinstallprompt", { preventDefault() {} });
   assert.equal(h.body.children.filter(el => el.id === "nca-install").length, 1);
+});
+
+test("W-5 relay app-config fallback only on the Vercel entry", async () => {
+  const seen = [];
+  const h = shellHarness({
+    hostname: "nca25-web.vercel.app",
+    fetchImpl: async url => {
+      seen.push(String(url));
+      if (String(url).includes("nca25-live-relay"))
+        return { ok: true, json: async () => ({
+          kill_switches: { soco: { disabled: true } }, banner: null }) };
+      return { ok: false };
+    },
+  });
+  h.fire("flutter-first-frame");
+  h.runTimers();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(seen.length, 3, "both Cloudflare hosts, then relay");
+  assert.ok(seen[2].startsWith("https://nca25-live-relay.vercel.app/"));
+  assert.equal(h.window.ncaDisabledSources.join(","), "soco");
+  // Non-Vercel entry: relay is never called (no quota spend).
+  const seen2 = [];
+  const h2 = shellHarness({
+    fetchImpl: async url => { seen2.push(String(url)); return { ok: false }; },
+  });
+  h2.fire("flutter-first-frame");
+  h2.runTimers();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(seen2.length, 2);
+  assert.ok(!seen2.some(u => u.includes("vercel.app")));
 });
 
 test("W2-19/W2-20 voice second call settles first; opt-out clears queue", async () => {

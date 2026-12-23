@@ -11,6 +11,7 @@ import 'package:football_admin/services/stream_detector_service.dart';
 import 'package:football_admin/widgets/dashboard_tools_tab.dart';
 import 'package:football_admin/widgets/detector_copy.dart';
 import 'package:football_admin/widgets/secret_text.dart';
+import 'package:football_admin/screens/telegram_setup_page.dart';
 
 void main() {
   group('bulk parser (A-12/A-22/A-30)', () {
@@ -387,6 +388,23 @@ https://cdn.example/a.m3u8?token=abc
           typeOf: (s) => s == 'a' ? 'hls' : 'mp4',
           urlOf: (s) => 'https://x.example/$s');
       expect(sorted, hasLength(2));
+    });
+  });
+
+  group('telegram setup status (A2-17)', () {
+    testWidgets('auto-loads read-only status, no stale no-check text',
+        (tester) async {
+      await tester.pumpWidget(const MaterialApp(home: TelegramSetupPage()));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pump();
+      expect(find.textContaining('there is no read-only check'), findsNothing);
+      expect(find.textContaining('loads automatically'), findsOneWidget);
+      await tester.drag(find.byType(ListView), const Offset(0, -600));
+      await tester.pump();
+      // No Supabase session in tests: the auto-load must surface its
+      // failure instead of leaving a blank, overwrite-inviting page.
+      expect(find.textContaining('Could not check status'), findsOneWidget);
     });
   });
 }

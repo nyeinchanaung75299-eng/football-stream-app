@@ -15,6 +15,18 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Viewer 9.8.49 / Admin 2.5.67
+
+- Remaining-46 batch: Viewer realtime local merge, notification image
+  DNS-rebinding guard, highlight resume completion, manifest What's New,
+  low-end decode/prewarm, protected-share guard, background playback
+  foreground service/MediaSession; Admin Edit Live zone label and Telegram
+  status auto-load; Web gated relay app-config fallback, relay v3
+  query-bound signature verification, CSP worker/manifest; backend soft-cap
+  tightening and cron seed visibility; Telegram alert pagination and
+  Myanmar captions/alerts; workflow heredoc extraction and publish_mode gate.
+  No added Vercel/KV usage.
+
 ## Viewer 9.8.48 / Admin 2.5.66
 
 - YYZB new Chinese team/league names now auto-translate for display in

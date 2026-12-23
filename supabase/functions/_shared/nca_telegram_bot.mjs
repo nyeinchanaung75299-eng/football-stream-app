@@ -291,7 +291,10 @@ export function createTelegramHandler({ mode, env, fetcher = fetch, clock = () =
         /^(?:remind|cancel|report|broken|brokenok|favadd|unfav):/.test(raw)) {
       await telegram("answerCallbackQuery", token,
         { callback_query_id: callback.id, show_alert: true,
-          text: "This button is old. Send /menu for fresh options." }).catch(() => {});
+          // T-31: stale-button hint in the viewer's language.
+          text: String(from.language_code || '').toLowerCase().startsWith('my')
+            ? "ဤ button ကြာနေပါပြီ။ /menu ပို့၍ အသစ်ရွေးပါ။"
+            : "This button is old. Send /menu for fresh options." }).catch(() => {});
       return reply({ ok: true });
     }
     const lang = String(from.language_code || '').toLowerCase().startsWith('my') ? 'my' : 'en';
