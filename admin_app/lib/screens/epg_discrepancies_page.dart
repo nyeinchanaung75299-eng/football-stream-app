@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../services/tv_schedule_service.dart';
+import '../services/myanmar_time.dart';
+import '../widgets/admin_chip_row.dart';
 import '../widgets/admin_feedback.dart';
 import '../widgets/unsaved_changes_guard.dart';
 
@@ -27,6 +29,10 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
   DateTime _observedAt = DateTime.now();
   String? _channelId;
   bool _saving = false;
+  bool _timeEdited = false;
+  String _channelQuery = '';
+  int _reportLimit = 100;
+  String _reportFilter = 'all'; // all | open | resolved (A3-19)
   String? _reviewingId;
 
   @override
@@ -58,7 +64,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
           'channels(name)',
         )
         .order('created_at', ascending: false)
-        .limit(100)
+        .limit(_reportLimit)
         .timeout(const Duration(seconds: 12));
     return List<Map<String, dynamic>>.from(rows);
   }
@@ -78,8 +84,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
     super.dispose();
   }
 
-  String _localTime(DateTime time) =>
-      time.toLocal().toString().split('.').first;
+  String _localTime(DateTime time) => myanmarLabel(time);
 
   Future<void> _pickObservedTime() async {
     final date = await showDatePicker(
@@ -94,8 +99,8 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
       initialTime: TimeOfDay.fromDateTime(_observedAt),
     );
     if (time == null || !mounted) return;
-    setState(() => _observedAt = DateTime(
-      date.year, date.month, date.day, time.hour, time.minute));
+    setState(() { _timeEdited = true; _observedAt = DateTime(
+      date.year, date.month, date.day, time.hour, time.minute); });
   }
 
   Future<void> _saveReport() async {
@@ -190,7 +195,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
           title: const Text('Guide recheck'),
           content: Text(
             'Observed: ${report['observed_programme']}\n'
-            'At (device time): ${seenAt == null ? '?' : _localTime(seenAt)}\n\n'
+            'At: ${seenAt == null ? '?' : _localTime(seenAt)}\n\n'
             'Saved EPG: ${report['reported_epg_id'] ?? 'not linked'} '
             '(${report['reported_epg_source'] ?? '?'})\n'
             'Current EPG: ${channel?.epgId.isNotEmpty == true ? channel!.epgId : 'not linked'}\n\n'
@@ -198,7 +203,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
                 ? 'No programme covering the observed time is available in the '
                   'current guide. This does not prove the feed is wrong.'
                 : 'Guide at observed time: ${onAir.title}\n'
-                  'Guide start (device time): ${_localTime(onAir.start)}'}\n\n'
+                  'Guide start: ${_localTime(onAir.start)}'}\n\n'
             'The channel EPG mapping was not changed.',
           ),
           actions: [
@@ -251,7 +256,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
   @override
   Widget build(BuildContext context) => UnsavedChangesGuard(
     controllers: [_observed, _notes],
-    dirty: () => _channelId != widget.initialChannelId || _observedAt.difference(DateTime.now()).inMinutes.abs() > 2,
+    dirty: () => _channelId != widget.initialChannelId || _timeEdited,
     busy: _saving,
     child: Scaffold(
     appBar: AppBar(
@@ -286,10 +291,27 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
             if (!snapshot.hasData) {
               return const LinearProgressIndicator();
             }
-            final rows = snapshot.data!;
-            final selected = rows.any((c) => c['id'] == _channelId)
+            final allRows = snapshot.data!;
+            final rows = _channelQuery.isEmpty ? allRows : allRows.where((c) =>
+                '${c['name']} ${c['epg_id'] ?? ''}'.toLowerCase().contains(_channelQuery)).toList();
+            final selected = allRows.any((c) => c['id'].toString() == _channelId)
                 ? _channelId : null;
-            return DropdownButtonFormField<String>(
+            // A2-6: the selected channel stays in the item list even
+            // when search filters it out, or the dropdown crashes.
+            final itemRows = [
+              if (selected != null &&
+                  !rows.any((c) => c['id'].toString() == selected))
+                allRows.firstWhere((c) => c['id'].toString() == selected),
+              ...rows,
+            ];
+            return Column(children: [
+              TextField(
+                decoration: const InputDecoration(
+                    labelText: 'Search channels', prefixIcon: Icon(Icons.search), isDense: true),
+                onChanged: (v) => setState(() => _channelQuery = v.trim().toLowerCase()),
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
               initialValue: selected,
               isExpanded: true,
               validator: (value) =>
@@ -299,7 +321,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
                 border: OutlineInputBorder(),
               ),
               items: [
-                for (final channel in rows)
+                for (final channel in itemRows)
                   DropdownMenuItem(
                     value: channel['id'].toString(),
                     child: Text(
@@ -310,7 +332,8 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
                   ),
               ],
               onChanged: _saving ? null : (value) => setState(() => _channelId = value),
-            );
+              ),
+            ]);
           },
         ),
         const SizedBox(height: 10),
@@ -365,12 +388,31 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
               );
             }
             if (!snapshot.hasData) return const LinearProgressIndicator();
-            if (snapshot.data!.isEmpty) {
+            final allReports = snapshot.data!;
+            final reports = _reportFilter == 'all'
+                ? allReports
+                : allReports.where((r) =>
+                    _reportFilter == 'resolved'
+                        ? r['status'] == 'resolved'
+                        : r['status'] != 'resolved').toList();
+            if (allReports.isEmpty) {
               return const ListTile(title: Text('No EPG mismatch reports yet'));
             }
             return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (final report in snapshot.data!)
+                AdminChipRow(children: [
+                  for (final f in const [('all','All'),('open','Open'),('resolved','Resolved')])
+                    ChoiceChip(
+                      label: Text(f.$2),
+                      selected: _reportFilter == f.$1,
+                      onSelected: (_) => setState(() => _reportFilter = f.$1),
+                    ),
+                ]),
+                const SizedBox(height: 6),
+                if (reports.isEmpty)
+                  const ListTile(title: Text('No reports in this filter')),
+                for (final report in reports)
                   Card(
                     child: Padding(
                       padding: const EdgeInsets.all(12),
@@ -387,7 +429,7 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
                           Text('On screen: ${report['observed_programme']}'),
                           Text('Observed: ${_localTime(
                             DateTime.tryParse(report['observed_at']?.toString() ?? '') ??
-                              DateTime.now())} (device time)'),
+                              DateTime.now())}'),
                           Text('EPG: ${report['reported_epg_id'] ?? 'none'}'
                               ' / ${report['reported_epg_source'] ?? 'none'}'),
                           if ((report['notes'] ?? '').toString().isNotEmpty)
@@ -416,6 +458,14 @@ class _EpgDiscrepanciesPageState extends State<EpgDiscrepanciesPage> {
                         ],
                       ),
                     ),
+                  ),
+                if (allReports.length >= _reportLimit)
+                  TextButton(
+                    onPressed: () => setState(() {
+                      _reportLimit += 100;
+                      _reports = _loadReports();
+                    }),
+                    child: const Text('Load more reports'),
                   ),
               ],
             );

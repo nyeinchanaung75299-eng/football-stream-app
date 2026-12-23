@@ -1,13 +1,32 @@
 # Quality-7 gitleaks config. Extends the default rules; only public,
 # publishable client keys are allowlisted. Service-role keys, signing
 # material and tokens must always fail this scan.
+# Q3-4: triaged 2026-12-21 with gitleaks 8.24.3 (9 findings, all false
+# positives below); the scan is blocking in Security Scan from now on.
 title = "football-stream-app gitleaks"
 
 [extend]
 useDefault = true
 
 [allowlist]
-description = "Supabase publishable (anon) keys are public client keys, not secrets"
+description = "Public client keys, cache keys and test fixtures only"
 regexes = [
     '''sb_publishable_[A-Za-z0-9_-]+''',
+    # Firebase web/Android apiKey values are public client identifiers
+    # (also shipped in google-services.json); access is gated by
+    # Firebase rules/App Check, not by hiding this key.
+    '''AIza[0-9A-Za-z_-]{35}''',
+    # actions/cache key in deploy-web.yml, not a credential.
+    '''vendor-shaka-[0-9.]+(-[0-9a-f]+)?-mpegts-[0-9.]+(-[0-9a-f]+)?''',
 ]
+# Q2-15: no whole-file path exemptions. Each fixture allowlist below
+# pairs a narrow regex (the fixture shape) with its named file, so a
+# real secret pasted into the same file still fails the scan.
+
+[[allowlists]]
+description = "ClearKey test fixture 32-hex key_id/key_data shape only (Q2-15: no whole-file exemption)"
+regexes = ['''[0-9a-fA-F]{32}''']
+
+[[allowlists]]
+description = "SQL helper name in admin_session comment (generic-api-key FP)"
+regexes = ['''nca_[a-z_]+''']

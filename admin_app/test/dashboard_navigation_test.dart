@@ -26,7 +26,7 @@ void main() {
           .toList();
       expect(
         destinations.map((destination) => destination.label),
-        ['Controls', 'Sources', 'Tools', 'TV Schedule', 'My Channels'],
+        ['Controls', 'Sources', 'Tools', 'TV', 'Channels'],
       );
       expect(find.text('Stream Detector'), findsNothing);
       expect(find.text('Pick Big Matches'), findsOneWidget);
@@ -54,14 +54,14 @@ void main() {
         scrollable: find.byType(Scrollable).first,
       );
       expect(find.text('Stream Source Picker'), findsNothing);
-      expect(find.text('My Channels'), findsWidgets);
-      expect(find.text('TV Schedule'), findsWidgets);
+      expect(find.text('Channels'), findsWidgets);
+      expect(find.text('TV'), findsWidgets);
       expect(find.text('Refresh monitor'), findsNothing);
       await tester.drag(find.byType(TabSwipeRegion), const Offset(-240, 0));
       await tester.pumpAndSettle();
       expect(find.text('Stream Sources'), findsOneWidget);
       expect(find.text('Soco'), findsOneWidget);
-      expect(find.text('Manual HLS'), findsNothing);
+      expect(find.text('Manual HLS'), findsOneWidget); // A3-30 reachable manual source
       expect(requests, 0);
       await tester.tap(find.text('Controls'));
       await tester.pumpAndSettle();
@@ -95,6 +95,20 @@ void main() {
       expect(find.text('Connect Telegram Bots'), findsNothing);
       await tester.tap(find.byTooltip('Admin settings'));
       await tester.pumpAndSettle();
+      expect(find.text('Font size'), findsOneWidget);
+      // Target the settings list itself: its chip rows are horizontal
+      // Scrollables, so find.byType(Scrollable).last drags a chip row
+      // sideways and never reveals the cards below.
+      await tester.scrollUntilVisible(
+        find.text('App Version / About'),
+        160,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const ValueKey('admin-settings-list')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
       expect(find.text('Connect Telegram Bots'), findsOneWidget);
       expect(find.text('App Version / About'), findsOneWidget);
       await tester.pageBack();
@@ -102,12 +116,15 @@ void main() {
 
       await tester.tap(find.text('Tools').last);
       await tester.pumpAndSettle();
+      // In on-screen order: scrollUntilVisible only drags downwards, so a
+      // label listed after one below it (Stream Detector now sits under
+      // GitHub Sources / Live TV Sports) would never be revealed.
       for (final label in [
         'Source repository matches',
         'Connected channels',
-        'Stream Detector',
         'GitHub Sources',
         'Live TV Sports',
+        'Stream Detector',
       ]) {
         await tester.scrollUntilVisible(
           find.text(label),

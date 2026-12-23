@@ -136,7 +136,7 @@ let chrome;
 try{
   servers.push(await serve(beforeDir,ports[0]),await serve(afterDir,ports[1]));
   const bin=process.env.CHROME_BIN||'google-chrome';
-  chrome=spawn(bin,['--headless=new','--disable-gpu','--no-sandbox',
+  chrome=spawn(bin,['--headless=new','--disable-gpu','--no-sandbox','--enable-unsafe-swiftshader',
     '--disable-dev-shm-usage','--remote-debugging-port='+chromePort,
     '--user-data-dir='+userData,'about:blank'],{stdio:'ignore'});
   await connectChrome(chromePort);

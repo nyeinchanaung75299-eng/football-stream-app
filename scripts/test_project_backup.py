@@ -1,4 +1,4 @@
-import json,subprocess,tempfile,unittest,zipfile
+import subprocess,tempfile,unittest,zipfile
 from pathlib import Path
 from project_backup import create, scan_for_secrets
 from verify_project_backup import verify_archive
@@ -11,7 +11,10 @@ class BackupTests(unittest.TestCase):
    out=Path(temp)/'out';manifest=create(root,out)
    with zipfile.ZipFile(out/manifest['filename']) as archive:
     self.assertIn('main.dart',archive.namelist());self.assertNotIn('.env',archive.namelist());self.assertNotIn('signing.jks',archive.namelist());self.assertIn('RESTORE-README.txt',archive.namelist())
-   self.assertEqual(manifest,create(root,out))
+   again=create(root,out)
+   self.assertEqual({k:v for k,v in manifest.items() if k!='generated_at'},
+                    {k:v for k,v in again.items() if k!='generated_at'})
+   self.assertIn('generated_at',manifest)
    recovery=Path(temp)/'restore'
    summary=verify_archive(out/manifest['filename'],recovery)
    self.assertEqual(summary['files_verified'],2)

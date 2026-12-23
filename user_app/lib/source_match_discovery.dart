@@ -72,8 +72,9 @@ List<SourceMatch> sourceMatchAnchors(SourceMatch match, String source) {
     if (anchors.isNotEmpty) return anchors;
   }
   // Soco/YYZB schedule IDs identify fixtures, not streamer rooms.
-  if (source == 'soco' || source == 'yyzb' || source == 'arena')
+  if (source == 'soco' || source == 'yyzb' || source == 'arena') {
     return const [];
+  }
   final room = (match['source_id'] ?? match['schedule_id'] ?? '')
       .toString()
       .trim();
@@ -137,8 +138,9 @@ List<SourceMatch> filterSourceMatches(
   return matches.where((match) {
     // Apply the room policy to older local/mirror catalogs as well as fresh
     // API data. A fixture ID is never evidence that a stream room exists.
-    if (source == 'yyzb' && sourceMatchAnchors(match, source).isEmpty)
+    if (source == 'yyzb' && sourceMatchAnchors(match, source).isEmpty) {
       return false;
+    }
     if (streamsOnly && sourceMatchAnchors(match, source).isEmpty) return false;
     if (todayOnly) {
       final instant = sourceMatchKickoff(match);
@@ -148,10 +150,12 @@ List<SourceMatch> filterSourceMatches(
       if (kickoff == null ||
           kickoff.year != today.year ||
           kickoff.month != today.month ||
-          kickoff.day != today.day)
+          kickoff.day != today.day) {
         return false;
+      }
     }
     if (league != null && match['league']?.toString() != league) return false;
+    if (terms.isEmpty) return true; // V3-21: no text join/lowercase
     // V34/V27: search more fields (incl. original-script names and event
     // titles), accept non-string values, and share the Burmese alias table
     // with channel search instead of Tottenham-only.

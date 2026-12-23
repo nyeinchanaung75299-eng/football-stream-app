@@ -1,3 +1,4 @@
+import '../services/error_logging.dart';
 import 'dart:convert';
 import '../widgets/admin_feedback.dart';
 
@@ -6,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../services/connected_channel_source.dart';
+import '../services/myanmar_time.dart';
 
 class GithubSourcesPage extends StatefulWidget {
   const GithubSourcesPage({super.key});
@@ -30,7 +32,8 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
     setState(() => _listing = listing);
     try {
       await listing;
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('github sources page', error, stack);
       // FutureBuilder displays the retry action.
     }
   }
@@ -40,6 +43,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
     Map<String, dynamic> fields = const {},
     void Function()? onSuccess,
   ]) async {
+    if (_busy) return;
     setState(() => _busy = true);
     try {
       await _service.request(action, fields);
@@ -147,7 +151,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
         {'url': 'https://github.com/$repository'},
       );
       mapping = source['mapping'] as Map?;
-    } catch (_) {}
+    } catch (error) { logCaughtError('github mapping load', error); }
     if (!mounted) return;
     await _change(
       'github_remove',
@@ -216,7 +220,8 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('Source backup JSON copied.')),
         );
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('github sources page', error, stack);
       if (mounted)
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('Could not copy the source backup.')),
@@ -236,7 +241,8 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
   }
 
   Future<void> _priority(String repository, int current) async {
-    var selected = current.toDouble();
+    // A2-28: stored priority may be outside slider range.
+    var selected = current.clamp(0, 100).toDouble();
     final priority = await showDialog<int>(
       context: context,
       builder: (dialog) => StatefulBuilder(
@@ -263,7 +269,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
                 ],
               )),
     );
-    if (priority == null || priority == current || !mounted) return;
+    if (priority == null || priority == current.clamp(0, 100) || !mounted) return;
     await _change('github_priority',
         {'url': 'https://github.com/$repository', 'priority': priority});
   }
@@ -283,7 +289,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
     final enabled = row['enabled'] == true;
     final count = row['entries'] ?? 0;
     final files = (row['sync_files'] as List? ?? const []);
-    final checked = DateTime.tryParse('${row['sync_checked_at']}')?.toLocal();
+    final checked = DateTime.tryParse('${row['sync_checked_at']}');
     final priority = (row['priority'] as num?)?.toInt() ?? 0;
     final status = !enabled
         ? 'Source off'
@@ -302,7 +308,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
       if (displayName != null) repository,
       status,
       if (checked != null)
-        'Last check · ${DateFormat.MMMd().add_jm().format(checked)}',
+        'Last check · ${myanmarLabel(checked)}',
       if (files.isNotEmpty) 'Unreadable · ${files.take(3).join(', ')}',
       if (priority > 0) 'Priority $priority',
     ].join(' • ');
@@ -391,7 +397,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
                 (state['unavailable_repositories'] as List?) ?? const [];
             final checked =
                 DateTime.tryParse(state['last_checked_at'].toString())
-                    ?.toLocal();
+                    ;
             return RefreshIndicator(
               onRefresh: _reload,
               child: ListView(
@@ -413,7 +419,7 @@ class _GithubSourcesPageState extends State<GithubSourcesPage> {
                           checked == null
                               ? 'Waiting for first sync'
                               : 'Last check · ' +
-                                  DateFormat.MMMd().add_jm().format(checked),
+                                  myanmarLabel(checked),
                         ),
                       ),
                       TextButton(
@@ -507,7 +513,8 @@ class _RestoreSourcesDialogState extends State<_RestoreSourcesDialog> {
         ),
       );
       if (ok == true && mounted) Navigator.pop(context, value);
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('github sources page', error, stack);
       setState(() => _error = 'Paste a valid NCA source backup.');
     }
   }

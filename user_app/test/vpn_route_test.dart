@@ -59,12 +59,14 @@ void main() {
       expect(
         await policy.read((base) async {
           calls.add(base);
-          if (base == cloudflarePublicBase) throw StateError('offline');
+          if (base != vercelBackupBase) {
+            throw StateError('connection offline');
+          }
           return base;
         }),
         vercelBackupBase,
       );
-      expect(calls, [cloudflarePublicBase, vercelBackupBase]);
+      expect(calls, [cloudflarePublicBase, cloudflarePublicBaseAlt, vercelBackupBase]);
       // Playback: Cloudflare primary, Vercel gated recovery, ClearKey
       // license follows each route (no-VPN DASH via Vercel POST kept).
       resetRouteMemoryForTest();
@@ -77,10 +79,14 @@ void main() {
       ], preferResponseRoute: true);
       expect(lines.first['url'], '$cloudflarePublicBase/p/token/file.mpd?x=1');
       expect(lines.first['routeFallbackUrl'],
+          '$cloudflarePublicBaseAlt/p/token/file.mpd?x=1');
+      expect(lines.first['routeFallback2Url'],
           '$vercelBackupBase/p/token/file.mpd?x=1');
       expect(lines.first['clearkeyLicenseUrl'],
           '$cloudflarePublicBase/p/token/clearkey');
       expect(lines.first['routeFallbackLicenseUrl'],
+          '$cloudflarePublicBaseAlt/p/token/clearkey');
+      expect(lines.first['routeFallback2LicenseUrl'],
           '$vercelBackupBase/p/token/clearkey');
       expect(lines.last['url'], 'https://media.example/video.mp4');
       expect(lines.last.containsKey('routeFallbackUrl'), false);
@@ -99,8 +105,15 @@ void main() {
     expect(lines.single['url'], '$vercelBackupBase/p/token/file.mpd');
     expect(lines.single['clearkeyLicenseUrl'],
         '$vercelBackupBase/p/token/clearkey');
-    // Cloudflare is known-blocked: no per-line watchdog retry on it.
-    expect(lines.single.containsKey('routeFallbackUrl'), false);
+    // Primary Cloudflare is known-blocked: fallback is the alt alias,
+    // never a watchdog retry on the blocked primary.
+    expect(lines.single['routeFallbackUrl'],
+        '$cloudflarePublicBaseAlt/p/token/file.mpd');
+    rememberRouteFailure(cloudflarePublicBaseAlt);
+    final blocked = playbackSources([
+      {'url': '$cloudflarePublicBase/p/token/file.mpd', 'hasClearKey': true},
+    ], preferResponseRoute: true);
+    expect(blocked.single.containsKey('routeFallbackUrl'), false);
     resetRouteMemoryForTest();
   });
 

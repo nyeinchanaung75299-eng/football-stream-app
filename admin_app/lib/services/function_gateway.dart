@@ -1,4 +1,5 @@
 import 'admin_identity.dart';
+import '../services/error_logging.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -28,6 +29,7 @@ bool isSourceLinkResolution(String functionName, Object? body) =>
     body['action'] == 'streams';
 
 class FunctionGateway {
+  static int _completedCount = 0;
   static String? _lastHealthyReadBase;
   static DateTime? _lastHealthyReadAt;
   static const _rememberFor = Duration(minutes: 5);
@@ -35,9 +37,8 @@ class FunctionGateway {
     'PUBLIC_API_BASE',
     defaultValue: cloudflarePublicBase,
   );
-  // A-02: all gateway traffic (writes included) follows the VPN signal.
-  // VPN on -> Cloudflare first; VPN off -> relay first (Cloudflare is
-  // ISP-blocked); unknown -> Auth route only as a hint.
+  // A3-1: Cloudflare first regardless of VPN signal; Vercel last.
+  // Only a fresh verified-healthy persisted route may reorder.
   static List<String> get _gatewayBases => publicApiBases(
       primary: _publicApiBase, preferVercel: usesVercelBackend, followVpn: true);
 
@@ -46,28 +47,46 @@ class FunctionGateway {
     _lastHealthyReadBase = null;
     _lastHealthyReadAt = null;
     _persistedLoad = null;
+    _persistedForKey = null;
   }
 
   static Future<void>? _persistedLoad;
+  static String? _persistedForKey;
   static String get _persistKey =>
       'nca_admin_gateway_route_${VpnRoute.active}';
-  static Future<void> _loadPersistedRoute() =>
-      _persistedLoad ??= () async {
-        try {
-          final prefs = await SharedPreferences.getInstance();
-          final saved = prefs.getString(_persistKey);
-          if (saved != null && _gatewayBases.contains(saved)) {
-            _lastHealthyReadBase = saved;
-            _lastHealthyReadAt = DateTime.now();
-          }
-        } catch (_) {}
-      }();
+  static Future<void> _loadPersistedRoute() {
+    // A2-19: reload when the VPN state (persist key) changes; a route
+    // remembered under VPN must not steer no-VPN traffic (or reverse).
+    final key = _persistKey;
+    if (_persistedLoad != null && _persistedForKey == key) {
+      return _persistedLoad!;
+    }
+    _persistedForKey = key;
+    _lastHealthyReadBase = null;
+    _lastHealthyReadAt = null;
+    return _persistedLoad = () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final saved = prefs.getString(key);
+        if (_persistedForKey == key &&
+            saved != null &&
+            _gatewayBases.contains(saved)) {
+          _lastHealthyReadBase = saved;
+          _lastHealthyReadAt = DateTime.now();
+        }
+      } catch (error) {
+        debugPrint('[gateway] persisted route load failed (${error.runtimeType})');
+      }
+    }();
+  }
   static void _persistRoute(String base) {
     unawaited(() async {
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString(_persistKey, base);
-      } catch (_) {}
+      } catch (error) {
+        debugPrint('[gateway] route persist failed (${error.runtimeType})');
+      }
     }());
   }
 
@@ -80,7 +99,6 @@ class FunctionGateway {
     }
     // A-05: remember the last healthy route (persisted per VPN state) so a
     // known-blocked Cloudflare is not re-timed-out on every request.
-    if (VpnRoute.active != null) return known;
     await _loadPersistedRoute();
     final when = _lastHealthyReadAt;
     final fresh =
@@ -90,6 +108,10 @@ class FunctionGateway {
 
   static Future<dynamic> invoke(String functionName,
       {Object? body, bool avoidVercel = false}) async {
+    // A2-19: refuse oversized request bodies before spending a route.
+    if (body != null && utf8.encode(jsonEncode(body)).length > 4 * 1024 * 1024) {
+      throw StateError('Request is too large to send.');
+    }
     final client = Supabase.instance.client;
     final token = await AdminIdentity.accessToken();
     final elapsed = Stopwatch()..start();
@@ -116,10 +138,18 @@ class FunctionGateway {
                 body is Map &&
                 const {'sync', 'github_preview', 'github_add', 'github_update_mapping'}.contains(body['action'])
             ? const Duration(seconds: 55)
+            : functionName == 'channel-source-sync' &&
+                body is Map &&
+                const {'combat_catalog', 'combat_details'}.contains(body['action'])
+            ? const Duration(seconds: 35)
             : null,
         routeTimeout: functionName == 'channel-source-sync' &&
                 body is Map && body['action'] == 'github_preview'
             ? const Duration(seconds: 18)
+            : functionName == 'channel-source-sync' &&
+                body is Map &&
+                const {'combat_catalog', 'combat_details'}.contains(body['action'])
+            ? const Duration(seconds: 15)
             : null,
         send: (uri, bearer, timeout) async {
           final transport = http.Client();
@@ -160,7 +190,10 @@ class FunctionGateway {
       if (result.base != null && GatewayRequest.canRetry(functionName, body)) {
         rememberVerifiedCloudflareBase(result.base!);
       }
-      unawaited(
+      // A3-28: sample completed events (1/10), skip probe/resolution noise.
+      _completedCount++;
+      if (!isSourceLinkResolution(functionName, body) &&
+          _completedCount % 10 == 0) unawaited(
           AnalyticsService.capture('admin function completed', properties: {
         'function': functionName,
         'duration_ms': elapsed.elapsedMilliseconds,
@@ -174,7 +207,8 @@ class FunctionGateway {
         if (result.statusCode != null) 'status_code': result.statusCode!,
       }));
       return result.data;
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('function gateway', error, stack);
       unawaited(AnalyticsService.capture('admin function failed', properties: {
         'function': functionName,
         'reason': 'request_failed',

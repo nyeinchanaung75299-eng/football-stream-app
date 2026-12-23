@@ -27,11 +27,11 @@ def pubspec_version(app_dir: str) -> str:
     return match.group(1)
 
 
-def check(apps: list[str], notes_env: str | None) -> list[str]:
+def check(apps: list[str], notes_env: str | None, version_overrides: dict | None = None) -> list[str]:
     problems: list[str] = []
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     for app in apps:
-        version = pubspec_version(APPS[app])
+        version = (version_overrides or {}).get(app) or pubspec_version(APPS[app])
         if not re.search(rf"^## .*\b{re.escape(version)}\b", changelog, re.M):
             problems.append(
                 f"CHANGELOG.md has no '## ... {version}' entry for {app}; "
@@ -39,6 +39,21 @@ def check(apps: list[str], notes_env: str | None) -> list[str]:
             )
         else:
             print(f"OK: {app} {version} has a CHANGELOG entry")
+            # Q2-22: the entry must be the newest for that app and
+            # greater than the previous entry -- an old version's
+            # changelog heading must not pass a stale publish.
+            headings = re.findall(
+                rf"^## .*\b{app.capitalize()}\s+(\d+\.\d+\.\d+)",
+                changelog, re.M | re.I)
+            def key(v): return tuple(int(x) for x in v.split("."))
+            if headings and key(headings[0]) != key(version):
+                problems.append(
+                    f"CHANGELOG newest {app} entry is {headings[0]}, "
+                    f"not publishing version {version} (Q2-22)")
+            elif len(headings) > 1 and key(version) <= key(headings[1]):
+                problems.append(
+                    f"{app} version {version} does not increase over "
+                    f"previous CHANGELOG entry {headings[1]} (Q2-22)")
     if notes_env:
         notes = os.environ.get(notes_env, "").strip()
         if len(notes) < 10:
@@ -51,9 +66,12 @@ if __name__ == "__main__":
     parser.add_argument("--viewer", action="store_true")
     parser.add_argument("--admin", action="store_true")
     parser.add_argument("--notes-env")
+    parser.add_argument("--viewer-version", help="check this version instead of HEAD pubspec (Q3-25)")
+    parser.add_argument("--admin-version", help="check this version instead of HEAD pubspec (Q3-25)")
     args = parser.parse_args()
     selected = [app for app in APPS if getattr(args, app)] or list(APPS)
-    found = check(selected, args.notes_env)
+    overrides = {app: getattr(args, f"{app}_version") for app in APPS if getattr(args, f"{app}_version")}
+    found = check(selected, args.notes_env, overrides)
     for problem in found:
         print(f"FAIL: {problem}")
     sys.exit(1 if found else 0)

@@ -1,7 +1,7 @@
 name: football_admin
 description: NCA Football Admin - manage live matches, channels, highlights and announcements.
 publish_to: "none"
-version: 2.5.56+56
+version: 2.5.67+67
 
 environment:
   sdk: ">=3.13.0 <4.0.0"
@@ -41,5 +41,16 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
-  assets:
-    - assets/nca_icon.png
+  # Q3-22: assets/nca_icon.png is copied as the Android drawable by
+  # configure_admin_android.py; bundling it as a Flutter asset too only
+  # duplicated ~195KB in the APK (no Dart reference). File stays in repo.
+  # Q3-33: bundle Noto Sans Myanmar (same OFL files as Viewer) so
+  # Admin Myanmar text does not depend on device fonts; app_theme
+  # already lists it first in fontFamilyFallback.
+  fonts:
+    - family: Noto Sans Myanmar
+      fonts:
+        - asset: assets/fonts/NotoSansMyanmar-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/NotoSansMyanmar-Bold.ttf
+          weight: 700

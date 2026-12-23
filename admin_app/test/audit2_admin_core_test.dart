@@ -9,12 +9,20 @@ import 'package:football_admin/services/stream_preview_diagnostics.dart';
 import 'package:football_admin/widgets/admin_feedback.dart';
 
 void main() {
-  test('A-15 gateway retry allowlist excludes writes and scans', () {
+  test('A-15 gateway retry allowlist excludes writes; idempotent scan '
+      'actions fail over (396 stale fix)', () {
     expect(GatewayRequest.canRetry('stream-health', {'action': 'job_status'}),
         isTrue);
     expect(GatewayRequest.canRetry('stream-health', {'action': 'preview'}),
         isTrue);
-    for (final action in ['start_job', 'pause_job', 'cancel_job', 'record_playback']) {
+    // start/pause/resume are idempotent server-side (start returns the
+    // existing active job); excluding them meant a blocked Cloudflare
+    // route never failed over and the scan never started.
+    for (final action in ['start_job', 'pause_job', 'resume_job']) {
+      expect(GatewayRequest.canRetry('stream-health', {'action': action}),
+          isTrue, reason: action);
+    }
+    for (final action in ['cancel_job', 'record_playback']) {
       expect(GatewayRequest.canRetry('stream-health', {'action': action}),
           isFalse, reason: action);
     }
@@ -25,6 +33,15 @@ void main() {
     expect(GatewayRequest.canRetry('source-match-list', {'action': 'catalog'}),
         isTrue);
     expect(GatewayRequest.canRetry('viewer-notify', {'title': 'x'}), isFalse);
+    // Audience preview is read-only and must fail over; sends must not.
+    expect(
+        GatewayRequest.canRetry(
+            'viewer-notify', {'action': 'preview_audience'}),
+        isTrue);
+    expect(
+        GatewayRequest.canRetry(
+            'viewer-notify', {'action': 'refresh_delivery'}),
+        isFalse);
     expect(GatewayRequest.canRetry('auto-match-channels', {'match_id': 'x'}),
         isFalse);
   });

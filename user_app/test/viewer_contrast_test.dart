@@ -23,4 +23,45 @@ void main() {
       expect(ratio(live, liveTint), greaterThanOrEqualTo(4.5));
     }
   });
+
+  test('premium dark and light text pairs meet AA 4.5:1', () {
+    for (final theme in [AppTheme.dark(), AppTheme.light()]) {
+      final c = theme.colorScheme;
+      final pairs = <(Color, Color)>[
+        (c.onSurface, c.surface),
+        (c.onSurface, c.surfaceContainerHighest),
+        (c.onSurfaceVariant, c.surface),
+        (c.onSurfaceVariant, c.surfaceContainerHighest),
+        (c.primary, c.surface),
+        (c.onPrimary, c.primary),
+        (c.onPrimaryContainer, c.primaryContainer),
+        (c.secondary, c.surface),
+        (c.onSecondary, c.secondary),
+        (c.onSecondaryContainer, c.secondaryContainer),
+        (c.tertiary, c.surface),
+        (c.onTertiary, c.tertiary),
+        (c.error, c.surface),
+        (c.onError, c.error),
+        (c.onErrorContainer, c.errorContainer),
+        (c.onInverseSurface, c.inverseSurface),
+      ];
+      for (final (fg, bg) in pairs) {
+        expect(ratio(fg, bg), greaterThanOrEqualTo(4.5),
+            reason: '$fg on $bg in ${c.brightness}');
+      }
+    }
+  });
+
+  test('premium dark surfaces layer from near-black upward', () {
+    final theme = AppTheme.dark();
+    final c = theme.colorScheme;
+    expect(theme.scaffoldBackgroundColor.computeLuminance(),
+        lessThan(c.surface.computeLuminance()));
+    expect(c.surface.computeLuminance(),
+        lessThan(c.surfaceContainerHighest.computeLuminance()));
+    // Myanmar body text keeps generous leading; sizes unchanged.
+    expect(theme.textTheme.bodyMedium?.height, greaterThanOrEqualTo(1.45));
+    expect(AppTheme.light().textTheme.bodyMedium?.height,
+        greaterThanOrEqualTo(1.45));
+  });
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/error_logging.dart';
 import '../widgets/admin_feedback.dart';
 
 import '../services/connected_channel_source.dart';
@@ -68,7 +69,8 @@ class _SourceSyncHealthPageState extends State<SourceSyncHealthPage> {
         final state = response['state'];
         if (state is! Map) throw const FormatException('Missing source state');
         return <String, dynamic>{'id': source, ...Map<String, dynamic>.from(state)};
-      } catch (_) {
+      } catch (error, stack) {
+        logCaughtError('source sync health page', error, stack);
         return <String, dynamic>{
           'id': source,
           'status': 'unknown',

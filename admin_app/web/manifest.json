@@ -2,7 +2,7 @@
   "name": "NCA Admin",
   "short_name": "NCA Admin",
   "start_url": ".",
-  "display": "minimal-ui",
+  "display": "standalone",
   "background_color": "#0A121C",
   "theme_color": "#0A121C",
   "description": "Manage live matches and TV channels",
@@ -19,5 +19,7 @@
       "type": "image/png",
       "purpose": "any maskable"
     }
-  ]
+  ],
+  "scope": ".",
+  "id": "."
 }

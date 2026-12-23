@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="my">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="NCA ပွဲစဉ်အချိန်ဇယား (Lite)">
+<meta property="og:title" content="NCA — ပွဲစဉ်အချိန်ဇယား">
+<meta property="og:description" content="ဒီနေ့ ဘောလုံးပွဲစဉ်များနှင့် အချိန်များ">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://nyeinchanaung75299-eng.github.io/football-stream-app/icons/Icon-512.png">
+<title>NCA Lite — အချိန်ဇယား</title>
+<style>
+  body{margin:0;background:#f6f8f7;color:#123e32;font-family:system-ui,-apple-system,"Noto Sans Myanmar",sans-serif}
+  header{position:sticky;top:0;background:#0b3d2e;color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;gap:12px}
+  header b{font-size:18px;letter-spacing:1px}
+  header a{color:#8ff0bd;font-weight:700;text-decoration:none}
+  main{max-width:720px;margin:0 auto;padding:12px}
+  .match{background:#fff;border:1px solid #dbe8e1;border-radius:12px;padding:12px 14px;margin:0 0 10px}
+  .teams{font-weight:800;font-size:16px}
+  .meta{color:#4c6659;font-size:13px;margin-top:4px}
+  .live{color:#c81e1e;font-weight:900}
+  #state{text-align:center;color:#4c6659;padding:24px 12px}
+  button{border:0;border-radius:10px;padding:10px 20px;background:#167449;color:#fff;font:700 15px system-ui;cursor:pointer}
+  @media (prefers-color-scheme:dark){
+    body{background:#071510;color:#edf6f1}
+    .match{background:#102219;border-color:#294032}
+    .meta,#state{color:#bcc8c1}
+  }
+</style>
+</head>
+<body>
+<header><b>NCA Lite</b><a href="./">App အပြည့်ဖွင့်မယ် →</a></header>
+<main>
+  <div id="state" role="status">ပွဲစဉ်များ ဆွဲနေပါတယ်…</div>
+  <div id="list"></div>
+</main>
+<script>
+  // F95: schedule-only page, no CanvasKit/Flutter. Cloudflare first;
+  // the Vercel relay is touched only if Cloudflare is unreachable
+  // (no-VPN fallback), keeping free-plan usage down. One fetch, no poll.
+  (() => {
+    const state = document.getElementById('state');
+    const list = document.getElementById('list');
+    const timeFmt = new Intl.DateTimeFormat('my-MM', {
+      timeZone: 'Asia/Yangon', hour: 'numeric', minute: '2-digit',
+      day: 'numeric', month: 'short',
+    });
+    async function fetchMatches() {
+      // W-4: both Cloudflare hosts before the Vercel relay (the alt
+      // host is exactly the route that works when us.ci is blocked),
+      // and the deadline covers the body, not only the headers.
+      const origins = [
+        ['https://football-api.nyeinchanaung.us.ci', 8000],
+        ['https://football-api.nyeinchanaung.ccwu.cc', 4000],
+        ['https://nca25-live-relay.vercel.app', 8000],
+      ];
+      let lastError = null;
+      for (const [origin, timeoutMs] of origins) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const response = await fetch(origin + '/matches', {
+            signal: controller.signal, credentials: 'omit',
+          });
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          return await response.json();
+        } catch (error) { lastError = error; }
+        finally { clearTimeout(timer); }
+      }
+      throw lastError || new Error('unreachable');
+    }
+    function render(data, cached) {
+      const now = Date.now();
+      const kickoffOf = row => Date.parse(row.kickoff_at || row.kickoffAt ||
+        row.starts_at || row.start_time || '');
+      const isLive = row => String(row.status || '').toLowerCase() === 'live' ||
+        row.is_live === true;
+      // W2-21: one malformed row must not blank the whole list.
+      const rows = (Array.isArray(data?.matches) ? data.matches
+        : Array.isArray(data) ? data : [])
+        .filter(row => row && typeof row === 'object' &&
+          (row.home_team || row.homeTeam || row.title || row.name))
+        .filter(row => {
+          const status = String(row.status || '').toLowerCase();
+          if (['finished','ft','completed','ended'].includes(status)) return false;
+          const kickoff = kickoffOf(row);
+          return isLive(row) || !Number.isFinite(kickoff) ||
+            kickoff > now - 3 * 3600000;
+        })
+        .sort((a, b) => (isLive(b) - isLive(a)) ||
+          ((kickoffOf(a) || Infinity) - (kickoffOf(b) || Infinity)))
+        .slice(0, 100);
+      list.replaceChildren();
+      state.replaceChildren();
+      const note = document.createElement('span');
+      note.textContent = cached ? 'နောက်ဆုံးရထားတဲ့ ပွဲစဉ်များ ' : '';
+      const refresh = document.createElement('button');
+      refresh.textContent = 'Refresh';
+      refresh.addEventListener('click', () => load());
+      state.append(note, refresh);
+      if (!rows.length) {
+        note.textContent = 'လက်ရှိ ပွဲစဉ်မရှိပါ။ ';
+        return;
+      }
+      for (const row of rows) {
+        const card = document.createElement('div');
+        card.className = 'match';
+        const teams = document.createElement('div');
+        teams.className = 'teams';
+        const home = String(row.home_team || row.homeTeam || '').trim();
+        const away = String(row.away_team || row.awayTeam || '').trim();
+        teams.textContent = home && away ? home + ' vs ' + away
+          : String(row.title || row.name || 'Match');
+        const meta = document.createElement('div');
+        meta.className = 'meta';
+        const kickoff = Date.parse(row.kickoff_at || row.kickoffAt ||
+          row.starts_at || row.start_time || '');
+        const parts = [];
+        if (Number.isFinite(kickoff)) parts.push(timeFmt.format(kickoff) + ' (Yangon)');
+        if (row.league) parts.push(String(row.league));
+        meta.textContent = parts.join(' · ');
+        const status = String(row.status || '').toLowerCase();
+        if (status === 'live' || row.is_live === true) {
+          const live = document.createElement('span');
+          live.className = 'live';
+          live.textContent = ' ● LIVE';
+          teams.appendChild(live);
+        }
+        card.append(teams, meta);
+        list.appendChild(card);
+      }
+    }
+    function load() {
+      // Last-good cache paints instantly; network refresh replaces it.
+      try {
+        const cached = JSON.parse(localStorage.getItem('nca_lite_matches') || 'null');
+        if (cached) render(cached, true);
+      } catch (_) {}
+      fetchMatches().then(data => {
+        try { localStorage.setItem('nca_lite_matches', JSON.stringify(data)); } catch (_) {}
+        render(data, false);
+      }).catch(() => {
+        if (list.children.length) return;
+        state.replaceChildren();
+        const text = document.createElement('p');
+        text.textContent = 'ပွဲစဉ်များ မရပါ။ အင်တာနက်စစ်ပြီး ပြန်စမ်းပါ။';
+        const retry = document.createElement('button');
+        retry.textContent = 'ပြန်စမ်းမယ်';
+        retry.addEventListener('click', load);
+        state.append(text, retry);
+      });
+    }
+    load();
+  })();
+</script>
+</body>
+</html>

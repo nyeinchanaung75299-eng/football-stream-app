@@ -29,30 +29,45 @@ export async function sameSecretDigest(provided, expectedHexDigest) {
 }
 const failures = new Map();
 export function secretAttemptAllowed(scope, request, limit = 30) {
+  // T3-16: platform-set headers only; x-forwarded-for is spoofable when
+  // the function is reached directly and must not key the throttle.
   const ip = request?.headers?.get('cf-connecting-ip') ||
-    request?.headers?.get('x-real-ip') ||
-    (request?.headers?.get('x-forwarded-for') || '').split(',')[0].trim() ||
-    'unknown';
+    request?.headers?.get('x-real-ip') || 'unknown'; // B3-47/T3-16 platform IP only
   const key = scope + ':' + ip.slice(0, 64);
   const now = Date.now();
   if (failures.size > 2048) {
+    let scanned = 0;
     for (const [candidate, value] of failures) {
       if (value.until <= now) failures.delete(candidate);
+      if (++scanned >= 256) break;
     }
+    // Integration: shed new keys at the hard cap rather than evicting
+    // unexpired failure entries (eviction resets an attacker's throttle).
+    if (failures.size >= 4096 && !failures.has(key)) return false;
   }
   const entry = failures.get(key);
   return !entry || entry.until <= now || entry.count < limit;
 }
 export function noteSecretFailure(scope, request) {
+  // T3-16: platform-set headers only; x-forwarded-for is spoofable when
+  // the function is reached directly and must not key the throttle.
   const ip = request?.headers?.get('cf-connecting-ip') ||
-    request?.headers?.get('x-real-ip') ||
-    (request?.headers?.get('x-forwarded-for') || '').split(',')[0].trim() ||
-    'unknown';
+    request?.headers?.get('x-real-ip') || 'unknown'; // B3-47/T3-16 platform IP only
   const key = scope + ':' + ip.slice(0, 64);
   const now = Date.now();
+  if (failures.size > 2048 && !failures.has(key)) {
+    // Expired entries only; unexpired failures are never evicted to make
+    // room (see secretAttemptAllowed shed policy, hard cap below).
+    let scanned = 0;
+    for (const [candidate, value] of failures) {
+      if (value.until <= now) failures.delete(candidate);
+      if (++scanned >= 256) break;
+    }
+  }
   const entry = failures.get(key);
   let count;
   if (!entry || entry.until <= now) {
+    if (failures.size >= 4096 && !entry) return 30; // bounded map
     failures.set(key, { count: 1, until: now + 60000 });
     count = 1;
   } else {

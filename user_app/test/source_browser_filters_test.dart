@@ -105,7 +105,7 @@ void main() {
     await http.runWithClient(() async {
       await tester.pumpWidget(const MaterialApp(home: SourceBrowserPage(source: 'soco')));
       await tester.pumpAndSettle();
-      expect(find.text('1 match'), findsOneWidget);
+      expect(find.text('1'), findsOneWidget);
       expect(find.text('Central Stallions'), findsNothing);
       expect(find.text('Pakhtakor'), findsOneWidget);
       expect(find.textContaining('2 ROOMS'), findsOneWidget);
@@ -210,7 +210,7 @@ void main() {
           'paderborn stuttgart',
         );
         await tester.pumpAndSettle();
-        expect(find.text('1 match'), findsOneWidget);
+        expect(find.text('1'), findsOneWidget);
         expect(find.text('SC Paderborn 07'), findsOneWidget);
         expect(find.text('未知球队'), findsNothing);
         await tester.pumpWidget(const SizedBox());
@@ -305,7 +305,7 @@ void main() {
           const MaterialApp(home: SourceBrowserPage(source: 'yyzb')),
         );
         await tester.pumpAndSettle();
-        expect(find.text('2 matches'), findsOneWidget);
+        expect(find.text('2'), findsOneWidget);
         expect(find.text('Arsenal'), findsOneWidget);
         expect(find.text('Dortmund'), findsNothing);
         expect(find.text('NOT READY'), findsNothing);
@@ -321,13 +321,13 @@ void main() {
           'CHELSEA premier',
         );
         await tester.pumpAndSettle();
-        expect(find.text('1 match'), findsOneWidget);
+        expect(find.text('1'), findsOneWidget);
         expect(find.text('Chelsea'), findsOneWidget);
         expect(find.text('Arsenal'), findsNothing);
 
         await tester.tap(find.byTooltip('Clear search'));
         await tester.pumpAndSettle();
-        expect(find.text('2 matches'), findsOneWidget);
+        expect(find.text('2'), findsOneWidget);
         await tester.pumpWidget(const SizedBox());
       },
       () => MockClient((request) async {
@@ -360,7 +360,7 @@ void main() {
           find.widgetWithText(ListTile, 'English Premier League'),
         );
         await tester.pumpAndSettle();
-        expect(find.text('2 matches'), findsOneWidget);
+        expect(find.text('2'), findsOneWidget);
         expect(find.text('Arsenal'), findsOneWidget);
         expect(find.text('Dortmund'), findsNothing);
         expect(find.text('Chelsea'), findsOneWidget);

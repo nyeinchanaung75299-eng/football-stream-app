@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -41,11 +42,25 @@ String redactedErrorDetails(Object error) {
       RegExp(r'([?&](?:token|key|sig|signature|auth|expires|exp)=)[^&\s]+',
           caseSensitive: false),
       (m) => '${m[1]}•••');
+  // Bearer first: otherwise the authorization pattern eats only the
+  // word 'Bearer' and leaves the token behind.
+  text = text.replaceAllMapped(
+      RegExp(r'(bearer\s+)[A-Za-z0-9._~+/-]+=*', caseSensitive: false),
+      (m) => '${m[1]}•••');
   text = text.replaceAllMapped(
       RegExp(
           r'((?:key_id|key_data|authorization|password|secret|refresh_token)["\s:=]+)[^",\s}]+',
           caseSensitive: false),
       (m) => '${m[1]}•••');
+  // A2-34: cookie/api-key headers and 32-hex ClearKey values.
+  text = text.replaceAllMapped(
+      RegExp(
+          r'((?:cookie|set-cookie|x-api-key|api[-_]?key|access_token|'
+          r'id_token|client_secret|private_key|referer|origin)'
+          r'["\s:=]+)[^",\s}]+',
+          caseSensitive: false),
+      (m) => '${m[1]}•••');
+  text = text.replaceAll(RegExp(r'\b[0-9a-fA-F]{32}\b'), '•••');
   text = text.replaceAll(RegExp(r'[A-Za-z0-9+/=_-]{40,}'), '•••');
   return text;
 }
@@ -187,7 +202,7 @@ class AdminTwoColumn extends StatelessWidget {
 
 /// Live logo preview bound to a URL controller (Admin-8/17). Only HTTPS
 /// URLs are fetched; anything else shows the placeholder and a hint.
-class AdminLogoPreview extends StatelessWidget {
+class AdminLogoPreview extends StatefulWidget {
   const AdminLogoPreview({
     super.key,
     required this.controller,
@@ -196,13 +211,36 @@ class AdminLogoPreview extends StatelessWidget {
 
   final TextEditingController controller;
   final String label;
-
   @override
-  Widget build(BuildContext context) =>
-      ValueListenableBuilder<TextEditingValue>(
-        valueListenable: controller,
-        builder: (context, value, _) {
-          final text = value.text.trim();
+  State<AdminLogoPreview> createState() => _AdminLogoPreviewState();
+}
+
+class _AdminLogoPreviewState extends State<AdminLogoPreview> {
+  Timer? _debounce;
+  String _debounced = '';
+  @override
+  void initState() {
+    super.initState();
+    _debounced = widget.controller.text.trim();
+    widget.controller.addListener(_onChanged);
+  }
+  void _onChanged() {
+    _debounce?.cancel();
+    // A3-26: fetch only after typing pauses and URL looks complete.
+    _debounce = Timer(const Duration(milliseconds: 400), () {
+      if (mounted) setState(() => _debounced = widget.controller.text.trim());
+    });
+  }
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    widget.controller.removeListener(_onChanged);
+    super.dispose();
+  }
+  @override
+  Widget build(BuildContext context) {
+          final label = widget.label;
+          final text = _debounced;
           final uri = Uri.tryParse(text);
           final valid = uri != null &&
               uri.scheme == 'https' &&
@@ -262,8 +300,7 @@ class AdminLogoPreview extends StatelessWidget {
               ],
             ),
           );
-        },
-      );
+  }
 }
 
 /// Client-side sub-paging over a fixed-size backend page (Admin-29).

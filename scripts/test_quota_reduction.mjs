@@ -147,9 +147,9 @@ test('Worker team images use supported manual redirects and never follow a redir
   if(redirect)return new Response(null,{status:302,headers:{Location:'https://127.0.0.1/private'}});
   return new Response(new Uint8Array([137,80,78,71,13,10,26,10]),{headers:{'Content-Type':'image/png'}});
  },async()=>{
-  const get=()=>worker.fetch(new Request('https://worker.example/team-logos/123'),env,{});
+  const get=(id=123)=>worker.fetch(new Request('https://worker.example/team-logos/'+id),env,{});
   const image=await get();assert.equal(image.status,200);assert.equal((await image.arrayBuffer()).byteLength,8);
-  redirect=true;const blocked=await get();assert.equal(blocked.status,502);assert.equal(blocked.headers.get('Location'),null);
+  redirect=true;const blocked=await get(124); // uncached id hits upstreamassert.equal(blocked.status,502);assert.equal(blocked.headers.get('Location'),null);
  });
 });
 
@@ -169,7 +169,8 @@ test('unavailable programme origin still refreshes saved channels without claimi
   }
   return new Response('Deployment disabled', {status:402});
  }, async () => {
-  const base = 'https://worker.example/tv-schedule?date=2026-12-04&days=3';
+  const today = new Date(Date.now() + 6.5 * 3600000).toISOString().slice(0, 10); // Asia/Yangon civil date
+  const base = 'https://worker.example/tv-schedule?date=' + today + '&days=3';
   const clean = await worker.fetch(new Request(base), env, {});
   assert.equal(clean.status, 200);
   const fallback = await clean.json();
@@ -181,7 +182,7 @@ test('unavailable programme origin still refreshes saved channels without claimi
 
   const updatedAt = new Date().toISOString();
   await globalThis.caches.default.put(
-   new Request('https://worker.example/_nca-public-epg-cache?date=2026-12-04&days=3'),
+   new Request('https://worker.example/_nca-public-epg-cache?date=' + today + '&days=3'),
    Response.json({updated_at:updatedAt, channels:[
     {...station, matchedEPG:true, programmes},
     {...changed, epg_id:'old-id', matchedEPG:true, programmes},

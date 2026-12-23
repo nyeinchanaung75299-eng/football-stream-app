@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'services/error_logging.dart';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -28,9 +29,8 @@ class SourceRoutePolicy {
   };
 
   Future<String> preferred() {
-    if (VpnRoute.active != null) {
-      return Future.value(VpnRoute.preferRelay ? vercelBackupBase : cloudflarePublicBase);
-    }
+    // A3-1: VPN-off still probes CF aliases; only verified failure
+    // (cached with TTL below) selects Vercel.
     // A recent successful catalogue/read already proves network reachability.
     final known = _knownPrimary();
     if (_cloudflare.contains(known) &&
@@ -56,7 +56,8 @@ class SourceRoutePolicy {
           (data['ok'] == true ||
               data['status'] == 'ok' ||
               data['service'] is String);
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('source route policy', error, stack);
       return false;
     }
   }
@@ -102,8 +103,8 @@ class SourceRoutePolicy {
     } catch (error) {
       debugPrint('Source read failed (${error.runtimeType})');
       if (base == vercelBackupBase) {
-        if (VpnRoute.active == null) rethrow;
-        return load(cloudflarePublicBase);
+        // Cached verified-CF-failure may be stale; one CF retry, then surface.
+        try { return await load(cloudflarePublicBase); } catch (error, stack) { logCaughtError('source route policy', error, stack); rethrow; }
       }
       failed(base);
       return load(vercelBackupBase);

@@ -5,16 +5,18 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 // Provided by the Supabase Edge Runtime; not in the JSR type package.
 declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
-import {createClient} from "jsr:@supabase/supabase-js@2";
+import {createClient} from "jsr:@supabase/supabase-js@2.49.1";
 import {sourceHash} from "../_shared/darkbyte_catalog.mjs";
 import {fetchConnectedGithubCatalog,githubCatalogEntries} from '../_shared/connected_github_catalog.mjs';
 import {reconcilePriorRepositoryFixtures,repositoryMatchesFromHub} from '../_shared/repository_from_hub.mjs';
-import {combatEventsFromHub,combatMatchesQuery} from '../_shared/combat_sports.mjs';
+import {combatClassification,combatEventsFromHub,combatMatchesQuery} from '../_shared/combat_sports.mjs';
 import {fetchLiveTvSports,sportsNeedsDrm} from "../_shared/livetv_sports.mjs";
 import {preserveRepositoryMatchLines} from '../_shared/repository_matches.mjs';
 import {repositoryChannelUpdates,publicRepositoryUpdate} from '../_shared/repository_updates.mjs';
 import {collectLive2Mpds} from '../_shared/repository_mpd_sync.mjs';
 import {readLimitedText} from '../_shared/limited_body.mjs';
+import {secretAttemptAllowed,noteSecretFailure} from '../_shared/secret_compare.mjs';
+import {allowRate} from '../_shared/rate_limit.mjs';
 
 const cors={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization,apikey,content-type,x-client-info"};
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{...cors,"Cache-Control":"no-store"}});
@@ -25,7 +27,9 @@ const check=async(query:any)=>{const {data,error}=await query;if(error){const fa
 // partial snapshot treated as complete.
 async function readAllPages(build:any,{pageSize=1000,maxRows=20000,label='catalog'}={}){
  const rows:any[]=[];
+ const deadline=Date.now()+45000; // B3-31 total deadline
  for(let offset=0;;offset+=pageSize){
+  if(Date.now()>deadline)throw new Error(label+' deadline exceeded; partial data not committed');
   if(offset>=maxRows){
    const extra=await check(build().range(offset,offset));
    if(extra.length)throw new Error(label+' exceeds sync budget; partial data not committed');
@@ -51,6 +55,39 @@ async function readStreamHub(client:any){
  }
  throw Error('Stream Hub changed during read; retry');
 }
+// Combat catalogue reads must stay fast: reading every hub event row with
+// its streams payload (up to 20k rows) on each search/filter/page request
+// exceeded the Admin gateway route timeout and left the screen spinning.
+// Read light rows first, classify, then fetch streams only for combat ids,
+// and reuse the grouped result briefly per hub revision.
+let combatCache:{key:string,at:number,groups:any[],state:any}|null=null;
+async function readCombatGroups(client:any){
+ // A scheduled refresh can commit between pages; retry once fresh.
+ for(let attempt=0;attempt<2;attempt++){
+ const state=await check(client.from('channel_source_state').select(stateColumns).eq('id','darkbyte').single());
+ if(state.catalog_schema_version!==3)throw Error('Stream Hub snapshot update required');
+ const key=[state.revision,state.last_checked_at,state.entry_count].join('|');
+ if(combatCache&&combatCache.key===key&&Date.now()-combatCache.at<60000)return {...combatCache,state};
+ const light=await readAllPages(()=>client.from('channel_source_catalog')
+   .select('id,provider,kind,name,category,event_meta')
+   .eq('source_id','darkbyte').eq('kind','event').eq('is_present',true).order('id'),
+  {label:'Combat catalogue'});
+ const after=await check(client.from('channel_source_state').select('last_checked_at').eq('id','darkbyte').single());
+ if(state.last_checked_at!==after.last_checked_at)continue;
+ const combatRows=light.filter((row:any)=>combatClassification({...(row.event_meta||{}),name:row.name}));
+ const streamsById=new Map<string,any>();
+ for(let i=0;i<combatRows.length;i+=200){
+  const ids=combatRows.slice(i,i+200).map((row:any)=>row.id);
+  const rows=await check(client.from('channel_source_catalog').select('id,streams').in('id',ids));
+  for(const row of rows)streamsById.set(row.id,row.streams);
+ }
+ const entries=combatRows.map((row:any)=>({...row,streams:streamsById.get(row.id)||[]}));
+ const groups=await combatEventsFromHub(entries);
+ combatCache={key,at:Date.now(),groups,state};
+ return combatCache;
+ }
+ throw Error('Stream Hub changed during read; retry');
+}
 function same(a:string,b:string){if(a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0;}
 async function access(req:Request,client:any){
  const pulse=req.headers.get("x-nca-channel-source-key");
@@ -63,7 +100,7 @@ async function access(req:Request,client:any){
  if(!/^Bearer \S+$/.test(auth))return null;
  const verified=await verifyAdminSession({authorization:auth,
   base:Deno.env.get("SUPABASE_URL"),key:Deno.env.get("SUPABASE_ANON_KEY")||Deno.env.get("SUPABASE_PUBLISHABLE_KEY")});
- return verified.ok?"admin":null;
+ return verified.ok?(verified.actorId||"admin"):null;
 }
 function githubToken(){return Deno.env.get('GITHUB_SOURCE_TOKEN')?.trim()||undefined;}
 async function synchronize(client:any,force:boolean,source:string){
@@ -83,10 +120,11 @@ async function synchronize(client:any,force:boolean,source:string){
    // Reuse the existing ownership-aware merge so references keep working.
    const merged=result.updated_lines>0?await check(client.rpc('deduplicate_exact_channel_lines')):{};
    const checkedAt=new Date().toISOString();
-   await check(client.from('channel_source_state').update({revision:snapshot.revision,last_checked_at:checkedAt,
+   const stateUpdated=await check(client.from('channel_source_state').update({revision:snapshot.revision,last_checked_at:checkedAt,
     ...(snapshot.complete?{last_success_at:checkedAt}:{}),status:snapshot.complete?'ok':'partial',
     unavailable_repositories:snapshot.missingRepositories||[],
-    entry_count:imported.length,lease_id:null,lease_until:null}).eq('id',source).eq('lease_id',begun.lease));
+    entry_count:imported.length,lease_id:null,lease_until:null}).eq('id',source).eq('lease_id',begun.lease).select('id'));
+   if(!stateUpdated?.length)throw Error('Channel source sync lease lost; saved data kept');
    return {ok:true,...result,...merged,probed:snapshot.probed,repaired:snapshot.repaired,
     complete:snapshot.complete,unavailable_repositories:snapshot.missingRepositories};
   }
@@ -103,7 +141,7 @@ async function synchronize(client:any,force:boolean,source:string){
    ?await readAllPages(()=>client.from('channel_source_catalog')
      .select('id,provider,kind,name,category,image_url,source_file,playlist_url,streams,unsupported_count,event_meta')
      .eq('source_id','darkbyte').eq('is_present',true).order('id'),
-     {pageSize:250,maxRows:20000,label:'Previous catalogue'})
+     {pageSize:1000,maxRows:20000,label:'Previous catalogue'})
    :[];
   stage='published-snapshot';
   let snapshot:any;
@@ -135,6 +173,12 @@ async function synchronize(client:any,force:boolean,source:string){
    }
   }
 
+  // B2-10: lease must still be ours before commit side effects.
+  const leaseRow=await check(client.from('channel_source_state')
+   .select('lease_id,lease_until').eq('id',source).single());
+  if(leaseRow.lease_id!==begun.lease||
+     !(Date.parse(leaseRow.lease_until||'')>Date.now()))
+   throw Error('Channel source sync lease lost; saved data kept');
   stage='commit';
   if(source==='darkbyte')return await check(client.rpc('commit_stream_hub_source_health',{
    p_lease:begun.lease,p_revision:snapshot.revision,p_entries:snapshot.entries,
@@ -161,13 +205,32 @@ async function synchronize(client:any,force:boolean,source:string){
   return {...result,entry_count:state.entry_count,expired_count:expiry.count};
  }catch(error){
   console.error('Channel source sync failed',{source,stage,code:(error as any)?.code||'source_fetch',reason:(error as Error)?.name});
-  await client.from("channel_source_state").update({status:"unavailable",last_checked_at:new Date().toISOString(),unavailable_source_files:[],
+  // B3-31: only mark unavailable pre-commit; a committed snapshot stays ok.
+  if(stage!=='commit')await client.from("channel_source_state").update({status:"unavailable",last_checked_at:new Date().toISOString(),unavailable_source_files:[],
    lease_id:null,lease_until:null}).eq("id",source).eq("lease_id",begun.lease);
+  else await client.from("channel_source_state").update({lease_id:null,lease_until:null})
+   .eq("id",source).eq("lease_id",begun.lease);
   throw new Error("The published channel source is unavailable. Saved channels were kept.");
  }
 }
+let githubRefreshPending:Promise<any>|null=null;
+let githubRefreshHubPending=false;
 function queueGithubRefresh(client:any,refreshHub:boolean){
- EdgeRuntime.waitUntil(refreshGithubCatalogues(client,refreshHub));
+ // B-24: hub refresh while non-hub pending is queued, not dropped.
+ if(githubRefreshPending&&refreshHub&&!githubRefreshHubPending){
+  githubRefreshHubPending=true;
+  const chained=githubRefreshPending.then(()=>refreshGithubCatalogues(client,true))
+   .finally(()=>{if(githubRefreshPending===chained){githubRefreshPending=null;githubRefreshHubPending=false;}});
+  githubRefreshPending=chained;
+  EdgeRuntime.waitUntil(chained);
+  return json({ok:true,sync_pending:true,hub_queued:true});
+ }
+ if(!githubRefreshPending){
+  githubRefreshHubPending=refreshHub;
+  githubRefreshPending=refreshGithubCatalogues(client,refreshHub)
+   .finally(()=>{githubRefreshPending=null;githubRefreshHubPending=false;});
+ }
+ EdgeRuntime.waitUntil(githubRefreshPending);
  return json({ok:true,sync_pending:true});
 }
 async function refreshGithubCatalogues(client:any,refreshHub:boolean){
@@ -183,8 +246,14 @@ async function refreshGithubCatalogues(client:any,refreshHub:boolean){
 export async function channelSourceRequest(req:Request,client:any){
  if(req.method==="OPTIONS")return new Response("ok",{headers:cors});
  if(req.method!=="POST")return json({error:"POST only"},405);
+ if(req.headers.has("x-nca-channel-source-key")&&!secretAttemptAllowed("channel-source-pulse",req))
+  return json({error:"Too many attempts"},429);
  let role;
  try{role=await access(req,client);}catch{return json({error:"Could not verify Admin access"},503);}
+ if(!role&&req.headers.has("x-nca-channel-source-key"))noteSecretFailure("channel-source-pulse",req);
+ // B3-16 per-admin limit on expensive actions (direct calls included).
+ if(role&&role!=="scheduler"&&!allowRate("channel-source-sync-admin",role,30)) // B-2
+  return json({error:"Too many admin requests"},429);
  if(!role)return json({error:"Admin authorization required"},403);
  let body;
  try {
@@ -196,6 +265,7 @@ export async function channelSourceRequest(req:Request,client:any){
  const action=String(body.action||"catalog");
  const source=['livetv','repository','repository-imports'].includes(body.source)?body.source:'darkbyte';
  if(role==="scheduler"&&action!=="sync")return json({error:"Scheduler can only sync"},403);
+ const isAdmin=role!=="scheduler";
  try{
   if(action==='github_sources'){
    const [entries,state,health]=await Promise.all([
@@ -330,11 +400,11 @@ export async function channelSourceRequest(req:Request,client:any){
    return json({ok:true});
   }
   if(action==='github_sync')return queueGithubRefresh(client,true);
-  if(action==="sync")return json(await synchronize(client,role==="admin",source));
+  if(action==="sync")return json(await synchronize(client,isAdmin,source));
   if(action==='state')return json({ok:true,state:await check(client.from('channel_source_state').select(stateColumns).eq('id',source).single())});
   if(action==='combat_catalog'||action==='combat_details'){
-   const hub=await readStreamHub(client);
-   const groups=await combatEventsFromHub(hub.entries);
+   const hub=await readCombatGroups(client);
+   const groups=hub.groups;
    if(action==='combat_details'){
     const entry=groups.find(row=>row.id===body.entry_id);if(!entry)return json({error:'Combat event unavailable'},404);
     return json({ok:true,entry,state:hub.state});
@@ -348,7 +418,7 @@ export async function channelSourceRequest(req:Request,client:any){
   if(action==='updates'&&source==='repository-imports'){
    const page=Math.max(0,Math.min(100,Number(body.page)||0));
    const {data,error,count}=await client.from('channel_repository_imports')
-    .select('repository,metadata,channel_lines(id,label,configuration_status,channels(id,name,category))',{count:'exact'})
+    .select('repository,metadata,channel_lines(id,label,configuration_status,channels(id,name,category))',{count:'estimated'})
     .order('fingerprint').range(page*100,page*100+99);
    if(error)throw new Error('Import update history unavailable');
    return json({ok:true,entries:(data||[]).map(publicRepositoryUpdate),total:count||0});
@@ -359,7 +429,7 @@ export async function channelSourceRequest(req:Request,client:any){
    const catalogTable = source !== "repository" ? "channel_source_catalog"
     : body.kind === "event" ? "repository_confirmed_catalog" : "repository_current_catalog";
    let query=client.from(catalogTable)
-    .select("id,provider,kind,name,category,image_url,stream_count,unsupported_count,playlist_url,updated_at,epg_id,epg_source,region,event_meta",{count:"exact"})
+    .select("id,provider,kind,name,category,image_url,stream_count,unsupported_count,playlist_url,updated_at,epg_id,epg_source,region,event_meta",{count:"estimated"})
     .eq("source_id",source)
     .eq("is_present",true);
    if([1,2,3,4,5,6,9,10,11,12,13,14,15].includes(Number(body.provider)))query=query.eq("provider",Number(body.provider));
@@ -396,7 +466,7 @@ export async function channelSourceRequest(req:Request,client:any){
     if(state.status==='unavailable'||state.status==='partial'){
      repositoryEmptyReason='source_sync_incomplete';
     }else if(typeof body.kickoff_day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(body.kickoff_day)){
-     let pending=client.from('repository_current_catalog').select('id',{count:'exact',head:true})
+     let pending=client.from('repository_current_catalog').select('id',{count:'estimated',head:true})
       .is('event_meta->>kickoff_at',null).eq('event_meta->>source_civil_date',body.kickoff_day);
      if(search){
       const pattern=JSON.stringify('%'+search+'%');
@@ -412,7 +482,8 @@ export async function channelSourceRequest(req:Request,client:any){
   }
   if(action==="settings"){
    if(typeof body.enabled!=="boolean")return json({error:"Invalid sync setting"},400);
-   await check(client.from("channel_source_state").update({enabled:body.enabled}).eq("id",source));
+   const updated=await check(client.from("channel_source_state").update({enabled:body.enabled}).eq("id",source).select("id"));
+   if(!updated?.length)return json({error:"Sync setting target not found"},404);
    return json({ok:true});
   }
   const id=String(body.entry_id||"");
@@ -447,7 +518,8 @@ export async function channelSourceRequest(req:Request,client:any){
   }
   if(action==="follow"){
    if(typeof body.enabled!=="boolean")return json({error:"Invalid follow setting"},400);
-   await check(client.from("channel_source_links").update({follow_updates:body.enabled}).eq("entry_id",id));
+   const followed=await check(client.from("channel_source_links").update({follow_updates:body.enabled}).eq("entry_id",id).select("entry_id"));
+   if(!followed?.length&&!body.enabled)return json({error:"Source link not found"},404);
    if(body.enabled)await check(client.rpc(source==='livetv'?"import_connected_channel_source_entry":"link_channel_source_entry",{p_entry_id:id,p_refresh_only:true}));
    return json({ok:true});
   }

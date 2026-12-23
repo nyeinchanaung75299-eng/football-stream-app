@@ -20,7 +20,10 @@
 
 - Never commit secrets, `.env*`, `*.jks`/`*.keystore`, `key.properties`,
   generated `android/`/`ios/` trees, or customer private profiles. The
-  release-source hygiene check and gitleaks will reject them.
+  release-source hygiene check rejects them; gitleaks, ShellCheck and
+  ruff serious rules (E9/F) are **blocking** in Security Scan, while
+  CodeQL/full-ruff/deno/ktlint still run non-blocking until the
+  2027-01-31 triage deadline (docs/QUALITY_GATES.md).
 - Do not increase Vercel usage. Cloudflare is the preferred route; Vercel
   is the gated no-VPN fallback on a free plan. Loading speed is a top
   priority — call out any change that adds a network hop or payload.

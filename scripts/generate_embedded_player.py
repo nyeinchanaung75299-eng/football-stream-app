@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Keep the native iOS WKWebView player identical to the Safari player.
+"""Keep the player parity fixture identical to the Safari player.
+
+W3-29: the generated file is a test fixture only (scripts/fixtures/);
+no Dart/native code loads it and it is not bundled in any app.
 
 W-25: extraction uses explicit begin/end markers in user_app/web/index.html
 and asserts each region occurs exactly once, so renaming/reordering fails
@@ -21,14 +24,37 @@ def _region(source: str, name: str) -> str:
     return source[start:end].strip()
 
 
-def generate(source: str) -> str:
-    style = _region(source, "style")
-    player_style = _region(source, "player-style")
+def generate(source: str, player_js: str = "", player_css: str = "") -> str:
+    # Checklist #10 three layers: critical shell CSS inline in
+    # index.html, player CSS in player.css (non-render-blocking on
+    # web), analytics/PWA in deferred shell.js. The fixture inlines
+    # player.css + player.js so it stays a single self-contained file.
+    style_region = _region(source, "style")
     body = _region(source, "body")
-    if not style.startswith("<style>") or not style.endswith("</style>"):
-        raise ValueError("Embedded style region must contain one <style> block.")
-    if 'id="nca-reference-player-style"' not in player_style:
-        raise ValueError("Embedded player-style region lost its style id.")
+    if '<style id="nca-critical-style">' not in style_region:
+        raise ValueError("Embedded style region must hold the critical "
+                         "layer.")
+    if not player_css.strip():
+        raise ValueError("Embedded player needs player.css contents.")
+    # Install/banner rules are web-shell only, not shared player.
+    css = "\n".join(
+        line for line in player_css.strip().splitlines()
+        if "#nca-install" not in line and "#nca-banner" not in line
+    )
+    style = ('<style id="nca-reference-player-style">\n'
+             "    html,body{margin:0;width:100%;height:100%;background:#f6f8f7}\n"
+             "    body{overflow:hidden}\n" + css + "\n  </style>")
+    # W-7: the web shell lazy-loads player.js via the loader stub; the
+    # fixture inlines the real player in its place.
+    import re as _re
+    loader = _re.compile(
+        r'<script id="nca-player-loader">.*?</script>', _re.DOTALL)
+    if len(loader.findall(body)) != 1 or not player_js.strip():
+        raise ValueError("Embedded body must hold the player loader "
+                         "exactly once.")
+    body = loader.sub(
+        lambda _m: "<script>\n" + player_js.strip() + "\n</script>",
+        body, count=1)
     # Strip the web-only startup shell between its markers.
     shell_start = "<!-- Web shell start -->"
     shell_end = "<!-- Web shell end -->"
@@ -44,7 +70,6 @@ def generate(source: str) -> str:
         '<meta name="referrer" content="no-referrer">\n'
         '<title>NCA Player</title>\n'
         + style
-        + '\n' + player_style
         + '\n</head>\n<body>\n'
         + player_body
         + '\n</body>\n</html>\n'
@@ -63,15 +88,19 @@ def main() -> None:
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
-    generated = generate((root / "user_app/web/index.html").read_text(encoding="utf-8"))
-    destination = root / "user_app/assets/embedded_player.html"
+    generated = generate(
+        (root / "user_app/web/index.html").read_text(encoding="utf-8"),
+        (root / "user_app/web/player.js").read_text(encoding="utf-8"),
+        (root / "user_app/web/player.css").read_text(encoding="utf-8"),
+    )
+    destination = root / "scripts/fixtures/embedded_player.html"
     if args.check:
         if not destination.exists() or destination.read_text(encoding="utf-8") != generated:
             raise SystemExit("Embedded player is stale; run scripts/generate_embedded_player.py.")
-        print("Shared Safari/WKWebView player asset is current.")
+        print("Player parity fixture is current.")
     else:
         destination.write_text(generated, encoding="utf-8", newline="\n")
-        print("Generated shared Safari/WKWebView player asset.")
+        print("Generated player parity fixture.")
 
 
 if __name__ == "__main__":

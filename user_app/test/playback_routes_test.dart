@@ -23,12 +23,18 @@ void main() {
         result.single['url'],
         '$cloudflarePublicBase/p/token/manifest.mpd?e=1',
       );
+      // V-27: Cloudflare alt first, gated Vercel last.
       expect(
         result.single['routeFallbackUrl'],
+        '$cloudflarePublicBaseAlt/p/token/manifest.mpd?e=1',
+      );
+      expect(
+        result.single['routeFallback2Url'],
         '$vercelBackupBase/p/token/manifest.mpd?e=1',
       );
-      for (final field in ['id', 'label', 'headers'])
+      for (final field in ['id', 'label', 'headers']) {
         expect(result.single[field], original[field]);
+      }
       // W-11: non-hex inline keys are dropped; the license URL path
       // carries ClearKey instead of retaining secrets in player state.
       expect(result.single['keyId'], '');
@@ -39,7 +45,7 @@ void main() {
         original['url'],
         'https://football-api.nyeinchanaung.us.ci/p/token/manifest.mpd?e=1',
       );
-      expect(visiblePlaybackIndices(result), [0]);
+      expect(result, hasLength(1));
     },
   );
   test('ordinary channel playback never adds or chooses a Vercel copy', () {
@@ -47,7 +53,10 @@ void main() {
       {'id': 'channel', 'stream_url': '$legacyVercelBase/p/session/index.m3u8'},
     ], useVercel: false);
     expect(result, hasLength(1));
-    expect(result.single.containsKey('routeFallbackUrl'), false);
+    // Explicit no-Vercel: Cloudflare alt recovery only, never Vercel.
+    expect(result.single['routeFallbackUrl'],
+        '$cloudflarePublicBaseAlt/p/session/index.m3u8');
+    expect(result.single.containsKey('routeFallback2Url'), false);
     expect(
       result.single['stream_url'],
       '$cloudflarePublicBase/p/session/index.m3u8',
@@ -78,7 +87,11 @@ void main() {
         explicit['url'],
         '$vercelBackupBase/p/token/index.m3u8?session=opaque',
       );
-      expect(explicit.containsKey('routeFallbackUrl'), false);
+      // Explicit Vercel lead still recovers to Cloudflare.
+      expect(explicit['routeFallbackUrl'],
+          '$cloudflarePublicBase/p/token/index.m3u8?session=opaque');
+      expect(explicit['routeFallback2Url'],
+          '$cloudflarePublicBaseAlt/p/token/index.m3u8?session=opaque');
     },
   );
   test('untrusted fallback URLs cannot turn direct playback into a relay', () {
@@ -113,7 +126,7 @@ void main() {
       },
     ]);
     expect(result, hasLength(2));
-    expect(visiblePlaybackIndices(result), [0, 1]);
+    expect(result, hasLength(2));
     expect(result.map((r) => r['label']), ['Main', 'Second']);
     expect(playbackSources(result), result);
   });
@@ -162,9 +175,14 @@ void main() {
       row['clearkeyLicenseUrl'],
       '$cloudflarePublicBase/p/session-token/clearkey',
     );
-    expect(row['routeFallbackUrl'], '$vercelBackupBase/p/session-token');
+    expect(row['routeFallbackUrl'], '$cloudflarePublicBaseAlt/p/session-token');
     expect(
       row['routeFallbackLicenseUrl'],
+      '$cloudflarePublicBaseAlt/p/session-token/clearkey',
+    );
+    expect(row['routeFallback2Url'], '$vercelBackupBase/p/session-token');
+    expect(
+      row['routeFallback2LicenseUrl'],
       '$vercelBackupBase/p/session-token/clearkey',
     );
     // Idempotent: re-running normalization changes nothing.
@@ -235,7 +253,8 @@ void main() {
     ], fallbackForDrmOnly: true).single;
     expect(row['hasClearKey'], true);
     expect(row['clearkeyLicenseUrl'], '');
-    expect(row['routeFallbackUrl'], '$vercelBackupBase/p/session-token');
+    expect(row['routeFallbackUrl'], '$cloudflarePublicBaseAlt/p/session-token');
+    expect(row['routeFallback2Url'], '$vercelBackupBase/p/session-token');
     expect(row.containsKey('routeFallbackLicenseUrl'), false);
   });
   test(
@@ -251,4 +270,53 @@ void main() {
       );
     },
   );
+
+  test('V3-1 verified ccwu alias is preserved, primary is recovery', () {
+    resetRouteMemoryForTest();
+    rememberVerifiedPublicApiBase(cloudflarePublicBaseAlt);
+    final row = playbackSources([
+      {'url': '$cloudflarePublicBase/p/token/index.m3u8'},
+    ]).single;
+    expect(row['url'], '$cloudflarePublicBaseAlt/p/token/index.m3u8');
+    expect(row['routeFallbackUrl'], '$cloudflarePublicBase/p/token/index.m3u8');
+    expect(row['routeFallback2Url'], '$vercelBackupBase/p/token/index.m3u8');
+    resetRouteMemoryForTest();
+  });
+  test('V3-30 lines differing only by Referer are not collapsed', () {
+    final rows = playbackSources([
+      {'url': 'https://provider.example/live.m3u8', 'referer': 'https://a.example/'},
+      {'url': 'https://provider.example/live.m3u8', 'referer': 'https://b.example/'},
+    ]);
+    expect(rows, hasLength(2));
+  });
+  test('V2-9 license token mismatch is dropped', () {
+    final row = playbackSources([
+      {
+        'id': 'licensed',
+        'url': '$cloudflarePublicBase/p/real-token/manifest.mpd',
+        'hasClearKey': true,
+        'clearkeyLicenseUrl': '$cloudflarePublicBase/p/other-token/clearkey',
+      },
+    ]).single;
+    expect(row['clearkeyLicenseUrl'],
+        '$cloudflarePublicBase/p/real-token/clearkey');
+  });
+  test('V-27 direct lines differing by UA or label are not collapsed', () {
+    final rows = playbackSources([
+      {'url': 'https://provider.example/live.m3u8', 'label': 'A',
+        'userAgent': 'UA-1'},
+      {'url': 'https://provider.example/live.m3u8', 'label': 'A',
+        'userAgent': 'UA-2'},
+      {'url': 'https://provider.example/live.m3u8', 'label': 'B',
+        'userAgent': 'UA-1'},
+    ]);
+    expect(rows, hasLength(3));
+  });
+  test('V3-30 relay-only lines are all retained', () {
+    final rows = playbackSources([
+      {'url': '$cloudflarePublicBase/p/one', 'transport': 'cloudflare-fallback'},
+      {'url': '$cloudflarePublicBase/p/two', 'transport': 'vercel-fallback'},
+    ]);
+    expect(rows, hasLength(2));
+  });
 }

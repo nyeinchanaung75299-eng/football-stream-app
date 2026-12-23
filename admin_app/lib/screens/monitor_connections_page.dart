@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/error_logging.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/system_monitor_service.dart';
@@ -21,6 +22,37 @@ class _MonitorConnectionsPageState extends State<MonitorConnectionsPage> {
   bool _saving = false;
   String? _message;
   bool _success = false;
+  Map<String, String> _states = const {};
+  bool _statesLoaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadStates();
+  }
+
+  Future<void> _loadStates() async {
+    try {
+      final data = await SystemMonitorService.load();
+      final services = data['services'];
+      if (!mounted || services is! List) return;
+      setState(() {
+        _states = {
+          for (final s in services.whereType<Map>())
+            '${s['id']}': '${s['state'] ?? 'unknown'}',
+        };
+        _statesLoaded = true;
+      });
+    } catch (error, stack) {
+      logCaughtError('monitor connections status', error, stack);
+      if (mounted) setState(() => _statesLoaded = true);
+    }
+  }
+
+  bool get _alreadyConnected {
+    final state = _states[_provider] ?? '';
+    return state == 'connected' || state == 'ok' || state == 'healthy';
+  }
 
   @override
   void dispose() {
@@ -44,6 +76,26 @@ class _MonitorConnectionsPageState extends State<MonitorConnectionsPage> {
 
   Future<void> _connect() async {
     if (_saving || !_form.currentState!.validate()) return;
+    if (_alreadyConnected) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('Replace existing connection?'),
+          content: Text(
+              '$_provider is already connected. Saving will overwrite '
+              'its stored credential and settings.'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(dialog, false),
+                child: const Text('Cancel')),
+            FilledButton(
+                onPressed: () => Navigator.pop(dialog, true),
+                child: const Text('Overwrite')),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
     setState(() {
       _saving = true;
       _message = null;
@@ -70,7 +122,8 @@ class _MonitorConnectionsPageState extends State<MonitorConnectionsPage> {
               'on the server. Return to System Health to view data.';
         });
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('monitor connections page', error, stack);
       if (mounted) {
         setState(() => _message =
             'Read access could not be verified. Check the credential, IDs and '
@@ -95,7 +148,8 @@ class _MonitorConnectionsPageState extends State<MonitorConnectionsPage> {
       if (!opened && mounted) {
         setState(() => _message = 'Could not open setup instructions.');
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('monitor connections page', error, stack);
       if (mounted) {
         setState(() => _message = 'Could not open setup instructions.');
       }
@@ -153,6 +207,10 @@ class _MonitorConnectionsPageState extends State<MonitorConnectionsPage> {
                         if (v != null) _select(v);
                       }),
             const SizedBox(height: 16),
+            Text(_statesLoaded
+                ? 'Current state: ${_states[_provider] ?? 'not connected'}'
+                : 'Loading current connection state…'),
+            const SizedBox(height: 8),
             Text(instructions),
             TextButton.icon(
                 onPressed: _guide,

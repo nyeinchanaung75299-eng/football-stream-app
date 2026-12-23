@@ -2,7 +2,9 @@ export const REPOSITORY_TREE_SOURCES=['darkbyteprojects/iptv_png','Roshavarma/cf
  'nehalmahamuddev/SM-IPTV-Category-Playlists-Auto-Sync','dilzyking/allrounderlive',
  'sm-monirulislam/Upcoming-and-Live-Sports-Data','mdjamsad9/dudetvapi','sportlive18/NNN'];
 const mirror='https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public/repository-trees.json';
-const cooldowns=new WeakMap();
+let cooldownState=null; let mirrorCache=null; // B3-42/55 module-level
+// Test hook: module caches must not leak between fixture scenarios.
+export function _resetRepositoryTreesCache(){cooldownState=null;mirrorCache=null;}
 const DEFAULT_COOLDOWN=15*60000;
 function validTree(tree){return tree&&!tree.truncated&&/^[a-f\d]{40}$/.test(tree.sha||'')&&Array.isArray(tree.tree)&&tree.tree.length<=5000;}
 function httpFailure(response){
@@ -25,7 +27,7 @@ function activeCooldown(state,repo,now){
 async function read(url,fetcher,signal,token){
  const response=await fetcher(url,{redirect:'error',signal,headers:{Accept:'application/json','User-Agent':'NCA-Published-Repository/1.0',...(token?{Authorization:'Bearer '+token}:{})}});
  if(!response.ok){const error=httpFailure(response);await response.body?.cancel();throw error;}
- const reader=response.body.getReader(),chunks=[];let size=0;
+ const reader=response.body?.getReader();if(!reader)throw Error('Empty repository metadata');const chunks=[];let size=0;
  try{while(true){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>1024*1024)throw Error('Repository metadata exceeds budget');chunks.push(value);}}
  finally{await reader.cancel().catch(()=>{});}
  const bytes=new Uint8Array(size);let i=0;for(const chunk of chunks){bytes.set(chunk,i);i+=chunk.length;}return JSON.parse(new TextDecoder().decode(bytes));
@@ -35,23 +37,30 @@ async function read(url,fetcher,signal,token){
 // rate-limit headers and backs off within the lifetime of the current isolate.
 export async function readRepositoryTrees(repositories,{fetcher=fetch,signal,now=Date.now(),allowMissing=false,isolateFailures=false,additionalRepositories=[],githubToken}={}){
  if(repositories.some(repo=>!REPOSITORY_TREE_SOURCES.includes(repo)&&!additionalRepositories.includes(repo)))throw Error('Unsupported repository');
- let state=cooldowns.get(fetcher);
- if(!state){state={shared:null,repositories:new Map()};cooldowns.set(fetcher,state);}
+ let state=cooldownState;
+ if(!state){state={shared:null,repositories:new Map()};cooldownState=state;}
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
  const combined=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
  try{
   let mirrorRepositories;
-  try{
+  if(mirrorCache&&mirrorCache.until>now)mirrorRepositories=mirrorCache.repositories;
+  else try{
    const data=await read(mirror,fetcher,combined),age=now-Date.parse(data.fetched_at);
-   if(Number.isFinite(age)&&age>=-60000&&age<=30*60000)
+   if(Number.isFinite(age)&&age>=-60000&&age<=30*60000){
     mirrorRepositories=data.repositories;
+    mirrorCache={until:now+60000,repositories:mirrorRepositories}; // B3-42 brief cache
+   }
   }catch{/* Fall back to GitHub per source. */}
   const results=[];
   // Probe missing entries sequentially so an explicit shared rate limit does
   // not cause another five anonymous requests in the same refresh.
   for(const repo of repositories){
    const mirrored=mirrorRepositories?.[repo];
-   if(validTree(mirrored)){results.push(mirrored);continue;}
+   // B2-22: retained/stale tree is not fresh evidence; read live.
+   const mirrorAge=mirrored?.fetched_at?now-Date.parse(mirrored.fetched_at):null;
+   const mirrorStale=mirrored?.stale===true||
+     (mirrorAge!==null&&(!Number.isFinite(mirrorAge)||mirrorAge>30*60000));
+   if(validTree(mirrored)&&!mirrorStale){results.push(mirrored);continue;}
    if(allowMissing&&mirrored?.status===404){results.push(null);continue;}
    try{
     const deferred=activeCooldown(state,repo,now);if(deferred)throw deferred;

@@ -19,8 +19,54 @@ binding = "BROWSER"
 
 # One shared football metadata refresh, independent of Viewer visits.
 [triggers]
-crons = ["*/10 * * * *"]
+crons = ["*/15 * * * *"]  # B3-07: fewer KV puts (was */10)
 
 [[kv_namespaces]]
 binding = "SOURCE_SNAPSHOTS"
 id = "5669c6c60ea143a1bd32233df519fd1a"
+
+# B3-18/23 free alternative to paid WAF/DO limiting: Workers Rate
+# Limiting bindings (per Cloudflare location, approximate, no KV writes,
+# no extra charge beyond the Worker request). allowRequest() picks the
+# smallest tier >= the scope limit and fails open to its per-isolate
+# limiter if a binding is absent.
+[[ratelimits]]
+name = "RL_30"
+namespace_id = "1001"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "RL_60"
+namespace_id = "1002"
+simple = { limit = 60, period = 60 }
+
+[[ratelimits]]
+name = "RL_120"
+namespace_id = "1003"
+simple = { limit = 120, period = 60 }
+
+[[ratelimits]]
+name = "RL_360"
+namespace_id = "1004"
+simple = { limit = 360, period = 60 }
+
+[[ratelimits]]
+name = "RL_3000"
+namespace_id = "1005"
+simple = { limit = 3000, period = 60 }
+
+# B-13 exact tiers for common scope limits (90/180/900).
+[[ratelimits]]
+name = "RL_90"
+namespace_id = "1006"
+simple = { limit = 90, period = 60 }
+
+[[ratelimits]]
+name = "RL_180"
+namespace_id = "1007"
+simple = { limit = 180, period = 60 }
+
+[[ratelimits]]
+name = "RL_900"
+namespace_id = "1008"
+simple = { limit = 900, period = 60 }

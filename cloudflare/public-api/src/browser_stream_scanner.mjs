@@ -5,20 +5,47 @@
 import { classifyStream, rejectTarget, verifiedAdmin, readScanBody } from "./website_stream_scanner.mjs";
 
 const MAX_SCAN_MS = 9500;
+// Shared constructor for the fake internal origins below (Cache API
+// budget key, Browser Run binding endpoint): never real hosts.
+const invalidUrl = (host, path = "") => "https://" + host + ".invalid" + path;
 // B2-22: global daily Browser Run budget per isolate (no KV writes).
 // Env BROWSER_DAILY_BUDGET overrides; default is deliberately small.
 let browserBudgetDay = "";
 let browserBudgetUsed = 0;
-function claimBrowserBudget(env) {
-  const day = new Date().toISOString().slice(0, 10);
+async function claimBrowserBudget(env) {
+  // B2-34: SOFT cap with no KV write added; day boundary is
+  // Asia/Yangon so the local day is not split by UTC midnight. The
+  // in-isolate count is backed by a Cache API counter shared by all
+  // isolates in the colo (cache puts are not KV writes), so isolate
+  // churn no longer multiplies the daily allowance; the higher of
+  // the two counts wins and any cache failure falls back to the
+  // in-isolate count alone. Still soft: another colo, or an evicted
+  // cache entry, can each grant a fresh allowance.
+  const yangonNow = Date.now() + 6.5 * 3600000;
+  const day = new Date(yangonNow).toISOString().slice(0, 10);
   if (day !== browserBudgetDay) { browserBudgetDay = day; browserBudgetUsed = 0; }
   const cap = Number(env.BROWSER_DAILY_BUDGET) > 0
-    ? Math.min(10000, Math.floor(Number(env.BROWSER_DAILY_BUDGET))) : 100;
-  if (browserBudgetUsed >= cap) {
+    ? Math.min(1000, Math.floor(Number(env.BROWSER_DAILY_BUDGET))) : 100;
+  const cacheKey = new Request(invalidUrl("browser-budget", "/" + day));
+  let shared = 0;
+  try {
+    const hit = await caches.default.match(cacheKey);
+    if (hit) shared = Math.max(0, Math.floor(Number(await hit.text())) || 0);
+  } catch { /* Cache API unavailable (tests/local): in-isolate only */ }
+  const used = Math.max(browserBudgetUsed, shared);
+  if (used >= cap) {
+    browserBudgetUsed = used;
     console.warn(JSON.stringify({event:"browser_run_daily_budget_exhausted",day,cap}));
     return false;
   }
-  browserBudgetUsed += 1;
+  browserBudgetUsed = used + 1;
+  try {
+    const secondsToMidnight = Math.max(60,
+      Math.floor((86400000 - (yangonNow % 86400000)) / 1000));
+    await caches.default.put(cacheKey, new Response(
+      String(browserBudgetUsed),
+      {headers:{"Cache-Control":"public, max-age=" + secondsToMidnight}}));
+  } catch { /* in-isolate count above still applies */ }
   return true;
 }
 const FIRST_MEDIA_GRACE_MS = 3000;
@@ -78,9 +105,10 @@ export function createMediaCollector(pageUrl){
       const document=rejectTarget(documentUrl);
       if(found.has(safe.href) && !document)return;
       const context=document||page;
-      // Initiating document is a public context hint, not a request header.
+      // B-36: referer is origin+path only; query tokens never stored.
       found.set(safe.href,{
-        url:safe.href,type,referer:context.href,origin:context.origin,
+        url:safe.href,type,
+        referer:context.origin + context.pathname,origin:context.origin,
       });
     },
     get links(){return [...found.values()];},
@@ -136,6 +164,7 @@ export function cdpClient(socket, timeoutMs=6000){
 export async function captureBrowserMedia(env,pageUrl,{
   launch=null,
   delay=(ms)=>new Promise(resolve=>setTimeout(resolve,ms)),
+  signal=null,
 }={}){
   const target=rejectTarget(pageUrl);
   if(!target)throw new Error("Invalid public HTTP(S) page URL.");
@@ -169,7 +198,7 @@ export async function captureBrowserMedia(env,pageUrl,{
     if(pageTarget && browser?.connectSession){
       connection=await browser.connectSession(session.sessionId,{targetId:pageTarget.id});
     }
-    const res=await connection.webSocket.fetch("https://browser-binding.invalid",{
+    const res=await connection.webSocket.fetch(invalidUrl("browser-binding"),{
       headers:{Upgrade:"websocket"},
     });
     if(!res.webSocket)throw new Error("Browser Run did not open DevTools.");
@@ -202,7 +231,7 @@ export async function captureBrowserMedia(env,pageUrl,{
         const status=Number(msg.params?.response?.status);
         const validStatus=Number.isInteger(status)&&status>=100&&status<=599;
         if(msg.params?.type==="Document"){
-          diagnostics.pageResponses++;
+          diagnostics.pageResponses=Math.min(1000,diagnostics.pageResponses+1);
           // Only numeric status and bounded counts; never response bodies.
           if(validStatus)diagnostics.pageHttpStatus=status;
           if(status===401||status===403)diagnostics.deniedDocumentResponses++;
@@ -237,7 +266,10 @@ export async function captureBrowserMedia(env,pageUrl,{
       // Do not return the original error URL or any sensitive page data.
       throw new Error("Browser page navigation failed.");
     }
+    // B-36: abort signal stops the session instead of racing past it.
+    const aborted=()=>signal?.aborted;
     await delay(1600);
+    if(aborted())throw new Error("Browser scan deadline exceeded.");
     // Read only safe page structure counters. This helps distinguish
     // an iframe-only/custom player from an HTML5 video page.
     try {
@@ -266,7 +298,7 @@ export async function captureBrowserMedia(env,pageUrl,{
     // a brief grace period for variant playlists. If no media is seen, keep
     // observing until the bounded scan window ends.
     let elapsed=1600;
-    while(elapsed<MAX_SCAN_MS){
+    while(elapsed<MAX_SCAN_MS && !aborted()){
       const step=Math.min(700,MAX_SCAN_MS-elapsed);
       await delay(step);
       elapsed+=step;
@@ -293,7 +325,8 @@ export async function captureBrowserMedia(env,pageUrl,{
     try{cdp?.close();}catch{}
     try{socket?.close();}catch{}
     if(session?.sessionId && browser?.closeSession){
-      try{await browser.closeSession(session.sessionId);}catch{}
+      try{await Promise.race([browser.closeSession(session.sessionId),
+        new Promise(resolve=>setTimeout(resolve,3000))]);}catch{} // B3-37 close deadline
     }
   }
 }
@@ -322,9 +355,6 @@ export async function handleBrowserStreamScan(request,env,{fetchImpl=fetch,allow
   if(allowRequest && !await allowRequest(request,env,"browser-media-detect",2)){
     return response({error:"Too many browser scans. Please try later."},429);
   }
-  if(!claimBrowserBudget(env)){
-    return response({error:"Daily browser scan budget reached. Please try tomorrow.",code:"browser_daily_budget"},429);
-  }
   let raw;
   try{
     raw = await readScanBody(request);
@@ -335,8 +365,15 @@ export async function handleBrowserStreamScan(request,env,{fetchImpl=fetch,allow
   if(raw?.authorized!==true)return response({error:"Page inspection permission required."},400);
   const target=rejectTarget(raw?.url);
   if(!target)return response({error:"A public HTTP(S) page URL is required."},400);
+  if(!await claimBrowserBudget(env)){ // B3-37 validate before claiming budget
+    return response({error:"Daily browser scan budget reached. Please try tomorrow.",code:"browser_daily_budget"},429);
+  }
   try{
-    return response(await capture(env,target.href));
+    const deadline=new AbortController();
+    const deadlineTimer=setTimeout(()=>deadline.abort(),25000);
+    try{
+      return response(await capture(env,target.href,{signal:deadline.signal}));
+    }finally{clearTimeout(deadlineTimer);}
   }catch(e){
     const message=String(e?.message||"Browser scan failed.");
     // Do not return raw exceptions, URLs or bearer tokens.

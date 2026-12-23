@@ -1,4 +1,5 @@
 import 'dart:js_interop';
+import 'error_logging.dart';
 
 import 'package:flutter/foundation.dart';
 
@@ -53,7 +54,8 @@ void _installListeners() {
   }
   try {
     _addConnectionListener('change', refresh.toJS);
-  } catch (_) {
+  } catch (error, stack) {
+      logCaughtError('viewer_connectivity_web', error, stack);
     // navigator.connection absent (Safari/Firefox): online/offline only.
   }
 }

@@ -1,9 +1,16 @@
 name: Cleanup Old Workflow Runs
 
 # Q2-02: previously triggered by the 5-minute feed sync and deleted
-# nearly all run history, destroying release/audit evidence. Now weekly
-# (or manual), keeps everything younger than 90 days, keeps the latest
-# success per workflow and all open-PR head runs, and caps deletions.
+# nearly all run history, destroying release/audit evidence. Now hourly
+# (owner decision 2026-12-23 07:38 Yangon, replacing the daily 10:11
+# Yangon run; failed/unneeded retention is 1-2 days, so a weekly cadence
+# let them pile up for up to 8 days and the 200-deletion cap fell behind),
+# keeps successful runs younger than 1 day (owner decision
+# 2026-12-22 11:14 Yangon: success retention is also 1 day), keeps the
+# latest run and latest success per workflow and all open-PR head runs,
+# and caps deletions. Failed/cancelled and unneeded (skipped, closed-PR,
+# superseded duplicate) runs are cleaned sooner: 1 day, or 2 days for
+# protected release/security workflows (owner decision 2026-12-22).
 
 on:
   workflow_dispatch:
@@ -14,7 +21,7 @@ on:
         required: false
         default: true
   schedule:
-    - cron: "41 3 * * 0"
+    - cron: "11,41 * * * *"
 
 permissions:
   actions: write
@@ -39,9 +46,15 @@ jobs:
             const owner = context.repo.owner;
             const repo = context.repo.repo;
             const dryRun = process.env.DRY_RUN === 'true';
-            const RETAIN_DAYS = 90;
+            const RETAIN_DAYS = 1;
+            const FAILED_RETAIN_DAYS = 1;
             const MAX_DELETIONS = 200;
-            const cutoff = Date.now() - RETAIN_DAYS * 24 * 60 * 60 * 1000;
+            const DAY_MS = 24 * 60 * 60 * 1000;
+            const cutoff = Date.now() - FAILED_RETAIN_DAYS * DAY_MS;
+            const FAILED_CONCLUSIONS = new Set([
+              'failure', 'cancelled', 'timed_out', 'action_required', 'stale',
+            ]);
+            const UNNEEDED_CONCLUSIONS = new Set(['skipped', 'neutral']);
             // Release/security evidence is kept twice as long.
             const PROTECTED_PATHS = new Set([
               '.github/workflows/build-apks.yml',
@@ -51,9 +64,15 @@ jobs:
               '.github/workflows/deploy-cloudflare-public-api.yml',
             ]);
 
+            // Q3-30: only paginate runs old enough to be deletable
+            // (created before the shortest, failed-run cutoff) instead of
+            // the whole history. Latest-run/latest-success/open-PR
+            // protection below still applies within this set, so a dormant
+            // workflow keeps its newest run; newer runs are never candidates.
+            const createdBefore = new Date(cutoff).toISOString();
             const runs = await github.paginate(
               github.rest.actions.listWorkflowRunsForRepo,
-              { owner, repo, per_page: 100 },
+              { owner, repo, per_page: 100, created: `<${createdBefore}` },
             );
             runs.sort((a, b) =>
               new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
@@ -64,33 +83,63 @@ jobs:
             const openHeadShas = new Set(openPulls.map(pr => pr.head.sha));
             const keep = new Set([context.runId]);
             const latestSuccessByPath = new Map();
+            const latestByPath = new Map();
+            const newestByPathAndSha = new Map();
             for (const run of runs) {
               if (run.status !== 'completed') keep.add(run.id);
               if (run.event === 'pull_request' && openHeadShas.has(run.head_sha)) {
+                keep.add(run.id);
+              }
+              // Runs are newest-first: keep each workflow's latest run as
+              // current-state evidence even when it failed.
+              if (!latestByPath.has(run.path)) {
+                latestByPath.set(run.path, run.id);
                 keep.add(run.id);
               }
               if (run.conclusion === 'success' && !latestSuccessByPath.has(run.path)) {
                 latestSuccessByPath.set(run.path, run.id);
                 keep.add(run.id);
               }
+              const shaKey = `${run.path}@${run.head_sha}`;
+              if (!newestByPathAndSha.has(shaKey)) {
+                newestByPathAndSha.set(shaKey, run.id);
+              }
             }
 
+            // Q2-2: delete oldest-first so the cap cannot starve the
+            // oldest runs forever (keep-set computed newest-first above).
+            const deletionOrder = [...runs].reverse();
             let deleted = 0;
             let kept = 0;
             let failed = 0;
-            for (const run of runs) {
+            const deletedByReason = { old: 0, failed: 0, unneeded: 0 };
+            for (const run of deletionOrder) {
               const created = new Date(run.created_at).getTime();
-              const retainMs = PROTECTED_PATHS.has(run.path)
-                ? RETAIN_DAYS * 2 * 24 * 60 * 60 * 1000
-                : RETAIN_DAYS * 24 * 60 * 60 * 1000;
+              const isProtected = PROTECTED_PATHS.has(run.path);
+              const superseded =
+                newestByPathAndSha.get(`${run.path}@${run.head_sha}`) !== run.id;
+              const closedPullRun = run.event === 'pull_request' &&
+                !openHeadShas.has(run.head_sha);
+              let reason = 'old';
+              let retainDays = RETAIN_DAYS; // success: 1 day even for protected workflows
+              if (FAILED_CONCLUSIONS.has(run.conclusion)) {
+                reason = 'failed';
+                retainDays = isProtected ? FAILED_RETAIN_DAYS * 2 : FAILED_RETAIN_DAYS;
+              } else if (UNNEEDED_CONCLUSIONS.has(run.conclusion) ||
+                         closedPullRun || superseded) {
+                reason = 'unneeded';
+                retainDays = isProtected ? FAILED_RETAIN_DAYS * 2 : FAILED_RETAIN_DAYS;
+              }
               if (keep.has(run.id) || run.status !== 'completed' ||
-                  created > Date.now() - retainMs || deleted >= MAX_DELETIONS) {
+                  created > Date.now() - retainDays * DAY_MS ||
+                  deleted >= MAX_DELETIONS) {
                 kept++;
                 continue;
               }
               if (dryRun) {
-                core.info(`[dry-run] would delete ${run.name} #${run.run_number} (${run.created_at})`);
+                core.info(`[dry-run] would delete ${run.name} #${run.run_number} (${run.created_at}, ${reason}/${run.conclusion})`);
                 deleted++;
+                deletedByReason[reason]++;
                 continue;
               }
               try {
@@ -98,6 +147,7 @@ jobs:
                   owner, repo, run_id: run.id,
                 });
                 deleted++;
+                deletedByReason[reason]++;
               } catch (error) {
                 failed++;
                 core.warning(`Could not delete run id=${run.id}: ${error.message}`);
@@ -107,7 +157,14 @@ jobs:
               .addHeading('Workflow run cleanup')
               .addRaw(
                 `Dry run: ${dryRun}\n` +
-                `Deleted: ${deleted}\nKept: ${kept}\nDelete failures: ${failed}\n` +
-                `Retention: ${RETAIN_DAYS} days (protected workflows ${RETAIN_DAYS * 2})\n`,
+                `Deleted: ${deleted} (old ${deletedByReason.old}, ` +
+                `failed ${deletedByReason.failed}, unneeded ${deletedByReason.unneeded})\n` +
+                `Kept: ${kept}\nDelete failures: ${failed}\n` +
+                `Retention: success ${RETAIN_DAYS} days (protected ${RETAIN_DAYS}), ` +
+                `failed/unneeded ${FAILED_RETAIN_DAYS} days (protected ${FAILED_RETAIN_DAYS * 2})\n`,
               )
               .write();
+            // Q2-2: delete failures are a failed cleanup, not green.
+            if (failed > 0) {
+              core.setFailed(`Workflow run cleanup: ${failed} delete failure(s)`);
+            }

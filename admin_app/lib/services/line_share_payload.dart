@@ -52,11 +52,22 @@ class LineSharePayload {
             '${pair.value}: ${line[pair.key]}',
       ].join('\n');
 
-  bool get hasSecrets => lines.any((line) =>
-      (line['key_id']?.isNotEmpty ?? false) ||
-      (line['key_data']?.isNotEmpty ?? false));
+  // A2-25: one secret definition — keys AND headers.
+  bool get hasSecrets => containsSecrets;
 
-  String _render({required bool includeKeys, bool maskKeys = false}) => [
+  // T3-6: masked preview hides URL host/path and headers too, not
+  // only DRM keys.
+  static String _maskUrl(String? value) {
+    final uri = Uri.tryParse(value ?? '');
+    if (uri == null || uri.host.isEmpty) return 'saved (hidden)';
+    return '${uri.scheme}://${uri.host}/… (hidden)';
+  }
+
+  String _render(
+          {required bool includeKeys,
+          bool includeHeaders = true,
+          bool maskSecrets = false}) =>
+      [
         matchName,
         for (var i = 0; i < lines.length; i++) ...[
           '',
@@ -67,27 +78,28 @@ class LineSharePayload {
             ...lines[i],
             if (!includeKeys) 'key_id': '',
             if (!includeKeys) 'key_data': '',
-            if (maskKeys && (lines[i]['key_id']?.isNotEmpty ?? false))
+            if (!includeHeaders) 'referer': '',
+            if (!includeHeaders) 'origin': '',
+            if (maskSecrets) 'stream_url': _maskUrl(lines[i]['stream_url']),
+            if (maskSecrets && (lines[i]['referer']?.isNotEmpty ?? false))
+              'referer': 'saved (hidden)',
+            if (maskSecrets && (lines[i]['origin']?.isNotEmpty ?? false))
+              'origin': 'saved (hidden)',
+            if (maskSecrets && (lines[i]['key_id']?.isNotEmpty ?? false))
               'key_id': 'saved (hidden)',
-            if (maskKeys && (lines[i]['key_data']?.isNotEmpty ?? false))
+            if (maskSecrets && (lines[i]['key_data']?.isNotEmpty ?? false))
               'key_data': 'saved (hidden)',
           }),
         ],
       ].join('\n');
 
-  String get textWithoutKeys => _render(includeKeys: false);
-  String get maskedText => _render(includeKeys: true, maskKeys: true);
+  /// T3-6: "without keys" also excludes Referer/Origin headers.
+  String get textWithoutKeys =>
+      _render(includeKeys: false, includeHeaders: false);
+  String get maskedText =>
+      _render(includeKeys: true, maskSecrets: true);
 
-  String get text => [
-        matchName,
-        for (var i = 0; i < lines.length; i++) ...[
-          '',
-          '${i + 1}. ${lines[i]['label'] ?? 'Line'}',
-          if (lines[i]['stream_type'] != null)
-            'Type: ${lines[i]['stream_type']!.toUpperCase()}',
-          details(lines[i]),
-        ],
-      ].join('\n');
+  String get text => _render(includeKeys: true);
 
   /// T1: true when any line carries keys/referer/origin. Such payloads
   /// must never travel in a t.me URL (browser history, proxy/server logs,

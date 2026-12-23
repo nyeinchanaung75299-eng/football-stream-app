@@ -1,0 +1,26 @@
+name: Generate Flutter platform tree
+description: >-
+  Q3-28: the one place that runs `flutter create` for the generated
+  (not checked in) platform trees, preserving a real test/widget_test.dart
+  and removing the generated counter test otherwise. Callers then run
+  their configure_*/verify_generated_platform steps unchanged.
+inputs:
+  app-dir:
+    description: App directory relative to the workspace (admin_app/user_app)
+    required: true
+  platforms:
+    description: flutter create --platforms value (android/ios/web)
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Generate ${{ inputs.platforms }} platform tree in ${{ inputs.app-dir }}
+      shell: bash
+      working-directory: ${{ inputs.app-dir }}
+      env:
+        PLATFORMS: ${{ inputs.platforms }}
+      run: |
+        had_widget_test=false
+        if [ -e test/widget_test.dart ]; then had_widget_test=true; fi
+        flutter create --platforms="$PLATFORMS" .
+        if [ "$had_widget_test" = false ]; then rm -f test/widget_test.dart; fi

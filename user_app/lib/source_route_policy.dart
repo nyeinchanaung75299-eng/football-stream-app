@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'error_logging.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'network_endpoints.dart';
@@ -28,6 +29,7 @@ class SourceRoutePolicy {
 
   bool? _seenVpn;
   bool _vpnSeen = false;
+  int _generation = 0; // V2-7: VPN/invalidate supersedes in-flight probe
 
   Future<String> preferred() {
     // V1/V2: VPN state never selects the route. A change only invalidates
@@ -36,20 +38,26 @@ class SourceRoutePolicy {
       if (_vpnSeen) {
         _base = null;
         _until = null;
+        _generation++;
+        _probe = null;
       }
       _vpnSeen = true;
       _seenVpn = VpnRoute.active;
     }
     // A recent successful catalogue/read already proves network reachability.
     final known = _knownPrimary();
-    if (_cloudflare.contains(known) &&
-        (_base != vercelBackupBase ||
-            _until == null ||
-            !_now().isBefore(_until!)))
+    // V3-2: a verified Cloudflare route clears a Vercel pin immediately.
+    if (_cloudflare.contains(known)) {
+      if (_base == vercelBackupBase) { _base = known; _until = null; }
       return Future.value(known!);
-    if (_base != null && _until != null && _now().isBefore(_until!))
+    }
+    if (_base != null && _until != null && _now().isBefore(_until!)) {
       return Future.value(_base!);
-    return _probe ??= _probePrimary().whenComplete(() => _probe = null);
+    }
+    final generation = _generation;
+    return _probe ??= _probePrimary(generation).whenComplete(() {
+      if (generation == _generation) _probe = null;
+    });
   }
 
   // W-22: probe BOTH Cloudflare aliases in parallel before spending
@@ -66,29 +74,39 @@ class SourceRoutePolicy {
           (data['ok'] == true ||
               data['status'] == 'ok' ||
               data['service'] is String);
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('source_route_policy', error, stack);
       return false;
     }
   }
 
-  Future<String> _probePrimary() async {
+  Future<String> _probePrimary(int generation) async {
     final client = _clientFactory();
     var base = vercelBackupBase;
     try {
-      final results = await Future.wait([
-        _probeBase(client, cloudflarePublicBase),
-        _probeBase(client, cloudflarePublicBaseAlt),
-      ]);
-      if (results[0]) {
-        base = cloudflarePublicBase;
-      } else if (results[1]) {
-        base = cloudflarePublicBaseAlt;
+      // V-10: first-success race — a fast alias must not wait for the
+      // other alias's timeout. Loser result is ignored.
+      final completer = Completer<String?>();
+      var remaining = 2;
+      for (final candidate in [cloudflarePublicBase, cloudflarePublicBaseAlt]) {
+        unawaited(_probeBase(client, candidate).then((ok) {
+          if (completer.isCompleted) return;
+          if (ok) {
+            completer.complete(candidate);
+          } else if (--remaining == 0) {
+            completer.complete(null);
+          }
+        }));
       }
+      base = await completer.future ?? vercelBackupBase;
     } finally {
       client.close();
     }
-    _base = base;
-    _until = _now().add(Duration(minutes: base == vercelBackupBase ? 5 : 15));
+    // V2-7: a probe started before a VPN change must not pin the route.
+    if (generation == _generation) {
+      _base = base;
+      _until = _now().add(Duration(minutes: base == vercelBackupBase ? 5 : 15));
+    }
     return base;
   }
 
@@ -97,13 +115,61 @@ class SourceRoutePolicy {
   void invalidate() {
     _base = null;
     _until = null;
+    _generation++;
+    _probe = null;
+  }
+
+  final _cooldownUntil = <String, DateTime>{};
+  bool _inCooldown(String base) {
+    final until = _cooldownUntil[base];
+    return until != null && _now().isBefore(until);
   }
 
   void failed(String base) {
     rememberRouteFailure(base);
+    // V3-2: record failure for BOTH transports; a Vercel failure clears
+    // the Vercel pin so the next tap re-probes Cloudflare first.
+    _cooldownUntil[base] = _now().add(const Duration(minutes: 5));
+    if (base == vercelBackupBase) {
+      if (_base == vercelBackupBase) { _base = null; _until = null; }
+      return;
+    }
     if (!_cloudflare.contains(base)) return;
-    _base = vercelBackupBase;
-    _until = _now().add(const Duration(minutes: 5));
+    final other = base == cloudflarePublicBase
+        ? cloudflarePublicBaseAlt
+        : cloudflarePublicBase;
+    if (!_inCooldown(other)) {
+      // V-10: other Cloudflare alias first, Vercel stays gated.
+      if (_base == base || _base == vercelBackupBase) {
+        _base = other;
+        _until = _now().add(const Duration(minutes: 5));
+      }
+    } else if (!_inCooldown(vercelBackupBase)) {
+      _base = vercelBackupBase;
+      _until = _now().add(const Duration(minutes: 5));
+    } else if (_base == base) { _base = null; _until = null; }
+  }
+
+  /// V3-2: only transport failures justify a second-transport retry.
+  /// Format errors and authoritative 4xx (except 403/429) are returned
+  /// as-is instead of duplicating an expensive extraction POST.
+  static bool isTransportFailure(Object error) {
+    // V2-8: only known transport types justify a fallback extraction;
+    // type/programming errors surface instead of duplicating the POST.
+    if (error is FormatException || error is TypeError) return false;
+    if (error is TimeoutException) return true;
+    if (error is http.ClientException) return true;
+    final match = RegExp(r'HTTP (\d{3})').firstMatch(error.toString());
+    if (match != null) {
+      final status = int.parse(match.group(1)!);
+      return status == 403 || status == 429 || status >= 500;
+    }
+    final text = error.toString().toLowerCase();
+    return text.contains('socket') ||
+        text.contains('connection') ||
+        text.contains('network') ||
+        text.contains('timed out') ||
+        text.contains('timeout');
   }
 
   Future<T> read<T>(Future<T> Function(String base) load) async {
@@ -114,16 +180,42 @@ class SourceRoutePolicy {
       // follows it (V1/V8) instead of guessing from VPN state.
       rememberVerifiedPublicApiBase(base);
       return value;
-    } catch (_) {
+    } catch (error) {
+      if (!isTransportFailure(error)) rethrow;
       failed(base);
-      // One gated attempt on the other transport, whichever failed first.
-      // This keeps no-VPN ClearKey/DASH working via Vercel when Cloudflare
-      // is verified unreachable, without making Vercel the default.
-      final fallback =
-          base == vercelBackupBase ? cloudflarePublicBase : vercelBackupBase;
-      final value = await load(fallback);
-      rememberVerifiedPublicApiBase(fallback);
-      return value;
+      // V-10: Cloudflare primary -> Cloudflare alt -> gated Vercel.
+      // A timeout extraction is not re-run on Vercel (double cost);
+      // the other Cloudflare alias still gets its chance.
+      final known = _knownPrimary();
+      final fallbacks = base == vercelBackupBase
+          ? <String>{
+              if (_cloudflare.contains(known)) known!,
+              cloudflarePublicBase,
+              cloudflarePublicBaseAlt,
+            }.toList()
+          : <String>[
+              base == cloudflarePublicBase
+                  ? cloudflarePublicBaseAlt
+                  : cloudflarePublicBase,
+              if (error is! TimeoutException) vercelBackupBase,
+            ];
+      Object? lastError = error;
+      for (final fallback in fallbacks) {
+        if (_inCooldown(fallback) && fallback != vercelBackupBase) continue;
+        try {
+          final value = await load(fallback);
+          rememberVerifiedPublicApiBase(fallback);
+          return value;
+        } catch (error) {
+          lastError = error;
+          if (!isTransportFailure(error)) rethrow;
+          failed(fallback);
+          if (error is TimeoutException && fallback != vercelBackupBase) {
+            break; // do not spend Vercel re-running a timed-out extraction
+          }
+        }
+      }
+      throw lastError ?? StateError('no route attempted');
     }
   }
 }

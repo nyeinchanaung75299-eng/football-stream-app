@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../services/error_logging.dart';
 
 import '../services/admin_identity.dart';
 import 'admin_feedback.dart';
@@ -6,6 +7,12 @@ import 'package:flutter/material.dart';
 
 class FormExitHandle extends ValueNotifier<bool> {
   FormExitHandle() : super(false);
+
+  void Function()? _resetBaseline;
+
+  /// A2-38: after async population or a successful save/clear, the
+  /// current controller text becomes the clean baseline.
+  void resetBaseline() => _resetBaseline?.call();
   void savedPop(BuildContext context, [Object? result]) {
     value = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -58,7 +65,8 @@ class _UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
   String? user() {
     try {
       return AdminIdentity.userId;
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('unsaved changes guard', error, stack);
       return null;
     }
   }
@@ -72,21 +80,28 @@ class _UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
       c.addListener(changed);
     }
     widget.handle?.addListener(changed);
+    widget.handle?._resetBaseline = _resetBaseline;
   }
 
-  Timer? _debounce;
+  void _resetBaseline() {
+    for (final c in widget.controllers) {
+      original[c] = c.text;
+    }
+    _lastDirty = null;
+    changed();
+  }
+
   bool? _lastDirty;
   void changed() {
-    // Debounce keystrokes; rebuild only when dirty state flips (A-64).
-    _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 250), () {
-      if (!mounted) return;
-      final now = dirty || (widget.handle?.value ?? false);
-      if (now != _lastDirty) {
-        _lastDirty = now;
-        setState(() {});
-      }
-    });
+    // Rebuild only when dirty state flips (A-64), but do it synchronously:
+    // PopScope.canPop is read from the last build, so deferring the flip
+    // would let Back pop silently right after an edit.
+    if (!mounted) return;
+    final now = dirty || (widget.handle?.value ?? false);
+    if (now != _lastDirty) {
+      _lastDirty = now;
+      setState(() {});
+    }
   }
 
   @override
@@ -103,7 +118,11 @@ class _UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
     }
     if (oldWidget.handle != widget.handle) {
       oldWidget.handle?.removeListener(changed);
+      if (oldWidget.handle?._resetBaseline == _resetBaseline) {
+        oldWidget.handle?._resetBaseline = null;
+      }
       widget.handle?.addListener(changed);
+      widget.handle?._resetBaseline = _resetBaseline;
     }
   }
 
@@ -112,9 +131,11 @@ class _UnsavedChangesGuardState extends State<UnsavedChangesGuard> {
       widget.controllers.any((c) => c.text != original[c]);
   @override
   void dispose() {
-    _debounce?.cancel();
     for (final c in widget.controllers) c.removeListener(changed);
     widget.handle?.removeListener(changed);
+    if (widget.handle?._resetBaseline == _resetBaseline) {
+      widget.handle?._resetBaseline = null;
+    }
     super.dispose();
   }
 

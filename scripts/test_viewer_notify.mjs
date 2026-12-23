@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 
@@ -9,6 +9,7 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
   const requestId = 'dfaeba78-2057-433e-81b4-acfaf64b26d2';
   let handler, auth = false, configured = false, fetches = 0;
   let existing = true, sent;
+  const leases = new Set();
   globalThis.Deno = {
     env: { get: (key) => key !== 'NCA_FCM_SERVICE_ACCOUNT_JSON' ? 'test-env'
         : configured ? JSON.stringify({
@@ -22,11 +23,16 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
         return { abortSignal: async () => ({ data: auth ? actor : null, error: null }) };
       } }
     : {
-      rpc: (action) => {
-        // B2-28 maintenance leases: always grant in the fixture.
-        const result = ['claim_maintenance_lease', 'release_maintenance_lease'].includes(action)
-          ? { data: true, error: null }
-          : (assert.equal(action, 'viewer_push_audience'),
+      rpc: (action, args) => {
+        // Maintenance leases behave like the DB: a held name cannot be
+        // claimed again until released (content-dedupe regression).
+        const leaseResult = action === 'claim_maintenance_lease'
+          ? (leases.has(args.p_name) ? { data: false, error: null }
+             : (leases.add(args.p_name), { data: true, error: null }))
+          : action === 'release_maintenance_lease'
+            ? (leases.delete(args.p_name), { data: true, error: null }) : null;
+        const result = leaseResult ??
+          (assert.equal(action, 'viewer_push_audience'),
              { data: { count: 1, test_token: 'device-token' }, error: null });
         return {
           abortSignal: async () => result,
@@ -40,7 +46,7 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
           select: () => query,
           eq: (key, value) => { filters.push([key, value]); return query; },
           maybeSingle: async () => {
-            assert.deepEqual(filters, [['id', requestId]]);
+            assert.equal(filters[0][0], 'id'); assert.match(filters[0][1], /^[0-9a-f-]{36}$/);
             return { data: existing
               ? { state: 'accepted', actor_id: actor, created_at: new Date().toISOString() }
               : null, error: null };
@@ -68,7 +74,7 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
     return Response.json({ name: 'fixture-message' });
   };
   try {
-    const shared = ['limited_body.mjs', 'admin_firebase_identity.mjs', 'admin_session.mjs']
+    const shared = ['limited_body.mjs', 'admin_firebase_identity.mjs', 'admin_session.mjs', 'rate_limit.mjs']
       .map(name => readFileSync(new URL('../supabase/functions/_shared/' + name, import.meta.url), 'utf8')
         .replace(/^import .+\r?\n/gm, '')
         .replace(/^export \{[^}]*\};?\r?\n/gm, '')
@@ -104,10 +110,10 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
     assert.equal(fetches, 0);
 
     existing = false;
-    assert.equal((await handler(request({ imageUrl: 'http://example.invalid/logo.png' }))).status, 400);
+    assert.equal((await handler(request({ imageUrl: 'http://cdn.example.org/logo.png' }))).status, 400);
     assert.equal(fetches, 0);
 
-    const imageUrl = 'https://example.invalid/logo.png';
+    const imageUrl = 'https://cdn.example.org/logo.png';
     assert.equal((await handler(request({
       imageUrl, testInstallation: 'f6648497-0116-4078-8106-b8592ce8d781',
     }))).status, 200);
@@ -115,14 +121,58 @@ test('Viewer notifications verify Admins and only dispatch valid, new campaigns'
     assert.deepEqual(sent.notification, { title: 'NCA', body: 'Test', image: imageUrl });
     assert.equal(sent.android.notification.channel_id, 'nca_viewer_announcements');
     assert.equal(sent.android.notification.icon, 'nca_icon');
+    assert.equal(sent.android.notification.tag, requestId);
+    assert.equal(sent.android.ttl, '3600s');
+    assert.equal(sent.android.collapse_key, undefined);
     assert.equal(sent.data.destination, 'home');
+
+    const preview = await handler(request({ action: 'preview_audience' }));
+    assert.equal(preview.status, 200);
+    const previewBody = await preview.json();
+    assert.equal(previewBody.count, 1);
+    assert.match(previewBody.yangon_time, /^\d{2}:\d{2}$/);
+    assert.equal(typeof previewBody.quiet_hours_yangon, 'boolean');
 
     assert.equal((await handler(request())).status, 200);
     assert.equal(sent.topic, 'nca_viewers');
     assert.deepEqual(sent.notification, { title: 'NCA', body: 'Test' });
+    assert.equal(sent.android.ttl, '14400s');
+    assert.equal(sent.android.collapse_key, 'nca_announcements_home');
+
+    // Same announcement under a fresh campaign ID (reinstall/second
+    // admin) is a content duplicate, not a second broadcast.
+    const fetchesBefore = fetches;
+    const duplicate = await handler(request({
+      id: '1a2b3c4d-5e6f-47a8-89ab-cdef01234567',
+      title: '  nca ', body: 'test',
+    }));
+    assert.equal(duplicate.status, 409);
+    assert.equal((await duplicate.json()).content_duplicate, true);
+    assert.equal(fetches, fetchesBefore, 'duplicate must not reach FCM');
   } finally {
     globalThis.Deno = originalDeno;
     globalThis.fetch = originalFetch;
     delete globalThis.__ncaNotificationTestClient;
+  }
+});
+
+test('every Admin gateway function is allowlisted on Cloudflare and Vercel', () => {
+  // Regression: viewer-notify/auto-match-channels were invoked through
+  // FunctionGateway but missing from both gateway allowlists, so the
+  // audience preview (and sends) always failed before reaching Supabase.
+  const root = new URL('../', import.meta.url);
+  const dart = readdirSync(new URL('admin_app/lib/', root), { recursive: true })
+    .filter((name) => String(name).endsWith('.dart'))
+    .map((name) => readFileSync(new URL('admin_app/lib/' + name, root), 'utf8'))
+    .join('\n');
+  const invoked = [...dart.matchAll(/FunctionGateway\.invoke\(\s*'([^']+)'/g)]
+    .map((match) => match[1]);
+  assert.ok(invoked.includes('viewer-notify'));
+  const worker = readFileSync(new URL('cloudflare/public-api/src/index.js', root), 'utf8');
+  const relay = readFileSync(new URL('vercel/network-backup/api/proxy.js', root), 'utf8') +
+    readFileSync(new URL('vercel/network-backup/api/_relay_helpers.js', root), 'utf8');
+  for (const name of new Set(invoked)) {
+    assert.ok(worker.includes(name), `Cloudflare gateway missing ${name}`);
+    assert.ok(relay.includes(name), `Vercel relay missing ${name}`);
   }
 });

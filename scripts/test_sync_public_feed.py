@@ -3,14 +3,13 @@ import importlib.util
 import io
 import json
 import os
-from pathlib import Path
 import runpy
 import sys
 import tempfile
 import unittest
 import urllib.request
+from pathlib import Path
 from unittest.mock import patch
-
 
 SCRIPT = Path(__file__).with_name("sync_public_feed.py")
 ENV = {"SUPABASE_URL": "https://fixture.supabase.co", "SUPABASE_PUBLISHABLE_KEY": "fixture"}
@@ -53,12 +52,12 @@ class PublicFeedDiagnosticsTests(unittest.TestCase):
             out.write_text("[]")
             replies = [
                 response([{"id": "football"}]),
-                response([]),
                 response({"ok": True, "count": 1, "truncated": False, "lines": [{
                     "match_id": "football",
                     "stream_url": "https://stream.invalid/test.mpd",
                     "key_data": "fixture-value",
                 }]}),
+                response([]),
                 response([]),
             ]
             with self.assertRaisesRegex(SystemExit, "contains private fields"):
@@ -69,7 +68,7 @@ class PublicFeedDiagnosticsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "matches.json"
             out.write_text('[{"id":"previous"}]')
-            replies = [response([]), response([])] + [TimeoutError("fixture-detail")] * 3
+            replies = [response([])] + [TimeoutError("fixture-detail")] * 3
             with self.assertRaisesRegex(SystemExit, r"public-feed-lines timed out"):
                 run_script(out, replies)
             self.assertEqual(out.read_text(), '[{"id":"previous"}]')
@@ -80,8 +79,8 @@ class PublicFeedDiagnosticsTests(unittest.TestCase):
             line = {"match_id": "football", "stream_url": "https://stream.invalid/test.m3u8"}
             replies = [
                 response([{"id": "football", "kickoff_at": "2026-12-18T15:00:00Z"}]),
-                response([{"match_id": "football", "stream_count": 2}]),
                 response({"ok": True, "count": 1, "truncated": False, "lines": [line]}),
+                response([{"match_id": "football", "stream_count": 2}]),
                 response([{"id": "combat"}]),
             ]
             with contextlib.redirect_stdout(io.StringIO()):

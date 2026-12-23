@@ -42,7 +42,7 @@ affected and the cause is not yet clear. Never force-push `feed` or
 - Do **not** replace a published APK with an older versionCode: the
   signing gate blocks non-increasing publishes and installed apps will
   not downgrade. Publish a fixed build with a higher versionCode
-  (`40000 + GITHUB_RUN_NUMBER` keeps increasing). If a bad manifest was
+  (`42000 + GITHUB_RUN_NUMBER` keeps increasing). If a bad manifest was
   published without a matching APK, restore the previous
   `latest.json`/`admin-latest.json` (+ `.sig`) from feed history in a
   new commit.

@@ -1,18 +1,25 @@
 import 'dart:async';
+import '../error_logging.dart';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../viewer_language.dart';
+import '../network_endpoints.dart';
+import '../viewer_helpers.dart';
+import '../viewer_preferences.dart';
+import '../viewer_connectivity.dart';
+import '../widgets/viewer_settings_section.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../analytics_service.dart';
 import '../native_playback_progress.dart';
-import '../playback_routes.dart';
 import '../widgets/player_server_rail.dart';
 import '../widgets/compact_stream_line_title.dart';
 import '../widgets/ios_compact_player_controls.dart';
@@ -53,6 +60,8 @@ class IOSPlayerPage extends StatefulWidget {
     required this.title,
     required this.matchId,
     this.watchTappedAtMs,
+    this.startPositionSeconds = 0,
+    this.scoreLabel,
     this.sourceUpdates,
     this.onClosed,
   });
@@ -62,6 +71,8 @@ class IOSPlayerPage extends StatefulWidget {
   final String title;
   final String matchId;
   final int? watchTappedAtMs;
+  final int startPositionSeconds;
+  final String? scoreLabel;
   final ValueListenable<int>? sourceUpdates;
   final VoidCallback? onClosed;
 
@@ -80,18 +91,24 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
   // License JWK key (hex) by license URL, for this player session
   // only. Never persisted and never logged.
   final Map<String, String> _licenseKeyCache = {};
+  final Map<int, int> _routeStage = {};
+  String? _pendingRouteUrl(int index) {
+    final stage = _routeStage[index] ?? 0;
+    final field = stage == 0 ? 'routeFallbackUrl' : 'routeFallback2Url';
+    final value = (widget.sources[index][field] ?? '').toString().trim();
+    return value.isEmpty ? null : value;
+  }
+
   bool _hasPendingRoute(int index) {
-    if (_routeOverrides.containsKey(index)) return false;
-    final uri = Uri.tryParse(
-        (widget.sources[index]['routeFallbackUrl'] ?? '').toString());
+    final uri = Uri.tryParse(_pendingRouteUrl(index) ?? '');
     return uri != null &&
         uri.scheme == 'https' &&
         const {
           'football-api.nyeinchanaung.us.ci',
           'football-api.nyeinchanaung.ccwu.cc',
           'football-public-api.nyeinchanaung75299-eng.workers.dev',
-          'nca25-live-relay.vercel.app',
-          'nca-network-backup-test.vercel.app',
+          vercelBackupHost,
+          legacyVercelHost,
         }.contains(uri.host);
   }
 
@@ -121,6 +138,12 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
   String? _switchMessage;
   Timer? _switchTimer;
   bool _showResumePrompt = false;
+  bool _controlsLocked = false; // F1#34
+  bool _audioOnly = false; // F1#36
+  Timer? _sleepTimer; // B1#15
+  Timer? _positionSaveTimer; // F1#32
+  bool _seekedToStart = false;
+  double _dimAlpha = 0; // F1#33 brightness swipe overlay
 
   void _announce(String message) {
     if (!mounted) return;
@@ -144,7 +167,9 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       : 'Zoom';
   bool get _portraitChannel =>
       widget.sources.isNotEmpty &&
-      widget.sources.first['portraitStart'] == true;
+      widget.sources[widget.selectedIndex
+                  .clamp(0, widget.sources.length - 1)]['portraitStart'] ==
+              true;
   NativePlaybackProgress? _progress;
   final Stopwatch _attemptClock = Stopwatch();
   Duration? _bufferStartedAt;
@@ -153,10 +178,11 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
   @override
   void initState() {
     super.initState();
-    if (_portraitChannel)
+    if (_portraitChannel) {
       unawaited(
         SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]),
       );
+    }
     WidgetsBinding.instance.addObserver(this);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
@@ -190,10 +216,26 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
           'playback first frame',
           properties: {..._eventProperties(), 'tap_to_first_frame_ms': elapsed},
         ));
-      }).catchError((Object _) {}));
+      }).catchError((Object e, StackTrace s) { logCaughtError('first frame analytics', e, s); }));
     }
 
 
+    // F1#35 remembered aspect for this match/channel.
+    final savedAspect =
+        ViewerPreferences.instance.channelAspect[widget.matchId];
+    if (savedAspect == 'fill') _fitMode = BoxFit.fill;
+    if (savedAspect == 'zoom') _fitMode = BoxFit.cover;
+    // B1#15 sleep timer from settings.
+    _armSleepTimer();
+    // F1#32 save highlight position periodically (local only).
+    _positionSaveTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      _persistHighlightPosition();
+      // F3#59 session data estimate while playing.
+      if (_playing) {
+        ViewerPreferences.instance.addSessionDataMb(estimateDataMb(
+            seconds: 10, height: _player.state.height ?? 0));
+      }
+    });
     _listenToPlayer();
     if (widget.sources.isEmpty) {
       // V20: terminal error instead of an opening overlay forever.
@@ -202,6 +244,45 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     } else {
       unawaited(_openLine(_selectedIndex, userSelected: true));
     }
+  }
+
+  /// V-24 (partial remainder): persist the highlight resume position,
+  /// clearing it on completion so a finished highlight does not prompt
+  /// to resume at the end next time.
+  void _persistHighlightPosition() {
+    if (widget.matchId.isEmpty || widget.sources.isEmpty) return;
+    final isHighlight = widget.sources[
+            _selectedIndex.clamp(0, widget.sources.length - 1)]['viewerTab'] ==
+        'hl';
+    if (!isHighlight) return;
+    final position = _player.state.position.inSeconds;
+    final resume = highlightResumeSeconds(
+      positionSeconds: position,
+      durationSeconds: _player.state.duration.inSeconds,
+    );
+    if (resume != null) {
+      unawaited(ViewerPreferences.instance
+          .saveHighlightPosition(widget.matchId, resume));
+    } else if (position >= 10) {
+      unawaited(
+          ViewerPreferences.instance.clearHighlightPosition(widget.matchId));
+    }
+  }
+
+  void _armSleepTimer() {
+    // V2-22: interaction resets the sleep timer.
+    _sleepTimer?.cancel();
+    final sleepMinutes = ViewerPreferences.instance.sleepTimerMinutes;
+    if (sleepMinutes <= 0) return;
+    _sleepTimer = Timer(Duration(minutes: sleepMinutes), () {
+      if (!_disposed) {
+        _userPaused = true;
+        unawaited(_player.pause());
+        _announce(ViewerLanguageController.instance.choice == 'my'
+            ? 'Sleep timer: playback paused. (အိပ်ချိန် timer ကြောင့် ရပ်ထားသည်)'
+            : 'Sleep timer: playback paused.');
+      }
+    });
   }
 
   void _onSourcesUpdated() {
@@ -223,6 +304,21 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
         }
         if (value) {
           unawaited(_player.setRate(_userPlaybackRate));
+          if (!_seekedToStart && widget.startPositionSeconds > 0) {
+            _seekedToStart = true;
+            // V2-23: only initial finite content, never live/line switch.
+            final source = widget.sources[_selectedIndex];
+            final finite = source['viewerTab'] == 'hl' ||
+                _sourceType(source) == 'mp4';
+            final duration = _player.state.duration;
+            if (finite &&
+                _selectedIndex == widget.selectedIndex &&
+                (duration == Duration.zero ||
+                    duration.inSeconds > widget.startPositionSeconds)) {
+              unawaited(_player
+                  .seek(Duration(seconds: widget.startPositionSeconds)));
+            }
+          }
         }
         if (mounted) {
           setState(() => _playing = value);
@@ -282,8 +378,9 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
 
     _subscriptions.add(
       _player.stream.error.listen((_) {
-        if (_disposed || !_acceptProgress || !_foreground || _userPaused)
+        if (_disposed || !_acceptProgress || !_foreground || _userPaused) {
           return;
+        }
         // libmpv may report recoverable network details while its cache is
         // refilling. Give an already-playing line a brief recovery window.
         if (_progress?.started == true) {
@@ -447,12 +544,20 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
 
   Map<String, String> _headersFor(Map<String, dynamic> source) {
     final headers = <String, String>{};
+    // V3-31: sanitise every header (CRLF/length), not only User-Agent.
+    bool safeHeader(String value) =>
+        value.isNotEmpty &&
+        value.length <= 2048 &&
+        !value.contains('\r') &&
+        !value.contains('\n');
     final referer = (source['referer'] ?? '').toString().trim();
     final origin = (source['origin'] ?? '').toString().trim();
-    if (referer.startsWith('http://') || referer.startsWith('https://')) {
+    if (safeHeader(referer) &&
+        (referer.startsWith('http://') || referer.startsWith('https://'))) {
       headers['Referer'] = referer;
     }
-    if (origin.startsWith('http://') || origin.startsWith('https://')) {
+    if (safeHeader(origin) &&
+        (origin.startsWith('http://') || origin.startsWith('https://'))) {
       headers['Origin'] = origin;
     }
     final userAgent = (source['userAgent'] ?? '').toString().trim();
@@ -489,8 +594,8 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
           'football-api.nyeinchanaung.us.ci',
           'football-api.nyeinchanaung.ccwu.cc',
           'football-public-api.nyeinchanaung75299-eng.workers.dev',
-          'nca25-live-relay.vercel.app',
-          'nca-network-backup-test.vercel.app',
+          vercelBackupHost,
+          legacyVercelHost,
         }.contains(uri.host) ||
         uri.pathSegments.length != 3 ||
         uri.pathSegments[0] != 'p' ||
@@ -507,8 +612,9 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       if (response.statusCode != 200) return '';
       final decoded = jsonDecode(response.body);
       final keys = decoded is Map ? decoded['keys'] : null;
-      if (keys is! List || keys.isEmpty || keys.first is! Map) return '';
-      final jwk = Map<String, dynamic>.from(keys.first as Map);
+      if (keys is! List || keys.isEmpty) return '';
+      final candidates = keys.whereType<Map>().toList();
+      if (candidates.isEmpty) return '';
       String hexOf(Object? value) {
         var encoded = (value ?? '').toString().trim();
         if (encoded.isEmpty) return '';
@@ -523,18 +629,21 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
             .join();
       }
 
-      final key = hexOf(jwk['k']);
-      if (key.isEmpty) return '';
-      // Refuse a license whose key id does not match the line's
-      // advertised key id (when that id is a plain 16-byte hex value).
+      // V2-21: select the JWK whose kid matches the advertised key id.
       final advertisedKid =
           decodeIosCencKey(source['keyId'] ?? source['key_id']);
-      final licenseKid = hexOf(jwk['kid']);
-      if (advertisedKid.length == 32 &&
-          licenseKid.isNotEmpty &&
-          licenseKid != advertisedKid) {
-        return '';
+      Map<String, dynamic>? chosen;
+      for (final candidate in candidates) {
+        final map = Map<String, dynamic>.from(candidate);
+        if (advertisedKid.length != 32 ||
+            hexOf(map['kid']) == advertisedKid) {
+          chosen = map;
+          break;
+        }
       }
+      if (chosen == null) return '';
+      final key = hexOf(chosen['k']);
+      if (key.isEmpty) return '';
       _licenseKeyCache[rawUrl] = key;
       return key;
     } catch (error) {
@@ -553,7 +662,8 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       await _player.handle;
       final platform = _player.platform;
       return platform is mk.NativePlayer ? platform : null;
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('ios_player_page', error, stack);
       return null;
     }
   }
@@ -597,7 +707,14 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       if (!await property('demuxer-lavf-format', 'hls')) return false;
       // Prefer a stable live rendition over immediately pulling the heaviest
       // variant through a VPN. Users can still choose another server/line.
-      if (!await property('hls-bitrate', '3000000')) return false;
+      // Data-saver default caps HLS near 1.2 Mbps; otherwise 3 Mbps.
+      final lowData = ViewerPreferences.instance.dataSaver ||
+          (ViewerPreferences.instance.wifiOnlyHd &&
+              viewerConnectivityCached().metered);
+      if (!await property(
+          'hls-bitrate', lowData ? '1200000' : '3000000')) {
+        return false;
+      }
     } else if (type == 'dash') {
       if (!await property('demuxer-lavf-format', 'dash')) return false;
       final key = await _cencKeyForSource(source);
@@ -605,10 +722,13 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       if (key.isNotEmpty) {
         // This key is the already-authorized per-line key supplied by Admin.
         // FFmpeg's DASH demuxer consumes it locally; it is never logged.
-        if (!await property('demuxer-lavf-o', 'cenc_decryption_key=$key'))
+        if (!await property('demuxer-lavf-o', 'cenc_decryption_key=$key')) {
           return false;
+        }
       }
     }
+    // V-15: audio-only disables the video track (real data saving).
+    if (!await property('vid', _audioOnly ? 'no' : 'auto')) return false;
     // V20: preserve the user's chosen rate across lines.
     await _player.setRate(_userPlaybackRate);
     return current();
@@ -628,8 +748,14 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     _acceptProgress = false;
     _sawPlayingInAttempt = false;
     _userPaused = false;
+    // Faster watchdog when another line can take over; a lone line keeps
+    // the patient timeout for slow Myanmar networks.
+    final hasAlternative =
+        _hasPendingRoute(index) || widget.sources.length > 1;
     _progress = NativePlaybackProgress(
-      startupTimeout: Duration(seconds: _hasPendingRoute(index) ? 8 : 20),
+      startupTimeout: Duration(
+          seconds: _hasPendingRoute(index) ? 8 : hasAlternative ? 14 : 20),
+      stallTimeout: Duration(seconds: hasAlternative ? 15 : 25),
     );
     _attemptClock
       ..reset()
@@ -639,7 +765,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     _syncProgressSuspension();
     // Arm before stop/configuration/open: any of those native awaits can hang.
     // playing=true only means mpv is unpaused, not that a frame has arrived.
-    _progressTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+    _progressTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
       if (_disposed || token != _playbackToken) return;
       final reason = _progress?.timeoutReason(_attemptClock.elapsed);
       if (reason != null) unawaited(_recoverOrFallback(reason));
@@ -697,7 +823,8 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       _acceptProgress = true;
       await _player.open(media, play: true);
       if (_disposed || token != _playbackToken) return;
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('ios_player_page', error, stack);
       if (!_disposed && token == _playbackToken) {
         await _recoverOrFallback('playback_error');
       }
@@ -709,18 +836,21 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
         widget.sources.isEmpty ||
         !_foreground ||
         _userPaused ||
-        _recoveryRequestedFor == _playbackToken)
+        _recoveryRequestedFor == _playbackToken) {
       return;
+    }
     // Claim this generation synchronously. A delayed error and watchdog cannot
     // both switch lines, and a stuck old open cannot disable the new deadline.
     _recoveryRequestedFor = _playbackToken;
 
     if (_hasPendingRoute(_selectedIndex)) {
-      _routeOverrides[_selectedIndex] = widget
-          .sources[_selectedIndex]['routeFallbackUrl']
-          .toString();
-      final fallbackLicense = (widget
-                  .sources[_selectedIndex]['routeFallbackLicenseUrl'] ??
+      final stage = _routeStage[_selectedIndex] ?? 0;
+      _routeStage[_selectedIndex] = stage + 1;
+      _routeOverrides[_selectedIndex] = _pendingRouteUrl(_selectedIndex)!;
+      final fallbackLicense = (widget.sources[_selectedIndex][
+                  stage == 0
+                      ? 'routeFallbackLicenseUrl'
+                      : 'routeFallback2LicenseUrl'] ??
               '')
           .toString()
           .trim();
@@ -735,7 +865,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
           'playback route fallback',
           properties: {
             'route': Uri.tryParse(_routeOverrides[_selectedIndex] ?? '')?.host ==
-                    'nca25-live-relay.vercel.app'
+                    vercelBackupHost
                 ? 'vercel'
                 : 'cloudflare',
           },
@@ -771,8 +901,10 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
   // original preference order (failed lines are already excluded).
   int _fallbackRank(int index) {
     final type = _sourceType(widget.sources[index]);
+    // V3-31: HLS first on fallback (portable + adaptive on metered links).
     return switch (type) {
-      'hls' || 'dash' || 'mp4' || 'auto' => 0,
+      'hls' => 0,
+      'dash' || 'mp4' || 'auto' => 1,
       'flv' => 9,
       _ => 6,
     };
@@ -793,8 +925,13 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       ..sort((a, b) {
         final rank = _fallbackRank(a).compareTo(_fallbackRank(b));
         if (rank != 0) return rank;
-        final resolution =
-            _resolutionHeight(b).compareTo(_resolutionHeight(a));
+        // Prefer a mid resolution (~720p) over the heaviest line.
+        int distance(int i) {
+          final h = _resolutionHeight(i);
+          return h == 0 ? 360 : (h - 720).abs();
+        }
+
+        final resolution = distance(a).compareTo(distance(b));
         return resolution != 0 ? resolution : a.compareTo(b);
       });
 
@@ -848,7 +985,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
   }
 
   Future<void> _pickLine() async {
-    final visible = visiblePlaybackIndices(widget.sources);
+    final visible = List<int>.generate(widget.sources.length, (i) => i);
     if (!mounted || visible.isEmpty) return;
     final colors = Theme.of(context).colorScheme;
     final picked = await showModalBottomSheet<int>(
@@ -912,10 +1049,88 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
     await _openLine(picked, userSelected: true);
   }
 
+  Future<void> _playerMenuAction(String action) async {
+    if (action == 'share_tv' || action == 'external') {
+      if (widget.sources.isEmpty) return;
+      final source = widget.sources[_selectedIndex];
+      // V-34: current playable route; protected/header/license lines
+      // are not shared raw to other apps.
+      final url = (_routeOverrides[_selectedIndex] ??
+              source['url'] ??
+              source['stream_url'] ??
+              '')
+          .toString()
+          .trim();
+      final uri = Uri.tryParse(url);
+      // V-34 (partial remainder): also user-agent/key/token-query lines.
+      final protected = isProtectedShareLine(source, url);
+      if (uri == null || uri.scheme != 'https' || protected) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(viewerText(context,
+                'This protected line cannot be shared or opened in another app.',
+                'ဒီ protected line ကို share / အခြား app တွင် ဖွင့်မရပါ။')),
+          ));
+        }
+        return;
+      }
+      if (action == 'share_tv') {
+        await SharePlus.instance.share(ShareParams(
+            text: url, title: widget.title, subject: widget.title));
+      } else {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+      }
+      return;
+    }
+    // F1#42 audio/subtitle track picker from the stream itself.
+    final tracks = _player.state.tracks;
+    if (!mounted) return;
+    if (action == 'audio') {
+      final picked = await showModalBottomSheet<mk.AudioTrack>(
+        context: context,
+        showDragHandle: true,
+        builder: (sheet) => ListView(shrinkWrap: true, children: [
+          for (final track in tracks.audio)
+            ListTile(
+              minTileHeight: 48,
+              title: Text(track.title ?? track.language ?? track.id),
+              onTap: () => Navigator.pop(sheet, track),
+            ),
+          if (tracks.audio.isEmpty)
+            ListTile(
+                title: Text(viewerText(
+                    sheet, 'No audio tracks', 'အသံ track မရှိပါ'))),
+        ]),
+      );
+      if (picked != null) await _player.setAudioTrack(picked);
+    } else if (action == 'subtitle') {
+      final picked = await showModalBottomSheet<mk.SubtitleTrack>(
+        context: context,
+        showDragHandle: true,
+        builder: (sheet) => ListView(shrinkWrap: true, children: [
+          for (final track in tracks.subtitle)
+            ListTile(
+              minTileHeight: 48,
+              title: Text(track.title ?? track.language ?? track.id),
+              onTap: () => Navigator.pop(sheet, track),
+            ),
+          if (tracks.subtitle.isEmpty)
+            ListTile(
+                title: Text(viewerText(
+                    sheet, 'No subtitles', 'စာတန်းထိုး မရှိပါ'))),
+        ]),
+      );
+      if (picked != null) await _player.setSubtitleTrack(picked);
+    }
+  }
+
   @override
   void dispose() {
     _controlsTimer?.cancel();
     _switchTimer?.cancel();
+    _sleepTimer?.cancel();
+    _positionSaveTimer?.cancel();
+    _persistHighlightPosition();
     // Restore the pre-player policy (the app itself has no orientation
     // lock, including after a portrait-only channel).
     unawaited(
@@ -960,41 +1175,136 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
       appBar: !showChrome
           ? null
           : AppBar(
-        toolbarHeight: 48,
-        backgroundColor: const Color(0xFF15151E),
+        toolbarHeight: 40,
+        leadingWidth: 40,
+        leading: IconButton(
+          tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+          icon: const Icon(Icons.arrow_back_rounded, size: 19),
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+          onPressed: () => Navigator.of(context).maybePop(),
+        ),
+        backgroundColor: const Color(0xFF0B1114),
         foregroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
         titleSpacing: 0,
         title: Text(
           widget.title,
-          maxLines: 2,
+          maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(
             color: Colors.white,
-            fontSize: 12,
+            fontSize: 12.5,
             height: 1.2,
             fontWeight: FontWeight.w700,
           ),
         ),
         actions: [
           TextButton(
-            onPressed: () => setState(() {
-              _fitMode = _fitMode == BoxFit.contain
-                  ? BoxFit.fill
-                  : _fitMode == BoxFit.fill
-                  ? BoxFit.cover
-                  : BoxFit.contain;
-            }),
+            style: TextButton.styleFrom(
+              minimumSize: const Size(36, 36),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: () {
+              setState(() {
+                _fitMode = _fitMode == BoxFit.contain
+                    ? BoxFit.fill
+                    : _fitMode == BoxFit.fill
+                    ? BoxFit.cover
+                    : BoxFit.contain;
+              });
+              unawaited(ViewerPreferences.instance.saveChannelAspect(
+                  widget.matchId,
+                  _fitMode == BoxFit.contain ? 'fit' : _fitMode == BoxFit.fill ? 'fill' : 'zoom'));
+            },
             child: Text(
               _fitLabel,
               style: const TextStyle(color: Colors.white, fontSize: 12),
             ),
           ),
           IconButton(
+            tooltip: viewerText(context, 'Lock controls', 'Controls lock'),
+            icon: Icon(_controlsLocked
+                ? Icons.lock_rounded
+                : Icons.lock_open_rounded, size: 18),
+            padding: EdgeInsets.zero,
+            style: IconButton.styleFrom(
+                minimumSize: const Size(36, 36),
+                padding: EdgeInsets.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            onPressed: () =>
+                setState(() => _controlsLocked = !_controlsLocked),
+          ),
+          IconButton(
+            tooltip: viewerText(context, 'Audio only', 'အသံသာ'),
+            icon: Icon(_audioOnly
+                ? Icons.headphones_rounded
+                : Icons.headphones_outlined, size: 18),
+            padding: EdgeInsets.zero,
+            style: IconButton.styleFrom(
+                minimumSize: const Size(36, 36),
+                padding: EdgeInsets.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            onPressed: () async {
+              setState(() => _audioOnly = !_audioOnly);
+              final native = await _nativePlayer();
+              await native?.setProperty('vid', _audioOnly ? 'no' : 'auto');
+            },
+          ),
+          IconButton(
+            tooltip: viewerText(context, 'Report line', 'Line တိုင်ကြားရန်'),
+            icon: const Icon(Icons.flag_outlined, size: 18),
+            padding: EdgeInsets.zero,
+            style: IconButton.styleFrom(
+                minimumSize: const Size(36, 36),
+                padding: EdgeInsets.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            onPressed: () => showReportBrokenLine(context,
+                matchId: widget.matchId,
+                lineId: widget.sources.isEmpty
+                    ? null
+                    : widget.sources[_selectedIndex]['id']?.toString()),
+          ),
+          PopupMenuButton<String>(
+            tooltip: viewerText(context, 'Audio / subtitles / external',
+                'အသံ / စာတန်း / အပြင် player'),
+            icon: const Icon(Icons.more_vert_rounded, size: 18),
+            padding: EdgeInsets.zero,
+            onSelected: _playerMenuAction,
+            itemBuilder: (menuContext) => [
+              PopupMenuItem(
+                  value: 'audio',
+                  child: Text(viewerText(
+                      menuContext, 'Audio track', 'အသံ track'))),
+              PopupMenuItem(
+                  value: 'subtitle',
+                  child: Text(viewerText(
+                      menuContext, 'Subtitles', 'စာတန်းထိုး'))),
+              PopupMenuItem(
+                  value: 'share_tv',
+                  child: Text(viewerText(menuContext,
+                      'Share to TV / other app', 'TV / အခြား app သို့ ပို့ရန်'))),
+              PopupMenuItem(
+                  value: 'external',
+                  child: Text(viewerText(menuContext,
+                      'Open in external player', 'အပြင် player ဖွင့်ရန်'))),
+            ],
+          ),
+          IconButton(
             tooltip: _portraitChannel
                 ? 'This channel is portrait only'
                 : 'Rotate video',
-            icon: const Icon(Icons.screen_rotation),
+            icon: const Icon(Icons.screen_rotation, size: 18),
+            padding: EdgeInsets.zero,
+            style: IconButton.styleFrom(
+                minimumSize: const Size(36, 36),
+                padding: EdgeInsets.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
             // Derive from actual orientation (no desync); respect
             // portrait-only channels.
             onPressed: _portraitChannel
@@ -1034,7 +1344,14 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                   // (chrome/safe-area aware), not the raw screen aspect.
                   aspectRatio:
                       MediaQuery.orientationOf(context) == Orientation.portrait
-                      ? 16 / 9
+                      ? ((_player.state.width ?? 0) > 0 &&
+                                  (_player.state.height ?? 0) > 0 &&
+                                  _player.state.height! >
+                                      _player.state.width!
+                              ? (_player.state.width! /
+                                      _player.state.height!)
+                                  .clamp(0.4, 1.0)
+                              : 16 / 9)
                       : (box.maxWidth / box.maxHeight).clamp(1.2, 2.6),
                   child: Stack(
                     fit: StackFit.expand,
@@ -1048,19 +1365,118 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                           fill: Colors.black,
                           controls: NoVideoControls,
                           wakelock: true,
-                          pauseUponEnteringBackgroundMode: true,
+                          pauseUponEnteringBackgroundMode: !ViewerPreferences.instance.backgroundPlay,
                           resumeUponEnteringForegroundMode: false,
+                        ),
+                      if (_dimAlpha > 0)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: ColoredBox(
+                                color: Colors.black.withValues(alpha: _dimAlpha)),
+                          ),
+                        ),
+                      if (_audioOnly)
+                        const Positioned.fill(
+                          child: ColoredBox(
+                            color: Colors.black,
+                            child: Center(
+                              child: Icon(Icons.headphones_rounded,
+                                  color: Colors.white54, size: 64),
+                            ),
+                          ),
+                        ),
+                      if (widget.scoreLabel != null &&
+                          !ViewerPreferences.instance.spoilerFree)
+                        Positioned(
+                          top: 12,
+                          left: 12,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: .7),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(widget.scoreLabel!,
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w900)),
+                          ),
+                        ),
+                      if (ViewerPreferences.instance.statsForNerds)
+                        Positioned(
+                          top: 12,
+                          right: 12,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: .7),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              '${_player.state.width ?? '-'}x${_player.state.height ?? '-'} · '
+                              'line ${_selectedIndex + 1}/${widget.sources.length} · '
+                              '${Uri.tryParse(_routeOverrides[_selectedIndex] ?? (widget.sources.isEmpty ? '' : (widget.sources[_selectedIndex]['url'] ?? '').toString()))?.host == vercelBackupHost ? 'backup route' : 'direct route'}',
+                              style: const TextStyle(
+                                  color: Colors.white, fontSize: 11),
+                            ),
+                          ),
                         ),
                       Positioned.fill(
                         child: GestureDetector(
                           behavior: HitTestBehavior.translucent,
                           onTap: () {
+                            _armSleepTimer();
+                            if (_controlsLocked) return;
                             setState(
                                 () => _controlsVisible = !_controlsVisible);
                             if (_controlsVisible) _armControlsAutoHide();
                           },
+                          // F1#33 vertical swipe: right = volume,
+                          // left = brightness (dim overlay).
+                          onVerticalDragUpdate: (details) {
+                            if (_controlsLocked) return;
+                            final width = MediaQuery.sizeOf(context).width;
+                            if (details.globalPosition.dx > width / 2) {
+                              final volume = (_player.state.volume -
+                                      details.delta.dy)
+                                  .clamp(0.0, 100.0);
+                              unawaited(_player.setVolume(volume));
+                            } else {
+                              setState(() => _dimAlpha =
+                                  (_dimAlpha + details.delta.dy / 400)
+                                      .clamp(0.0, 0.85));
+                            }
+                          },
+                          // F1#33 double-tap left/right seek (highlights).
+                          onDoubleTapDown: (details) {
+                            if (_controlsLocked) return;
+                            final width =
+                                MediaQuery.sizeOf(context).width;
+                            final delta =
+                                details.globalPosition.dx < width / 2
+                                    ? const Duration(seconds: -10)
+                                    : const Duration(seconds: 10);
+                            final target =
+                                _player.state.position + delta;
+                            unawaited(_player.seek(
+                                target.isNegative ? Duration.zero : target));
+                          },
                         ),
                       ),
+                      if (_controlsLocked)
+                        Positioned(
+                          bottom: 16,
+                          right: 16,
+                          child: IconButton.filled(
+                            tooltip: viewerText(
+                                context, 'Unlock controls', 'Lock ဖွင့်ရန်'),
+                            icon: const Icon(Icons.lock_rounded),
+                            onPressed: () =>
+                                setState(() => _controlsLocked = false),
+                          ),
+                        ),
                       if (_switchMessage != null)
                         Positioned(
                           top: 12,
@@ -1131,7 +1547,7 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                             ),
                           ),
                         ),
-                      if (_controlsVisible)
+                      if (_controlsVisible && !_controlsLocked)
                         Positioned(
                           left: 0,
                           right: 0,
@@ -1142,6 +1558,12 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                             rate: _userPlaybackRate,
                             onRateChanged: (rate) =>
                                 setState(() => _userPlaybackRate = rate),
+                            isLive: widget.sources.isEmpty ||
+                                (_sourceType(
+                                        widget.sources[_selectedIndex]) !=
+                                    'mp4' &&
+                                widget.sources[_selectedIndex]['viewerTab'] !=
+                                    'hl'),
                           ),
                         ),
                       if (_opening || _buffering)
@@ -1175,7 +1597,11 @@ class _IOSPlayerPageState extends State<IOSPlayerPage>
                                   const SizedBox(width: 10),
                                   Text(
                                     _progress?.started == true
-                                        ? viewerText(context, 'Buffering…', 'ဗီဒီယို ခဏစောင့်ပါ…')
+                                        ? (lastVerifiedPublicApiBase == vercelBackupBase
+                                            ? viewerText(context,
+                                                'Buffering on backup connection…',
+                                                'အရန် ချိတ်ဆက်မှုဖြင့် စောင့်နေသည်…')
+                                            : viewerText(context, 'Buffering…', 'ဗီဒီယို ခဏစောင့်ပါ…'))
                                         : viewerText(context, 'Starting stream…', 'ဗီဒီယို ဖွင့်နေပါတယ်…'),
                                     style: const TextStyle(
                                       color: Colors.white,

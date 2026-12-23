@@ -61,7 +61,7 @@
     const timer=setTimeout(()=>controller.abort(),12000);
     let reader;
     try{
-      const response=await fetch(url,{signal:controller.signal,credentials:'omit',cache:'default',
+      const response=await fetch(url,{signal:controller.signal,credentials:'omit',cache:'no-store',
         headers:sample?{Range:'bytes=0-1023',Accept:'*/*'}:{Accept:'application/json,application/dash+xml,application/vnd.apple.mpegurl,*/*'}});
       if(!response.ok)throw new Error('HTTP '+response.status);
       reader=response.body.getReader();
@@ -109,9 +109,19 @@
       const child=[...parent.children].find(x=>x.localName==='BaseURL');
       if(child?.textContent.trim())base=new URL(child.textContent.trim(),base);
     }
+    // W-16: $Number$/$Time$ templates are sampleable too: first
+    // segment number (startNumber) / first SegmentTimeline time.
+    const startNumber=node.getAttribute('startNumber') ||
+      node.parentElement?.getAttribute?.('startNumber') || '1';
+    const timeline=node.getElementsByTagNameNS?.('*','S')?.[0];
+    const startTime=timeline?.getAttribute?.('t') || '0';
     const path=(node.getAttribute('initialization') || node.getAttribute('sourceURL') || node.getAttribute('media') || '')
+      .replaceAll('$$','\u0001')
       .replaceAll('$RepresentationID$',rep?.getAttribute('id') || '0')
-      .replaceAll('$Bandwidth$',rep?.getAttribute('bandwidth') || '0');
+      .replaceAll('$Bandwidth$',rep?.getAttribute('bandwidth') || '0')
+      .replaceAll('$Number$',startNumber)
+      .replaceAll('$Time$',startTime)
+      .replaceAll('\u0001','$');
     return path && !path.includes('$')?new URL(path,base):null;
   }
 
@@ -119,8 +129,10 @@
     const result={route:route.label,host:new URL(route.base).host,status:'fail',steps:[]};
     const detail=row.querySelector('.detail');
     const step=async(name,url,options)=>{
+      if(cancelRequested)throw new Error('Cancelled');
       detail.textContent=name+' စစ်နေပါတယ်…';
       const response=await request(url,options);
+      if(cancelRequested)throw new Error('Cancelled');
       result.steps.push({test:name,http:response.status,ms:response.ms,bytes:response.bytes});
       return response;
     };
@@ -166,6 +178,8 @@
         ?'API + manifest + video data ရပါတယ်'
         :'API ရပါတယ် • video data က တခြား route က လာပါတယ်';
     }catch(error){
+      if(cancelRequested){result.status='fail';result.error='Cancelled';
+        detail.textContent='ရပ်လိုက်ပါပြီ';return result;}
       result.status=result.api?'partial':'fail';
       result.error=error.name==='SyntaxError'?'Invalid JSON response':String(error.message).replace(/https?:\/\/\S+/g,'[URL]').slice(0,160);
       detail.textContent=(result.api?'API ရပါတယ် • ':'')+result.error;
@@ -186,7 +200,9 @@
     // W-54: sequential routes (not six parallel full-cost probes).
     const mirror=document.createElement('section');mirror.className='card';mirror.textContent='GitHub mirror စစ်နေပါတယ်…';list.append(mirror);
     try{
+      if(cancelRequested)throw new Error('Cancelled');
       const response=await request(new URL('matches.json',location.href));
+      if(cancelRequested)throw new Error('Cancelled');
       const data=JSON.parse(response.text);
       if(!Array.isArray(data))throw new Error('Invalid feed');
       mirror.className='card ok';mirror.textContent='GitHub mirror ရပါတယ် • '+response.ms+' ms';

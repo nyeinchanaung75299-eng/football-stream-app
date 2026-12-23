@@ -2,46 +2,21 @@ import 'dart:async';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'error_logging.dart';
 import 'vpn_route.dart';
 export 'vpn_route.dart';
+import 'package:nca_shared/network_endpoints.dart';
+export 'package:nca_shared/network_endpoints.dart';
 
-const vercelBackupBase = 'https://nca25-live-relay.vercel.app';
-const legacyVercelBase = 'https://nca-network-backup-test.vercel.app';
-const cloudflarePublicBase = 'https://football-api.nyeinchanaung.us.ci';
-const independentPublicBase =
-    'https://woggzixprvyjnfjzsglz.supabase.co/functions/v1/viewer-network-api';
-const viewerPublicApiKey = 'sb_publishable_ka-rZxHdJUMYng6WJDDQUg_ZcWZJl3O';
 
-/// Quality-35: every production endpoint literal belongs in this file.
-/// Other files must reference these constants (ratchet-enforced by
-/// scripts/check_quality_ratchets.py).
-const cloudflarePublicBaseAlt = 'https://football-api.nyeinchanaung.ccwu.cc';
-const supabaseDirectBase = 'https://woggzixprvyjnfjzsglz.supabase.co';
-const githubPagesBase =
-    'https://nyeinchanaung75299-eng.github.io/football-stream-app';
-const posthogHost = 'https://us.i.posthog.com';
-const vpnFreeViewerOrigin = 'https://nca.nyeinchanaung.us.ci';
-const rawFeedBase =
-    'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public';
+/// Shared literals live in nca_shared (checklist #39); only
+/// app-specific endpoints remain below.
+const socoDirectBase = 'https://m.sutbongtv.com/match.html';
+const channelEdgeBase = 'https://nca-channels.go.altare.global';
+const supabaseRelayAltBase = 'https://supabase-api.nyeinchanaung.ccwu.cc';
+const supabaseRelayBase = 'https://supabase-api.nyeinchanaung.us.ci';
 
-Map<String, String> publicApiHeaders(
-  String base, {
-  Map<String, String> extra = const {},
-}) => {
-  'Accept': 'application/json',
-  if (base == independentPublicBase) 'apikey': viewerPublicApiKey,
-  ...extra,
-};
 
-String independentImageUrl(String path, {String? version}) =>
-    Uri.parse('$independentPublicBase$path')
-        .replace(
-          queryParameters: {
-            'apikey': viewerPublicApiKey,
-            if (version != null) 'v': version,
-          },
-        )
-        .toString();
 
 // Keep only currently supported public routes in the new Viewer build.
 // The disabled workers.dev alias is not a useful automatic hedge.
@@ -78,7 +53,9 @@ final _unavailableUntil = <String, DateTime>{};
 
 void rememberPublicApiFailure(String base, int status) {
   if (!_knownPublicApiBases().contains(base) ||
-      (status != 403 && status != 429 && status < 500)) return;
+      (status != 403 && status != 429 && status < 500)) {
+    return;
+  }
   _unavailableUntil[base] = DateTime.now().add(_publicRouteCooldown);
   if (_lastVerifiedPublicBase == base) {
     _lastVerifiedPublicBase = null;
@@ -108,7 +85,8 @@ bool routeKnownUnavailable(String base) {
 /// actually delivered metadata (V1/V8) instead of guessing from VPN state.
 String? get lastVerifiedPublicApiBase {
   final at = _lastVerifiedAt;
-  if (at == null || DateTime.now().difference(at) > _publicRouteTtl) {
+  final age = at == null ? null : DateTime.now().difference(at);
+  if (age == null || age.isNegative || age > _publicRouteTtl) {
     return null;
   }
   return _lastVerifiedPublicBase;
@@ -118,13 +96,28 @@ void resetRouteMemoryForTest() {
   _lastVerifiedPublicBase = null;
   _lastVerifiedAt = null;
   _unavailableUntil.clear();
+  _lastPersistedRouteAt = null;
+  _lastPersistedRouteBase = null;
 }
+
+DateTime? _lastPersistedRouteAt;
+String? _lastPersistedRouteBase;
 
 void rememberVerifiedPublicApiBase(String base) {
   if (_knownPublicApiBases().contains(base)) {
     _unavailableUntil.remove(base);
     _lastVerifiedPublicBase = base;
     _lastVerifiedAt = DateTime.now();
+    // V3-40: skip prefs churn when the same base was persisted recently.
+    final persistedAt = _lastPersistedRouteAt;
+    if (_lastPersistedRouteBase == base &&
+        persistedAt != null &&
+        DateTime.now().difference(persistedAt) <
+            const Duration(minutes: 30)) {
+      return;
+    }
+    _lastPersistedRouteBase = base;
+    _lastPersistedRouteAt = DateTime.now();
     // S1: persist the last working route across restarts (allow-listed
     // bases only; never an arbitrary/upstream URL).
     unawaited(() async {
@@ -139,7 +132,9 @@ void rememberVerifiedPublicApiBase(String base) {
         } else {
           await prefs.setBool(_routeVpnKey, vpn);
         }
-      } catch (_) {}
+      } catch (error, stack) {
+        logCaughtError('endpoint probe', error, stack);
+      }
     }());
   }
 }
@@ -158,8 +153,13 @@ Future<void> restorePersistedPublicApiBase() async {
     final ttl = base == vercelBackupBase
         ? _persistedVercelRouteTtl
         : _persistedRouteTtl;
-    if (!_knownPublicApiBases().contains(base) ||
-        DateTime.now().difference(when) > ttl) return;
+    final age = DateTime.now().difference(when);
+    if (!_knownPublicApiBases().contains(base) || age.isNegative || age > ttl) {
+      // V-28: future-dated persisted route is invalid; clear it.
+      await prefs.remove(_routeBaseKey);
+      await prefs.remove(_routeAtKey);
+      return;
+    }
     // A route verified under a different VPN state must not lead now:
     // e.g. Vercel verified with VPN off yesterday must not stay first
     // after the user turns a VPN on (V1/V2). Unknown state is honoured.
@@ -172,7 +172,9 @@ Future<void> restorePersistedPublicApiBase() async {
     // W-22: keep the original verification time so ordering freshness
     // (_publicRouteTtl) is measured from verification, not app restart.
     _lastVerifiedAt = when;
-  } catch (_) {}
+  } catch (error, stack) {
+    logCaughtError('endpoint probe', error, stack);
+  }
 }
 
 List<String> _knownPublicApiBases({String? primary}) {
@@ -193,10 +195,9 @@ List<String> _knownPublicApiBases({String? primary}) {
 
 /// Prefer the last verified public metadata route. Keep
 /// fallback hosts; never accept an arbitrary or upstream-returned URL.
-List<String> publicApiBases({String? primary, bool preferVercel = false}) {
-  // preferVercel is retained for call-site compatibility but deliberately
-  // ignored: VPN state / caller preference must not bypass the Vercel
-  // gate (V1). Verified reachability is the only promotion signal.
+List<String> publicApiBases({String? primary}) {
+  // V3-49: no preferVercel parameter; VPN state / caller preference must
+  // not bypass the Vercel gate (V1). Verified reachability only.
   _installVpnListener();
   final known = _knownPublicApiBases(primary: primary);
   final now = DateTime.now();
@@ -205,10 +206,13 @@ List<String> publicApiBases({String? primary, bool preferVercel = false}) {
   final candidates = available.isEmpty ? known : available;
   final last = _lastVerifiedPublicBase;
   final at = _lastVerifiedAt;
+  final lastAge = at == null ? null : DateTime.now().difference(at);
   if (last == null ||
       at == null ||
       !candidates.contains(last) ||
-      DateTime.now().difference(at) > _publicRouteTtl) {
+      lastAge == null ||
+      lastAge.isNegative ||
+      lastAge > _publicRouteTtl) {
     return candidates;
   }
   return [last, ...candidates.where((base) => base != last)];
@@ -240,7 +244,8 @@ List<Future<T> Function()> publicApiRequests<T>(
               gate.complete((ready: true, value: value));
             }
             return value;
-          } catch (_) {
+          } catch (error, stack) {
+      logCaughtError('network_endpoints', error, stack);
             if (base != vercelBackupBase &&
                 --pending == 0 &&
                 !gate.isCompleted) {
@@ -256,8 +261,10 @@ List<Future<T> Function()> publicApiRequests<T>(
 String? recentCloudflareApiBase() {
   final base = _lastVerifiedPublicBase;
   final at = _lastVerifiedAt;
-  return at != null &&
-          DateTime.now().difference(at) < _publicRouteTtl &&
+  final age = at == null ? null : DateTime.now().difference(at);
+  return age != null &&
+          !age.isNegative &&
+          age < _publicRouteTtl &&
           const {
             cloudflarePublicBase,
             cloudflarePublicBaseAlt,

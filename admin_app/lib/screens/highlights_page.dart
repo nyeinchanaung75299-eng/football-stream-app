@@ -1,12 +1,9 @@
-import 'highlight_matches_page.dart';
-import '../widgets/admin_feedback.dart';
-import '../widgets/secret_text.dart';
-import 'dart:async';
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:intl/intl.dart';
-
+import 'highlight_matches_page.dart'; import '../services/error_logging.dart';
+import '../widgets/admin_feedback.dart'; import '../widgets/secret_text.dart';
+import 'dart:async'; import 'package:flutter/material.dart';
+import 'package:flutter/services.dart'; import 'package:intl/intl.dart';
 import '../services/highlights_service.dart';
+import '../widgets/dasfootball_fallback.dart';
 
 /// Session-scoped, lazy direct-link catalogue. No media is downloaded until
 /// the Admin requests extracted links or an explicit first-byte link recheck.
@@ -77,8 +74,13 @@ class _HighlightsPageState extends State<HighlightsPage> {
         _error == null) _load(more: true);
   }
 
+  bool _pendingForce = false;
   Future<void> _load({bool force = false, bool more = false}) {
-    if (_inFlight != null) return _inFlight!; // A-23 dedupe, incl. force
+    if (_inFlight != null) {
+      // A3-6: queue newest query instead of dropping it.
+      if (force || !more) _pendingForce = true;
+      return _inFlight!;
+    }
     if (!force &&
         !more &&
         _loadedQuery == _search.text.trim() &&
@@ -92,6 +94,10 @@ class _HighlightsPageState extends State<HighlightsPage> {
     _inFlight = operation;
     operation.whenComplete(() {
       if (identical(_inFlight, operation)) _inFlight = null;
+      if (_pendingForce && mounted) {
+        _pendingForce = false;
+        unawaited(_load(force: true));
+      }
       if (mounted) {
         setState(() {});
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -119,8 +125,9 @@ class _HighlightsPageState extends State<HighlightsPage> {
               row['id'].toString(): row,
           };
           _data = {...data, 'entries': entries.values.toList()};
-          _hasMore = data['has_more'] == true;
+          // A2-12: non-advancing offset ends pagination (no loop).
           _nextOffset = (data['next_offset'] as num?)?.toInt() ?? offset;
+          _hasMore = data['has_more'] == true && _nextOffset > offset;
           _loadedQuery = query;
         }
         if (data['unavailable'] == true || data['stale'] == true) {
@@ -129,7 +136,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
           _loadedAt = DateTime.now();
         }
       });
-    } catch (_) {
+    } catch (error, stack) { logCaughtError('highlights', error, stack);
       if (mounted && epoch == _epoch)
         setState(() => _error = 'Could not refresh highlights.');
     }
@@ -141,14 +148,16 @@ class _HighlightsPageState extends State<HighlightsPage> {
           .showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _copy(String value) async {
+  Future<void> _copy(String value, {bool secret = false}) async {
+    if (secret && !await confirmSecretCopy(context)) return;
     try {
       await Clipboard.setData(ClipboardData(text: value));
       _notice('Copied.');
-    } catch (_) {
+    } catch (error, stack) { logCaughtError('highlights', error, stack);
       _notice('Copy failed. Select and copy the URL shown in the details.');
     }
   }
+
 
   Future<void> _details(Map<String, dynamic> row) async {
     if (_opening) return;
@@ -158,7 +167,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
       final result =
           await widget.service.request('details', {'entry_id': row['id']});
       entry = Map<String, dynamic>.from(result['entry'] as Map);
-    } catch (_) {
+    } catch (error, stack) { logCaughtError('highlights', error, stack);
       _notice('Could not extract links. Please retry.');
       return;
     } finally {
@@ -177,20 +186,13 @@ class _HighlightsPageState extends State<HighlightsPage> {
     });
     if (entry['source_page_only'] == true) {
       final sourcePage = entry['source_page_url']?.toString() ?? '';
-      final uri = Uri.tryParse(sourcePage);
-      if (uri == null ||
-          uri.scheme != 'https' ||
-          uri.host != 'dasfootball.com' ||
-          uri.userInfo.isNotEmpty ||
-          uri.hasPort ||
-          !uri.path.startsWith('/match/')) {
+      final uri = dasMatchPage(entry);
+      if (uri == null) {
         _notice('Normal highlights page could not be verified.');
         return;
       }
-      await showModalBottomSheet<void>(
-        context: context,
-        showDragHandle: true,
-        useSafeArea: true,
+      await showModalBottomSheet<void>(context: context,
+        showDragHandle: true, useSafeArea: true,
         builder: (sheet) => Padding(
           padding: const EdgeInsets.all(20),
           child: Column(
@@ -202,19 +204,19 @@ class _HighlightsPageState extends State<HighlightsPage> {
               const SizedBox(height: 8),
               const Text('Normal highlights · publisher page'),
               const SizedBox(height: 8),
-              const Text(
-                  'No verified direct video link. Watch on the original source page. Extended highlights are not imported.'),
+              const Text('No verified direct video link. Watch on the original source page.'),
+              if (extendedFullFallback(entry, _notice) != null)
+                extendedFullFallback(entry, _notice)!,
               const SizedBox(height: 8),
               SelectableText(sourcePage),
               const SizedBox(height: 12),
-              FilledButton.icon(
-                icon: const Icon(Icons.copy),
-                onPressed: () {
-                  Navigator.pop(sheet);
-                  _copy(sourcePage);
-                },
-                label: const Text('Copy source page URL'),
-              ),
+              FilledButton.icon(icon: const Icon(Icons.open_in_new),
+                onPressed: () => openDasSourcePage(uri, _notice),
+                label: const Text('Open DasFootball page')),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(icon: const Icon(Icons.copy),
+                onPressed: () { Navigator.pop(sheet); _copy(sourcePage); },
+                label: const Text('Copy source page URL')),
             ],
           ),
         ),
@@ -250,8 +252,10 @@ class _HighlightsPageState extends State<HighlightsPage> {
                         const SizedBox(height: 8),
                         Text('${lines.length} extracted links • DasFootball'),
                         const Text(
-                            'ADD saves to Highlights. Video playback is not verified.',
+                            'Add saves to Highlights. Video playback is not verified.',
                             style: TextStyle(fontSize: 12)),
+                        if (extendedFullFallback(entry, _notice) != null)
+                          extendedFullFallback(entry, _notice)!,
                         for (final line in lines)
                           Card(
                             margin: const EdgeInsets.only(top: 12),
@@ -339,7 +343,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
                                                             added.add(id));
                                                       _notice(
                                                           'Added to Highlights.');
-                                                    } catch (_) {
+                                                    } catch (error, stack) { logCaughtError('highlights', error, stack);
                                                       _notice(
                                                           'Could not add highlight. Please retry.');
                                                     } finally {
@@ -362,7 +366,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
                                                 size: 18),
                                             label: const Text('Copy details'),
                                             onPressed: () => _copy(
-                                                highlightCopyDetails(line))),
+                                                highlightCopyDetails(line), secret: true)),
                                         TextButton.icon(
                                             icon: const Icon(
                                                 Icons.fact_check_outlined,
@@ -394,7 +398,7 @@ class _HighlightsPageState extends State<HighlightsPage> {
                                                         update(() => checks[
                                                                 id] =
                                                             '${check['status'] == 'reachable' ? 'Link reachable' : 'Failed / invalid link'} • HTTP ${check['http']} • ${check['ms']} ms');
-                                                    } catch (_) {
+                                                    } catch (error, stack) { logCaughtError('highlights', error, stack);
                                                       if (sheet.mounted)
                                                         update(() => checks[
                                                                 id] =
@@ -618,6 +622,7 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
   final items = <Map<String, dynamic>>[];
   String? deleting, error;
   bool loading = false, hasMore = true;
+  int _nextOffset = 0; // A2-12
   int pageSize = 50;
   int _visibleSaved = 50;
   @override
@@ -633,14 +638,16 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
       error = null;
     });
     try {
-      final next = await widget.service
-          .saved(offset: more ? items.length : 0, limit: pageSize);
+      final offset = more ? _nextOffset : 0;
+      final next = await widget.service.saved(offset: offset, limit: pageSize);
       if (!mounted) return;
       setState(() {
         if (!more) items.clear();
         final ids = items.map((r) => r['id']).toSet();
+        final before = items.length;
         items.addAll(next.where((r) => ids.add(r['id'])));
-        hasMore = next.length == pageSize;
+        _nextOffset = offset + next.length;
+        hasMore = next.length == pageSize && items.length > before; // A2-12
       });
     } catch (loadError) {
       debugPrint('[highlights] load highlights failed: $loadError');
@@ -693,7 +700,7 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
           },
         );
       }
-    } catch (_) {
+    } catch (error, stack) { logCaughtError('highlights', error, stack);
       if (mounted)
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
             const SnackBar(content: Text('Delete failed. Refresh and retry.')));
@@ -770,7 +777,7 @@ class _SavedHighlightsPageState extends State<SavedHighlightsPage> {
                 for (final row in items.take(_visibleSaved))
                   ListTile(
                       title: Text(row['title']?.toString() ?? 'Highlight'),
-                      subtitle: Text(row['video_url']?.toString() ?? '',
+                      subtitle: Text(maskedUrlLabel(row['video_url']),
                           maxLines: 1, overflow: TextOverflow.ellipsis),
                       trailing: IconButton(
                           tooltip: 'Delete highlight',

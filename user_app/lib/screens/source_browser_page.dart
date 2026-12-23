@@ -25,10 +25,14 @@ import '../viewer_navigation.dart';
 import '../viewer_tab_cache.dart';
 import '../repository_logo.dart';
 import '../widgets/premium_bottom_nav.dart';
+import '../widgets/hd_metered_guard.dart';
 import '../widgets/premium_match_card.dart';
 import '../widgets/source_match_filters.dart';
 import '../viewer_connectivity.dart';
 import '../viewer_language.dart';
+import '../viewer_helpers.dart';
+import '../viewer_preferences.dart';
+import '../error_logging.dart';
 
 class SourceBrowserPage extends StatefulWidget {
   const SourceBrowserPage({super.key, required this.source, this.active = true, this.onTabSelected});
@@ -43,24 +47,11 @@ class SourceBrowserPage extends StatefulWidget {
 class _SourceBrowserPageState extends State<SourceBrowserPage> {
   static const _primary = String.fromEnvironment(
     'PUBLIC_API_BASE',
-    defaultValue: 'https://football-api.nyeinchanaung.us.ci',
+    defaultValue: cloudflarePublicBase,
   );
-  static const _supabaseFunction =
-      'https://woggzixprvyjnfjzsglz.supabase.co/functions/v1/soco-links';
-  static const _sourceMirrorBase =
-      'https://nyeinchanaung75299-eng.github.io/football-stream-app/sources';
-  static const _rawSourceMirrorBase =
-      'https://raw.githubusercontent.com/nyeinchanaung75299-eng/'
-      'football-stream-app/feed/public/sources';
+  static const _supabaseFunction = '$supabaseDirectBase/functions/v1/soco-links';
+  static const _sourceMirrorBase = '$githubPagesBase/sources';
 
-  // Vercel is a live API route. The old mirror/cache fallback remains opt-in
-  // for a special build with ENABLE_NO_VPN_FALLBACK=1.
-  static final bool _enableNoVpnFallback =
-      const String.fromEnvironment(
-        'ENABLE_NO_VPN_FALLBACK',
-        defaultValue: '0',
-      ).trim() ==
-      '1';
 
   late LiveFeedController<List<Map<String, dynamic>>> _feed;
   late ScrollController _listScroll;
@@ -71,6 +62,12 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   SourceLineLoader? _sourceOperation;
   final _searchController = TextEditingController();
   String _query = '';
+  Timer? _searchDebounce;
+  int _visibleLimit = 100; // V3-4 lazy render
+  Object? _memoData;
+  String _memoKey = '';
+  List<Map<String, dynamic>>? _memoMatches;
+  List<String>? _memoLeagues;
   String? _league;
   bool _todayOnly = false;
   // YYZB is presented as its watchable football room catalogue, not as its
@@ -78,13 +75,8 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   // but Viewer never exposes an all-schedule toggle for YYZB.
 
   String get source => widget.source.toLowerCase();
-  String get title => switch (source) {
-    'repository' => 'Live 2',
-    'yyzb' => 'YYZB',
-    'fawa' => 'Fawa',
-    'cola' => 'ColaTV',
-    _ => 'Soco',
-  };
+  // #39: shared Cola/Fawa/... display names (nca_shared).
+  String get title => sourceDisplayName(source);
   int get navIndex => viewerSourceIndex(source);
   List<Future<List<Map<String, dynamic>>> Function()> _apiJobs(
     Future<List<Map<String, dynamic>>> Function(String) load,
@@ -106,7 +98,6 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     final routes = publicApiBases(
       primary: _primary,
       // Keep the same Cloudflare-first ordering as the Live feed.
-      preferVercel: false,
     );
     return routes;
   }
@@ -151,7 +142,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
           lastPoll: _lastSourcePoll,
           live: live,
           offline: connectivity.offline,
-          metered: connectivity.metered,
+          metered: connectivity.metered || ViewerPreferences.instance.dataSaver,
         )) {
           return;
         }
@@ -209,9 +200,11 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   }
 
   bool _forceSourceRefresh = false;
+  int _forceGeneration = 0;
 
   Future<List<Map<String, dynamic>>> _loadRemembered() {
     final requestedSource = source;
+    final force = _forceSourceRefresh;
     return ViewerTabCache.loadSource(requestedSource, () async {
       final rows = await _loadMatches();
       if (source != requestedSource) {
@@ -219,7 +212,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
         throw StateError('Source tab was changed during refresh');
       }
       return rows;
-    }, force: _forceSourceRefresh);
+    }, force: force);
   }
 
   void _cancelSourceOperation() {
@@ -235,82 +228,11 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     _listScroll.dispose();
     _searchController.dispose();
     _sourceRefreshTimer?.cancel();
+    _searchDebounce?.cancel();
     _feed.dispose();
     super.dispose();
   }
 
-  Future<List<Map<String, dynamic>>> _hedged(
-    List<Future<List<Map<String, dynamic>>> Function()> jobs,
-  ) {
-    final c = Completer<List<Map<String, dynamic>>>();
-    var next = 0;
-    var running = 0;
-    List<Map<String, dynamic>>? emptyFallback;
-    Object? error;
-    StackTrace? stack;
-    Timer? timer;
-
-    void finishIfDone() {
-      if (c.isCompleted || next < jobs.length || running > 0) return;
-      timer?.cancel();
-      if (emptyFallback != null) {
-        c.complete(emptyFallback!);
-      } else if (error != null) {
-        c.completeError(error!, stack);
-      } else {
-        c.complete(const <Map<String, dynamic>>[]);
-      }
-    }
-
-    void start() {
-      if (c.isCompleted || next >= jobs.length) {
-        finishIfDone();
-        return;
-      }
-      final job = jobs[next++];
-      running++;
-      job()
-          .then((value) {
-            running--;
-            if (c.isCompleted) return;
-            if (value.isNotEmpty) {
-              timer?.cancel();
-              c.complete(value);
-              return;
-            }
-
-            // An empty source is still a valid last-resort result, but do not let
-            // it win the hedge while another VPN-off/live fallback may have rows.
-            emptyFallback ??= value;
-            if (next < jobs.length) start();
-            finishIfDone();
-          })
-          .catchError((Object e, StackTrace s) {
-            running--;
-            error = e;
-            stack = s;
-            if (!c.isCompleted && next < jobs.length) start();
-            finishIfDone();
-          });
-    }
-
-    start();
-    timer = Timer.periodic(const Duration(milliseconds: 1000), (t) {
-      if (c.isCompleted) {
-        t.cancel();
-        return;
-      }
-      if (next < jobs.length) start();
-      if (next >= jobs.length) {
-        t.cancel();
-        finishIfDone();
-      }
-    });
-    return c.future;
-  }
-
-  // Keep the established Soco/YYZB recent-match cutoff. All dates means
-  // all currently available dates, never an archive of completed fixtures.
   static const _staleAfter = Duration(hours: 4);
 
   DateTime? _kickoff(Map<String, dynamic> m) {
@@ -328,7 +250,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
 
   Future<List<Map<String, dynamic>>> _authoritativeHedged(
     List<Future<List<Map<String, dynamic>>> Function()> jobs, {
-    Duration hedgeDelay = const Duration(milliseconds: 1000),
+    Duration hedgeDelay = const Duration(milliseconds: 1800),
   }) {
     final c = Completer<List<Map<String, dynamic>>>();
     var next = 0;
@@ -336,13 +258,11 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     Object? error;
     StackTrace? stack;
     Timer? timer;
-    Timer? emptyTimer;
     var sawEmpty = false;
 
     void finishIfDone() {
       if (c.isCompleted || next < jobs.length || running > 0) return;
       timer?.cancel();
-      emptyTimer?.cancel();
       if (sawEmpty) {
         // Every route answered and the best answer was empty: that empty
         // is authoritative (do not resurrect rows from a stale mirror).
@@ -373,18 +293,13 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
               // routes a short grace window before accepting empty.
               sawEmpty = true;
               if (next < jobs.length) start();
-              emptyTimer ??= Timer(const Duration(milliseconds: 900), () {
-                if (!c.isCompleted) {
-                  timer?.cancel();
-                  c.complete(const <Map<String, dynamic>>[]);
-                }
-              });
+              // V-4: empty is authoritative only when no route is still
+              // running; a slow fresh route must not lose to a fast empty.
               finishIfDone();
               return;
             }
             timer?.cancel();
-            emptyTimer?.cancel();
-            c.complete(value);
+                  c.complete(value);
           })
           .catchError((Object e, StackTrace s) {
             running--;
@@ -442,18 +357,37 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   void _sortRows(List<Map<String, dynamic>> rows) =>
       rows.sort((a, b) => compareSourceMatches(a, b, isLive: _live));
 
+  void _onQueryChanged(String value) {
+    // V3-21: debounce search rebuilds.
+    _searchDebounce?.cancel();
+    if (value.isEmpty) {
+      setState(() {
+        _query = '';
+        _visibleLimit = 100;
+      });
+      return;
+    }
+    _searchDebounce = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) {
+        setState(() {
+          _query = value;
+          _visibleLimit = 100;
+        });
+      }
+    });
+  }
+
   void _clearFilters() => setState(() {
     _query = '';
     _searchController.clear();
     _league = null;
     _todayOnly = false;
+    _visibleLimit = 100;
   });
 
   String _matchName(Map<String, dynamic> m) => m['kind'] == 'channel'
       ? (m['home_team'] ?? 'Sports channel').toString()
-      : (m['home_team'] ?? 'Home').toString() +
-            ' vs ' +
-            (m['away_team'] ?? 'Away').toString();
+      : '${m['home_team'] ?? 'Home'} vs ${m['away_team'] ?? 'Away'}';
 
   Future<List<Map<String, dynamic>>> _loadFrom(String base) async {
     final requestedSource = source;
@@ -465,9 +399,10 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     var pages = 0;
     final deadline = DateTime.now().add(const Duration(seconds: 20));
     do {
+      if (pages > 0 && DateTime.now().isAfter(deadline)) break; // V3-4
       pages++;
       final params = requestedSource == 'repository'
-          ? {'limit': '150', 'offset': (offset ?? 0).toString()}
+          ? {'limit': '100', 'offset': (offset ?? 0).toString()}
           : const <String, String>{};
       final response = await http
           .get(catalog.replace(queryParameters: params),
@@ -497,7 +432,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
       }
       // Row/page/deadline caps: keep what we have instead of fetching
       // an unbounded catalogue on a metered link.
-      if (pages >= 8 || rows.length >= 1200 || DateTime.now().isAfter(deadline)) {
+      if (pages >= 6 || rows.length >= 600 || DateTime.now().isAfter(deadline)) {
         break;
       }
       offset = next;
@@ -506,18 +441,19 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     return rows;
   }
 
-  Future<List<Map<String, dynamic>>> _loadFromMirror([
+  Future<List<Map<String, dynamic>>> _loadFromMirror(
+    String requestedSource, [
     String base = _sourceMirrorBase,
   ]) async {
     final response = await http
         .get(
-          Uri.parse('$base/$source.json'),
+          Uri.parse('$base/$requestedSource.json'),
           headers: const {'Accept': 'application/json'},
         )
         .timeout(const Duration(seconds: 18));
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw Exception(
-        'GitHub source mirror HTTP ' + response.statusCode.toString(),
+        'GitHub source mirror HTTP ${response.statusCode}',
       );
     }
     final decoded = jsonDecode(response.body);
@@ -533,21 +469,21 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     final rows = raw
         .whereType<Map>()
         .map((x) => Map<String, dynamic>.from(x))
-        .map((row) => englishSourceMatch(row, source))
+        .map((row) => englishSourceMatch(row, requestedSource))
         .where((row) => !_stale(row))
         .toList();
     _sortRows(rows);
     return rows;
   }
 
-  Future<List<Map<String, dynamic>>> _loadFromSupabase() async {
+  Future<List<Map<String, dynamic>>> _loadFromSupabase(String requestedSource) async {
     final response = await http
         .get(
           Uri.parse(_supabaseFunction).replace(
             queryParameters: {
               'viewer_public': '1',
               'action': 'matches',
-              'source': source,
+              'source': requestedSource,
             },
           ),
           headers: const {'Accept': 'application/json'},
@@ -555,21 +491,22 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
         .timeout(const Duration(seconds: 9));
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw Exception(
-        'Direct source fallback HTTP ' + response.statusCode.toString(),
+        'Direct source fallback HTTP ${response.statusCode}',
       );
     }
     final decoded = jsonDecode(response.body);
-    if (source == 'soco' && decoded is Map && decoded['ok'] == false) {
+    if (requestedSource == 'soco' && decoded is Map && decoded['ok'] == false) {
       // An unavailable provider is not an authoritative empty schedule.
       throw const FormatException('Soco source temporarily unavailable.');
     }
     final raw = decoded is Map ? decoded['matches'] : null;
-    if (raw is! List)
+    if (raw is! List) {
       throw const FormatException('Invalid direct source list.');
+    }
     final rows = raw
         .whereType<Map>()
         .map((x) => Map<String, dynamic>.from(x))
-        .map((row) => englishSourceMatch(row, source))
+        .map((row) => englishSourceMatch(row, requestedSource))
         .where((row) => !_stale(row))
         .toList();
     _sortRows(rows);
@@ -584,18 +521,19 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     if (cached == null ||
         !mounted ||
         source != requested ||
-        !identical(_feed, expectedFeed))
+        !identical(_feed, expectedFeed)) {
       return;
+    }
     ViewerTabCache.seedStaleSourceIfMissing(requested, cached);
     expectedFeed.seedIfMissing(cached);
   }
 
   Future<List<Map<String, dynamic>>> _loadMatches() async {
     final requestedSource = source;
-    if (!_enableNoVpnFallback) {
-      if (bases.isEmpty) {
-        throw StateError('No live source API is configured.');
-      }
+    if (bases.isEmpty) {
+      throw StateError('No live source API is configured.');
+    }
+    try {
       // V6: repository pagination is long, so its hedge delay is longer
       // (2.5s) to avoid duplicating pages across bases on a merely slow
       // link, while a hung Cloudflare still falls through to the
@@ -603,52 +541,27 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
       final rows = await _authoritativeHedged(
         _apiJobs(_loadFrom),
         hedgeDelay: requestedSource == 'repository'
-            ? const Duration(milliseconds: 2500)
-            : const Duration(milliseconds: 1000),
+            ? const Duration(milliseconds: 4000)
+            : const Duration(milliseconds: 1800),
       );
-      // Previously this early return never saved a public last-good snapshot
-      // in normal builds, causing a blank reload after Safari evicted memory.
-      unawaited(SourceScheduleCache.save(requestedSource, rows));
-      return rows;
-    }
-
-    Object? authoritativeError;
-    StackTrace? authoritativeStack;
-
-    final workerJobs = bases
-        .map<Future<List<Map<String, dynamic>>> Function()>(
-          (base) =>
-              () => _loadFrom(base),
-        )
-        .toList();
-
-    try {
-      // Live source endpoints are authoritative. A successful empty response
-      // means the provider currently has no matches, so return [] rather than
-      // reviving rows from an older GitHub mirror.
-      final rows = await _authoritativeHedged([
-        ...workerJobs,
-        () => _loadFromSupabase(),
-      ]);
       unawaited(SourceScheduleCache.save(requestedSource, rows));
       return rows;
     } catch (error, stack) {
-      authoritativeError = error;
-      authoritativeStack = stack;
-    }
-
-    try {
-      // Mirrors are connectivity fallbacks only (VPN/DNS/backend outage).
-      final rows = await _hedged([
-        () => _loadFromMirror(),
-        () => _loadFromMirror(_rawSourceMirrorBase),
-      ]);
-      unawaited(SourceScheduleCache.save(requestedSource, rows));
-      return rows;
-    } catch (_) {
+      // IMP-A7: non-Vercel fallbacks only after every gated live route
+      // failed (direct Supabase, then the GitHub mirror, then last-good).
+      for (final fallback in <Future<List<Map<String, dynamic>>> Function()>[() => _loadFromSupabase(requestedSource), () => _loadFromMirror(requestedSource)]) {
+        try {
+          final rows = await fallback();
+          unawaited(SourceScheduleCache.save(requestedSource, rows));
+          return rows;
+        } catch (fallbackError, fallbackStack) {
+          logCaughtError(
+              'source fallback $requestedSource', fallbackError, fallbackStack);
+        }
+      }
       final cached = await SourceScheduleCache.load(requestedSource);
       if (cached != null) return cached;
-      Error.throwWithStackTrace(authoritativeError, authoritativeStack);
+      Error.throwWithStackTrace(error, stack);
     }
   }
 
@@ -656,11 +569,16 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     if (!mounted) return;
     // V24: manual refresh forces both the feed and the tab cache; the
     // flag stays set until the (possibly queued) load has run.
-    _forceSourceRefresh = !silent;
+    // V2-13: per-request generation; a silent refresh must not clear
+    // a manual force flag, and vice versa.
+    final generation = ++_forceGeneration;
+    if (!silent) _forceSourceRefresh = true;
     try {
       await _feed.refresh(force: !silent);
     } finally {
-      if (!silent) _forceSourceRefresh = false;
+      if (!silent && generation == _forceGeneration) {
+        _forceSourceRefresh = false;
+      }
     }
     if (!silent && mounted && _feed.hasData && _feed.error != null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -682,7 +600,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   }) async {
     final response = await http
         .post(
-          Uri.parse(base + '/sources/' + (sourceName ?? source) + '/streams'),
+          Uri.parse('$base/sources/${sourceName ?? source}/streams'),
           headers: publicApiHeaders(
             base,
             extra: const {'Content-Type': 'application/json'},
@@ -703,7 +621,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
         .timeout(const Duration(seconds: 12));
     if (response.statusCode < 200 || response.statusCode >= 300) {
       rememberPublicApiFailure(base, response.statusCode);
-      throw Exception('Stream API HTTP ' + response.statusCode.toString());
+      throw Exception('Stream API HTTP ${response.statusCode}');
     }
     final decoded = jsonDecode(response.body);
     final raw = decoded is Map ? decoded['streams'] : null;
@@ -711,10 +629,12 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
     // An empty verified-source response is a source result, not a failed
     // network route. Retrying it on every alias repeats the same slow scan.
     return raw
+        .whereType<Map>() // V3-23: non-map rows cannot crash extraction
+        .toList()
         .asMap()
         .entries
         .map((entry) {
-          final row = Map<String, dynamic>.from(entry.value as Map);
+          final row = Map<String, dynamic>.from(entry.value);
           if ((sourceName ?? source) == 'yyzb') {
             row['label'] = englishStreamLabel(
               (row['label'] ?? row['resolution'] ?? 'Line ${entry.key + 1}')
@@ -734,38 +654,22 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
   ) => sourceRoutePolicy.read((base) => _anchorFrom(base, m, anchor));
 
   int _compareLines(Map<String, dynamic> a, Map<String, dynamic> b) {
-    int rank(Map<String, dynamic> x) {
-      final t = (x['stream_type'] ?? 'auto').toString().toLowerCase();
-      if (t == 'hls' || t == 'm3u8') return 0;
-      // Web FLV can begin without waiting for a DASH manifest/segment set.
-      if (kIsWeb && t == 'flv') return 1;
-      if (t == 'dash' || t == 'mpd') return 2;
-      if (t == 'mp4') return 3;
-      if (t == 'auto') return 4;
-      if (t == 'flv') return 5;
-      return 6;
-    }
-
-    int healthRank(Map<String, dynamic> x) {
-      return switch ((x['health_status'] ?? 'unknown')
-          .toString()
-          .toLowerCase()) {
-        'healthy' => 0,
-        'unknown' => 1,
-        'slow' => 2,
-        'failed' => 3,
-        _ => 2,
-      };
-    }
-
-    final health = healthRank(a).compareTo(healthRank(b));
-    if (health != 0) return health;
-    final format = rank(a).compareTo(rank(b));
-    if (format != 0) return format;
-    return ((a['priority'] as num?)?.toInt() ?? 100).compareTo(
-      (b['priority'] as num?)?.toInt() ?? 100,
-    );
+    // V-6: same ranking as Home incl. data-saver / metered-HD preference.
+    // Batch-local sort keeps append-only order for late backups (V-13).
+    final prefs = ViewerPreferences.instance;
+    final preferLowData = prefs.dataSaver ||
+        (prefs.wifiOnlyHd && viewerConnectivityCached().metered);
+    final ranked = compareLineQuality(a, b, preferLowData: preferLowData);
+    if (ranked != 0) return ranked;
+    int priority(Map<String, dynamic> x) =>
+        x['priority'] is num ? (x['priority'] as num).toInt() : 100;
+    return priority(a).compareTo(priority(b));
   }
+
+  String _lineIdentity(Map<String, dynamic> x) =>
+      '${x['id'] ?? ''}|${x['url'] ?? x['stream_url'] ?? ''}|${x['label'] ?? ''}'
+      '|${x['referer'] ?? ''}|${x['origin'] ?? ''}|${x['userAgent'] ?? x['user_agent'] ?? ''}'
+      '|${x['keyId'] ?? x['key_id'] ?? ''}|${x['clearkeyLicenseUrl'] ?? x['clearkey_license_url'] ?? ''}';
 
   SourceLineLoader _streams(Map<String, dynamic> match) => SourceLineLoader(
     anchors: _anchors(match)
@@ -797,7 +701,9 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                 'healthStatus': (x['health_status'] ?? 'unknown').toString(),
                 'healthHttpStatus': x['health_http_status'],
                 'playbackStatus': x['playback_status'],
-                'priority': (x['priority'] as num?)?.toInt() ?? 100,
+                'priority': x['priority'] is num ? (x['priority'] as num).toInt() : 100,
+                'userAgent': (x['user_agent'] ?? x['userAgent'] ?? '').toString(),
+                'blockedReason': (x['blocked_reason'] ?? '').toString(),
               },
             )
             .toList(),
@@ -894,7 +800,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
         NativePlayer.updateSources(
           sources: _playerSources(operation.rows),
           sessionId: sessionId,
-        ).catchError((Object _) {}),
+        ).catchError((Object e, StackTrace s) { logCaughtError('publish backup lines', e, s); }),
       );
     }
 
@@ -932,11 +838,12 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
       if (rows.isEmpty && lineNotes.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-              title +
-                  ' lists streamer rooms, but none returned a playable '
-                      'video line right now. Try again closer to kickoff.',
-            ),
+            content: Text(viewerText(
+              context,
+              '$title lists streamer rooms, but none returned a playable '
+                  'video line right now. Try again closer to kickoff.',
+              '$title တွင် အခန်းများ ရှိသော်လည်း လောလောဆယ် ကြည့်နိုင်သော လိုင်း မရပါ။ ပွဲစချိန်နီးမှ ပြန်စမ်းပါ။',
+            )),
           ),
         );
         return;
@@ -948,14 +855,19 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
       // While anchors are still loading the chooser stays, so late lines
       // remain visible/selectable.
       final initialSources = _playerSources(rows);
-      final initialVisible = visiblePlaybackIndices(initialSources);
-      final int? picked;
-      if (!operation.loading &&
-          lineNotes.isEmpty &&
-          initialVisible.length == 1) {
-        picked = initialVisible.first;
+      final initialVisible = List<int>.generate(initialSources.length, (i) => i);
+      int? picked;
+      final prefs = ViewerPreferences.instance;
+      final unblocked = initialVisible.where((i) =>
+          (initialSources[i]['blockedReason'] ?? '').toString().trim().isEmpty &&
+          (initialSources[i]['healthStatus'] ?? '').toString() != 'failed').toList();
+      if (lineNotes.isEmpty &&
+          ((prefs.autoBestLine && unblocked.isNotEmpty) ||
+              (!operation.loading && initialVisible.length == 1))) {
+        // V-6: auto best line opens first ranked unblocked line directly.
+        picked = unblocked.isNotEmpty ? unblocked.first : initialVisible.first;
       } else {
-        picked = await showModalBottomSheet<int>(
+        final pickedKey = await showModalBottomSheet<String>(
         context: context,
         useSafeArea: true,
         isScrollControlled: true,
@@ -964,7 +876,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
           animation: operation,
           builder: (_, __) {
             final allSources = _playerSources(operation.rows);
-            final visibleIndices = visiblePlaybackIndices(allSources);
+            final visibleIndices = List<int>.generate(allSources.length, (i) => i);
             final sources = [
               for (final index in visibleIndices) allSources[index],
             ];
@@ -981,7 +893,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                       children: [
                         Expanded(
                           child: Text(
-                            title + ' • ' + _matchName(m),
+                            '$title • ${_matchName(m)}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -991,10 +903,9 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                           ),
                         ),
                         Text(
-                          '${sources.length + lineNotes.length} ' +
-                              viewerText(sheet,
+                          '${sources.length + lineNotes.length} ${viewerText(sheet,
                                   operation.loading ? 'lines…' : 'lines',
-                                  operation.loading ? 'လိုင်း…' : 'လိုင်း'),
+                                  operation.loading ? 'လိုင်း…' : 'လိုင်း')}',
                           style: const TextStyle(fontWeight: FontWeight.w900),
                         ),
                         IconButton(
@@ -1056,7 +967,7 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                           ),
                           subtitle:
                               statusLabel == null ? null : Text(statusLabel),
-                          onTap: () => Navigator.pop(sheet, visibleIndices[i]),
+                          onTap: () => Navigator.pop(sheet, _lineIdentity(x)),
                         );
                       },
                     ),
@@ -1067,20 +978,40 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
           },
         ),
         );
+        // V3-23: resolve the picked line by identity in the latest rows,
+        // not by a stale index late anchors may have shifted.
+        final latest = _playerSources(operation.rows);
+        final found =
+            latest.indexWhere((row) => _lineIdentity(row) == pickedKey);
+        if (pickedKey != null && found < 0) {
+          // V-5: never silently open index 0 when the picked line changed.
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(viewerText(context,
+                  'That line changed. Please choose again.',
+                  'ထိုလိုင်း ပြောင်းသွားသည်။ ပြန်ရွေးပါ။')),
+            ));
+          }
+          return;
+        }
+        picked = pickedKey == null ? null : found;
       }
-
       if (!current()) return;
       if (picked == null) return;
+      final openSources = _playerSources(operation.rows);
+      if (!await confirmHdOnMetered(context,
+              resolution: openSources[picked]['resolution'] ?? openSources[picked]['label']) ||
+          !current()) {
+        return;
+      }
       publishedCount = operation.rows.length;
       await NativePlayer.open(
         context: context,
-        sources: _playerSources(operation.rows),
+        sources: openSources,
         selectedIndex: picked,
         title: _matchName(m),
         matchId:
-            selectedSource +
-            ':' +
-            (m['source_id'] ?? m['schedule_id'] ?? '').toString(),
+            '$selectedSource:${m['source_id'] ?? m['schedule_id'] ?? ''}',
         sessionId: sessionId,
         watchTappedAtMs: watchTappedAtMs,
       );
@@ -1139,23 +1070,50 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
             }
             if (_feed.error != null && !_feed.hasData) {
               return _StateView(
-                title: title + ' unavailable',
+                title: viewerText(context, '$title unavailable', '$title ဖွင့်မရပါ'),
                 text: source == 'fawa'
-                    ? 'Fawa website or source API is unreachable. Refresh later.'
-                    : 'Network temporarily unavailable. Refresh to retry backup routes.',
+                    ? viewerText(context,
+                        'Fawa website or source API is unreachable. Refresh later.',
+                        'Fawa website/API ဖွင့်မရပါ။ နောက်မှ ပြန်စမ်းပါ။')
+                    : viewerText(context,
+                        'Network temporarily unavailable. Refresh to retry backup routes.',
+                        'အင်တာနက် ယာယီ မရပါ။ ပြန်စမ်းပါ။'),
                 onRefresh: _refresh,
-                retryLabel: 'Retry',
+                retryLabel: viewerText(context, 'Retry', 'ပြန်စမ်းမယ်'),
               );
             }
 
             // A failed refresh may retain the last visible feed. Do not show
             // fixtures that became stale while the source was unreachable.
             final allMatches = (_feed.data ?? const <Map<String, dynamic>>[])
-                .where((row) => source != 'soco' || !_stale(row))
+                .where((row) => !_stale(row))
                 .toList();
             if (allMatches.isEmpty) {
               final hasFilters = _query.trim().isNotEmpty || _league != null;
-              return _StateView(
+              // V3-22: filter header stays visible so a saved query can
+              // always be cleared from the empty state.
+              return Column(children: [
+                SourceMatchFilters(
+                  controller: _searchController,
+                  todayOnly: _todayOnly,
+                  league: _league,
+                  leagues: const [],
+                  visibleCount: 0,
+                  showDateChoices: source != 'yyzb' && source != 'fawa',
+                  onRefresh: _refresh,
+                  onQueryChanged: _onQueryChanged,
+                  onTodayChanged: (value) =>
+                      setState(() => _todayOnly = value),
+                  onLeagueChanged: (value) =>
+                      setState(() => _league = value),
+                ),
+                if (hasFilters)
+                  TextButton(
+                    onPressed: _clearFilters,
+                    child: Text(viewerText(
+                        context, 'Clear filters', 'filter ရှင်းမယ်')),
+                  ),
+                Expanded(child: _StateView(
                 title: viewerText(context, 'No $title matches', '$title ပွဲ မရှိပါ'),
                 text: hasFilters
                     ? viewerText(context,
@@ -1165,7 +1123,8 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                         'No matches are available from this source right now.',
                         'လောလောဆယ် ဒီ source မှ ပွဲမရှိပါ။'),
                 onRefresh: _refresh,
-              );
+                )),
+              ]);
             }
 
             // YYZB mirrors its website's own football-room catalogue:
@@ -1178,13 +1137,32 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                       )
                       .toList()
                 : allMatches;
-            final matches = filterSourceMatches(
-              availableMatches,
-              source: source,
-              todayOnly: source == 'fawa' ? false : _todayOnly,
-              query: _query,
-              league: _league,
-            );
+            // V3-21: memoise filter+leagues across rebuilds.
+            final memoKey =
+                '$source|$_query|$_league|$_todayOnly|${availableMatches.length}'
+                '|${DateTime.now().millisecondsSinceEpoch ~/ 60000}'
+                '|${availableMatches.firstOrNull?['id']}|${availableMatches.lastOrNull?['id']}';
+            final List<Map<String, dynamic>> matches;
+            final List<String> leagues;
+            if (identical(_memoData, _feed.data) &&
+                _memoKey == memoKey &&
+                _memoMatches != null) {
+              matches = _memoMatches!;
+              leagues = _memoLeagues!;
+            } else {
+              matches = filterSourceMatches(
+                availableMatches,
+                source: source,
+                todayOnly: source == 'fawa' ? false : _todayOnly,
+                query: _query,
+                league: _league,
+              );
+              leagues = sourceMatchLeagues(availableMatches);
+              _memoData = _feed.data;
+              _memoKey = memoKey;
+              _memoMatches = matches;
+              _memoLeagues = leagues;
+            }
             return RefreshIndicator(
               onRefresh: _refresh,
               child: CustomScrollView(
@@ -1209,15 +1187,19 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                       controller: _searchController,
                       todayOnly: _todayOnly,
                       league: _league,
-                      leagues: sourceMatchLeagues(availableMatches),
+                      leagues: leagues,
                       visibleCount: matches.length,
                       showDateChoices: source != 'yyzb' && source != 'fawa',
                       onRefresh: _refresh,
-                      onQueryChanged: (value) => setState(() => _query = value),
-                      onTodayChanged: (value) =>
-                          setState(() => _todayOnly = value),
-                      onLeagueChanged: (value) =>
-                          setState(() => _league = value),
+                      onQueryChanged: _onQueryChanged,
+                      onTodayChanged: (value) => setState(() {
+                        _todayOnly = value;
+                        _visibleLimit = 100;
+                      }),
+                      onLeagueChanged: (value) => setState(() {
+                        _league = value;
+                        _visibleLimit = 100;
+                      }),
                     ),
                   ),
                   if (matches.isEmpty)
@@ -1259,9 +1241,19 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                     SliverPadding(
                       padding: const EdgeInsets.fromLTRB(10, 6, 10, 16),
                       sliver: SliverList.separated(
-                        itemCount: matches.length,
+                        itemCount: matches.length > _visibleLimit
+                            ? _visibleLimit + 1
+                            : matches.length,
                         separatorBuilder: (_, __) => const SizedBox(height: 8),
                         itemBuilder: (_, index) {
+                          if (index >= _visibleLimit) {
+                            return OutlinedButton(
+                              onPressed: () =>
+                                  setState(() => _visibleLimit += 100),
+                              child: Text(viewerText(context,
+                                  'Load more matches', 'ပွဲ ထပ်ပြမယ်')),
+                            );
+                          }
                           final m = matches[index];
                           final live = _live(m);
                           final anchors = _anchors(m);
@@ -1289,8 +1281,30 @@ class _SourceBrowserPageState extends State<SourceBrowserPage> {
                             kickoff: time,
                             timeLabel: scheduleLabel,
                             metaLabel: source == 'repository' && scheduleLabel != null
-                                ? 'Source time · Timezone unverified'
-                                : null,
+                                ? viewerText(context, 'Source time · Timezone unverified', 'Source အချိန် · timezone မသေချာပါ')
+                                : [
+                                    if (scoreLabel(m) != null &&
+                                        !ViewerPreferences.instance.spoilerFree)
+                                      scoreLabel(m)!,
+                                    if (instant != null && !live &&
+                                        kickoffCountdown(instant, DateTime.now()) != null)
+                                      viewerText(
+                                          context,
+                                          'in ${kickoffCountdown(instant, DateTime.now())}',
+                                          '${kickoffCountdown(instant, DateTime.now())} ကျန်'),
+                                  ].join(' · ').isEmpty
+                                    ? null
+                                    : [
+                                        if (scoreLabel(m) != null &&
+                                            !ViewerPreferences.instance.spoilerFree)
+                                          scoreLabel(m)!,
+                                        if (instant != null && !live &&
+                                            kickoffCountdown(instant, DateTime.now()) != null)
+                                          viewerText(
+                                              context,
+                                              'in ${kickoffCountdown(instant, DateTime.now())}',
+                                              '${kickoffCountdown(instant, DateTime.now())} ကျန်'),
+                                      ].join(' · '),
                             timeZoneLabel: time == null ? '' : 'MMT',
                             isLive: live,
                             canWatch: ready || hasLineNotes,
@@ -1355,7 +1369,7 @@ class _SourceLoading extends StatelessWidget {
             ),
             const SizedBox(width: 12),
             Text(
-              'Loading ' + title + '…',
+              viewerText(context, 'Loading $title…', '$title ဖွင့်နေပါတယ်…'),
               style: const TextStyle(fontWeight: FontWeight.w700),
             ),
           ],

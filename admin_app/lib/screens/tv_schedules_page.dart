@@ -1,7 +1,9 @@
 import 'epg_discrepancies_page.dart';
+import '../services/error_logging.dart';
 import '../services/match_paging.dart';
 import '../widgets/guide_clock.dart';
 import 'package:flutter/material.dart';
+import '../widgets/admin_chip_row.dart';
 import '../widgets/admin_feedback.dart';
 import 'my_channels_guide_page.dart';
 import 'package:intl/intl.dart';
@@ -107,7 +109,8 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
           _GuideResult(guide: await TvScheduleService().load(refresh: refresh));
       refreshGuideClock();
       return _lastGuide!;
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('tv schedules page', error, stack);
       return _GuideResult(
           guide: _lastGuide?.guide,
           error: 'TV guide refresh failed — showing last successful guide.');
@@ -313,8 +316,8 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                       onRefresh: _refresh,
                     ),
                   if (widget.embedded) const SizedBox(height: 10),
-                  _epgReportsButton(),
-                  TextField(
+                  Row(children: [
+                    Expanded(child: TextField(
                     key: const ValueKey('tv-schedule-search'),
                     controller: _search,
                     autocorrect: false,
@@ -336,8 +339,11 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                               }),
                             ),
                     ),
-                  ),
-                  Wrap(spacing: 8, children: [
+                    )),
+                    _epgReportsButton(),
+                  ]),
+                  // Day + view filters in one scrollable row (no wrap).
+                  AdminChipRow(children: [
                     for (final entry in const <int?, String>{
                       null: 'Any day',
                       0: 'Today',
@@ -347,6 +353,27 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                           label: Text(entry.value),
                           selected: _day == entry.key,
                           onSelected: (_) => setState(() { _day = entry.key; _guideLimit = 60; })),
+                    Container(
+                      width: 1,
+                      height: 24,
+                      color: Theme.of(context).colorScheme.outlineVariant,
+                    ),
+                    ChoiceChip(
+                      label: const Text('Live & upcoming'),
+                      selected: _view == 'upcoming',
+                      onSelected: (_) => setState(() { _view = 'upcoming'; _guideLimit = 60; }),
+                    ),
+                    ChoiceChip(
+                      label: const Text('Live now'),
+                      selected: _view == 'live',
+                      onSelected: (_) => setState(() { _view = 'live'; _guideLimit = 60; }),
+                    ),
+                    ChoiceChip(
+                      label: const Text('Not Verified'),
+                      selected: showPossible,
+                      onSelected: (_) =>
+                          setState(() { _view = 'not_verified'; _guideLimit = 60; }),
+                    ),
                   ]),
                   if (snapshot.hasError && _lastSchedule != null) ...[
                     Card(
@@ -366,27 +393,6 @@ class _TvSchedulesPageState extends State<TvSchedulesPage>
                     ),
                     const SizedBox(height: 8),
                   ],
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      ChoiceChip(
-                        label: const Text('Live & upcoming'),
-                        selected: _view == 'upcoming',
-                        onSelected: (_) => setState(() { _view = 'upcoming'; _guideLimit = 60; }),
-                      ),
-                      ChoiceChip(
-                        label: const Text('Live now'),
-                        selected: _view == 'live',
-                        onSelected: (_) => setState(() { _view = 'live'; _guideLimit = 60; }),
-                      ),
-                      ChoiceChip(
-                        label: const Text('Not Verified'),
-                        selected: showPossible,
-                        onSelected: (_) =>
-                            setState(() { _view = 'not_verified'; _guideLimit = 60; }),
-                      ),
-                    ],
-                  ),
                   const SizedBox(height: 10),
                   Text(
                     showPossible

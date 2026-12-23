@@ -4,8 +4,8 @@ export 'viewer_connectivity_io.dart'
 /// S3: decide whether a background metadata poll may run.
 /// - Offline: never poll (the request can only fail and burn battery).
 /// - Metered (mobile data / data saver): live polls at most every
-///   2 minutes, off-air catalogue polls at most every 10 minutes.
-/// - Otherwise: live every minute (timer cadence), off-air every 5.
+///   2 minutes, off-air catalogue polls at most every 15 minutes.
+/// - Otherwise: live every minute (timer cadence), off-air every 10 (IMP-C13: no live match, poll rarely).
 bool shouldPollMetadata({
   required DateTime now,
   required DateTime? lastPoll,
@@ -16,7 +16,7 @@ bool shouldPollMetadata({
   if (offline) return false;
   if (lastPoll == null) return true;
   final minimum = metered
-      ? (live ? const Duration(minutes: 2) : const Duration(minutes: 10))
-      : (live ? Duration.zero : const Duration(minutes: 5));
+      ? (live ? const Duration(minutes: 2) : const Duration(minutes: 15))
+      : (live ? Duration.zero : const Duration(minutes: 10));
   return now.difference(lastPoll) >= minimum;
 }

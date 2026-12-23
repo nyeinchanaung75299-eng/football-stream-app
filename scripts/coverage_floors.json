@@ -1,5 +1,7 @@
 {
-  "_comment": "Quality-12 ratchet floors (percent line coverage). Measured 2026-12-19: admin 48.00% (merged batch lcov), viewer 48.51%. Floors set ~4 points below actual; raise as tests land, never lower.",
-  "admin_app": 44.0,
-  "user_app": 44.0
+  "_comment": "Quality-12 ratchet floors (percent line coverage). Measured 2026-12-19: admin 48.00% (merged batch lcov), viewer 48.51%. Floors set ~4 points below actual; raise as tests land, never lower. Q3-16: floors 44->46 (measured ~48); per_file floors are scoped per app in check_coverage_floor.py ({\"admin_app\": {\"lib/x.dart\": pct}}); add critical files as their coverage is measured. Q3-16 (2026-12-21): nca_shared floor 20% (first measurement pending CI; raise from the printed value). Q-8: floors 46->47 (measured ~48); per-file/branch floors pending measured values (branch reported by guard).",
+  "admin_app": 47.0,
+  "user_app": 47.0,
+  "per_file": {},
+  "nca_shared": 20.0
 }

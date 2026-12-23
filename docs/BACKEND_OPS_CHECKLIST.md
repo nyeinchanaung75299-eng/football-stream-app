@@ -9,8 +9,9 @@ secret store. Order matters where stated.
 Status 2026-12-21 (see `docs/AUDIT2_OWNER_DECISIONS.md`): relay signing
 (§3), per-function cron secrets + shared `CRON_SECRET` deletion (§4),
 `MONITOR_ENCRYPTION_KEY` (§4) and the FCM Vault key + encryption (§5)
-are DONE live. Still open: `FEED_SYNC_SECRET` (GitHub secret first,
-§4), gateway read/write rotation (§2 — do it only after the
+are DONE live. Feed sync auth uses GitHub OIDC (no shared secret pairing
+needed; `FEED_SYNC_SECRET` remains an optional alternative). Still open:
+gateway read/write rotation (§2 — do it only after the
 `PLAYBACK_SESSION_SECRET` code deploys, B2-11), and private-backup
 activation (GitHub secrets + feed cleanup, T10).
 
@@ -20,7 +21,10 @@ Apply in filename order, before or with the function/Worker deploys
 (code has pre-migration fallbacks where relevant):
 
 1. `20261219040000_backend_hardening.sql` (if not already applied)
-2. `20261219050000_partial_backend_followup.sql`
+2. All later migrations in filename order, including
+   `20261221110000_audit3_backend.sql` (installation bucket/global cap,
+   cron config-error log, reminder cadence */5, bucket cleanup cron).
+3. `20261219050000_partial_backend_followup.sql`
    (Backend-14 read RPCs, Backend-30 maintenance lease, Backend-22 FCM
    token hash/encryption, Backend-2 open/token-clear secret checks)
 
@@ -124,10 +128,12 @@ point a log alert at that event name.
   `clearkey_license_url`, never inline `key_data`. New APKs play
   ClearKey lines via the session license endpoint; old APKs cannot
   play ClearKey lines (non-ClearKey lines unaffected).
-- Rollback only if old-APK ClearKey playback must keep working
-  immediately: Worker var `LEGACY_CLEARKEY_INLINE=1`. This re-exposes
-  `key_data` in public stream lists — remove it as soon as the new APK
-  is the minimum supported version.
+- Checklist #40 (remain-web-backend): the `LEGACY_CLEARKEY_INLINE`
+  rollback is **closed in code** — the env var no longer does
+  anything and `key_data` is always null in list responses. It
+  defaulted off and current Viewer/Admin/web/iOS fetch the license
+  URL; old APKs lose ClearKey lines only and must update. If the var
+  is still set on the Worker it is inert; delete it for clarity.
 - Rotate ClearKey pairs that were previously exposed inline; treat
   them as compromised. True DRM (Widevine/FairPlay) is not implemented.
 
@@ -138,8 +144,14 @@ point a log alert at that event name.
   needs it, and per-route durations would require extra functions.
 - Optional account-level step: Vercel WAF / rate-limit rules on
   `/auth/v1/*` and `/rest/v1/*` (plan-dependent). In-code per-IP caps
-  (auth 48/min, admin 120/min, backend write 600/min, read 1800/min)
   already bound abuse without affecting the gated fallback routing.
+  #76 free alternative in code: aggregate `/p/` byte budget
+  (192MB/min per token+IP, `RELAY_MEDIA_BYTES_PER_MINUTE` tunable),
+  empty-IP credentialed buckets at x2 (not public x8), and the
+  Worker's free per-location Rate Limiting bindings on forwarded
+  public routes. A truly shared relay limiter still needs Vercel
+  WAF or an external KV account — owner/paid, not code; per-isolate
+  limits multiply across isolates by design on the free plan.
 
 ## 8. Playback token TTL (Backend-5, design note)
 
@@ -182,13 +194,25 @@ NCA_MANIFEST_SIGNING_KEY="$(cat manifest-signing.pem)" \
 
 Until both sides are set, publishes stay unsigned and the Telegram
 caption stays softened; once set, the bot fails closed on a missing or
-invalid manifest signature. Rotate by generating a new keypair, updating
+invalid manifest signature. Code-side status (#75):
+`scripts/sign_release_manifest.py --status` reports configured / not
+configured (exit 3 when absent, value never printed); after
+provisioning, set `NCA_REQUIRE_MANIFEST_SIGNING=1` in the publish
+workflows so a missing key fails the publish instead of silently
+going unsigned again. `VIEWER_PUBLIC_API_KEY` absence is likewise a
+503 `viewer_public_api_key_missing` from `viewer-network-api`, not a
+client 401. Verified live 2026-12-21: `VIEWER_PUBLIC_API_KEY` was
+set; `NCA_MANIFEST_SIGNING_KEY` provisioning is still owner-side and
+was not verified from code. Rotate by generating a new keypair, updating
 both stores, and publishing a fresh release so new `.sig` files land.
 
 ### Branch protection, environment, auto-merge (Q2-24/Q2-12)
 
 1. Rulesets for `main` and `feed`: no force-push, no deletion.
-2. Require the Verify Apps **All checks** status check on `main`.
+2. Require the **All checks**, **Repo guards, syntax and hygiene** and
+   **Security scanners** status checks on `main`
+   (`scripts/apply_branch_protection.py --check/--apply`; re-checked
+   2026-12-22, the repo-scoped token still gets 403, owner token needed).
 3. Add a required reviewer to the `production-release` environment
    (publish-viewer-apk) and, if desired, `github-pages`.
 4. Only after (2): set repository variable `DEPENDABOT_AUTOMERGE=true`
@@ -210,3 +234,140 @@ both stores, and publishing a fresh release so new `.sig` files land.
 Weekly: check Cloudflare KV write usage against the 1,000/day free
 limit and Vercel usage; record both in the ops issue if trending up.
 Rollback per surface: docs/ROLLBACK.md.
+
+## Audit3 deploy order (B3-02/B3-03/B3-26)
+
+1. B3-02 is closed by GitHub OIDC (no shared `FEED_SYNC_SECRET`): the
+   sync workflow mints a short-lived OIDC token and
+   `public-feed-lines` verifies it. Do not set a feed shared secret.
+   Verify a no-header request gets 401 and the sync workflow succeeds.
+2. Set Edge secret `VIEWER_PUBLIC_API_KEY` (current publishable key)
+   before deploying `viewer-network-api` (hardcoded fallback removed).
+3. Gateway rotation (B3-03): set `PLAYBACK_SESSION_SECRET`, deploy
+   Worker, verify playback/ClearKey, seed read/write hashes, set
+   `PLAYBACK_BACKEND_WRITE_SECRET`, replace `PLAYBACK_BACKEND_SECRET`
+   with the read secret, verify lists/refresh, delete the legacy
+   `cloudflare_playback` row. Confirm `LEGACY_CLEARKEY_INLINE` is unset.
+4. Deploy Worker before Vercel relay (signed-relay v2; Worker accepts
+   legacy signatures during rollout, Vercel sends v2 only).
+
+## Improvements backend batch (2026-12-22 migration)
+
+Deploy order: apply `20261222090000_imp_backend_controls_reports_health.sql`
+first (health-scan fix, controls/reports RPCs, highlights gateway verify),
+then Edge Functions (`stream-health`, `public-highlights`, `soco-links`,
+`viewer-network-api`), then the Worker, then the Vercel relay. Before the
+migration, `/app-config` fails open and `/reports` returns 502; highlights
+details stay raw until both function and Worker deploy, so deploy those
+two in the same window.
+
+Verified live 2026-12-21 (names only, no values read):
+`FEED_SYNC_SECRET` and `VIEWER_PUBLIC_API_KEY` were absent from Edge
+secrets, and `private.gateway_secrets` held only the legacy
+`cloudflare_playback` row. `VIEWER_PUBLIC_API_KEY` was then set to the
+current publishable key (B3-26 done; it is a public key, not a secret).
+Still blocked on a coordinated push/deploy window, in this order:
+
+1. B3-02: closed by GitHub OIDC (see above); no secret to generate.
+2. B3-03/#74: gateway rotation per §2, then delete the legacy
+   `cloudflare_playback` row. Session dual-accept now ends by
+   default once `PLAYBACK_SESSION_SECRET` is set (set
+   `PLAYBACK_SESSION_LEGACY_DECRYPT=1` only as a 2h grace window
+   during the rotation, then remove it). The legacy relay v1
+   signature is likewise closed (`RELAY_LEGACY_SIGNATURE=1` is a
+   rollback-only reopen). Optional: `PLAYBACK_BIND_IP=1` after
+   confirming mint/playback networks match (B3-19 soft binding is on
+   by default and now also shrinks budgets for unknown networks;
+   hard binding fails closed on unknown IP and can break carrier-IP
+   rotation mid-match).
+3. B3-52: ClearKey license HEAD is closed; GET remains for iOS/web
+   fetchers. Close GET only after both clients POST the license request.
+
+Rate limiting (B3-18/23) now uses free Workers Rate Limiting bindings
+(`RL_30/60/120/360/3000` in wrangler.toml, per-location) layered over
+the per-isolate limiter; no paid WAF/DO is required. Soco cron is
+`*/15` with volatile-change deferral (B3-07): worst case 96 KV puts/day
+changed-every-run, ~32/day unchanged.
+
+## Next backend batch (local, not yet deployed)
+
+Deploy order: apply
+`20261222130000_next_backend_health_attempts.sql` (channel-health
+attempt caps; safe before or after the Edge Function), then Edge
+Functions (`viewer-notify`, `stream-health`, `football-score-sync`,
+`public-highlights`), then the Worker. No new secrets and no APK
+change are required: notification content-dedupe reuses the existing
+maintenance-lease RPC, and the FCM TTL/collapse/tag fields are
+server-side only. Quiet hours are reported on audience preview
+(`quiet_hours_yangon`) but not enforced server-side, because topic
+broadcasts carry no per-device preference and night-match
+announcements are legitimate; per-user quiet hours stay client-side.
+After deploy, verify: audience preview count, one test-send, one
+broadcast (a repeat of the same text within 10 minutes must return
+409), Channel Health scan completes, Soco catalogue stays populated
+across the hour, and highlights/source catalogues return ETag/304.
+
+## Partial-backend batch (local, not yet deployed)
+
+Deploy order: apply `20261222140000_partial_backend_gateway_legacy.sql`
+(safe while only the legacy gateway row exists; it expires/deletes
+nothing), then the Worker, then Edge Functions (admin/viewer bots).
+No APK change and no new secrets. Notes:
+
+- Playback network bind is now an HMAC (v2) with correct IPv6 /64 and
+  IPv4-mapped handling; v1 session hashes are still accepted, so
+  in-flight tokens (max 2h) do not mismatch. Soft by default as
+  before; device binding remains impossible for old APKs (players
+  send no installation header). Signed-relay IP verification is
+  cached per request, fixing mint/playback via the relay falling
+  back to the relay egress network.
+- Gateway legacy: after seeding read/write rows and swapping Worker
+  secrets (section 2), verify with `select * from
+  public.gateway_secret_status();` (service role, no hashes), then
+  `select public.set_gateway_legacy_deadline(now() + interval '1 day');`
+  instead of deleting the legacy row by hand. It refuses until
+  unexpired scoped rows exist. Set `PLAYBACK_SESSION_LEGACY_DECRYPT=0`
+  in the same window.
+- Soco KV: browser-budget charges flush every 30s of browser time
+  instead of one put per attempt; HTTP-down/browser-up worst case is
+  now ~96 snapshot puts + ~20 budget puts/day (was ~192).
+- Telegram: probe waves widen to 24 for large catalogs (2400 lines
+  rotate inside 30 minutes even if every line times out); reminder
+  pulse sends 16-wide so a popular-match backlog drains in one pulse.
+
+## Next-audit backend batch (B/B2, local, not yet deployed)
+
+Deploy order: apply `20261222150000_next_backend_audit.sql` first
+(it grants `submit_line_report` to anon/authenticated — the function
+verifies the gateway write secret itself — and adds the health
+fencing / auto-match / playback / lease-consume RPCs the functions
+call with pre-migration fallbacks), then Edge Functions, then the
+Workers (`public-api`, `viewer-proxy`, `network-backup`). No APK
+change; no KV-write or Vercel increase. `wrangler.toml` gains exact-
+tier rate-limit bindings `RL_90/RL_180/RL_900` (namespaces
+1006/1007/1008); `RL_3000` is now unused and can be removed from the
+dashboard later.
+
+B-43 maintenance cron: the migration schedules
+`nca-football-score-sync` (`*/5`) and `nca-auto-match-channels`
+(`*/15`), but each job is a no-op until its Vault secret exists.
+Since `20261223020000` a missing secret raises a WARNING naming the
+seed step (visible in Postgres logs) instead of failing silently.
+Seed once (values must match the Edge secrets):
+
+```sql
+select vault.create_secret('<SCORE_SYNC_CRON_SECRET value>',
+  'nca_score_sync_cron', 'football-score-sync cron header');
+select vault.create_secret('<64-hex auto-map pulse value>',
+  'nca_auto_match_pulse', 'auto-match-channels pulse header');
+```
+
+The auto-match pulse value's SHA-256 must be the row in
+`nca_epg_auto_sync_auth` (existing setup). After seeding, unschedule
+any dashboard-created duplicates for these two functions; the
+in-function leases prevent double maintenance meanwhile. Verify:
+`select * from nca_private.maintenance_cron_status();` (both rows
+`active` and `vault_secret_seeded` true; no secret values returned)
+and one manual report from the app
+(Admin line-report inbox shows it), one Channel Health scan, and
+`/matches` freshness (`mirror_stale` absent when the feed is fresh).
