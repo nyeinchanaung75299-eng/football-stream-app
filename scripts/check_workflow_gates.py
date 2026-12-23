@@ -237,9 +237,9 @@ def problems() -> tuple[list[str], list[str]]:
             f"build-apks publish-token literals = {tokens} (ceiling 4, Q2-18); "
             "use needs.gate.outputs.publish_mode"
         )
-    # Cleanup retention for failed/unneeded runs is 1-2 days and the
-    # owner chose hourly cleanup on 2026-12-23, so the cleanup
-    # schedule must run every hour, not daily or weekly.
+    # Cleanup retention is 12 hours for all categories (owner decision
+    # 2026-12-23) and the owner chose frequent cleanup attempts, so the
+    # cleanup schedule must run every hour or more often, not daily.
     cleanup = files.get("cleanup-workflow-runs.yml", "")
     if not re.search(r'cron:\s*"\d+(,\d+)* \* \* \* \*"', cleanup):
         found.append("cleanup-workflow-runs.yml: schedule is not hourly-or-more-often")
