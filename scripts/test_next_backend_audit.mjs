@@ -40,3 +40,17 @@ test('B2-29 same name in different leagues/clocks stays separate', () => {
     card('Arsenal vs Chelsea --- CH 2', 'Premier League', '20:00'));
   assert.equal(rows.length, 2);
 });
+
+test('B-43 cron jobs warn on missing Vault secret, status hides values', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const sql = await readFile(new URL(
+    '../supabase/migrations/20261223020000_backend_partial_cron_visibility.sql',
+    import.meta.url), 'utf8');
+  for (const name of ['nca_score_sync_cron', 'nca_auto_match_pulse']) {
+    assert.match(sql, new RegExp("raise warning '[\\s\\S]{0,120}?" + name));
+  }
+  assert.match(sql, /maintenance_cron_status\(\)/);
+  assert.match(sql, /vault_secret_seeded boolean/);
+  assert.doesNotMatch(sql, /select[^;]*decrypted_secret[^;]*maintenance/);
+  assert.match(sql, /revoke all on function nca_private\.maintenance_cron_status\(\)\s*\n?\s*from public, anon, authenticated/);
+});

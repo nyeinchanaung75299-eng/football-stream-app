@@ -117,3 +117,17 @@ test("migration carries next-audit RPCs/retention/kind fix", async () => {
     assert.ok(sql.includes(needle), needle);
   }
 });
+
+test("T2-11/T-31 residual: no alert slice caps, paginated fixtures, Myanmar caption", async () => {
+  const admin = await readFile(new URL(
+    "../supabase/functions/_shared/nca_private_admin_bot.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(admin, /\.slice\(0,(15|25|50)\)/);
+  assert.match(admin, /databaseAll\("matches\?select=/);
+  assert.match(admin, /ids\.slice\(i,i\+100\)/);
+  const apk = await readFile(new URL(
+    "../supabase/functions/_shared/telegram_apk_delivery.mjs", import.meta.url), "utf8");
+  assert.match(apk, /SHA-256 သည် NCA release feed manifest/);
+  const viewer = await readFile(new URL(
+    "../supabase/functions/_shared/nca_telegram_bot.mjs", import.meta.url), "utf8");
+  assert.match(viewer, /ဤ button ကြာနေပါပြီ/);
+});

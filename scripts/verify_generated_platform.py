@@ -60,13 +60,16 @@ def verify(kind: str, app_dir: Path) -> list[str]:
             "android.appwidget.action.APPWIDGET_UPDATE",
             "@xml/nca_match_widget_info",
             "android.permission.POST_NOTIFICATIONS",
+            ".PlaybackForegroundService",
+            'android:foregroundServiceType="mediaPlayback"',
+            "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
             'android:usesCleartextTraffic="false"',
             "@xml/network_security_config",
         ):
             if marker not in source:
                 problems.append(f"viewer: manifest missing {marker}")
-        # Native player and reminder receiver must never be exported.
-        for component in ("NativePlayerActivity", "KickoffReminderReceiver"):
+        # Native player, reminder receiver and playback service must never be exported.
+        for component in ("NativePlayerActivity", "KickoffReminderReceiver", "PlaybackForegroundService"):
             index = source.find(component)
             window = source[index : index + 400] if index >= 0 else ""
             if 'android:exported="false"' not in window:
