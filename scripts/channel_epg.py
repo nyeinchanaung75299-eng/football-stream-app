@@ -27,7 +27,11 @@ RAW = 'https://raw.githubusercontent.com/'
 # feeds are parsed two at a time, so concurrent decompression stays
 # bounded; retained programmes are capped per channel and in total
 # instead of keeping every programme dict until the end of the feed.
-MAX_XML_BYTES = 64 * 1024 * 1024
+# 96MB: share_CA2 (69MB), share_US2 (78MB) and talk_freetv (81MB)
+# decompress past the old 64MB cap, so their bound channels never
+# published. Parsing is streaming with retained-programme caps, so
+# the larger cap costs time, not retained memory.
+MAX_XML_BYTES = 96 * 1024 * 1024
 MAX_XML_PROGRAMMES = 1_000_000
 MAX_XML_CHANNELS = 20_000
 MAX_RETAINED_PER_CHANNEL = 240
