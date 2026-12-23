@@ -4,7 +4,7 @@
 Usage: check_toolchain.py [node|python|flutter|docker|deno|ruff ...]
 With no arguments, checks node+python+flutter+docker (what `make test`
 needs). Versions mirror CI pins: Node 24.22.3, Python 3.12 (pyproject
-targets py311, so >=3.11 is accepted), Flutter 3.50.3. A missing or
+targets py312), Flutter 3.50.3 (Q-20: local minimums track CI pins). A missing or
 too-old tool fails here with a clear message instead of failing
 mid-suite with an unrelated-looking error ("passes locally, fails CI").
 """
@@ -15,17 +15,17 @@ import sys
 
 # name -> (command, version args, minimum (major, minor), CI pin note)
 TOOLS = {
-    "node": ("node", ["--version"], (22, 0), "CI pins 24.22.3"),
-    "python": ("python3", ["--version"], (3, 11), "CI pins 3.12; pyproject py311"),
-    "flutter": ("flutter", ["--version"], (0, 0), "CI pins 3.50.3"),
+    "node": ("node", ["--version"], (24, 0), "CI pins 24.22.3"),
+    "python": ("python3", ["--version"], (3, 12), "CI pins 3.12; pyproject py312"),
+    "flutter": ("flutter", ["--version"], (3, 50), "CI pins 3.50.3"),
     "docker": (
         "docker",
         ["--version"],
         (0, 0),
         "DB tests; postgres image pinned in test_database_security.sh",
     ),
-    "deno": ("deno", ["--version"], (0, 0), "Edge Function typecheck"),
-    "ruff": ("ruff", ["--version"], (0, 0), "Python lint (pyproject.toml)"),
+    "deno": ("deno", ["--version"], (2, 1), "CI pins deno 2.1.4"),
+    "ruff": ("ruff", ["--version"], (0, 8), "CI pins ruff 0.8.4"),
 }
 
 

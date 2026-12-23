@@ -1,4 +1,5 @@
 import '../services/admin_identity.dart';
+import '../services/error_logging.dart';
 import '../widgets/admin_feedback.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -183,15 +184,9 @@ class _SocoImportPageState extends State<SocoImportPage> {
   static const _rawMirrorBase =
       'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public/sources';
 
-  static final bool _enableNoVpnFallback = const String.fromEnvironment(
-        'ENABLE_NO_VPN_FALLBACK',
-        defaultValue: '0',
-      ).trim() ==
-      '1';
   late final SourceImportService _importer =
       SourceImportService(Supabase.instance.client);
   Map<String, dynamic>? _destinationSourceMatch;
-  Map<String, dynamic> _importRoom = const {};
   int _extractionGeneration = 0;
   String? targetMatchId;
   bool loading = false;
@@ -251,7 +246,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
   final Map<String, int> _anchorLineCounts = <String, int>{};
   // Status is advisory, not a prerequisite for tapping a stream source.
   final Map<String, DateTime> _anchorStatusCheckedAt = <String, DateTime>{};
-  static const _statusTtl = Duration(minutes: 2);
+  static const _statusTtl = Duration(minutes: 5);
   // Check every visible room, but cap simultaneous resolver work so one slow
   // upstream cannot serialize the whole page or overload the gateway.
   static const _statusProbeConcurrency = 3;
@@ -417,13 +412,9 @@ class _SocoImportPageState extends State<SocoImportPage> {
     for (final base in const [_pagesMirrorBase, _rawMirrorBase]) {
       try {
         final response = await http.get(
-          Uri.parse(base + '/' + provider + '.json').replace(
-            queryParameters: {
-              't': DateTime.now().millisecondsSinceEpoch.toString(),
-            },
-          ),
+Uri.parse(base + '/' + provider + '.json'),
           headers: const {'Accept': 'application/json'},
-        ).timeout(const Duration(seconds: 18));
+        ).timeout(const Duration(seconds: 8));
         if (response.statusCode < 200 || response.statusCode >= 300) {
           throw Exception(
             'Source mirror HTTP ' + response.statusCode.toString(),
@@ -496,7 +487,9 @@ class _SocoImportPageState extends State<SocoImportPage> {
       String? loadDiagnostic;
       final parsed = await AdminWebSourceCache.load(cacheKey, () async {
         dynamic data;
-        if (!_enableNoVpnFallback || isCombat) {
+        // Combat has no mirror; other sources fall back to the
+        // GitHub Pages/raw mirror (never Vercel) on gateway failure.
+        if (isCombat) {
           data = await FunctionGateway.invoke(
             'source-match-list',
             body: requestBody,
@@ -513,7 +506,8 @@ class _SocoImportPageState extends State<SocoImportPage> {
             try {
               data = await _loadSourceMirror(provider);
               validateSourceMatchRows(data, provider);
-            } catch (_) {
+            } catch (error, stack) {
+              logCaughtError('soco import page', error, stack);
               Error.throwWithStackTrace(primaryError, primaryStack);
             }
           }
@@ -695,6 +689,8 @@ class _SocoImportPageState extends State<SocoImportPage> {
           continue;
         }
 
+        final kickoff = DateTime.tryParse(match['match_time']?.toString() ?? '');
+        if (kickoff != null && kickoff.difference(now) > const Duration(hours: 2)) continue;
         final checked = _anchorStatusCheckedAt[key];
         if (sourceStatusIsFresh(checked, now, ttl: _statusTtl)) {
           continue;
@@ -759,7 +755,8 @@ class _SocoImportPageState extends State<SocoImportPage> {
           } else {
             _anchorStatuses[key] = 'offline';
           }
-        } catch (_) {
+        } catch (error, stack) {
+          logCaughtError('soco import page', error, stack);
           if (_currentSession && source == provider && epoch == _anchorStatusEpoch) {
             _anchorStatuses[key] = 'unknown';
           }
@@ -799,7 +796,22 @@ class _SocoImportPageState extends State<SocoImportPage> {
   bool _sameDate(DateTime a, DateTime b) =>
       a.year == b.year && a.month == b.month && a.day == b.day;
 
+  Object? _visibleKey;
+  List<Map<String, dynamic>> _visibleMemo = const [];
+
   List<Map<String, dynamic>> get _visibleSourceMatches {
+    // A3-7: memoize derived list; probe setState must not re-filter/sort.
+    final key = (identityHashCode(sourceMatches), _sourceQuery,
+        availableOnly, source, dayFilter,
+        DateTime.now().toUtc().add(const Duration(hours: 6, minutes: 30)).day);
+    if (_visibleKey == key) return _visibleMemo;
+    final result = _computeVisibleSourceMatches();
+    _visibleKey = key;
+    _visibleMemo = result;
+    return result;
+  }
+
+  List<Map<String, dynamic>> _computeVisibleSourceMatches() {
     Iterable<Map<String, dynamic>> rows = sourceMatches.where(
       (row) => sourceMatchMatchesQuery(row, _sourceQuery),
     );
@@ -905,12 +917,6 @@ class _SocoImportPageState extends State<SocoImportPage> {
       _anchorLineCounts[key] = lines.length;
       _anchorStatuses[key] = 'detected';
     });
-    _importRoom = {
-      'room_num': anchor['room_num'],
-      'schedule_id': match['schedule_id'],
-      'page_url': anchor['page_url'] ?? match['page_url'],
-      'watch_url': anchor['watch_url']
-    };
     await _showQualityPicker(match: match, anchor: anchor, lines: lines);
   }
 
@@ -954,14 +960,16 @@ class _SocoImportPageState extends State<SocoImportPage> {
     setState(() => _extractingAnchorKey = extractingKey);
 
     try {
-      _importRoom = {
+      // A2-8: room provenance is a local value for this anchor, never
+      // shared mutable state another anchor can overwrite.
+      final importRoom = {
         'room_num': room,
         'schedule_id': match['schedule_id'],
         'page_url': anchor['page_url'] ?? match['page_url'],
         'watch_url': anchor['watch_url']
       };
       final dynamic data =
-          await SourceResolutionCache.load(provider, _importRoom, () async {
+          await SourceResolutionCache.load(provider, importRoom, () async {
         final resolved = await FunctionGateway.invoke(
           'soco-links',
           body: {
@@ -1048,7 +1056,8 @@ class _SocoImportPageState extends State<SocoImportPage> {
                       'discovery_mode': 'source_browser',
                     })
                 .toList();
-          } catch (_) {
+          } catch (error, stack) {
+            logCaughtError('soco import page', error, stack);
             // Browser Run may be unavailable or the publisher may deny
             // the visit. The existing DETECT/manual flow stays intact.
           }
@@ -1181,6 +1190,12 @@ class _SocoImportPageState extends State<SocoImportPage> {
     dynamic sourceLiveStatus,
   }) async {
     final provider = source;
+    final room = <String, dynamic>{
+      'room_num': anchor['room_num'],
+      'schedule_id': match['schedule_id'],
+      'page_url': anchor['page_url'] ?? match['page_url'],
+      'watch_url': anchor['watch_url'],
+    };
     final anchorName = source == 'yyzb'
         ? _anchorImportName(anchor)
         : (anchor['nick_name'] ?? 'Streamer').toString();
@@ -1197,7 +1212,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
               lines: lines,
               onAdd: (selected) async {
                 if (!_currentSession || source != provider) return null;
-                return _addLines(selected, anchorName);
+                return _addLines(selected, anchorName, room: room);
               },
               onRefresh: () {
                 Navigator.pop(sheet);
@@ -1221,11 +1236,12 @@ class _SocoImportPageState extends State<SocoImportPage> {
   }
 
   Future<Map<String, dynamic>?> _addLines(
-      List<Map<String, dynamic>> lines, String anchorName) async {
+      List<Map<String, dynamic>> lines, String anchorName,
+      {Map<String, dynamic> room = const {}}) async {
     if (_addingLine || !_currentSession) return null;
     setState(() => _addingLine = true);
     final provider = source;
-    final room = Map<String, dynamic>.from(_importRoom);
+    room = Map<String, dynamic>.from(room);
     try {
       final target = await _chooseDestination();
       if (target == null || !mounted || !_currentSession || source != provider)
@@ -1264,7 +1280,8 @@ class _SocoImportPageState extends State<SocoImportPage> {
   }) async {
     try {
       return await _addLines([line], anchorName) != null;
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('soco import page', error, stack);
       message('Save was not confirmed. Your selection is kept.');
       return false;
     }
@@ -1326,7 +1343,8 @@ class _SocoImportPageState extends State<SocoImportPage> {
       message('$name saved to the private HLS Library.');
     } on TimeoutException {
       message('Library save timed out. Refresh before trying again.');
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('soco import page', error, stack);
       message('Could not save this HLS entry. Please retry.');
     } finally {
       if (mounted) setState(() => _savingLibrary = false);
@@ -1355,7 +1373,8 @@ class _SocoImportPageState extends State<SocoImportPage> {
     unawaited(
       _streamLibrary.markUsed(entry.id).then((_) {
         if (mounted) _refreshLibrary();
-      }).catchError((_) {}),
+      }).catchError((Object e, StackTrace s) =>
+          logCaughtError('soco library mark used', e, s)),
     );
   }
 
@@ -1403,12 +1422,14 @@ class _SocoImportPageState extends State<SocoImportPage> {
             );
             _refreshLibrary();
             if (mounted) message('${entry.label} restored to the Library.');
-          } catch (_) {
+          } catch (error, stack) {
+            logCaughtError('soco import page', error, stack);
             if (mounted) message('Could not restore this Library entry.');
           }
         },
       );
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('soco import page', error, stack);
       message('Could not delete this Library entry.');
     } finally {
       if (mounted) setState(() => _deletingLibraryId = null);
@@ -1532,7 +1553,8 @@ class _SocoImportPageState extends State<SocoImportPage> {
                 if (snapshot.connectionState == ConnectionState.waiting ||
                     snapshot.hasError)
                   const LinearProgressIndicator(),
-                ...entries.map((entry) {
+                if (entries.length > 50) Text('Showing first 50 of ${entries.length} saved lines.', style: const TextStyle(fontSize: 12)),
+                ...entries.take(50).map((entry) {
                 final deleting = _deletingLibraryId == entry.id;
                 return Card.outlined(
                   margin: const EdgeInsets.only(bottom: 8),
@@ -1933,10 +1955,12 @@ class _SocoImportPageState extends State<SocoImportPage> {
       ),
       body: RefreshIndicator(
         onRefresh: _loadSoco,
-        child: ListView(
+        child: CustomScrollView(
           controller: _sourceScroll,
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 30),
-          children: [
+          slivers: [
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              sliver: SliverList.list(children: [
             if (source == 'crichd') ...[
               SegmentedButton<String>(
                 segments: const [
@@ -2086,7 +2110,17 @@ class _SocoImportPageState extends State<SocoImportPage> {
                   ),
                 ),
               ),
-            ...visible.map((match) {
+            if (_extractingAnchorKey != null)
+              Align(alignment: Alignment.centerLeft, child: TextButton.icon(
+                  onPressed: () { ++_extractionGeneration; setState(() => _extractingAnchorKey = null); },
+                  icon: const Icon(Icons.close), label: const Text('Cancel link search'))),
+              ])),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 30),
+              sliver: SliverList.builder(
+                itemCount: visible.length,
+                itemBuilder: (context, index) {
+                  final match = visible[index];
               final parsedKickoff = DateTime.tryParse(
                 match['match_time']?.toString() ?? '',
               );
@@ -2177,14 +2211,6 @@ class _SocoImportPageState extends State<SocoImportPage> {
                               style: TextStyle(fontSize: 12)),
                         ),
                       const SizedBox(height: 12),
-                      if (_extractingAnchorKey != null)
-                        TextButton.icon(
-                            onPressed: () {
-                              ++_extractionGeneration;
-                              setState(() => _extractingAnchorKey = null);
-                            },
-                            icon: const Icon(Icons.close),
-                            label: const Text('Cancel link search')),
                       if (anchors.isEmpty)
                         Text(
                           'No streamer is listed yet.',
@@ -2219,12 +2245,12 @@ class _SocoImportPageState extends State<SocoImportPage> {
                             final suffix = switch (status) {
                               'live' => ' • LIVE',
                               'ready' => lineCount > 0
-                                  ? ' • READY ($lineCount)'
-                                  : ' • READY',
-                              'detected' => ' • DETECTED ($lineCount)',
-                              'offline' => ' • OFFLINE',
-                              'checking' => ' • CHECKING (TAP)',
-                              _ => ' • UNKNOWN',
+                                  ? ' • Ready ($lineCount)'
+                                  : ' • Ready',
+                              'detected' => ' • Detected ($lineCount)',
+                              'offline' => ' • Offline',
+                              'checking' => ' • Checking (tap)',
+                              _ => ' • Unknown',
                             };
                             final color = switch (status) {
                               'live' => Colors.redAccent,
@@ -2258,7 +2284,7 @@ class _SocoImportPageState extends State<SocoImportPage> {
                                     )
                                   : Icon(icon, size: 17),
                               label: Text(
-                                extracting ? '$name • LOADING' : '$name$suffix',
+                                extracting ? '$name • Loading' : '$name$suffix',
                               ),
                             );
                           }).toList(),
@@ -2267,7 +2293,9 @@ class _SocoImportPageState extends State<SocoImportPage> {
                   ),
                 ),
               );
-            }),
+                },
+              ),
+            ),
           ],
         ),
       ),

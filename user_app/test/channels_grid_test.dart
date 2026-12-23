@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:football_viewer/viewer_tab_cache.dart';
@@ -32,7 +33,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Live Sports'), findsOneWidget);
       expect(catalogRequests.last.host, isNot(edgeHost));
-      expect(catalogRequests.last.queryParameters['fresh'], '1');
+      expect(catalogRequests.last.queryParameters['fresh'], isNull); // V3-7
       await tester.pumpWidget(const SizedBox.shrink());
     }, () => MockClient((request) async {
       final channels = <Map<String, String>>[];
@@ -190,7 +191,7 @@ void main() {
           await tester.tap(find.byTooltip('Refresh channels'));
           await tester.pumpAndSettle();
           expect(catalogReads.last.host, relay);
-          expect(catalogReads.last.queryParameters['fresh'], '1');
+          expect(catalogReads.last.queryParameters['fresh'], isNull); // V3-7
           expect(find.text('Relay Channel'), findsOneWidget);
           await tester.pumpWidget(const SizedBox.shrink());
         },
@@ -269,9 +270,20 @@ void main() {
           expect(tester.testTextInput.isVisible, isTrue);
           await tester.tap(find.text('Channel'));
           await tester.pumpAndSettle();
+          // V3-26: multiple lines show a chooser; pick the ranked first.
+          expect(find.byType(BottomSheet), findsOneWidget);
+          await tester.tap(find.text('Server 2'));
+          await tester.pumpAndSettle();
+          // Sources are written to a session file (real IO, V3-35).
+          for (var i = 0; i < 10 && opened == null; i++) {
+            await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 100)));
+            await tester.pump(const Duration(milliseconds: 100));
+          }
           expect(tester.testTextInput.isVisible, isFalse);
           expect(opened, isNotNull);
-          final lines = jsonDecode(opened!['sourcesJson'] as String) as List;
+          final lines = jsonDecode(
+              File(opened!['sourcesFile'] as String).readAsStringSync()) as List;
           // V25: healthy HLS ranks first; the DRM line keeps its gated
           // Vercel fallback + license URL, inline keys dropped (W-11).
           expect(lines.first['portraitStart'], true);
@@ -286,6 +298,10 @@ void main() {
           );
           expect(
             lines[1]['routeFallbackUrl'],
+            'https://football-api.nyeinchanaung.ccwu.cc/p/drm-token',
+          );
+          expect(
+            lines[1]['routeFallback2Url'],
             'https://nca25-live-relay.vercel.app/p/drm-token',
           );
           expect(lines[1]['keyId'], '');

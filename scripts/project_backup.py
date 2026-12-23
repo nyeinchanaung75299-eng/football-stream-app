@@ -11,7 +11,7 @@ excluded and every included file is scanned for high-confidence secret
 patterns (gitleaks-style). A hit blocks the backup; it is never
 silently included or redacted.
 """
-import argparse,hashlib,json,re,subprocess,zipfile
+import argparse,datetime,hashlib,json,re,subprocess,zipfile,shutil
 from pathlib import Path
 
 # Filenames that must never enter the archive, even if tracked.
@@ -64,13 +64,16 @@ def create(root,output):
  files['RESTORE-README.txt']=(f'Source snapshot: {sha}\nVerify files using BACKUP-INVENTORY.json.\nRestore Git repository, install pinned dependencies, provision the backend and apply migrations in filename order to a NEW empty database. Never replay historical migrations on production.\nSigning keys, provider tokens, GitHub/Supabase/Cloudflare secrets, google-services.json and database DATA are not in this archive. Store those separately in an encrypted recovery vault. Do not generate a new signing key when updating an installed app.\nAPK files: use private Admin bot /apk_admin and /apk_viewer.\nThis archive is private owner material: do not publish it on a public feed or repository branch.\n').encode()
  inventory={'source_commit':sha,'files':{k:hashlib.sha256(v).hexdigest() for k,v in files.items()},'scope':'source-and-recovery-instructions','excluded':['database rows and user data','environment secrets','signing keystores','private customer profiles','google-services.json','APK binaries (available through /apk)']}
  files['BACKUP-INVENTORY.json']=json.dumps(inventory,indent=2).encode()
- target=out/'NCA-project-source.zip'
+ # T3-30: versioned object name; manifest is the atomic pointer
+ # published last, so readers never see a half-updated pair.
+ target=out/f'NCA-project-source-{sha[:12]}.zip'
  with zipfile.ZipFile(target,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as archive:
   for name,data in sorted(files.items()):
    info=zipfile.ZipInfo(name,date_time=(2020,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=0o100644<<16;archive.writestr(info,data)
  payload=target.read_bytes()
  if not 0<len(payload)<=45*1024*1024:raise ValueError('Source archive exceeds bot delivery limit')
- manifest={'source_commit':sha,'filename':target.name,'size_bytes':len(payload),'sha256':hashlib.sha256(payload).hexdigest(),'scope':inventory['scope']}
+ shutil.copyfile(target,out/'NCA-project-source.zip')  # local verify alias
+ manifest={'source_commit':sha,'filename':target.name,'size_bytes':len(payload),'sha256':hashlib.sha256(payload).hexdigest(),'scope':inventory['scope'],'generated_at':datetime.datetime.now(datetime.timezone.utc).isoformat()}
  (out/'source-latest.json').write_text(json.dumps(manifest,indent=2)+'\n');return manifest
 if __name__=='__main__':
  p=argparse.ArgumentParser();p.add_argument('--output',required=True);a=p.parse_args();print(json.dumps(create(Path(__file__).resolve().parents[1],a.output)))

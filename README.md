@@ -73,6 +73,16 @@ Use the [Admin platform setup](admin_app/PLATFORM_SETUP.md) and [Viewer platform
 
 Run `make test` with Node, Python, Flutter and Docker available. Use `make test-node`, `make test-python`, `make test-flutter` or `make test-db` to run an individual suite. See the [engineering documentation index](docs/README.md) for active guides.
 
+## Surfaces
+
+`admin_app/` + `user_app/` (Flutter), `packages/nca_shared/` (shared
+Dart), `supabase/` (DB + Edge Functions), `cloudflare/` (public-api,
+viewer-proxy, network-backup Workers), `vercel/` (no-VPN relay +
+web-entry, free plan -- keep traffic off it), `tools/` (operator
+pages), `scripts/` (guards, configure, operator tools). Release/gate
+source of truth: [docs/QUALITY_GATES.md](docs/QUALITY_GATES.md) and
+[RELEASE_BUILD.md](RELEASE_BUILD.md); other docs link there.
+
 ## Notes
 
 - Do NOT put the Supabase service-role key in either app.

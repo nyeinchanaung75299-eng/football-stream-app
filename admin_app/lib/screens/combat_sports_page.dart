@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../services/error_logging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -9,8 +10,10 @@ import '../widgets/admin_feedback.dart';
 import '../widgets/secret_text.dart';
 
 class CombatSportsPage extends StatefulWidget {
-  const CombatSportsPage({super.key, this.service});
+  const CombatSportsPage(
+      {super.key, this.service, this.loadTimeout = const Duration(seconds: 40)});
   final ConnectedChannelSource? service;
+  final Duration loadTimeout;
   @override
   State<CombatSportsPage> createState() => _CombatSportsPageState();
 }
@@ -30,7 +33,7 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
         'page': AdminSubPaging.backendPage(page, pageSize, _backendPageSize),
         'category': category,
         'status': status
-      });
+      }).timeout(widget.loadTimeout);
   void refresh({bool reset = false}) {
     if (reset) page = 0;
     setState(() {
@@ -59,7 +62,7 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
       final response =
           await service.request('combat_details', {'entry_id': row['id']});
       if (!mounted) return;
-      final entry = response['entry'] as Map;
+      final entry = response['entry'] is Map ? response['entry'] as Map : const {};
       final lines = (entry['lines'] as List? ?? []).whereType<Map>().toList();
       await showModalBottomSheet<void>(
           context: context,
@@ -104,6 +107,7 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
                                     Wrap(children: [
                                       TextButton.icon(
                                           onPressed: () async {
+                                            if (lineHasSecret(line) && !await confirmSecretCopy(sheet)) return;
                                             await Clipboard.setData(ClipboardData(
                                                 text: line['stream_url']?.toString() ?? ''));
                                             if (sheet.mounted) {
@@ -115,7 +119,7 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
                                           label: const Text('Copy URL')),
                                       TextButton.icon(
                                           onPressed: () async {
-                                            if ((line['key_data']?.toString() ?? '').isNotEmpty &&
+                                            if (lineHasSecret(line) &&
                                                 !await confirmSecretCopy(sheet)) {
                                               return;
                                             }
@@ -157,7 +161,8 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
                                           style: TextStyle(fontSize: 12)),
                                   ]))),
                   ])));
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('combat sports page', error, stack);
       if (mounted)
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(const SnackBar(
             content: Text('Could not load event lines. Refresh and retry.')));
@@ -259,9 +264,16 @@ class _CombatSportsPageState extends State<CombatSportsPage> {
                         retryLabel: 'Retry loading events',
                       );
                     if (!snapshot.hasData)
-                      return const Center(child: CircularProgressIndicator());
+                      return const Center(
+                          child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                            CircularProgressIndicator(),
+                            SizedBox(height: 12),
+                            Text('Loading combat events…'),
+                          ]));
                     final data = snapshot.data!,
-                        allRows = (data['entries'] as List)
+                        allRows = (data['entries'] is List ? data['entries'] as List : const [])
                             .whereType<Map>()
                             .map((x) => Map<String, dynamic>.from(x))
                             .toList(),

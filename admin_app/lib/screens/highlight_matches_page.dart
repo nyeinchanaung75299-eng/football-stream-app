@@ -61,7 +61,7 @@ class _HighlightMatchesPageState extends State<HighlightMatchesPage> {
     final response = await _client
         .from('highlight_matches')
         .select(
-            'id,league,home_team,away_team,home_logo_url,away_logo_url,home_score,away_score,is_finished,kickoff_at,highlights(id,title,video_url,stream_type)')
+            'id,league,home_team,away_team,home_logo_url,away_logo_url,home_score,away_score,is_finished,kickoff_at,highlights(id,title,video_url,stream_type,referer,origin,user_agent)')
         .order('kickoff_at', ascending: false)
         .order('id')
         .range(offset, offset + pageSize - 1)
@@ -517,18 +517,46 @@ class _EditHighlightLineState extends State<_EditHighlightLine> {
       text: widget.row?['title']?.toString() ?? 'Highlights');
   late final url =
       TextEditingController(text: widget.row?['video_url']?.toString());
+  // A2-13: headers are editable/clearable here; changing the URL host
+  // must not silently inherit the old line's referer/origin/UA.
+  late final referer =
+      TextEditingController(text: widget.row?['referer']?.toString() ?? '');
+  late final origin =
+      TextEditingController(text: widget.row?['origin']?.toString() ?? '');
+  late final userAgent = TextEditingController(
+      text: widget.row?['user_agent']?.toString() ?? '');
   late String type = widget.row?['stream_type']?.toString() ?? 'auto';
+
+  bool get _hostChanged {
+    final oldHost =
+        Uri.tryParse(widget.row?['video_url']?.toString() ?? '')?.host;
+    final newHost = Uri.tryParse(url.text.trim())?.host;
+    return oldHost != null &&
+        oldHost.isNotEmpty &&
+        newHost != null &&
+        newHost.isNotEmpty &&
+        oldHost != newHost;
+  }
+
+  bool get _headersUntouched =>
+      referer.text == (widget.row?['referer']?.toString() ?? '') &&
+      origin.text == (widget.row?['origin']?.toString() ?? '') &&
+      userAgent.text == (widget.row?['user_agent']?.toString() ?? '');
 
   @override
   void dispose() {
     title.dispose();
     url.dispose();
+    referer.dispose();
+    origin.dispose();
+    userAgent.dispose();
     super.dispose();
   }
 
   bool get _dirty =>
       title.text != (widget.row?['title']?.toString() ?? 'Highlights') ||
       url.text != (widget.row?['video_url']?.toString() ?? '') ||
+      !_headersUntouched ||
       type != (widget.row?['stream_type']?.toString() ?? 'auto');
 
   @override
@@ -563,6 +591,60 @@ class _EditHighlightLineState extends State<_EditHighlightLine> {
                 validator: (value) => _validUrl((value ?? '').trim())
                     ? null
                     : 'Enter an HTTP(S) URL'),
+            if (_hostChanged && _headersUntouched)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(children: [
+                  const Expanded(
+                    child: Text(
+                      'URL host changed. The saved referer/origin below '
+                      'belong to the old host.',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => setState(() {
+                      referer.clear();
+                      origin.clear();
+                      userAgent.clear();
+                    }),
+                    child: const Text('Clear headers'),
+                  ),
+                ]),
+              ),
+            TextFormField(
+                controller: referer,
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(
+                    labelText: 'Referer (optional)'),
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                enableSuggestions: false,
+                validator: (value) =>
+                    (value ?? '').trim().isEmpty ||
+                            _validUrl(value!.trim())
+                        ? null
+                        : 'Enter an HTTP(S) URL or leave empty'),
+            TextFormField(
+                controller: origin,
+                onChanged: (_) => setState(() {}),
+                decoration:
+                    const InputDecoration(labelText: 'Origin (optional)'),
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                enableSuggestions: false,
+                validator: (value) =>
+                    (value ?? '').trim().isEmpty ||
+                            _validUrl(value!.trim())
+                        ? null
+                        : 'Enter an HTTP(S) URL or leave empty'),
+            TextFormField(
+                controller: userAgent,
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(
+                    labelText: 'User agent (optional)'),
+                autocorrect: false,
+                enableSuggestions: false),
             DropdownButtonFormField<String>(
               initialValue: type,
               items: [
@@ -591,6 +673,15 @@ class _EditHighlightLineState extends State<_EditHighlightLine> {
                     'title': title.text.trim(),
                     'video_url': url.text.trim(),
                     'stream_type': type,
+                    'referer': referer.text.trim().isEmpty
+                        ? null
+                        : referer.text.trim(),
+                    'origin': origin.text.trim().isEmpty
+                        ? null
+                        : origin.text.trim(),
+                    'user_agent': userAgent.text.trim().isEmpty
+                        ? null
+                        : userAgent.text.trim(),
                   });
               },
               child: const Text('Save')),

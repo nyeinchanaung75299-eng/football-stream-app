@@ -31,14 +31,15 @@ class SourcePlayerFrame extends StatelessWidget {
         // In particular, never allow popups or top-level redirects.
         frame.setAttribute(
           'sandbox',
-          'allow-scripts allow-same-origin allow-presentation',
+          'allow-scripts allow-same-origin',
         );
         frame.setAttribute(
           'allow',
           'autoplay; fullscreen; encrypted-media; picture-in-picture',
         );
         frame.setAttribute('allowfullscreen', '');
-        frame.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+        // W3-18: never leak the admin origin to the third-party source.
+        frame.setAttribute('referrerpolicy', 'no-referrer');
         frame.setAttribute('title', 'Pop-up-restricted source player');
         frame.style.width = '100%';
         frame.style.height = '100%';

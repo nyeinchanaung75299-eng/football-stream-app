@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../dvr_window.dart';
 import '../viewer_language.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 
@@ -14,12 +15,14 @@ class IOSCompactPlayerControls extends StatefulWidget {
     required this.playing,
     required this.rate,
     required this.onRateChanged,
+    this.isLive = true,
   });
 
   final mk.Player player;
   final bool playing;
   final double rate;
   final ValueChanged<double> onRateChanged;
+  final bool isLive;
 
   @override
   State<IOSCompactPlayerControls> createState() =>
@@ -28,26 +31,52 @@ class IOSCompactPlayerControls extends StatefulWidget {
 
 class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
   double? _scrubMs;
+  Duration _position = Duration.zero;
+  StreamSubscription<Duration>? _positionSub;
+  DateTime? _lastPositionPaint;
+
+  @override
+  void initState() {
+    super.initState();
+    _position = widget.player.state.position;
+    // V3-32: one shared position subscription (throttled), duration is
+    // read fresh on each paint instead of three StreamBuilders.
+    _positionSub = widget.player.stream.position.listen((position) {
+      final now = DateTime.now();
+      if (_lastPositionPaint != null &&
+          now.difference(_lastPositionPaint!) <
+              const Duration(milliseconds: 500)) {
+        return;
+      }
+      _lastPositionPaint = now;
+      if (mounted) setState(() => _position = position);
+    });
+  }
+
+  @override
+  void dispose() {
+    _positionSub?.cancel();
+    super.dispose();
+  }
   mk.Player get player => widget.player;
   bool get playing => widget.playing;
   double get rate => widget.rate;
   ValueChanged<double> get onRateChanged => widget.onRateChanged;
 
-  String _time(Duration duration) {
-    final total = duration.inSeconds.clamp(0, 999999);
-    final seconds = (total % 60).toString().padLeft(2, '0');
-    final minutes = ((total ~/ 60) % 60).toString().padLeft(2, '0');
-    return total >= 3600 ? '${total ~/ 3600}:$minutes:$seconds' : '${total ~/ 60}:$seconds';
-  }
 
-  // Viewer-20: 44pt hit areas (glyphs stay compact).
+  // Truly compact: 36dp flat controls in one 40dp row (44/52 still
+  // looked big on device).
   Widget _control(IconData icon, String tooltip, VoidCallback? onPressed) =>
       IconButton(
         tooltip: tooltip,
         onPressed: onPressed,
-        icon: Icon(icon, size: 19, color: Colors.white),
+        icon: Icon(icon, size: 18, color: Colors.white),
         padding: EdgeInsets.zero,
-        constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+        style: IconButton.styleFrom(
+            minimumSize: const Size(36, 36),
+            padding: EdgeInsets.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
       );
 
   Future<void> _chooseVideo(BuildContext context) async {
@@ -166,7 +195,7 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
         ListTile(title: Text(viewerText(context, 'Playback speed', 'ဖွင့်နှုန်း')), enabled: false),
         for (final value in const [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
           ListTile(
-            title: Text(value == 1.0 ? viewerText(context, 'Normal • 1×', 'ပုံမှန် • 1×') : '${value}×'),
+            title: Text(value == 1.0 ? viewerText(context, 'Normal • 1×', 'ပုံမှန် • 1×') : '$value×'),
             trailing: rate == value ? const Icon(Icons.check_rounded) : null,
             onTap: () {
               Navigator.pop(sheet);
@@ -223,23 +252,31 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
   @override
   Widget build(BuildContext context) {
     final duration = player.state.duration;
-    final seekable = duration > Duration.zero;
+    // Live replay/DVR: only seekable when the stream exposes a real
+    // window; label shows distance behind live, never a fake timeline.
+    final dvr = DvrWindow.from(
+      duration: duration,
+      position: _scrubMs != null
+          ? Duration(milliseconds: _scrubMs!.round())
+          : _position,
+      isLive: widget.isLive,
+    );
+    final seekable = dvr.seekable;
     return ColoredBox(
     color: const Color(0xB3000000),
     child: SizedBox(
-      height: 52,
+      height: 40,
       child: Row(
         children: [
           _control(
             Icons.replay_5_rounded,
-            seekable ? 'Back 5 seconds' : 'Back unavailable on this live line',
+            seekable ? 'Back 5 seconds' : 'Replay unavailable on this live line',
             seekable
-                ? () {
-                    final at = player.state.position;
-                    unawaited(player.seek(Duration(
-                        milliseconds:
-                            (at.inMilliseconds - 5000).clamp(0, 864000000))));
-                  }
+                ? () => unawaited(player.seek(DvrWindow.from(
+                      duration: duration,
+                      position: player.state.position,
+                      isLive: widget.isLive,
+                    ).rewindTarget()))
                 : null,
           ),
           _control(
@@ -247,59 +284,45 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
             'Play or pause',
             () => unawaited(player.playOrPause()),
           ),
-          SizedBox(width: 44, height: 44, child: TextButton(
+          SizedBox(width: 36, height: 36, child: TextButton(
             style: TextButton.styleFrom(padding: EdgeInsets.zero, foregroundColor: Colors.white),
             onPressed: seekable
-                ? () {
-                    final target =
-                        player.state.position + const Duration(seconds: 15);
-                    unawaited(player.seek(target > duration ? duration : target));
-                  }
+                ? () => unawaited(player.seek(DvrWindow.from(
+                      duration: duration,
+                      position: player.state.position,
+                      isLive: widget.isLive,
+                    ).forwardTarget()))
                 : null,
             child: const Text('15s', style: TextStyle(
                 fontSize: 11.5, fontWeight: FontWeight.w600)),
           )),
-          StreamBuilder<Duration>(
-            stream: player.stream.position,
-            initialData: player.state.position,
-            builder: (context, snapshot) {
-              final position = _scrubMs != null
-                  ? Duration(milliseconds: _scrubMs!.round())
-                  : snapshot.data ?? Duration.zero;
-              final behind = seekable ? duration - position : Duration.zero;
-              return Text(
-                  seekable
-                      ? '${_time(position)} / ${_time(duration)}'
-                          '${behind > const Duration(seconds: 30) ? ' · -${_time(behind)}' : ''}'
-                      : '● LIVE',
-                  style: const TextStyle(
-                      color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w600));
-            },
-          ),
-          Expanded(child: StreamBuilder<Duration>(
-            stream: player.stream.position,
-            initialData: player.state.position,
-            builder: (context, snapshot) {
+          Text(dvr.label,
+              style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600)),
+          Expanded(child: Builder(builder: (context) {
               final end = duration.inMilliseconds;
-              final pos = (snapshot.data ?? Duration.zero).inMilliseconds;
+              final pos = _position.inMilliseconds;
               return SliderTheme(
                 data: SliderTheme.of(context).copyWith(
                   trackHeight: 3,
-                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
-                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 22),
+                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
                 ),
                 child: Slider(
                   // Viewer-25: scrub locally, seek once on release.
-                  value: end > 0
+                  value: seekable
                       ? (_scrubMs ?? pos.toDouble()).clamp(0, end).toDouble()
                       : 0,
-                  max: end > 0 ? end.toDouble() : 1,
+                  max: seekable ? end.toDouble() : 1,
                   semanticFormatterCallback: (value) =>
-                      _time(Duration(milliseconds: value.round())),
-                  onChanged: end > 0
+                      DvrWindow.formatClock(
+                          Duration(milliseconds: value.round())),
+                  onChanged: seekable
                       ? (value) => setState(() => _scrubMs = value)
                       : null,
-                  onChangeEnd: end > 0
+                  onChangeEnd: seekable
                       ? (value) {
                           setState(() => _scrubMs = null);
                           unawaited(player.seek(
@@ -310,21 +333,19 @@ class _IOSCompactPlayerControlsState extends State<IOSCompactPlayerControls> {
               );
             },
           )),
-          StreamBuilder<Duration>(
-            stream: player.stream.position,
-            initialData: player.state.position,
-            builder: (context, snapshot) {
-              final position = snapshot.data ?? Duration.zero;
-              final behindLive =
-                  seekable && duration - position > const Duration(seconds: 30);
-              if (!behindLive) return const SizedBox.shrink();
-              return TextButton(
-                onPressed: () => unawaited(player.seek(duration)),
-                child: Text(viewerText(context, 'Back to live', 'Live သို့'),
-                    style: const TextStyle(color: Colors.white, fontSize: 11.5)),
-              );
-            },
-          ),
+          if (dvr.showBackToLive)
+            TextButton(
+              style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  minimumSize: const Size(36, 36),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+              onPressed: () => unawaited(player.seek(duration)),
+              child: Text(viewerText(context, 'LIVE ▸', 'Live ▸'),
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700)),
+            ),
           _control(Icons.settings_rounded, 'Resolution, audio and speed',
               () => unawaited(_settings(context))),
         ],

@@ -1,17 +1,16 @@
 import { verifyAdminSession } from "../_shared/admin_session.mjs";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import {createClient} from "jsr:@supabase/supabase-js@2";
+import {createClient} from "jsr:@supabase/supabase-js@2.49.1";
 import {findVerifiedGuideMatches,isAuthorizedKeylessLine} from "../_shared/nca_epg_auto_match.mjs";
 import {readLimitedJson} from "../_shared/limited_body.mjs";
+import {secretAttemptAllowed,noteSecretFailure} from "../_shared/secret_compare.mjs";
+import {allowRate} from "../_shared/rate_limit.mjs";
 
 // Server-side guide reconciliation. Cron and verified NCA administrators only.
 // Never return playback credentials, DRM keys or channel stream URLs.
 // B2-25: never spend Vercel free-plan invocations on guide enrichment;
 // Cloudflare routes only.
-const SOURCES=[
- "https://football-api.nyeinchanaung.us.ci",
- "https://football-public-api.nyeinchanaung75299-eng.workers.dev",
-];
+const SOURCES=["https://football-api.nyeinchanaung.us.ci"]; // B3-28 dead workers.dev fallback removed
 const json=(data:any,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
 const hex=(bytes:any)=>Array.from(bytes,(x:any)=>x.toString(16).padStart(2,"0")).join("");
 async function hash(value:any){return hex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))));}
@@ -23,14 +22,16 @@ async function authorize(req:any,admin:any){
  const auth=req.headers.get("authorization")||"";
  const pulse=req.headers.get("x-nca-auto-map-key");
  if(pulse){
-  if(!/^[0-9a-f]{64}$/i.test(pulse))return false;
+  if(!/^[0-9a-f]{64}$/i.test(pulse)||!secretAttemptAllowed("auto-match-pulse",req))return false;
   const {data,error}=await admin.from("nca_epg_auto_sync_auth").select("secret_sha256").eq("id",1).maybeSingle();
-  return !error && !!data?.secret_sha256 && equal(await hash(pulse),data.secret_sha256);
+  const ok=!error && !!data?.secret_sha256 && equal(await hash(pulse),data.secret_sha256);
+  if(!ok)noteSecretFailure("auto-match-pulse",req);
+  return ok ? "cron" : null;
  }
  const verified=await verifyAdminSession({authorization:auth,
   base:Deno.env.get("SUPABASE_URL"),
   key:Deno.env.get("SUPABASE_ANON_KEY")||Deno.env.get("SUPABASE_PUBLISHABLE_KEY")});
- return verified.ok;
+ return verified.ok ? (verified.actorId || "admin") : null;
 }
 const checked=async(query:any,label:any)=>{
  const {data,error}=await query;
@@ -56,11 +57,14 @@ async function guideFromNCA(now:any){
  for(const base of SOURCES){
   try{
    const response=await fetch(base+"/tv-schedule?date="+date+"&days=8",{
-    method:"GET",headers:{Accept:"application/json"},signal:AbortSignal.timeout(19000),
+    method:"GET",headers:{Accept:"application/json"},signal:AbortSignal.timeout(12000),
    });
    if(!response.ok){await response.body?.cancel().catch(()=>{});continue;}
    const guide=await readLimitedJson(response,{limit:4*1024*1024,fallback:null});
-   if(guide?.ok===true&&Array.isArray(guide.channels)&&guide.channels.length>0){
+   // B2-6: a stale guide must not mark mappings freshly verified.
+   const guideAge=Date.now()-Date.parse(guide?.updated_at||'');
+   if(guide?.ok===true&&Array.isArray(guide.channels)&&guide.channels.length>0&&
+      Number.isFinite(guideAge)&&guideAge>=-600000&&guideAge<=18*3600000){
     guideCache={until:Date.now()+60000,guide};return guide;
    }
   }catch{ /* Another fixed NCA public guide relay may still work. */ }
@@ -113,9 +117,10 @@ async function reconcile(req:any,admin:any,body:any){
  const guideUpdatedAt=Number.isFinite(Date.parse(guide.updated_at))?
   new Date(guide.updated_at).toISOString():now.toISOString();
  const mappingRows:any[]=[];
+ const pendingLinks:any[]=[];
  for(const item of candidates){
   const possible=directByChannel.get(item.channel_id)||[];
-  if(!possible.length)summary.skippedProtected++;
+  if(!possible.length){summary.skippedProtected++;continue;} // B3-28 mapped only with lines
   summary.mapped++;
   if(!dryRun)mappingRows.push({
     match_id:item.match_id,channel_id:item.channel_id,
@@ -129,7 +134,8 @@ async function reconcile(req:any,admin:any,body:any){
    summary.eligibleDirectLines++;
    if(dryRun)continue;
    const n=(latestSort.get(item.match_id)||0)+1;
-   const {data,error}=await admin.from("stream_links").insert({
+   latestSort.set(item.match_id,n);existing.add(key);
+   pendingLinks.push({
     match_id:item.match_id,channel_id:item.channel_id,channel_line_id:line.id,
     label:(c?.name||"TV Channel").slice(0,85)+(line.label?" • "+String(line.label).slice(0,32):""),
     resolution:String(line.label||"Auto EPG").slice(0,90),
@@ -137,17 +143,59 @@ async function reconcile(req:any,admin:any,body:any){
     stream_url:line.stream_url,referer:line.referer||null,origin:line.origin||null,
     key_id:null,key_data:null,use_webview:false,send_notification:false,
     is_active:true,sort_order:n,
-   }).select("id").single();
-   if(error){
-    if(error.code==="23505"){existing.add(key);continue;}
-    throw new Error("Safe direct TV match attachment failed");
-   }
-   const {error:provenanceError}=await admin.from("nca_epg_auto_stream_links").insert({
-    stream_link_id:data.id,match_id:item.match_id,channel_line_id:line.id,
    });
-   if(provenanceError)throw new Error("Automatic link provenance failed");
-   latestSort.set(item.match_id,n);existing.add(key);summary.addedLines++;
   }
+ }
+ // B2-7/B-22: chunk insert + provenance in one transactional RPC;
+ // a unique violation falls back row-by-row so one duplicate cannot
+ // skip the other 99. Pre-migration fallback keeps the old path.
+ const insertChunk=async(chunk:any[]):Promise<number>=>{
+  const rpc=await admin.rpc("insert_auto_match_links",{p_links:chunk});
+  if(!rpc.error)return Number(rpc.data)||0;
+  if(rpc.error.code==="23505"){
+   let added=0;
+   for(const row of chunk){
+    const one=await admin.rpc("insert_auto_match_links",{p_links:[row]});
+    if(one.error&&one.error.code!=="23505")
+     throw new Error("Safe direct TV match attachment failed");
+    added+=Number(one.data)||0;
+   }
+   return added;
+  }
+  if(!["PGRST202","42883"].includes(rpc.error.code||""))
+   throw new Error("Safe direct TV match attachment failed");
+  const {data,error}=await admin.from("stream_links").insert(chunk).select("id,match_id,channel_line_id");
+  if(error){
+   if(error.code!=="23505")throw new Error("Safe direct TV match attachment failed");
+   let added=0;
+   for(const row of chunk){
+    const one=await admin.from("stream_links").insert(row).select("id,match_id,channel_line_id");
+    if(one.error&&one.error.code!=="23505")
+     throw new Error("Safe direct TV match attachment failed");
+    const provenance=(one.data||[]).map((r:any)=>({stream_link_id:r.id,match_id:r.match_id,channel_line_id:r.channel_line_id}));
+    if(provenance.length){
+     const {error:provenanceError}=await admin.from("nca_epg_auto_stream_links").insert(provenance);
+     if(provenanceError){
+      await admin.from("stream_links").delete().in("id",provenance.map((r:any)=>r.stream_link_id));
+      throw new Error("Automatic link provenance failed");
+     }
+    }
+    added+=(one.data||[]).length;
+   }
+   return added;
+  }
+  const provenance=(data||[]).map((row:any)=>({stream_link_id:row.id,match_id:row.match_id,channel_line_id:row.channel_line_id}));
+  if(provenance.length){
+   const {error:provenanceError}=await admin.from("nca_epg_auto_stream_links").insert(provenance);
+   if(provenanceError){
+    await admin.from("stream_links").delete().in("id",provenance.map((r:any)=>r.stream_link_id));
+    throw new Error("Automatic link provenance failed");
+   }
+  }
+  return (data||[]).length;
+ };
+ for(let i=0;i<pendingLinks.length;i+=100){
+  summary.addedLines+=await insertChunk(pendingLinks.slice(i,i+100));
  }
  for(let i=0;i<mappingRows.length;i+=100){
   const {error}=await admin.from("nca_epg_auto_match_channels")
@@ -163,23 +211,39 @@ Deno.serve(async req=>{
  const url=Deno.env.get("SUPABASE_URL"),key=Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
  if(!url||!key)return json({error:"Server not configured"},503);
  const admin=createClient(url,key,{auth:{persistSession:false,autoRefreshToken:false}});
- if(!await authorize(req,admin))return json({error:"Admin authorization required"},403);
+ const actor=await authorize(req,admin);
+ if(!actor)return json({error:"Admin authorization required"},403);
+ // B-22: per-admin rate limit (cron pulse exempt).
+ if(actor!=="cron"&&!allowRate("auto-match-admin",actor,6))
+  return json({error:"Too many auto-match requests"},429);
  let body;
  try{body=await readLimitedJson(req,{limit:65536,strict:true,allowEmpty:true,fallback:{}});}
  catch(error:any){return json({error:"Invalid auto-match request"},error?.status||400);}
+ // B-22: dry_run never takes the lease (cannot block cron reconcile).
+ if(body?.dry_run===true){
+  try{return await reconcile(req,admin,body);}
+  catch{return json({error:"Could not verify TV guide or sync match channels. No existing lines were removed."},503);}
+ }
  // Overlap lease (B2-25): DB lease when the migration is applied, plus an
  // in-isolate guard. A busy lease is a clean no-op, not duplicate work.
  if(autoMatchRunning)return json({ok:true,skipped:true,reason:"already_running"});
+ autoMatchRunning=true; // B3-28 flag before any await
  const leaseOwner=crypto.randomUUID();
  const lease=await admin.rpc("claim_maintenance_lease",{p_name:"auto-match-channels",p_owner:leaseOwner,p_ttl_seconds:180})
   .then((r:any)=>r.error?null:r.data,()=>null);
- if(lease===false)return json({ok:true,skipped:true,reason:"already_running"});
- autoMatchRunning=true;
+ if(lease!==true){autoMatchRunning=false; // fail closed on lease error
+  return json({ok:true,skipped:true,reason:"lease_unavailable"});}
+ // B-22: lease heartbeat (same-owner reclaim extends expiry).
+ const heartbeat=setInterval(()=>{
+  admin.rpc("claim_maintenance_lease",{p_name:"auto-match-channels",p_owner:leaseOwner,p_ttl_seconds:180})
+   .then(()=>{},()=>{});
+ },60000);
  try{return await reconcile(req,admin,body);}
  catch{
   await recordRun(admin,"error",{}).catch(()=>{});
   return json({error:"Could not verify TV guide or sync match channels. No existing lines were removed."},503);
  }finally{
+  clearInterval(heartbeat);
   autoMatchRunning=false;
   if(lease===true)await admin.rpc("release_maintenance_lease",{p_name:"auto-match-channels",p_owner:leaseOwner}).then(()=>{},()=>{});
  }

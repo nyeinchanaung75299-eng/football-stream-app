@@ -34,6 +34,7 @@ class LiveFeedController<T> extends ChangeNotifier {
   bool _loading = false;
   bool _disposed = false;
   Timer? _retryTimer;
+  Future<void>? _queuedForce;
   int _autoRetriesUsed = 0;
   // V9: retries pause while the owning tab is offstage/background.
   bool _active = true;
@@ -65,8 +66,24 @@ class LiveFeedController<T> extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// V-19: replace loaded data with a locally-derived update (e.g. one
+  /// realtime row merged in) without a network refresh. No-op before
+  /// the first successful load, so it can never fabricate a feed.
+  void updateData(T Function(T current) update) {
+    final current = _data;
+    if (_disposed || current == null) return;
+    _data = update(current);
+    notifyListeners();
+  }
+
   void _scheduleAutoRetry() {
     if (_disposed || !_active || _autoRetriesUsed >= autoRetryDelays.length) {
+      return;
+    }
+    if (viewerConnectivityCached().offline) {
+      // V3-19: wait for connectivity without consuming retry budget.
+      _retryTimer?.cancel();
+      _retryTimer = Timer(const Duration(seconds: 30), _scheduleAutoRetry);
       return;
     }
     // V9: jitter so tabs/devices do not retry in lockstep after an outage.
@@ -77,7 +94,10 @@ class LiveFeedController<T> extends ChangeNotifier {
       if (_disposed || !_active) return;
       // No retry storm while offline; the next manual/tab refresh or
       // poll after reconnect drives recovery.
-      if (viewerConnectivityCached().offline) return;
+      if (viewerConnectivityCached().offline) {
+        _scheduleAutoRetry();
+        return;
+      }
       unawaited(refresh());
     });
   }
@@ -93,9 +113,12 @@ class LiveFeedController<T> extends ChangeNotifier {
     if (pending != null) {
       // Viewer-38c: a manual (forced) refresh must not silently coalesce
       // into an earlier silent one; queue one fresh attempt after it.
-      return force
-          ? pending.then((_) => refresh(force: true))
-          : pending;
+      if (!force) return pending;
+      // V3-19: at most one queued forced refresh, however often tapped.
+      return _queuedForce ??= pending.then((_) {
+        _queuedForce = null;
+        return refresh(force: true);
+      });
     }
 
     final completed = Completer<void>();
@@ -135,4 +158,32 @@ class LiveFeedController<T> extends ChangeNotifier {
     _retryTimer?.cancel();
     super.dispose();
   }
+}
+
+/// V3-7/V3-57: first non-null success wins; an early error never beats
+/// a pending success. Errors only surface when every future fails.
+Future<T?> firstSuccessOrNull<T>(List<Future<T?>> futures) {
+  final completer = Completer<T?>();
+  var remaining = futures.length;
+  Object? lastError;
+  if (remaining == 0) return Future.value(null);
+  for (final future in futures) {
+    future.then((value) {
+      if (value != null && !completer.isCompleted) {
+        completer.complete(value);
+      } else if (--remaining == 0 && !completer.isCompleted) {
+        if (lastError != null) {
+          completer.completeError(lastError!);
+        } else {
+          completer.complete(null);
+        }
+      }
+    }, onError: (Object error) {
+      lastError = error;
+      if (--remaining == 0 && !completer.isCompleted) {
+        completer.completeError(error);
+      }
+    });
+  }
+  return completer.future;
 }

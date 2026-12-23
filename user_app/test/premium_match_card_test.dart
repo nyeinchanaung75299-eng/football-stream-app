@@ -3,6 +3,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:football_viewer/myanmar_time.dart';
 import 'package:football_viewer/widgets/premium_match_card.dart';
+import 'package:football_viewer/widgets/resilient_logo.dart';
 
 void main() {
   testWidgets('kickoff shows the Myanmar weekday across a UTC date boundary',
@@ -49,5 +50,66 @@ void main() {
     ));
     expect(find.textContaining('တိုက်ရိုက်'), findsOneWidget);
     expect(find.textContaining('WATCH LIVE'), findsNothing);
+  });
+
+  // Screenshot/golden verify (remain-viewer): compact card + logo box.
+  testWidgets('compact live card with logo fallbacks (golden)', (tester) async {
+    tester.view.physicalSize = const Size(400, 220);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.all(12),
+            child: PremiumMatchCard(
+              league: 'Premier League',
+              homeName: 'Arsenal',
+              awayName: 'Chelsea',
+              kickoff: null,
+              isLive: true,
+              canWatch: true,
+              actionLabel: 'WATCH LIVE  •  3 LINES',
+              onWatch: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await expectLater(
+      find.byType(PremiumMatchCard),
+      matchesGoldenFile('goldens/compact_live_card.png'),
+    );
+  });
+
+  testWidgets('logo fallback stays inside its compact box', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: ResilientLogo(
+              value: '',
+              width: 44,
+              height: 44,
+              fallback: SizedBox(
+                width: 44,
+                height: 44,
+                child: Icon(Icons.shield_outlined, size: 28),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(tester.getSize(find.byType(ResilientLogo)),
+        const Size(44, 44));
+    await expectLater(
+      find.byType(ResilientLogo),
+      matchesGoldenFile('goldens/logo_fallback_44.png'),
+    );
   });
 }

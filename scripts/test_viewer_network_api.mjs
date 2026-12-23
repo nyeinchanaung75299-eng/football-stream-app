@@ -90,3 +90,9 @@ test('Soco can use only a recent successful public snapshot when both live serve
  assert.equal(d.matches.length,1);assert.equal(d.matches[0].anchors[0].room_num,'snapshot-room');assert.equal(d.fallback_transport,'github_snapshot');assert(!JSON.stringify(d).includes('private-key'));
  old=true;assert.equal((await handle(request('/sources/soco/matches?fresh=1'))).status,502);
 });
+test('#75 missing VIEWER_PUBLIC_API_KEY is a 503 config status, not 401',async()=>{
+ const handle=createViewerNetworkApi({apiKey:'',fetcher:async()=>{throw Error('Must not fetch');}});
+ const r=await handle(new Request(base+'/health'));
+ assert.equal(r.status,503);
+ assert.equal((await r.json()).code,'viewer_public_api_key_missing');
+});

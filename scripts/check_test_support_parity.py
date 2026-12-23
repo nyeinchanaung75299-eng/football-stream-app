@@ -2,7 +2,7 @@
 """Q2-22: the two apps' shared test fakes must not drift.
 
 `test/support/fakes.dart` is deliberately duplicated in admin_app and
-user_app (accepted until a shared package exists -- see
+user_app (packages/nca_shared now exists; move fakes there next -- see
 docs/QUALITY_GATES.md). Duplication is only safe if the copies stay
 byte-identical; this guard fails when one copy is edited without the
 other. The mocking standard is these hand-written fakes; do not add

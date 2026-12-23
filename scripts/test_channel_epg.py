@@ -141,4 +141,21 @@ class ChannelEpgTests(unittest.TestCase):
             self.assertLessEqual(len(titles), 4)
             self.assertEqual(titles[0], 'Show 6')
 
+    def test_slovak_sport1_empty_feed_falls_back_to_shared_czech_schedule(self):
+        # Sport1.HD.sk publishes no programmes in the Slovak file while
+        # the shared CZ/SK schedule twin Sport1.cz does; the Slovak
+        # binding must keep its identity instead of losing the guide.
+        twin={'id':'Sport1.cz','feed':'share_CZ1','country':'CZ',
+              'names':['Sport1'],'programmes':[{'start':1,'end':2,'title':'Fotbal'}]}
+        by_id={('share_CZ1','Sport1.cz'):twin}
+        self.assertEqual(
+            epg.simulcast_fallback('share_SK1','Sport1.HD.sk',by_id),twin)
+        self.assertEqual(
+            epg.simulcast_fallback('share_SK1','Nova.Sport.1.HD.sk',
+                                   {('share_CZ1','Nova.Sport.1.cz'):twin}),twin)
+        self.assertIsNone(epg.simulcast_fallback('share_SK1','Sport1.HD.sk',{}))
+        self.assertIsNone(epg.simulcast_fallback('share_CZ1','Sport1.cz',by_id))
+        empty={('share_CZ1','Sport1.cz'):{**twin,'programmes':[]}}
+        self.assertIsNone(epg.simulcast_fallback('share_SK1','Sport1.HD.sk',empty))
+
 if __name__=='__main__':unittest.main()

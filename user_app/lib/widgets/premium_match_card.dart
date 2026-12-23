@@ -2,8 +2,14 @@ import 'package:flutter/material.dart';
 import '../app_theme.dart';
 import '../myanmar_time.dart';
 import '../viewer_language.dart';
+import '../viewer_helpers.dart';
 import 'resilient_logo.dart';
 import 'package:intl/intl.dart';
+
+// V3-15: formatters allocated once, not per card build.
+final _timeFormat = DateFormat('h:mm a', 'en_US');
+final _dateFormat = DateFormat('dd MMM', 'en_US');
+final _weekdayFormat = DateFormat('EEE', 'en_US');
 
 class PremiumMatchCard extends StatelessWidget {
   const PremiumMatchCard({
@@ -138,7 +144,7 @@ class PremiumMatchCard extends StatelessWidget {
                             // Viewer-12: Today/Tomorrow in Myanmar time
                             // (kickoff is already Myanmar wall time).
                             '${_dayLabel(context, kickoff!)}\n'
-                            '${DateFormat('dd MMM', 'en_US').format(kickoff!)}',
+                            '${_dateFormat.format(kickoff!)}',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 11.5,
@@ -221,7 +227,7 @@ class _StatusPill extends StatelessWidget {
         : colors.primary;
     final when = kickoff == null
         ? (timeLabel?.trim() ?? '')
-        : DateFormat('h:mm a', 'en_US').format(kickoff!) +
+        : _timeFormat.format(kickoff!) +
             (timeZoneLabel.isEmpty ? '' : ' $timeZoneLabel');
     final text = isLive ? 'LIVE' : when.isEmpty ? 'SCHEDULED' : when;
 
@@ -292,19 +298,25 @@ class _Team extends StatelessWidget {
               color: colors.outlineVariant.withValues(alpha: .28),
             ),
           ),
+          // F2#53 initials placeholder when no logo loads.
           child: hasLogo
               ? ResilientLogo(
                   value: logo!,
-                  fallback: Icon(
-                    Icons.shield_outlined,
-                    color: colors.onSurfaceVariant,
-                    size: 23,
+                  width: 34,
+                  height: 34,
+                  fit: BoxFit.contain,
+                  fallback: Center(
+                    child: Text(nameInitials(name),
+                        style: TextStyle(
+                            fontWeight: FontWeight.w900,
+                            color: colors.onSurfaceVariant)),
                   ),
                 )
-              : Icon(
-                  Icons.shield_outlined,
-                  color: colors.onSurfaceVariant,
-                  size: 28,
+              : Center(
+                  child: Text(nameInitials(name),
+                      style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          color: colors.onSurfaceVariant)),
                 ),
         ),
         const SizedBox(height: 8),
@@ -345,12 +357,29 @@ String _dayLabel(BuildContext context, DateTime kickoff) {
     ];
     return weekdays[kickoff.weekday - 1];
   }
-  return DateFormat('EEE', 'en_US').format(kickoff);
+  return _weekdayFormat.format(kickoff);
 }
 
 /// V42: localise the known English action labels (keeping any line-count
 /// suffix) instead of always rendering English.
 String _localisedActionLabel(BuildContext context, String label) {
+  // V3-46: source-tab CHECK/ROOMS/SOURCES labels.
+  final rooms = RegExp(r'^CHECK\s+•\s+(\d+) ROOMS$').firstMatch(label);
+  if (rooms != null) {
+    return viewerText(context, label, 'စစ်မယ် • အခန်း ${rooms.group(1)} ခု');
+  }
+  if (label == 'NO STREAM ROOMS YET') {
+    return viewerText(context, label, 'လိုင်းအခန်း မရှိသေးပါ');
+  }
+  final sources =
+      RegExp(r'^(?:WATCH\s+•\s+)?(\d+) SOURCES$').firstMatch(label);
+  if (sources != null) {
+    return viewerText(
+        context, label, 'ကြည့်မယ် • ရင်းမြစ် ${sources.group(1)} ခု');
+  }
+  if (label == 'VIEW LINES') {
+    return viewerText(context, label, 'လိုင်းများ ကြည့်မယ်');
+  }
   final match = RegExp(r'^(.*?)(\s+•\s+\d+\s+LINES)?$').firstMatch(label);
   final base = match?.group(1)?.trim() ?? label;
   final suffix = match?.group(2) ?? '';
@@ -400,14 +429,15 @@ class _PremiumAction extends StatelessWidget {
       enabled: enabled,
       label: '$label. $matchName',
       // Viewer-11: explain why disabled and when to retry.
+      // F4#70 screen-reader hint in the UI language.
       hint: enabled
           ? null
-          : kickoff == null
-              ? 'Stream not ready yet. Check again closer to kickoff.'
-              : 'Stream not ready yet. Kickoff '
-                  '${DateFormat('h:mm a', 'en_US').format(kickoff!)}'
-                  '${timeZoneLabel.isEmpty ? '' : ' $timeZoneLabel'}. '
-                  'Check again closer to kickoff.',
+          : viewerText(
+              context,
+              kickoff == null
+                  ? 'Stream not ready yet. Check again closer to kickoff.'
+                  : 'Stream not ready yet. Kickoff ${_timeFormat.format(kickoff!)}${timeZoneLabel.isEmpty ? '' : ' $timeZoneLabel'}. Check again closer to kickoff.',
+              'လိုင်း မရသေးပါ။ ပွဲစခါနီး ပြန်စစ်ပါ။'),
       onTap: enabled ? onTap : null,
       excludeSemantics: true,
       child: Opacity(

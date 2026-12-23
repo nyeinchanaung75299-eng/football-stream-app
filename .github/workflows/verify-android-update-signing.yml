@@ -15,6 +15,10 @@ on:
       - '.github/workflows/verify-android-update-signing.yml'
   workflow_dispatch:
 
+concurrency:
+  group: verify-android-update-signing-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

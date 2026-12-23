@@ -30,6 +30,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Check the approved Android build
         env:
@@ -59,18 +60,23 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Release identity gate (Q2-35)
+      - name: Release identity gate (Q2-35/Q3-25, build-commit version)
         env:
           RELEASE_NOTES: ${{ inputs.release_notes }}
-        run: python3 scripts/check_release_notes.py --viewer --notes-env RELEASE_NOTES
+        run: |
+          VIEWER_VERSION="$(git show "$VIEWER_BUILD_COMMIT:user_app/pubspec.yaml" | sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+)(\+[0-9]+)?[[:space:]]*$/\1/p')"
+          test -n "$VIEWER_VERSION"
+          python3 scripts/check_release_notes.py --viewer --viewer-version "$VIEWER_VERSION" --notes-env RELEASE_NOTES
 
       - name: Verify and publish the Viewer release
         env:
+          GH_TOKEN: ${{ github.token }}
           RELEASE_NOTES: ${{ inputs.release_notes }}
           NCA_MANIFEST_SIGNING_KEY: ${{ secrets.NCA_MANIFEST_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          export APK="$RUNNER_TEMP/viewer-release/app-arm64-v8a-release.apk"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          export APK="$RUNNER_TEMP/viewer-release/app-release.apk"
           export TOOLS_DIR="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           export VIEWER_VERSION="$(git show "$VIEWER_BUILD_COMMIT:user_app/pubspec.yaml" | sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+)(\+[0-9]+)?[[:space:]]*$/\1/p')"
           export PYTHONPATH="$GITHUB_WORKSPACE/scripts"
@@ -83,39 +89,15 @@ jobs:
           for attempt in 1 2 3; do
             git fetch origin feed:refs/remotes/origin/feed
             git -C "$FEED_DIR" switch --detach origin/feed
-            python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          import shutil
-
-          from verify_android_permissions import verify
-          from verify_android_update_signing import check_update, digest_file, published_apk
-          from write_android_release_metadata import release_metadata
-
-          feed = Path(os.environ['FEED_DIR']) / 'public/releases'
-          apk = Path(os.environ['APK'])
-          previous = published_apk(feed, 'Viewer')
-          if digest_file(previous) == digest_file(apk):
-              print('This signed Viewer build is already published.')
-          else:
-              tools = Path(os.environ['TOOLS_DIR'])
-              aapt = str(tools / 'aapt')
-              apksigner = str(tools / 'apksigner')
-              verify(apk, aapt)
-              check_update('Viewer', feed_dir=feed, new_path=apk, apksigner=apksigner, aapt=aapt)
-              manifest = release_metadata('Viewer', apk, os.environ['VIEWER_VERSION'],
-                                          apksigner=apksigner, aapt=aapt)
-              manifest['notes'] = os.environ['RELEASE_NOTES']
-              shutil.copy2(apk, previous)
-              (feed / 'latest.json').write_text(
-                  json.dumps(manifest, separators=(',', ':')) + '\n', encoding='utf-8')
-              print(f"Published Viewer manifest for build {manifest['build_number']}.")
-          PY
+            python3 "$GITHUB_WORKSPACE/scripts/publish_viewer_feed.py"
+            rm -f "$FEED_DIR/public/releases/latest.json.sig"
             python3 "$GITHUB_WORKSPACE/scripts/sign_release_manifest.py" \
-              "$FEED_DIR/public/releases/latest.json" || true
+              "$FEED_DIR/public/releases/latest.json"
+            if [ -n "${NCA_MANIFEST_SIGNING_KEY:-}" ]; then
+              test -s "$FEED_DIR/public/releases/latest.json.sig"
+            fi
             git -C "$FEED_DIR" add public/releases/NCA-arm64-v8a-latest.apk public/releases/latest.json
-            git -C "$FEED_DIR" add public/releases/latest.json.sig 2>/dev/null || true
+            git -C "$FEED_DIR" add -A public/releases/
             if git -C "$FEED_DIR" diff --cached --quiet; then
               exit 0
             fi
@@ -135,6 +117,6 @@ jobs:
           if git rev-parse "$tag" >/dev/null 2>&1; then
             echo "Tag $tag already exists."
           else
-            git tag -a "$tag" -m "Published $tag from $VIEWER_BUILD_COMMIT"
-            git push origin "$tag" || echo "::warning::Could not push tag $tag"
+            git tag -a "$tag" "$VIEWER_BUILD_COMMIT" -m "Published $tag from $VIEWER_BUILD_COMMIT"
+            git push origin "$tag"
           fi

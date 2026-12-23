@@ -1,55 +1,29 @@
 import 'vpn_route.dart';
 export 'vpn_route.dart';
+import 'package:nca_shared/network_endpoints.dart';
+export 'package:nca_shared/network_endpoints.dart';
 
-const vercelBackupBase = 'https://nca25-live-relay.vercel.app';
-const legacyVercelBase = 'https://nca-network-backup-test.vercel.app';
-const cloudflarePublicBase = 'https://football-api.nyeinchanaung.us.ci';
-const independentPublicBase =
-    'https://woggzixprvyjnfjzsglz.supabase.co/functions/v1/viewer-network-api';
-const viewerPublicApiKey = 'sb_publishable_ka-rZxHdJUMYng6WJDDQUg_ZcWZJl3O';
 
-/// Quality-35: every production endpoint literal belongs in this file.
-/// Other files must reference these constants (ratchet-enforced by
-/// scripts/check_quality_ratchets.py).
-const cloudflarePublicBaseAlt = 'https://football-api.nyeinchanaung.ccwu.cc';
-const supabaseDirectBase = 'https://woggzixprvyjnfjzsglz.supabase.co';
-const githubPagesBase =
-    'https://nyeinchanaung75299-eng.github.io/football-stream-app';
-const posthogHost = 'https://us.i.posthog.com';
-const vpnFreeViewerOrigin = 'https://nca.nyeinchanaung.us.ci';
-const rawFeedBase =
-    'https://raw.githubusercontent.com/nyeinchanaung75299-eng/football-stream-app/feed/public';
+/// Shared literals live in nca_shared (checklist #39); only
+/// app-specific endpoints remain below.
+/// Placeholder line for a restored channel with no stream URL yet;
+/// the channel stays hidden until a real line is added and published.
+const restorePlaceholderStreamUrl = 'https://example.invalid/restore.m3u8';
 
-Map<String, String> publicApiHeaders(
-  String base, {
-  Map<String, String> extra = const {},
-}) =>
-    {
-      'Accept': 'application/json',
-      if (base == independentPublicBase) 'apikey': viewerPublicApiKey,
-      ...extra,
-    };
-
-String independentImageUrl(String path, {String? version}) =>
-    Uri.parse('$independentPublicBase$path').replace(
-      queryParameters: {
-        'apikey': viewerPublicApiKey,
-        if (version != null) 'v': version,
-      },
-    ).toString();
 
 // Prefer the supported Cloudflare routes. Retain the operator-reachable
 // Vercel route as a last fallback for networks that cannot reach Cloudflare.
 List<String> publicApiBases({String? primary, bool preferVercel = false, bool followVpn = true}) {
-  if (followVpn && VpnRoute.active != null) preferVercel = VpnRoute.preferRelay;
+  // A3-1: VPN-off / Auth-on-Vercel must not reorder to Vercel-first.
+  // Cloudflare primary+alt first; Vercel gated last fallback only.
   final first = (primary ?? cloudflarePublicBase)
       .trim()
       .replaceAll(RegExp(r'/+$'), '');
   return <String>{
-    if (preferVercel) vercelBackupBase,
-    if (first.isNotEmpty) first,
+    if (first.isNotEmpty && first != vercelBackupBase) first,
+    cloudflarePublicBase,
     cloudflarePublicBaseAlt,
-    if (!preferVercel) vercelBackupBase,
+    vercelBackupBase,
   }.toList();
 }
 

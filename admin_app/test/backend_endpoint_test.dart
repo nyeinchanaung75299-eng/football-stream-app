@@ -45,7 +45,10 @@ void main() {
           publishableKey: 'test-public-key');
       expect(result, vercelBackupBase);
       expect(usesVercelBackend, isTrue);
+      // A3-1: Auth on Vercel does not reorder gateway to Vercel-first.
       expect(publicApiBases(preferVercel: usesVercelBackend).first,
+          cloudflarePublicBase);
+      expect(publicApiBases(preferVercel: usesVercelBackend).last,
           vercelBackupBase);
     },
         () => MockClient((request) async {

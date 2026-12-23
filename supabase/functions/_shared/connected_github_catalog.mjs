@@ -8,10 +8,12 @@ import {combatEventsFromHub} from './combat_sports.mjs';
 const legacy='darkbyteprojects/iptv_png';
 const nnnRepository='sportlive18/NNN';
 const githubParserVersion=repository=>repository===nnnRepository?6:7;
+const BUILTIN_PARSER_VERSION=1; // B2-23 bump when builtin parsing changes
 function currentSourceRow(row,repository,sha,managed){
  const meta=row.event_meta;
  return meta&&meta.source_revision===sha&&meta.catalog_schema_version===3&&!meta.source_partial_fresh&&
-  (!managed||meta.source_parser_version===githubParserVersion(repository));
+  (managed?meta.source_parser_version===githubParserVersion(repository)
+          :meta.source_parser_version===BUILTIN_PARSER_VERSION);
 }
 const clean=x=>String(x??'').replace(/<[^>]*>/g,' ').replace(/[\u0000-\u001f\u007f]/g,' ').trim();
 export async function githubCatalogEntries(source,documents,revision){
@@ -32,11 +34,12 @@ export async function githubCatalogEntries(source,documents,revision){
     home_logo_url:publicSourceUrl(meta.home_logo_url,{httpsOnly:true})?.href||null,
     away_logo_url:publicSourceUrl(meta.away_logo_url,{httpsOnly:true})?.href||null,repositories:[source.repository],source_repository:source.repository,
     source_revision:revision,source_name:source.name,catalog_schema_version:3,
-    ...(managed?{source_parser_version:githubParserVersion(source.repository),source_line_notes:[]}:{})}};
+    source_parser_version:managed?githubParserVersion(source.repository):BUILTIN_PARSER_VERSION,
+    ...(managed?{source_line_notes:[]}:{})}};
   const media=Array.isArray(row.resolved_streams)?row.resolved_streams:[];
   const notes=entry.event_meta.source_line_notes;
   if(notes){
-   notes.push(...(row.source_line_notes||[]));
+   notes.push(...(row.source_line_notes||[]).slice(0,50)); if(notes.length>50)notes.length=50;
    entry.unsupported_count=notes.length;
   }else if(!media.length)entry.unsupported_count++;
   for(const line of media){
@@ -57,6 +60,7 @@ export async function githubCatalogEntries(source,documents,revision){
     if(notes){notes.push({label:clean(line.title||line.name||name).slice(0,100),reason:'Same stream as another line'});entry.unsupported_count++;}
     continue;
    }
+   if(entry.streams.length>=20)continue;
    entry.streams.push({...c,id:lineId,label:clean(line.title||line.name||name).slice(0,100),
     configuration_status:c.key_data?'configured':'unverified'});
   }
@@ -80,12 +84,13 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),55000);
  try{
   const trees=await readRepositoryTrees(repositories,{fetcher,signal:controller.signal,allowMissing:true,isolateFailures:true,additionalRepositories:extra,githubToken});
-  const digest=await sourceHash('catalog-v6-viewer-combat:'+JSON.stringify(repositories.map((repo,i)=>[repo,trees[i]?.sha||'missing',managed(repo)?githubParserVersion(repo):null])));
+  const digest=await sourceHash('catalog-v6-viewer-combat:'+JSON.stringify(repositories.map((repo,i)=>[repo,trees[i]?.sha||'missing',managed(repo)?githubParserVersion(repo):BUILTIN_PARSER_VERSION])));
   let complete=trees.every(Boolean);
   let partialDarkbytePaths=[],darkbyteFixturesVerified=false,darkbyteEncryptedSkipped=0;
   const failedFiles=new Map();
   const failed=new Set(repositories.filter((_,i)=>!trees[i]));
-  const fresh=repositories.every((repo,i)=>{const saved=previous.filter(row=>row.event_meta?.source_repository===repo);return saved.length&&saved.every(row=>currentSourceRow(row,repo,trees[i]?.sha,managed(repo)));});
+  const previousByRepo=new Map(repositories.map(repo=>[repo,previous.filter(row=>row.event_meta?.source_repository===repo)])); // B3-41 index once
+  const fresh=repositories.every((repo,i)=>{const saved=previousByRepo.get(repo);return saved.length&&saved.every(row=>currentSourceRow(row,repo,trees[i]?.sha,managed(repo)));});
   if(!scopeChanged&&complete&&fresh&&digest===revision)return {revision:digest,unchanged:true,complete:true,entries:[],missingRepositories:[],darkbyteFailedPaths:[],sourceResults:repositories.map(repository=>({repository,status:"ok",files:[]}))};
   // B2-42: global repository concurrency cap. Per-repo document reads
   // already fan out internally; running every repository at once could
@@ -98,11 +103,11 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
      const index=nextRepository++;
      const repo=repositories[index];
      batches[index]=await (async()=>{
-   const tree=trees[index],old=previous.filter(row=>row.event_meta?.source_repository===repo);
+   const tree=trees[index],old=previousByRepo.get(repo)||[];
    if(!tree)return old;
    if(old.length&&old.every(row=>currentSourceRow(row,repo,tree.sha,managed(repo))))return old;
    try{if(repo===legacy){
-    const snapshot=await fetchDarkbyteCatalog({fetcher,tree,includeHighlights:false});
+    const snapshot=await fetchDarkbyteCatalog({fetcher,tree,includeHighlights:false,signal:controller.signal});
     darkbyteEncryptedSkipped=snapshot.encrypted_skipped_files||0;
     if(!snapshot.complete){
      complete=false;
@@ -112,7 +117,7 @@ export async function fetchConnectedGithubCatalog({fetcher=fetch,revision=null,p
      darkbyteFixturesVerified=darkbyteFixtureScopeVerified(tree,partialDarkbytePaths);
      console.warn('Darkbyte exports partially available',{failed_paths:partialDarkbytePaths});
     }
-    const fresh=snapshot.entries.map(row=>({...row,event_meta:{...row.event_meta,repositories:[repo],source_repository:repo,source_revision:tree.sha,catalog_schema_version:3,source_partial_fresh:!snapshot.complete}}));
+    const fresh=snapshot.entries.map(row=>({...row,event_meta:{...row.event_meta,repositories:[repo],source_repository:repo,source_revision:tree.sha,catalog_schema_version:3,source_parser_version:BUILTIN_PARSER_VERSION,source_partial_fresh:!snapshot.complete}}));
     const freshIds=new Set(fresh.map(row=>row.id));
     // A failed published file is not evidence of removal. Keep its entries
     // and their original revisions until that file can be read again.

@@ -6,7 +6,6 @@ import json
 import re
 import subprocess
 from pathlib import Path
-from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD_OWNER = 'nyeinchanaung75299-eng'
@@ -30,7 +29,7 @@ OWNED_HOSTS = {
 # B2-40: the buyer export includes the Cloudflare Worker and Vercel relay
 # templates (transformed like everything else), so the full backend can be
 # reproduced; deployment bindings/secrets are never included.
-ALLOWED = ('admin_app/lib/', 'admin_app/web/', 'user_app/lib/', 'user_app/web/',
+ALLOWED = ('admin_app/lib/', 'admin_app/web/', 'admin_app/assets/', 'user_app/lib/', 'user_app/web/',
            'user_app/assets/', 'user_app/android_patch/', 'scripts/', 'supabase/',
            'cloudflare/', 'vercel/', 'packages/')  # packages/: nca_shared path dep
 BINARY_EXTENSIONS = {'.png', '.webp', '.jpg', '.jpeg', '.gif', '.ico', '.woff', '.woff2', '.ttf', '.otf'}  # .ttf: bundled Myanmar font (V30)
@@ -104,7 +103,9 @@ def transform(text,p):
  text=text.replace("title: 'NCA Admin'",'title: '+json.dumps(p['admin_name'])).replace("title: 'NCA'",'title: '+json.dumps(p['viewer_name']))
  # Customer profile applies to both light/dark theme accents and legacy greens.
  for original in ('0xFF16A34A','0xFF22D67B','0xFF0F9D58',
-                  '0xFF35E58D','0xFF27C77D','0xFF19BFA2'):
+                  '0xFF35E58D','0xFF27C77D','0xFF19BFA2',
+                  # Premium palette primaries (light/dark) in app_theme.dart.
+                  '0xFF0B6B45','0xFF2EE59D'):
   text=text.replace('Color('+original+')','Color(0xFF'+p['primary_color'][1:]+')')
  text=text.replace("'NCA Admin'",json.dumps(p['admin_name'])).replace("'NCA'",json.dumps(p['viewer_name']))
  text=re.sub(r'\bNCA\b',p['id'].upper(),text)
@@ -134,6 +135,7 @@ def prepare(profile,output,root=ROOT):
  files=subprocess.check_output(['git','ls-files','-z'],cwd=root).decode().split('\0')
  selected=[f for f in files if f and (f.startswith(ALLOWED) or f in ('admin_app/pubspec.yaml','admin_app/pubspec.lock','user_app/pubspec.yaml','user_app/pubspec.lock'))
            and not f.startswith(('scripts/test_', 'supabase/.temp/')) and not f.endswith('nca_icon.webp')
+           and not re.search(r'(^|/)(test_[^/]*|[^/]*_test\.[^/]*|test_[^/]*\.[^/]*)$', f)
            and not any(x in Path(f).parts for x in ('node_modules','build','.dart_tool'))
            and not re.search(r'(\.env(?:\.|$)|\.(?:jks|keystore|pem|p12|pfx)$)',f)]
  rendered={}

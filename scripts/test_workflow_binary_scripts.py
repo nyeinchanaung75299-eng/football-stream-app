@@ -12,7 +12,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -73,6 +73,7 @@ class ConfigurePlatformTest(unittest.TestCase):
                 "MainActivity.kt",
                 "NativePlayerActivity.kt",
                 "ViewerSystemNotifications.kt",
+                "MatchWidgetProvider.kt",
                 "PlaybackSourceSessions.java",
             ):
                 shutil.copy2(ROOT / "user_app/android_patch" / name, patch / name)
@@ -82,6 +83,16 @@ class ConfigurePlatformTest(unittest.TestCase):
             gradle = (app / "android/app/build.gradle.kts").read_text()
             self.assertIn("media3-exoplayer:", gradle)
             self.assertIn("minSdk = 24", gradle)
+            # Home widget: layout/info generated, no launcher polling.
+            layout = (app / "android/app/src/main/res/layout"
+                      / "nca_match_widget.xml").read_text()
+            self.assertIn("nca_widget_title", layout)
+            info = (app / "android/app/src/main/res/xml"
+                    / "nca_match_widget_info.xml").read_text()
+            self.assertIn('android:updatePeriodMillis="0"', info)
+            manifest = (app / "android/app/src/main"
+                        / "AndroidManifest.xml").read_text()
+            self.assertEqual(manifest.count("MatchWidgetProvider"), 1)
 
     def test_admin_configure_and_verify(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -91,9 +102,27 @@ class ConfigurePlatformTest(unittest.TestCase):
                 ROOT / "admin_app/firebase/google-services.json",
                 app / "firebase/google-services.json",
             )
+            main_activity = (
+                app
+                / "android/app/src/main/kotlin/com/example/football_admin"
+                / "MainActivity.kt"
+            )
+            main_activity.parent.mkdir(parents=True)
+            main_activity.write_text("class MainActivity : FlutterActivity()\n")
             configure_admin_android.configure(app)
             configure_admin_android.configure(app)  # idempotent
             self.assertEqual(verify_generated_platform.verify("admin", app), [])
+            # A template/plugin change exporting another component, or
+            # turning cleartext on, must fail the audit.
+            manifest = app / "android/app/src/main/AndroidManifest.xml"
+            manifest.write_text(
+                manifest.read_text().replace(
+                    "</application>",
+                    '<service android:name=".Evil" android:exported="true" />'
+                    "</application>",
+                )
+            )
+            self.assertTrue(verify_generated_platform.verify("admin", app))
             settings = (app / "android/settings.gradle.kts").read_text()
             self.assertEqual(settings.count("google-services"), 1)
 
@@ -121,11 +150,23 @@ class ConfigurePlatformTest(unittest.TestCase):
                 data = plistlib.load(handle)
             domains = data["NSAppTransportSecurity"]["NSExceptionDomains"]
             self.assertIn("fawa41-origin.nyeinchanaung.us.ci", domains)
+            self.assertEqual(
+                verify_generated_platform.verify_ios(
+                    app, allow_cleartext_hosts=True
+                ),
+                [],
+            )
+            # Admin allows no ATS exceptions at all.
+            self.assertTrue(
+                verify_generated_platform.verify_ios(
+                    app, allow_cleartext_hosts=False
+                )
+            )
 
 
 class FreshnessTest(unittest.TestCase):
     def test_fresh_and_stale_mirrors(self):
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         with tempfile.TemporaryDirectory() as tmp:
             web = Path(tmp)
             (web / "matches.json").write_text("[]")
@@ -147,7 +188,7 @@ class FreshnessTest(unittest.TestCase):
             web = Path(tmp)
             (web / "matches.json").write_text("[]")
             (web / "status.json").write_text(
-                json.dumps({"updated_at": datetime.now(timezone.utc).isoformat()})
+                json.dumps({"updated_at": datetime.now(UTC).isoformat()})
             )
             (web / "releases").mkdir()
             (web / "releases/latest.json").write_text("{}")
@@ -190,19 +231,19 @@ class BudgetAndGuardTest(unittest.TestCase):
         self.assertEqual(check_analyzer_infos.count_infos(output), 1)
 
     def test_pipeline_staleness(self):
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         fresh = {
             "status": {"updated_at": now.isoformat()},
             "ci_web": {"overall": "success", "sha": "abc", "updated_at": now.isoformat()},
             "ci_mobile": {"overall": "success", "sha": "abc", "updated_at": now.isoformat()},
-            "web_bundle": {"source_commit": "abc"},
+            "web_bundle": {"source_commit": "abc", "built_at": now.isoformat()},
         }
         self.assertEqual(check_pipeline_staleness.check(fresh, now=now), [])
         stale = dict(fresh)
         stale["status"] = {"updated_at": (now - timedelta(hours=9)).isoformat()}
         stale["ci_web"] = {"overall": "failure", "sha": "abc"}
         problems = check_pipeline_staleness.check(stale, now=now)
-        self.assertEqual(len(problems), 2)
+        self.assertEqual(len(problems), 3)  # + missing ci updated_at (B3-60)
 
 
 if __name__ == "__main__":

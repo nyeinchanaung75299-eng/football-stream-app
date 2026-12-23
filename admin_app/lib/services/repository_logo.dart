@@ -83,8 +83,8 @@ String originalRepositoryLogoUrl(String value) {
     return value;
   }
   const relayHosts = {
-    'nca-network-backup-test.vercel.app',
-    'nca25-live-relay.vercel.app',
+    legacyVercelHost,
+    vercelBackupHost,
     'football-api.nyeinchanaung.us.ci',
     'football-api.nyeinchanaung.ccwu.cc',
     'football-public-api.nyeinchanaung75299-eng.workers.dev',

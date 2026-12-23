@@ -57,11 +57,13 @@ function nativeLine(row){
   drm_type:c.key_data?'clearkey':drm||null,license_url:publicSourceUrl(row.license_url)?.href||null,
   configuration_status:c.key_data?'configured':drm&&drm!=='none'||String(row.type)==='1'&&c.stream_type==='dash'?'requires_drm':'unverified'};
 }
-function jsonEvents(value,out=[]){
- if(Array.isArray(value)){for(const item of value)jsonEvents(item,out);return out;}
+function jsonEvents(value,out=[],depth=0,state={nodes:0}){
+ // B3-42 bounded recursion breadth/depth/nodes.
+ if(depth>8||++state.nodes>20000||out.length>=2000)return out;
+ if(Array.isArray(value)){for(const item of value.slice(0,2000))jsonEvents(item,out,depth+1,state);return out;}
  if(!value||typeof value!=='object')return out;
  if(value.teamA&&value.teamB||value.eventInfo?.teamA&&value.eventInfo?.teamB){out.push(value);return out;}
- for(const child of Object.values(value))if(child&&typeof child==='object')jsonEvents(child,out);
+ for(const child of Object.values(value).slice(0,500))if(child&&typeof child==='object')jsonEvents(child,out,depth+1,state);
  return out;
 }
 export function parseRepositoryMatches(text,context){

@@ -9,7 +9,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: verified-channel-epg
+  group: feed-writers # Q3-7: one group for every feed-branch writer
   cancel-in-progress: false
 jobs:
   refresh:
@@ -17,17 +17,22 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false # Q-7
       - name: Test EPG identity and freshness checks
         run: python3 -m unittest discover -s scripts -p 'test_channel_epg.py'
       - name: Read public channel bindings
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           # A paused Vercel team must not stop GitHub's scheduled EPG refresh.
           # Only public station bindings are read; no playback configuration.
           catalog_ready=false
           for attempt in $(seq 1 4); do
             for origin in https://football-api.nyeinchanaung.us.ci https://football-api.nyeinchanaung.ccwu.cc https://nca-network-backup-test.vercel.app; do
               if curl --fail --silent --show-error --max-time 20 "$origin/channels?fresh=1" -o /tmp/nca-channel-catalog.json &&
-                python3 -c 'import json; p=json.load(open("/tmp/nca-channel-catalog.json")); assert p.get("ok") and p.get("channels") and all("epg_source" in c for c in p["channels"])'; then
+                python3 scripts/feed_snapshot_tools.py check-catalog /tmp/nca-channel-catalog.json; then
                 catalog_ready=true
                 break
               fi

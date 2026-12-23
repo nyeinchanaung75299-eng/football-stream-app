@@ -1,4 +1,5 @@
 import 'package:shared_preferences/shared_preferences.dart';
+import 'error_logging.dart';
 
 /// Persist only channel IDs, never playback URLs, headers, or credentials.
 class ChannelLibrary {
@@ -28,7 +29,8 @@ class ChannelLibrary {
             .where((id) => _validId(id) && seen.add(id))
             .take(30),
       );
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channel_library', error, stack);
       // V35: allow a later load() to retry instead of caching the failure
       // forever (duplicate-load-after-failure was the opposite bug: the
       // in-flight future is shared while loading, cleared only on error).
@@ -69,7 +71,7 @@ class ChannelLibrary {
   Future<void> _save() {
     final favoritesSnapshot = favorites.toList();
     final recentSnapshot = recent.toList();
-    _saving = _saving.catchError((Object _) {}).then((_) async {
+    _saving = _saving.catchError((Object e, StackTrace s) { logCaughtError('channel library save', e, s); }).then((_) async {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setStringList('nca_channel_favorites_v1', favoritesSnapshot);
       await prefs.setStringList('nca_channel_recent_v1', recentSnapshot);

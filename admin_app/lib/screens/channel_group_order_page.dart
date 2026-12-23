@@ -97,7 +97,9 @@ class _ChannelGroupOrderPageState extends State<ChannelGroupOrderPage> {
               child: ListView.builder(
                 itemCount: groups!.length,
                 itemBuilder: (context, index) => ListTile(
-                  key: ValueKey(groups![index]),
+                  // A2-37: duplicate group names need occurrence keys.
+                  key: ValueKey(
+                      '${groups![index]}\u0000${groups!.take(index).where((g) => g == groups![index]).length}'),
                   leading: CircleAvatar(child: Text('${index + 1}')),
                   title: Text(groups![index]),
                   trailing: Row(mainAxisSize: MainAxisSize.min, children: [

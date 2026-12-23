@@ -184,11 +184,14 @@ test('continuous media survives past header deadline, preserves Range, and cance
     const response = await worker.fetch(new Request(await protectedUrl('flv'), {
       headers: { Range: 'bytes=0-1023' }, signal: client.signal,
     }), env);
-    await pause(60);
+    // B3-20 idle timeout exists; continuous chunks keep it alive past
+    // the (shortened) header deadline.
+    for (let i = 0; i < 6; i++) { await pause(10); streamController.enqueue(new Uint8Array([9])); }
     assert.equal(upstreamSignal.aborted, false, 'healthy media body must have no fixed lifetime timer');
     streamController.enqueue(new Uint8Array([1, 2, 3]));
     const reader = response.body.getReader();
-    assert.deepEqual((await reader.read()).value, new Uint8Array([1, 2, 3]));
+    let chunk; do { chunk = (await reader.read()).value; } while (chunk?.length === 1);
+    assert.deepEqual(chunk, new Uint8Array([1, 2, 3]));
     assert.equal(response.headers.get('Content-Range'), 'bytes 0-1023/*');
     client.abort();
     assert.equal(upstreamSignal.aborted, true);
@@ -225,6 +228,26 @@ test('slow first media byte is measured; rejected protected upstream stays unkno
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test('HTML pages, 3xx and no-response probes are unknown, never healthy/failed', async () => {
+  try {
+    globalThis.fetch = async () => new Response('<html>parked</html>',
+      { headers: { 'Content-Type': 'text/html' } });
+    assert.equal((await probeStreamFirstChunk('https://media.example.com/x.m3u8')).status, 'unknown');
+    // Intentional WebView pages opt out with an explicit validator.
+    assert.equal((await probeStreamFirstChunk('https://media.example.com/page',
+      { validateFirstChunk: () => true })).status, 'healthy');
+    globalThis.fetch = async () => new Response(null, { status: 304 });
+    assert.equal((await probeStreamFirstChunk('https://media.example.com/x.m3u8')).status, 'unknown');
+    globalThis.fetch = async () => { throw new TypeError('fetch failed'); };
+    const network = await probeStreamFirstChunk('https://media.example.com/x.m3u8');
+    assert.equal(network.status, 'unknown');
+    assert.equal(network.httpStatus, 0);
+    globalThis.fetch = async () => new Response('#EXTM3U\n#EXTINF:6\nseg.ts',
+      { headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } });
+    assert.equal((await probeStreamFirstChunk('https://media.example.com/x.m3u8')).status, 'healthy');
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test('manual and scheduled checks persist a stalled first byte as failed without disabling a line', async () => {
   const originalDeno = globalThis.Deno;
   const restore = withShortDeadlines();
@@ -235,7 +258,7 @@ test('manual and scheduled checks persist a stalled first byte as failed without
   const client = {
     from(table) {
       assert.equal(table, 'stream_links');
-      return { update(row) { updates.push(row); return { async eq() { return {}; } }; } };
+      return { update(row) { updates.push(row); const q={eq(){return q;},then(r){r({});}}; return q; } };
     },
   };
   const line = { id: 'test-line', match_id: matchId, stream_url: 'https://media.example.com/live.mpd' };

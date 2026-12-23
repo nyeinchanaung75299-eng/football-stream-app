@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import '../services/error_logging.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -86,7 +87,8 @@ Future<void> showAdminVersionDialog(BuildContext context) async {
     if (selected != null && context.mounted) {
       await AdminUpdateService.check(context, preparedRelease: selected);
     }
-  } catch (_) {
+  } catch (error, stack) {
+    logCaughtError('admin version dialog', error, stack);
     if (context.mounted) {
       (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
         const SnackBar(

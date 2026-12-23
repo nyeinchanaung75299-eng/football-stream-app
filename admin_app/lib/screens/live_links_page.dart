@@ -1,6 +1,9 @@
+import '../services/error_logging.dart';
 import 'bulk_match_lines_page.dart';
 import 'dart:async';
 import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -17,6 +20,7 @@ import '../services/channel_source_service.dart';
 import '../services/match_line_label.dart';
 import '../widgets/match_stream_card.dart';
 import '../widgets/admin_feedback.dart';
+import '../widgets/secret_text.dart';
 import 'channel_source_picker_page.dart';
 
 class LiveLinksPage extends StatefulWidget {
@@ -64,6 +68,11 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
       keyId.text.trim().isNotEmpty ||
       keyData.text.trim().isNotEmpty ||
       serverName.text != 'Server 1';
+  // A2-11: ClearKey secrets are never kept in the per-match draft
+  // cache; switching matches drops them and they must be re-entered.
+  Map<String, String> _draftWithoutSecrets(Map<String, String> draft) =>
+      {...draft, 'kid': '', 'key': ''};
+
   void _restoreDraft(Map<String, String> value) {
     serverName.text = value['name'] ?? 'Server 1';
     link.text = value['url'] ?? '';
@@ -154,6 +163,8 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
 
   @override
   void dispose() {
+    _drafts.clear();
+    _pendingLineIds.clear();
     for (final controller in [
       serverName,
       link,
@@ -186,14 +197,21 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
 
   void selectMatch(String? value) {
     setState(() {
-      final unassigned = matchId == null && _hasDraft ? _draft : null;
+      final unassigned =
+          matchId == null && _hasDraft ? _draftWithoutSecrets(_draft) : null;
       final channel = matchId == null ? selectedChannel : null;
-      if (matchId != null) _drafts[matchId!] = _draft;
+      if (matchId != null) {
+        _drafts[matchId!] = _draftWithoutSecrets(_draft);
+      }
       matchId = value;
       _restoreDraft(value == null ? {} : (_drafts[value] ?? unassigned ?? {}));
       if (channel != null && value != null) {
         selectedChannel = channel;
         selectedChannelName = channel.displayLabel;
+        // Draft restore strips secrets; reapply the channel's own
+        // ClearKey pair so Add-to-match does not save a keyless DASH.
+        keyId.text = channel.keyId;
+        keyData.text = channel.keyData;
       }
       _linksFuture = value == null ? null : _startLinksLoad();
       _epgFuture = value == null ? null : _loadEpg(value);
@@ -240,9 +258,10 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
           row['auto_attached'] =
               linkedIds.contains(row['channel_id']?.toString());
         }
-      } catch (_) {}
+      } catch (error) { logCaughtError('live links load', error); }
       return guide;
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('live links page', error, stack);
       return <Map<String, dynamic>>[];
     }
   }
@@ -543,7 +562,9 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
         'send_notification': false,
         'is_active': true,
       };
-      final identity = jsonEncode(payload);
+      // Hash the identity: the map key must not retain key_data.
+      final identity =
+          sha256.convert(utf8.encode(jsonEncode(payload))).toString();
       final requestId = _pendingLineIds.putIfAbsent(identity, () => const Uuid().v4());
       await Supabase.instance.client.from('stream_links').upsert(
         {...payload, 'id': requestId}, onConflict: 'id', ignoreDuplicates: true,
@@ -754,7 +775,8 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
         message('Could not confirm the change. Refresh to check the line.');
         reloadLinks();
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('live links page', error, stack);
       if (mounted) message('Could not update the line. Please retry.');
     } finally {
       if (mounted) setState(() => updatingLinks.remove(id));
@@ -1110,7 +1132,8 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                         if (sheetContext.mounted)
                                           sheetExit.savedPop(
                                               sheetContext, true);
-                                      } catch (_) {
+                                      } catch (error, stack) {
+                                        logCaughtError('live links page', error, stack);
                                         if (sheetContext.mounted)
                                           setSheetState(() => sheetError =
                                               'Save was not confirmed. Your changes are kept. Refresh the line before retrying.');
@@ -1328,7 +1351,7 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
               if (url.trim().isNotEmpty) ...[
                 const SizedBox(height: 9),
                 Text(
-                  url,
+                  maskedUrlLabel(url),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -1381,6 +1404,11 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
   }
 
   Widget _input(String label, TextEditingController controller,
+          {bool enabled = true, String? errorText}) =>
+      // A3-10: save uses a snapshot taken on submit, so editing during a
+      // save starts the next draft instead of mutating the in-flight one.
+      _inputField(label, controller, enabled: enabled, errorText: errorText);
+  Widget _inputField(String label, TextEditingController controller,
           {bool enabled = true, String? errorText}) =>
       Padding(
         padding: const EdgeInsets.only(bottom: 14),
@@ -1766,7 +1794,10 @@ class _LiveLinksPageState extends State<LiveLinksPage> {
                                       },
                                     ),
                                   ),
-                                for (final entry in rows.asMap().entries)
+                                if (rows.length > 100)
+                                  Text('Showing first 100 of ${rows.length} lines. Use Manage lines for the rest.',
+                                      style: const TextStyle(fontSize: 12)),
+                                for (final entry in rows.asMap().entries.take(100))
                                   _serverCard(entry.value, colors, match, displayIndex: entry.key),
                               ],
                             );

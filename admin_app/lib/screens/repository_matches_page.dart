@@ -1,7 +1,7 @@
 import 'dart:async';
+import '../services/error_logging.dart';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../services/connected_channel_source.dart';
@@ -27,6 +27,7 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
   int pageSize = 100;
   static const _backendPageSize = 100;
   bool working = false;
+  final _openingDetails = <Object?>{};
   late Future<Map<String, dynamic>> catalog = load();
   Future<Map<String, dynamic>> load() =>
       source.request('catalog', {
@@ -50,7 +51,8 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
           .showSnackBar(SnackBar(content: Text(value)));
   }
 
-  void copyField(String value) {
+  Future<void> copyField(String value, {bool secret = false}) async {
+    if (secret && !await confirmSecretCopy(context)) return;
     Clipboard.setData(ClipboardData(text: value)).then(
       (_) => notice('Copied.'),
       onError: (_) {
@@ -84,6 +86,7 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
             field == 'all'
                 ? LineSharePayload.details(line)
                 : line[field]?.toString() ?? '',
+            secret: field == 'all' || lineHasSecret(line),
           );
         },
         itemBuilder: (_) => [
@@ -108,7 +111,7 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
     setState(() => working = true);
     try {
       final result = await source.request('sync');
-      if (kIsWeb) widget.onMutated?.call();
+      widget.onMutated?.call(); // A2-23: invalidate on every platform
       {
         refresh();
         if (result['busy'] == true) {
@@ -122,7 +125,8 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
               : 'Repository matches synced.');
         }
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('repository matches page', error, stack);
       notice('Source check unavailable. The last complete catalog was kept.');
     } finally {
       if (mounted) setState(() => working = false);
@@ -130,6 +134,7 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
   }
 
   Future<void> details(Map row) async {
+    if (!_openingDetails.add(row['id'])) return;
     try {
       final data = await source.request('details', {'entry_id': row['id']});
       if (!mounted) return;
@@ -191,8 +196,11 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
           ),
         ),
       );
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('repository matches page', error, stack);
       notice('Could not load match lines.');
+    } finally {
+      _openingDetails.remove(row['id']);
     }
   }
 
@@ -236,14 +244,9 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
               return const Center(child: CircularProgressIndicator());
             final data = snapshot.data!;
             final state = data['state'] is Map ? data['state'] as Map : const {};
+            // A2-23: server already orders by kickoff/name/id across
+            // pages; a page-local re-sort only scrambles that order.
             final allRows = (data['entries'] as List? ?? const []).whereType<Map>().toList();
-            allRows.sort(
-              (a, b) => ((a['event_meta'] as Map?)?['kickoff_at']?.toString() ??
-                      '9999')
-                  .compareTo(
-                (b['event_meta'] as Map?)?['kickoff_at']?.toString() ?? '9999',
-              ),
-            );
             final rows =
                 AdminSubPaging.slice(allRows, page, pageSize, _backendPageSize);
             return Column(
@@ -285,9 +288,10 @@ class _RepositoryMatchesPageState extends State<RepositoryMatchesPage> {
                           try {
                             await source
                                 .request('settings', {'enabled': value});
-                            if (kIsWeb) widget.onMutated?.call();
+                            widget.onMutated?.call();
                             refresh();
-                          } catch (_) {
+                          } catch (error, stack) {
+                            logCaughtError('repository matches page', error, stack);
                             notice('Could not change auto-sync. Refresh and retry.');
                           } finally {
                             if (mounted) setState(() => working = false);

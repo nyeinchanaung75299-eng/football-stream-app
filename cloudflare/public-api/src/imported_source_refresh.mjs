@@ -6,7 +6,7 @@ export function selectRenewedLine(lines,selector){
 }
 export async function refreshImportedSources(metadata,{rpc,resolve,now=Date.now()}){
  const rows=(metadata?.imported_sources??[]).filter(r=>r.source!=='playz'&&r.link_id&&r.config_hash&&
-  (!r.last_attempt_at||now-Date.parse(r.last_attempt_at)>120000)&&
+  (!r.last_attempt_at||!Number.isFinite(Date.parse(r.last_attempt_at))||now-Date.parse(r.last_attempt_at)>120000)&&
   ((r.expires_at&&Date.parse(r.expires_at)<now+30000)||now-Date.parse(r.last_resolved_at)>900000)).slice(0,2);
  // The database lease coalesces requests across isolates. Do not share
  // request-owned fetch promises at module scope in the Workers runtime.

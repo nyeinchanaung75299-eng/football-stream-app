@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart' show debugPrint;
+import 'error_logging.dart';
 import 'package:flutter/services.dart';
 import 'apk_action.dart';
-import 'dart:ui' show Rect;
 import 'dart:async';
 import 'dart:io';
 
@@ -158,10 +158,24 @@ Future<void> downloadAndInstallApk(
           throw StateError('APK download was incomplete.');
         }
         break;
-      } catch (_) {
+      } catch (error, stack) {
+      logCaughtError('app_update_installer_io', error, stack);
         if (cancellation?.isCancelled == true) throw const ApkDownloadCancelled();
-        // Transient network/idle failure: keep received bytes and retry with
-        // a matching Content-Range. A hash mismatch never starts an install.
+        // V-29: non-transient HTTP errors are not retried; transient
+        // failures back off exponentially.
+        final text = error.toString();
+        final statusMatch = RegExp(r'HTTP (\d{3})').firstMatch(text);
+        final status = statusMatch == null
+            ? null
+            : int.tryParse(statusMatch.group(1)!);
+        if (status != null && status != 408 && status != 429 && status < 500) {
+          keepPartial = received > 0;
+          rethrow;
+        }
+        if (attempt < 2) {
+          await Future<void>.delayed(
+              Duration(milliseconds: 500 * (1 << attempt)));
+        }
         if (attempt == 2) {
           // V14: keep the partial file so the next session resumes instead
           // of restarting from zero on a poor link.
@@ -178,8 +192,14 @@ Future<void> downloadAndInstallApk(
       // V14: one full retry on hash mismatch (a resumed partial can be
       // corrupt in a way Range cannot repair); then fail closed.
       if (hashAttempt == 0) {
-        if (await file.exists()) await file.delete();
-        received = 0;
+        // V3-45: keep the first half and range-resume the rest instead
+        // of a full re-download; final SHA-256 still gates install.
+        final length = await file.length();
+        final keep = length ~/ 2;
+        final raf = await file.open(mode: FileMode.append);
+        await raf.truncate(keep);
+        await raf.close();
+        received = keep;
         total = null;
         continue;
       }
@@ -216,14 +236,14 @@ Future<void> _deliver(
   // Export only after hash verification. Android's document picker and
   // FileProvider require no photo/storage permission.
   if (action == ApkAction.save) {
-    await FlutterFileDialog.saveFile(
+    final savedPath = await FlutterFileDialog.saveFile(
       params: SaveFileDialogParams(
         sourceFilePath: file.path,
         fileName: 'NCA-update.apk',
       ),
     );
-    // V14: the copy is saved; do not keep the verified file around.
-    if (await file.exists()) await file.delete();
+    // V-29: picker cancelled (null) keeps the verified APK for retry.
+    if (savedPath != null && await file.exists()) await file.delete();
     return;
   }
   if (action == ApkAction.share) {
@@ -239,15 +259,20 @@ Future<void> _deliver(
         sharePositionOrigin: sharePositionOrigin,
       ),
     );
-    if (result.status == ShareResultStatus.unavailable)
+    if (result.status == ShareResultStatus.unavailable) {
       throw StateError('APK sharing unavailable.');
-    if (await file.exists()) await file.delete();
+    }
+    // V-29: dismissed share sheet keeps the verified APK.
+    if (result.status == ShareResultStatus.success &&
+        await file.exists()) {
+      await file.delete();
+    }
     return;
   }
   final compatibility = await const MethodChannel('nca/apk_inspector')
       .invokeMethod<String>('validate', {'path': file.path});
   if (compatibility != 'ready') {
-    throw StateError('APK compatibility: ' + (compatibility ?? 'invalid_apk'));
+    throw StateError('APK compatibility: ${compatibility ?? 'invalid_apk'}');
   }
   if (cancellation?.isCancelled == true) throw const ApkDownloadCancelled();
   final openResult = await OpenFilex.open(

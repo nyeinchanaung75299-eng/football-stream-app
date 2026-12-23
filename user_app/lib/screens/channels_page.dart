@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../error_logging.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -17,12 +18,18 @@ import '../telegram_links.dart';
 import '../public_guide_cache.dart';
 import '../channel_match_search.dart';
 import '../widgets/premium_bottom_nav.dart';
+import '../widgets/hd_metered_guard.dart';
 import 'home_page.dart';
 import 'source_browser_page.dart';
 import 'highlight_source_page.dart';
 import '../viewer_navigation.dart';
+import '../live_feed_controller.dart';
 import '../viewer_tab_cache.dart';
 import '../viewer_language.dart';
+import '../viewer_helpers.dart';
+import '../viewer_preferences.dart';
+import '../viewer_connectivity.dart';
+import '../voice_search.dart';
 import '../myanmar_time.dart';
 
 class ChannelsPage extends StatefulWidget {
@@ -42,18 +49,16 @@ class _ChannelsPageState extends State<ChannelsPage>
       PublicGuideCache<Map<String, dynamic>>();
   static const _savedCatalogKey = 'viewer_public_channel_catalog_v2';
   static const _savedCatalogAge = Duration(hours: 24);
-  static final _edgeCatalogUrl = Uri.https(
-    'nca-channels.go.altare.global',
-    '/channels',
-  );
+  static final _edgeCatalogUrl = Uri.parse('$channelEdgeBase/channels');
   int _guideEpoch = 0;
+  DateTime? _epgLoadedAt;
+  int _watchGeneration = 0;
   final search = TextEditingController();
   late Future<List<Map<String, dynamic>>> catalog;
   List<Map<String, dynamic>>? _lastChannels;
-  DateTime? _catalogUpdatedAt;
   late final ScrollController _channelScroll;
   String? _openingChannel;
-  String selectedGroup = 'All';
+  String selectedGroup = '\u0000all'; // V2-15 sentinel, not a group name
   Map<String, int> groupPositions = const {};
   Map<String, String> nextFootball = const {};
   Map<String, List<Map<String, dynamic>>> footballProgrammes = const {};
@@ -63,6 +68,7 @@ class _ChannelsPageState extends State<ChannelsPage>
   bool guideLoaded = false;
   final library = ChannelLibrary.instance;
   String libraryFilter = 'all';
+  String _sortMode = 'default'; // F2#52 default|az|recent
   // V25: debounced search + memoised per-channel search results.
   Timer? _searchDebounce;
   String _appliedSearch = '';
@@ -72,13 +78,15 @@ class _ChannelsPageState extends State<ChannelsPage>
   Map<String, int> _groupMemoCounts = const {};
   List<String> _groupMemoOrder = const [];
   Map<String, int> _groupMemoPositions = const {};
+  String _filteredMemoKey = '';
+  List<MapEntry<String, List<Map<String, dynamic>>>>? _filteredMemo;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     final ui = ViewerTabCache.channelUi;
-    selectedGroup = ui.group;
+    selectedGroup = ui.group == 'All' ? '\u0000all' : ui.group;
     selectedMatchId = ui.matchId;
     libraryFilter = ui.libraryFilter;
     search.text = ui.search;
@@ -129,8 +137,12 @@ class _ChannelsPageState extends State<ChannelsPage>
       );
       if (!mounted || generation != _guideEpoch) return;
       _guideRows = data['channels'] as List? ?? const [];
+      _epgLoadedAt = DateTime.now();
+      _guideEpoch++; // V-7: memo invalidates when EPG finishes loading
+      _searchMemo.clear();
       _rebuildGuide();
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
       // Keep channel grid interactive when guide or relay is offline.
     }
   }
@@ -151,7 +163,12 @@ class _ChannelsPageState extends State<ChannelsPage>
     _foreground = state == AppLifecycleState.resumed;
     if (_foreground && widget.active) {
       _rebuildGuide();
-      unawaited(_loadChannelEpg());
+      // V3-27: resume refetches EPG only when stale.
+      if (_epgLoadedAt == null ||
+          DateTime.now().difference(_epgLoadedAt!) >
+              const Duration(minutes: 10)) {
+        unawaited(_loadChannelEpg());
+      }
     }
   }
 
@@ -161,6 +178,7 @@ class _ChannelsPageState extends State<ChannelsPage>
     final result = <String, String>{};
     final football = <String, List<Map<String, dynamic>>>{};
     final linked = <String>{};
+    var nextBoundary = const Duration(minutes: 1);
     for (final raw in _guideRows) {
       if (raw is! Map || raw['matchedEPG'] != true) continue;
       final id = raw['id']?.toString() ?? '';
@@ -175,6 +193,16 @@ class _ChannelsPageState extends State<ChannelsPage>
         if (ms == null) continue;
         final start = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
         if (start.isBefore(now.subtract(const Duration(hours: 3)))) continue;
+        for (final key in ['start', 'end']) {
+          final boundaryMs = (item[key] as num?)?.toInt();
+          if (boundaryMs == null) continue;
+          final until = DateTime.fromMillisecondsSinceEpoch(boundaryMs,
+                  isUtc: true)
+              .difference(now);
+          if (until > Duration.zero && until < nextBoundary) {
+            nextBoundary = until;
+          }
+        }
         final label = title.isNotEmpty ? title : extra;
         final live = !start.isAfter(now);
         result.putIfAbsent(id, () => '${live ? 'LIVE' : 'NEXT'} • $label');
@@ -182,10 +210,14 @@ class _ChannelsPageState extends State<ChannelsPage>
       }
     }
     // V25: skip the whole-grid setState when nothing visible changed.
+    String signature(Map<String, List<Map<String, dynamic>>> map) => map.entries
+        .map((e) => '${e.key}:${e.value.map((p) => '${p['start']}-${p['end']}-${p['title']}').join(',')}')
+        .join('|');
     final unchanged = guideLoaded &&
         result.length == nextFootball.length &&
         linked.length == epgLinkedIds.length &&
-        result.entries.every((e) => nextFootball[e.key] == e.value);
+        result.entries.every((e) => nextFootball[e.key] == e.value) &&
+        signature(football) == signature(footballProgrammes);
     if (!unchanged) {
       _searchMemo.clear();
       setState(() {
@@ -196,21 +228,7 @@ class _ChannelsPageState extends State<ChannelsPage>
       });
     }
     _guideClock?.cancel();
-    var delay = const Duration(minutes: 1);
-    for (final raw in _guideRows.whereType<Map>()) {
-      for (final item
-          in (raw['programmes'] as List? ?? const []).whereType<Map>()) {
-        for (final key in ['start', 'end']) {
-          final ms = item[key];
-          if (ms is! num) continue;
-          final until = DateTime.fromMillisecondsSinceEpoch(
-            ms.toInt(),
-            isUtc: true,
-          ).difference(now);
-          if (until > Duration.zero && until < delay) delay = until;
-        }
-      }
-    }
+    final delay = nextBoundary;
     if (!_foreground || !widget.active) return;
     _guideClock = Timer(
       delay + const Duration(milliseconds: 20),
@@ -248,21 +266,25 @@ class _ChannelsPageState extends State<ChannelsPage>
               (a, b) => '${a['kickoff_at']}'.compareTo('${b['kickoff_at']}'),
             );
       ViewerTabCache.rememberChannelMatches(matches);
-      if (mounted)
+      if (mounted) {
         setState(() {
           matchChoices = matches;
-          if (!matches.any((m) => m['id'].toString() == selectedMatchId))
+          if (!matches.any((m) => m['id'].toString() == selectedMatchId)) {
             selectedMatchId = null;
+          }
         });
-    } catch (_) {
+      }
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
       /* Channel and team search remain usable without fixtures. */
     }
   }
 
   Future<void> _loadGroupPositions({bool force = false}) async {
     if (!force && ViewerTabCache.channelGroupsFresh) {
-      if (mounted)
+      if (mounted) {
         setState(() => groupPositions = ViewerTabCache.channelGroups);
+      }
       return;
     }
     try {
@@ -279,7 +301,8 @@ class _ChannelsPageState extends State<ChannelsPage>
       };
       ViewerTabCache.rememberChannelGroups(positions);
       if (mounted) setState(() => groupPositions = positions);
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
       // Keep default category order when its metadata can't be loaded.
     }
   }
@@ -318,8 +341,9 @@ class _ChannelsPageState extends State<ChannelsPage>
     final programmes =
         footballProgrammes[row['id']?.toString()] ??
         const <Map<String, dynamic>>[];
-    if (!channelMatchesProgrammeQuery(row, programmes, _appliedSearch))
+    if (!channelMatchesProgrammeQuery(row, programmes, _appliedSearch)) {
       return false;
+    }
     if (selectedMatchId == null) return true;
     final match = matchChoices
         .where((m) => m['id'].toString() == selectedMatchId)
@@ -337,8 +361,13 @@ class _ChannelsPageState extends State<ChannelsPage>
     // V1: Cloudflare/independent first, Vercel gated last (and only for
     // catalog/stream lists). A recently verified Vercel route may lead.
     final ordered = publicApiBases();
+    // IMP-A7: a retry must not jump straight to Vercel. Vercel stays
+    // gated last behind every regular route (pending check below).
     final bases = viaVercel
-        ? [vercelBackupBase]
+        ? [
+            ...ordered.where((base) => base != vercelBackupBase),
+            vercelBackupBase,
+          ]
         : expectedChannelList != null
         ? ordered
         : ordered.where((base) => base != vercelBackupBase).toList();
@@ -391,7 +420,7 @@ class _ChannelsPageState extends State<ChannelsPage>
     }
 
     startNext();
-    final hedge = Timer.periodic(const Duration(milliseconds: 1000), (timer) {
+    final hedge = Timer.periodic(const Duration(milliseconds: 1800), (timer) { // V3-3
       if (result.isCompleted || next >= bases.length) {
         timer.cancel();
       } else {
@@ -423,17 +452,37 @@ class _ChannelsPageState extends State<ChannelsPage>
             },
       ];
       final contentKey = jsonEncode(channels);
-      if (contentKey == _lastCatalogEncoded) return;
-      _lastCatalogEncoded = contentKey;
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
+      if (contentKey == _lastCatalogEncoded) {
+        // V-26: refresh saved_at (throttled) for unchanged content.
+        final raw = prefs.getString(_savedCatalogKey);
+        final decoded = raw == null ? null : jsonDecode(raw);
+        final saved = decoded is Map
+            ? DateTime.tryParse(decoded['saved_at']?.toString() ?? '')
+            : null;
+        if (saved == null ||
+            DateTime.now().toUtc().difference(saved.toUtc()) >
+                const Duration(hours: 1)) {
+          await prefs.setString(
+            _savedCatalogKey,
+            jsonEncode({
+              'saved_at': DateTime.now().toUtc().toIso8601String(),
+              'channels': channels,
+            }),
+          );
+        }
+        return;
+      }
+      final written = await prefs.setString(
         _savedCatalogKey,
         jsonEncode({
           'saved_at': DateTime.now().toUtc().toIso8601String(),
           'channels': channels,
         }),
       );
-    } catch (_) {
+      if (written) _lastCatalogEncoded = contentKey;
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
       // Cache is optional and must never block browsing or playback.
     }
   }
@@ -469,8 +518,9 @@ class _ChannelsPageState extends State<ChannelsPage>
       // V35: reject future timestamps as well as expired snapshots.
       if (saved == null ||
           saved.toUtc().isAfter(DateTime.now().toUtc()) ||
-          DateTime.now().toUtc().difference(saved.toUtc()) > _savedCatalogAge)
+          DateTime.now().toUtc().difference(saved.toUtc()) > _savedCatalogAge) {
         return;
+      }
       final rows = (decoded['channels'] as List)
           .whereType<Map>()
           .where((item) => _validChannelId(item['id']))
@@ -485,10 +535,10 @@ class _ChannelsPageState extends State<ChannelsPage>
       if (!mounted || _lastChannels != null) return;
       ViewerTabCache.seedStaleChannelsIfMissing(rows);
       setState(() {
-        _catalogUpdatedAt = saved;
         _lastChannels = rows;
       });
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
       // Missing/corrupt or expired snapshots are treated as cache misses.
     }
   }
@@ -512,7 +562,8 @@ class _ChannelsPageState extends State<ChannelsPage>
         }
         return Map<String, dynamic>.from(data);
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
       // Fall back to the regular catalog routes if the edge cache fails.
     }
     return null;
@@ -534,26 +585,21 @@ class _ChannelsPageState extends State<ChannelsPage>
         });
         data = await Future.any<Map<String, dynamic>?>([edge, grace.future]);
         graceTimer.cancel();
-        if (data == null) {
-          data = await Future.any<Map<String, dynamic>?>([
+        data ??= await firstSuccessOrNull<Map<String, dynamic>>([
             edge,
-            request(
-              force ? '/channels?fresh=1' : '/channels',
-              expectedChannelList: 'channels',
-            ).then<Map<String, dynamic>?>((value) => value),
+            request('/channels', expectedChannelList: 'channels')
+                .then<Map<String, dynamic>?>((value) => value),
           ]);
-        }
       }
       data ??= await request(
-        force ? '/channels?fresh=1' : '/channels',
+        '/channels',
         expectedChannelList: 'channels',
       );
       final fetched = (data['channels'] as List)
           .whereType<Map>()
           .map((row) => Map<String, dynamic>.from(row))
           .toList();
-      _catalogUpdatedAt = DateTime.now();
-      unawaited(_saveChannelCatalog(fetched)); // Even [] replaces an older snapshot.
+        unawaited(_saveChannelCatalog(fetched)); // Even [] replaces an older snapshot.
       return fetched;
     }, force: force);
     if (mounted && !identical(_lastChannels, rows)) {
@@ -569,20 +615,30 @@ class _ChannelsPageState extends State<ChannelsPage>
     setState(() {
       catalog = fresh;
     });
-    unawaited(_loadGroupPositions(force: !silent));
-    unawaited(_loadChannelEpg(refresh: !silent));
-    unawaited(_loadMatchChoices(force: !silent));
     try {
       await fresh;
-    } catch (_) {
+      // V3-7: secondary loads only after catalog success, and only when
+      // stale (manual refresh does not force all four loads).
+      if (!ViewerTabCache.channelGroupsFresh) {
+        unawaited(_loadGroupPositions());
+      }
+      unawaited(_loadChannelEpg(refresh: !silent));
+      if (!ViewerTabCache.channelMatchesFresh) {
+        unawaited(_loadMatchChoices());
+      }
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
       if (!silent && mounted) {
         final hasSavedChannels = _lastChannels?.isNotEmpty ?? false;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               hasSavedChannels
-                  ? 'Network unavailable. Showing saved channel list.'
-                  : 'Network unavailable.',
+                  ? viewerText(context,
+                      'Network unavailable. Showing saved channel list.',
+                      'အင်တာနက်မရပါ။ သိမ်းထားသော စာရင်း ပြထားသည်။')
+                  : viewerText(
+                      context, 'Network unavailable.', 'အင်တာနက် မရပါ။'),
             ),
           ),
         );
@@ -594,7 +650,9 @@ class _ChannelsPageState extends State<ChannelsPage>
     Map<String, dynamic> channel, {
     bool viaVercel = false,
   }) async {
-    if (_openingChannel != null) return;
+    // V3-26: a new tap supersedes (cancels) a pending open instead of
+    // disabling every channel until the first request settles.
+    final generation = ++_watchGeneration;
     final watchTappedAtMs = DateTime.now().millisecondsSinceEpoch;
     FocusManager.instance.primaryFocus?.unfocus();
     final id = channel['id']?.toString() ?? '';
@@ -633,8 +691,9 @@ class _ChannelsPageState extends State<ChannelsPage>
             if (uri == null ||
                 uri.scheme != 'https' ||
                 uri.host.isEmpty ||
-                row['protected_proxy'] != true)
+                row['protected_proxy'] != true) {
               return null;
+            }
             return <String, dynamic>{
               'id': row['id']?.toString(),
               'label': row['label']?.toString() ?? 'Server',
@@ -646,26 +705,23 @@ class _ChannelsPageState extends State<ChannelsPage>
               'clearkeyLicenseUrl':
                   row['clearkey_license_url']?.toString() ?? '',
               'portraitStart': true,
+              'healthStatus': row['health_status']?.toString() ?? 'unknown',
+              'resolution': row['resolution']?.toString() ?? '',
             };
           })
           .whereType<Map<String, dynamic>>()
           .toList();
-      // V25: rank lines (healthy/HLS first) instead of always line 0.
-      lines.sort((a, b) {
-        int rank(Map<String, dynamic> row) {
-          final type = (row['streamType'] ?? 'auto').toString().toLowerCase();
-          return switch (type) {
-            'hls' || 'm3u8' => 0,
-            'dash' || 'mpd' => 1,
-            'mp4' => 2,
-            'flv' => 3,
-            _ => 4,
-          };
-        }
-
-        return rank(a).compareTo(rank(b));
-      });
-      if (!mounted) return;
+      // V25/B1#3: rank lines (healthy/HLS first, data-saver aware).
+      final ranked = rankLines(lines,
+          preferLowData: ViewerPreferences.instance.dataSaver ||
+              (ViewerPreferences.instance.wifiOnlyHd &&
+                  viewerConnectivityCached().metered));
+      lines
+        ..clear()
+        ..addAll(ranked);
+      // No second sort: Dart sort is unstable and would discard the
+      // quality/data-saver ranking rankLines just computed.
+      if (!mounted || generation != _watchGeneration) return;
       if (lines.isEmpty) {
         // V25: say so when lines exist but none is a protected proxy line,
         // instead of silently dropping them.
@@ -683,7 +739,7 @@ class _ChannelsPageState extends State<ChannelsPage>
       }
       final playerLines = playbackSources(
         lines,
-        useVercel: viaVercel ? true : null,
+        useVercel: null, // IMP-A7: gated route choice, never forced Vercel
         // Non-DRM lines need no Vercel recovery route; DRM/ClearKey lines
         // keep it so no-VPN playback can still reach the license POST.
         fallbackForDrmOnly: true,
@@ -691,19 +747,80 @@ class _ChannelsPageState extends State<ChannelsPage>
         viewerTab: 'channels',
       );
       NativePlayer.prewarm(sources: playerLines);
+      var selectedIndex = 0;
+      if (playerLines.length > 1 && !ViewerPreferences.instance.autoBestLine) {
+        // Loading is done; don't spin behind the chooser sheet.
+        if (mounted) setState(() => _openingChannel = null);
+        // V3-26: let the user pick when several lines exist.
+        final picked = await showModalBottomSheet<int>(
+          context: context,
+          showDragHandle: true,
+          builder: (sheet) => SafeArea(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
+                  child: Text(
+                    viewerText(sheet, 'Choose line', 'လိုင်း ရွေးပါ'),
+                    style: const TextStyle(
+                        fontSize: 17, fontWeight: FontWeight.w900),
+                  ),
+                ),
+                for (var i = 0; i < playerLines.length; i++)
+                  ListTile(
+                    minTileHeight: 48,
+                    leading: const Icon(Icons.live_tv_rounded, size: 20),
+                    title: Text(
+                        (playerLines[i]['label'] ?? 'Server').toString()),
+                    subtitle: Text([
+                      if (i == 0)
+                        viewerText(sheet, 'Recommended', 'အကြံပြုထားသည်'),
+                      ...lineTags(
+                        label: (playerLines[i]['label'] ?? '').toString(),
+                        resolution:
+                            (playerLines[i]['resolution'] ?? '').toString(),
+                        streamType:
+                            (playerLines[i]['streamType'] ?? 'auto').toString(),
+                      ),
+                      if ((playerLines[i]['healthStatus'] ?? '')
+                              .toString()
+                              .isNotEmpty)
+                        (playerLines[i]['healthStatus']).toString(),
+                    ].join(' · ')),
+                    onTap: () => Navigator.pop(sheet, i),
+                  ),
+              ],
+            ),
+          ),
+        );
+        if (picked == null || !mounted || generation != _watchGeneration) {
+          return;
+        }
+        selectedIndex = picked;
+      }
+      if (!await confirmHdOnMetered(context,
+              resolution: playerLines[selectedIndex]['resolution'] ?? playerLines[selectedIndex]['label']) ||
+          !mounted ||
+          generation != _watchGeneration) {
+        return;
+      }
       // Viewer-38b: record in Recently Watched only after the player
       // opens successfully, not before.
       await NativePlayer.open(
         context: context,
         sources: playerLines,
-        selectedIndex: 0,
+        selectedIndex: selectedIndex,
         title: channel['name']?.toString() ?? 'Channel',
         matchId: id,
         watchTappedAtMs: watchTappedAtMs,
       );
-      unawaited(library.recordRecent(id).catchError((Object _) {}));
-    } catch (_) {
-      if (mounted) {
+      unawaited(library.recordRecent(id).catchError((Object e, StackTrace s) { logCaughtError('record recent channel', e, s); }));
+      unawaited(ViewerPreferences.instance.recordWatched(
+          title: channel['name']?.toString() ?? 'Channel', channelId: id));
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
+      if (mounted && generation == _watchGeneration) {
         // Do not expose upstream URLs, auth tokens or internal error strings.
         // V25: retry target/label follow the route already used. When the
         // relay was already tried (or VPN is on, so Cloudflare is the
@@ -726,7 +843,109 @@ class _ChannelsPageState extends State<ChannelsPage>
         );
       }
     } finally {
-      if (mounted) setState(() => _openingChannel = null);
+      if (mounted && generation == _watchGeneration) {
+        setState(() => _openingChannel = null);
+      }
+    }
+  }
+
+  String _matchChoiceLabel(Map<String, dynamic> match) {
+    final kickoff = DateTime.tryParse('${match['kickoff_at'] ?? ''}');
+    final league = (match['league'] ?? '').toString().trim();
+    return [
+      '${match['home_team']} vs ${match['away_team']}',
+      if (league.isNotEmpty) league,
+      if (kickoff != null) myanmarLabel(kickoff),
+    ].join(' · ');
+  }
+
+  // V-23: searchable match picker with league + MMT time.
+  Future<void> _pickMatch() async {
+    var query = '';
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheet) => StatefulBuilder(
+        builder: (sheet, setSheetState) {
+          final needle = query.trim().toLowerCase();
+          final choices = matchChoices.where((m) =>
+              needle.isEmpty ||
+              _matchChoiceLabel(m).toLowerCase().contains(needle)).toList();
+          return SafeArea(
+            child: SizedBox(
+              height: MediaQuery.sizeOf(sheet).height * 0.7,
+              child: Column(children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: TextField(
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      hintText: viewerText(sheet, 'Search matches', 'ပွဲ ရှာရန်'),
+                      prefixIcon: const Icon(Icons.search),
+                      isDense: true,
+                      border: const OutlineInputBorder(),
+                    ),
+                    onChanged: (v) => setSheetState(() => query = v),
+                  ),
+                ),
+                Expanded(
+                  child: ListView(children: [
+                    ListTile(
+                      minTileHeight: 48,
+                      title: Text(viewerText(sheet, 'All matches', 'ပွဲ အားလုံး')),
+                      onTap: () => Navigator.pop(sheet, 'all'),
+                    ),
+                    for (final match in choices)
+                      ListTile(
+                        minTileHeight: 48,
+                        title: Text('${match['home_team']} vs ${match['away_team']}',
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                        subtitle: Text(_matchChoiceLabel(match),
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                        onTap: () =>
+                            Navigator.pop(sheet, match['id'].toString()),
+                      ),
+                  ]),
+                ),
+              ]),
+            ),
+          );
+        },
+      ),
+    );
+    if (picked == null || !mounted) return;
+    final prevSearch = search.text;
+    final prevGroup = selectedGroup;
+    final prevLibrary = libraryFilter;
+    final hadFilters = prevSearch.isNotEmpty ||
+        prevGroup != '\u0000all' ||
+        prevLibrary != 'all';
+    setState(() {
+      selectedMatchId = picked == 'all' ? null : picked;
+      selectedGroup = '\u0000all';
+      libraryFilter = 'all';
+      search.clear();
+      _appliedSearch = '';
+    });
+    if (hadFilters && picked != 'all' && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(viewerText(context, 'Filters cleared for this match.',
+            'ဒီပွဲအတွက် filter များ ရှင်းလိုက်သည်။')),
+        action: SnackBarAction(
+          label: viewerText(context, 'Undo', 'ပြန်ထားမယ်'),
+          onPressed: () {
+            if (!mounted) return;
+            setState(() {
+              search.text = prevSearch;
+              _appliedSearch = prevSearch;
+              selectedGroup = prevGroup;
+              libraryFilter = prevLibrary;
+              selectedMatchId = null;
+            });
+          },
+        ),
+      ));
     }
   }
 
@@ -789,15 +1008,23 @@ class _ChannelsPageState extends State<ChannelsPage>
         );
         if (!opened) throw StateError('Telegram unavailable');
       }
-    } catch (_) {
-      if (mounted)
+    } catch (error, stack) {
+      logCaughtError('channels_page', error, stack);
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(viewerText(context, 'Could not complete this action. Please try again.', 'လုပ်ဆောင်မရပါ။ ပြန်စမ်းပါ။')),
           ),
         );
+      }
     }
   }
+
+  Widget _initialsAvatar(String title) => CircleAvatar(
+        radius: 26,
+        child: Text(nameInitials(title),
+            style: const TextStyle(fontWeight: FontWeight.w900)),
+      );
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -823,29 +1050,79 @@ class _ChannelsPageState extends State<ChannelsPage>
                     if (mounted) setState(() => _appliedSearch = value);
                   },
                 );
-                setState(() {}); // suffix icon only
               },
               autocorrect: false,
               enableSuggestions: false,
               textInputAction: TextInputAction.search,
+              onSubmitted: (value) =>
+                  ViewerPreferences.instance.recordSearch(value),
               decoration: InputDecoration(
                 hintText: viewerText(context, 'Search channels, teams or matches', 'ချန်နယ်၊ အသင်း ရှာရန်'),
                 prefixIcon: const Icon(Icons.search),
-                suffixIcon: search.text.isEmpty
-                    ? IconButton(
-                        tooltip: viewerText(context, 'Refresh channels', 'ချန်နယ်များ ပြန်ဖွင့်မယ်'),
-                        onPressed: refresh,
-                        icon: const Icon(Icons.refresh_rounded),
-                      )
-                    : IconButton(
-                        tooltip: viewerText(context, 'Clear search', 'ရှာဖွေမှု ရှင်းရန်'),
-                        onPressed: () {
-                          search.clear();
-                          _searchDebounce?.cancel();
-                          setState(() => _appliedSearch = '');
-                        },
-                        icon: const Icon(Icons.close),
-                      ),
+                // V3-24: suffix rebuilds alone, not the whole grid.
+                suffixIcon: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: viewerText(
+                          context, 'Voice search', 'အသံဖြင့် ရှာရန်'),
+                      icon: const Icon(Icons.mic_rounded),
+                      onPressed: () async {
+                        final candidates = <String>{
+                          for (final row in _lastChannels ??
+                              const <Map<String, dynamic>>[]) ...[
+                            '${row['name'] ?? ''}',
+                            '${row['category'] ?? ''}',
+                          ],
+                          // Team names from the guide, so a misheard
+                          // club resolves here too, not only channels.
+                          for (final programmes
+                              in footballProgrammes.values)
+                            for (final programme in programmes.take(4))
+                              '${programme['title'] ?? ''}',
+                        };
+                        final heard =
+                            await VoiceSearch.recognizeQuery(candidates);
+                        if (!context.mounted) return;
+                        if (heard == null) {
+                          ScaffoldMessenger.of(context)
+                              .showSnackBar(SnackBar(
+                            content: Text(VoiceSearch.failureMessage(
+                                burmese: Localizations.localeOf(context)
+                                        .languageCode ==
+                                    'my')),
+                          ));
+                          return;
+                        }
+                        search.text = heard;
+                        search.selection =
+                            TextSelection.collapsed(offset: heard.length);
+                        _searchDebounce?.cancel();
+                        setState(() => _appliedSearch = heard);
+                      },
+                    ),
+                    ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: search,
+                  builder: (context, value, _) => value.text.isEmpty
+                      ? IconButton(
+                          tooltip: viewerText(context, 'Refresh channels',
+                              'ချန်နယ်များ ပြန်ဖွင့်မယ်'),
+                          onPressed: refresh,
+                          icon: const Icon(Icons.refresh_rounded),
+                        )
+                      : IconButton(
+                          tooltip: viewerText(
+                              context, 'Clear search', 'ရှာဖွေမှု ရှင်းရန်'),
+                          onPressed: () {
+                            search.clear();
+                            _searchDebounce?.cancel();
+                            setState(() => _appliedSearch = '');
+                          },
+                          icon: const Icon(Icons.close),
+                        ),
+                    ),
+                  ],
+                ),
                 isDense: true,
                 filled: true,
                 border: OutlineInputBorder(
@@ -862,7 +1139,29 @@ class _ChannelsPageState extends State<ChannelsPage>
       builder: (context, snapshot) {
         final rows = snapshot.hasData ? snapshot.data : _lastChannels;
         if (rows == null && !snapshot.hasError) {
-          return const Center(child: CircularProgressIndicator());
+          // F3#64 skeleton cards instead of a bare spinner.
+          return Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(children: [
+              const LinearProgressIndicator(),
+              const SizedBox(height: 12),
+              for (var i = 0; i < 4; i++)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Container(
+                    key: ValueKey('channel-skeleton-$i'),
+                    height: 84,
+                    decoration: BoxDecoration(
+                      color: Theme.of(context)
+                          .colorScheme
+                          .surfaceContainerHighest
+                          .withValues(alpha: .5),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                ),
+            ]),
+          );
         }
         if (rows == null) {
           return Center(
@@ -925,70 +1224,80 @@ class _ChannelsPageState extends State<ChannelsPage>
         }
         final groupCounts = _groupMemoCounts;
         final availableGroups = _groupMemoOrder;
-        final activeGroup = groupCounts.containsKey(selectedGroup)
+        final activeGroup = selectedGroup == '\u0000all' ||
+                groupCounts.containsKey(selectedGroup)
             ? selectedGroup
-            : 'All';
-        final groups = <String, List<Map<String, dynamic>>>{};
-        for (final row in rows.where(matchesSearch)) {
-          final id = row['id']?.toString() ?? '';
-          if (libraryFilter == 'favorites' && !library.favorites.contains(id))
-            continue;
-          if (libraryFilter == 'recent' && !library.recent.contains(id))
-            continue;
-          final category = groupOf(row);
-          if (activeGroup != 'All' && category != activeGroup) continue;
-          groups
-              .putIfAbsent(
-                libraryFilter == 'recent' ? 'Recently watched' : category,
-                () => [],
-              )
-              .add(row);
-        }
-        if (libraryFilter == 'recent') {
-          final recentRank = <String, int>{
-            for (var i = 0; i < library.recent.length; i++)
-              library.recent[i]: i,
-          };
-          for (final rows in groups.values) {
-            rows.sort(
-              (a, b) => (recentRank[a['id']?.toString()] ?? 999)
-                  .compareTo(recentRank[b['id']?.toString()] ?? 999),
-            );
+            : '\u0000all';
+        // V3-24: memoise filtered/ordered groups across rebuilds.
+        final filteredKey =
+            '${identityHashCode(rows)}|$_appliedSearch|$activeGroup|'
+            '$libraryFilter|$_sortMode|$selectedMatchId|$_guideEpoch|'
+            '${library.favorites.join(',')}|${library.recent.join(',')}';
+        final List<MapEntry<String, List<Map<String, dynamic>>>>
+            orderedEntries;
+        if (_filteredMemoKey == filteredKey && _filteredMemo != null) {
+          orderedEntries = _filteredMemo!;
+        } else {
+          final groups = <String, List<Map<String, dynamic>>>{};
+          for (final row in rows.where(matchesSearch)) {
+            final id = row['id']?.toString() ?? '';
+            if (libraryFilter == 'favorites' &&
+                !library.favorites.contains(id)) {
+              continue;
+            }
+            if (libraryFilter == 'recent' && !library.recent.contains(id)) {
+              continue;
+            }
+            final category = groupOf(row);
+            if (activeGroup != '\u0000all' && category != activeGroup) continue;
+            groups
+                .putIfAbsent(
+                  libraryFilter == 'recent' ? 'Recently watched' : category,
+                  () => [],
+                )
+                .add(row);
           }
+          // F2#52 channel sort within each group.
+          if (_sortMode == 'az') {
+            for (final groupRows in groups.values) {
+              groupRows.sort((a, b) => (a['name'] ?? '')
+                  .toString()
+                  .toLowerCase()
+                  .compareTo((b['name'] ?? '').toString().toLowerCase()));
+            }
+          } else if (_sortMode == 'recent' || libraryFilter == 'recent') {
+            final recentRank = <String, int>{
+              for (var i = 0; i < library.recent.length; i++)
+                library.recent[i]: i,
+            };
+            for (final groupRows in groups.values) {
+              groupRows.sort(
+                (a, b) => (recentRank[a['id']?.toString()] ?? 999)
+                    .compareTo(recentRank[b['id']?.toString()] ?? 999),
+              );
+            }
+          }
+          final groupRank = <String, int>{
+            for (var i = 0; i < availableGroups.length; i++)
+              availableGroups[i]: i,
+          };
+          orderedEntries = groups.entries.toList()
+            ..sort(
+              (a, b) => (groupRank[a.key] ?? 999)
+                  .compareTo(groupRank[b.key] ?? 999),
+            );
+          _filteredMemoKey = filteredKey;
+          _filteredMemo = orderedEntries;
         }
-        final groupRank = <String, int>{
-          for (var i = 0; i < availableGroups.length; i++)
-            availableGroups[i]: i,
+        final groups = {
+          for (final entry in orderedEntries) entry.key: entry.value,
         };
-        final orderedEntries = groups.entries.toList()
-          ..sort(
-            (a, b) =>
-                (groupRank[a.key] ?? 999).compareTo(groupRank[b.key] ?? 999),
-          );
         return RefreshIndicator(
           onRefresh: refresh,
           child: CustomScrollView(
             controller: _channelScroll,
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
-              if (_catalogUpdatedAt case final updated?)
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-                    child: Text(
-                      // V25: Myanmar time, localised label.
-                      viewerText(context, 'Last updated ', 'နောက်ဆုံး ') +
-                          MaterialLocalizations.of(context)
-                              .formatShortDate(myanmarTime(updated)) +
-                          ' · ' +
-                          MaterialLocalizations.of(context).formatTimeOfDay(
-                            TimeOfDay.fromDateTime(myanmarTime(updated)),
-                          ) +
-                          ' MMT',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-                ),
               if (snapshot.hasError && _lastChannels != null)
                 SliverToBoxAdapter(
                   child: Padding(
@@ -1003,7 +1312,7 @@ class _ChannelsPageState extends State<ChannelsPage>
                 ),
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 5),
+                  padding: const EdgeInsets.fromLTRB(12, 6, 12, 5),
                   child: Column(
                     children: [
                       // Compact channel and match filters share one row,
@@ -1014,14 +1323,16 @@ class _ChannelsPageState extends State<ChannelsPage>
                           Expanded(
                             child: DropdownButtonFormField<String>(
                               key: ValueKey('viewer-group-$activeGroup'),
+                              // V2-15: sentinel so a real group named
+                              // 'All' cannot duplicate the All item value.
                               value: activeGroup,
                               isExpanded: true,
                               style: TextStyle(
                                 fontSize: 12,
                                 color: Theme.of(context).colorScheme.onSurface,
                               ),
-                              decoration: const InputDecoration(
-                                labelText: 'Channel group',
+                              decoration: InputDecoration(
+                                labelText: viewerText(context, 'Channel group', 'ချန်နယ် အုပ်စု'),
                                 labelStyle: TextStyle(fontSize: 11),
                                 border: OutlineInputBorder(),
                                 isDense: true,
@@ -1031,10 +1342,10 @@ class _ChannelsPageState extends State<ChannelsPage>
                                 ),
                               ),
                               items: [
-                                const DropdownMenuItem(
-                                  value: 'All',
+                                DropdownMenuItem(
+                                  value: '\u0000all',
                                   child: Text(
-                                    'All Channels',
+                                    viewerText(context, 'All Channels', 'ချန်နယ် အားလုံး'),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(fontSize: 12),
@@ -1060,93 +1371,35 @@ class _ChannelsPageState extends State<ChannelsPage>
                           ),
                           const SizedBox(width: 8),
                           Expanded(
-                            child: DropdownButtonFormField<String>(
-                              key: ValueKey(
-                                'viewer-match-${selectedMatchId ?? 'all'}',
-                              ),
-                              value:
-                                  matchChoices.any(
-                                    (match) =>
-                                        match['id'].toString() ==
-                                        selectedMatchId,
-                                  )
-                                  ? selectedMatchId
-                                  : 'all',
-                              isExpanded: true,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Theme.of(context).colorScheme.onSurface,
-                              ),
-                              decoration: const InputDecoration(
-                                labelText: 'Match',
-                                labelStyle: TextStyle(fontSize: 11),
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                                contentPadding: EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 10,
+                            child: InkWell(
+                              key: const ValueKey('viewer-match-picker'),
+                              onTap: matchChoices.isEmpty ? null : _pickMatch,
+                              child: InputDecorator(
+                                decoration: InputDecoration(
+                                  labelText: viewerText(context, 'Match', 'ပွဲ'),
+                                  labelStyle: const TextStyle(fontSize: 11),
+                                  border: const OutlineInputBorder(),
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 10,
+                                  ),
+                                  suffixIcon: const Icon(Icons.search, size: 18),
+                                ),
+                                child: Text(
+                                  () {
+                                    final match = matchChoices.where((m) =>
+                                        m['id'].toString() == selectedMatchId).firstOrNull;
+                                    if (match == null) {
+                                      return viewerText(context, 'All matches', 'ပွဲ အားလုံး');
+                                    }
+                                    return _matchChoiceLabel(match);
+                                  }(),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12),
                                 ),
                               ),
-                              items: [
-                                const DropdownMenuItem(
-                                  value: 'all',
-                                  child: Text(
-                                    'All matches',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 12),
-                                  ),
-                                ),
-                                for (final match in matchChoices)
-                                  DropdownMenuItem(
-                                    value: match['id'].toString(),
-                                    child: Text(
-                                      '${match['home_team']} vs ${match['away_team']}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 12),
-                                    ),
-                                  ),
-                              ],
-                              onChanged: matchChoices.isEmpty
-                                  ? null
-                                  : (value) {
-                                      final prevSearch = search.text;
-                                      final prevGroup = selectedGroup;
-                                      final prevLibrary = libraryFilter;
-                                      final hadFilters =
-                                          prevSearch.isNotEmpty ||
-                                              prevGroup != 'All' ||
-                                              prevLibrary != 'all';
-                                      setState(() {
-                                        selectedMatchId = value == 'all'
-                                            ? null
-                                            : value;
-                                        selectedGroup = 'All';
-                                        libraryFilter = 'all';
-                                        search.clear();
-                                        _appliedSearch = '';
-                                      });
-                                      if (hadFilters && value != 'all') {
-                                        ScaffoldMessenger.of(context)
-                                            .showSnackBar(SnackBar(
-                                          content: Text(viewerText(context,
-                                              'Filters cleared for this match.',
-                                              'ဒီပွဲအတွက် filter များ ရှင်းလိုက်သည်။')),
-                                          action: SnackBarAction(
-                                            label: viewerText(
-                                                context, 'Undo', 'ပြန်ထားမယ်'),
-                                            onPressed: () => setState(() {
-                                              search.text = prevSearch;
-                                              _appliedSearch = prevSearch;
-                                              selectedGroup = prevGroup;
-                                              libraryFilter = prevLibrary;
-                                              selectedMatchId = null;
-                                            }),
-                                          ),
-                                        ));
-                                      }
-                                    },
                             ),
                           ),
                         ],
@@ -1155,11 +1408,13 @@ class _ChannelsPageState extends State<ChannelsPage>
                       if (guideLoaded &&
                           (_appliedSearch.trim().isNotEmpty ||
                               selectedMatchId != null))
-                        const Padding(
-                          padding: EdgeInsets.only(bottom: 6),
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
                           child: Text(
-                            'Team and match search uses verified football EPG. Channels without a guide can still be found by channel name.',
-                            style: TextStyle(fontSize: 11),
+                            viewerText(context,
+                                'Team and match search uses verified football EPG. Channels without a guide can still be found by channel name.',
+                                'အသင်း/ပွဲ ရှာဖွေမှုက EPG ကို သုံးသည်။ Guide မရှိသော ချန်နယ်ကို နာမည်ဖြင့် ရှာနိုင်သည်။'),
+                            style: const TextStyle(fontSize: 11),
                           ),
                         ),
                       // V25: group choice lives in the dropdown above; the
@@ -1167,18 +1422,33 @@ class _ChannelsPageState extends State<ChannelsPage>
                       Wrap(
                         spacing: 8,
                         children: [
-                          for (final entry in const {
-                            'favorites': 'Favorites',
-                            'recent': 'Recently watched',
+                          for (final entry in {
+                            'favorites': viewerText(
+                                context, 'Favorites', 'အကြိုက်ဆုံး'),
+                            'recent': viewerText(context,
+                                'Recently watched', 'မကြာသေးမီက ကြည့်ခဲ့သည်'),
                           }.entries)
                             FilterChip(
                               label: Text(entry.value),
                               selected: libraryFilter == entry.key,
                               onSelected: (selected) => setState(() {
                                 libraryFilter = selected ? entry.key : 'all';
-                                selectedGroup = 'All';
+                                selectedGroup = '\u0000all';
                               }),
                             ),
+                          FilterChip(
+                            label: Text(viewerText(context, 'A-Z', 'A-Z')),
+                            selected: _sortMode == 'az',
+                            onSelected: (selected) => setState(
+                                () => _sortMode = selected ? 'az' : 'default'),
+                          ),
+                          FilterChip(
+                            label: Text(viewerText(
+                                context, 'Recent first', 'မကြာသေးမီ အရင်')),
+                            selected: _sortMode == 'recent',
+                            onSelected: (selected) => setState(() =>
+                                _sortMode = selected ? 'recent' : 'default'),
+                          ),
                         ],
                       ),
                     ],
@@ -1222,7 +1492,7 @@ class _ChannelsPageState extends State<ChannelsPage>
                             search.clear();
                             setState(() {
                               _appliedSearch = '';
-                              selectedGroup = 'All';
+                              selectedGroup = '\u0000all';
                               libraryFilter = 'all';
                               selectedMatchId = null;
                             });
@@ -1269,7 +1539,7 @@ class _ChannelsPageState extends State<ChannelsPage>
                           mainAxisExtent: 176 *
                               MediaQuery.textScalerOf(context)
                                   .scale(1)
-                                  .clamp(1.0, 1.6),
+                                  .clamp(1.0, 2.2),
                         ),
                     itemCount: group.value.length,
                     itemBuilder: (context, index) {
@@ -1285,15 +1555,13 @@ class _ChannelsPageState extends State<ChannelsPage>
                         width: 160,
                         child: Semantics(
                           button: true,
-                          enabled: _openingChannel == null,
+                          enabled: true,
                           label: opening
                               ? 'Opening $title'
                               : 'Watch $title${isFavorite ? ', favorite' : ''}',
-                          onTap: _openingChannel == null
-                              ? () => watch(channel)
-                              : null,
+                          onTap: () => watch(channel),
                           child: InkWell(
-                          onTap: _openingChannel == null ? () => watch(channel) : null,
+                          onTap: () => watch(channel),
                           child: Column(
                             children: [
                               Expanded(
@@ -1302,15 +1570,37 @@ class _ChannelsPageState extends State<ChannelsPage>
                                   child: Stack(
                                     fit: StackFit.expand,
                                     children: [
-                                      Center(
-                                        child: image.startsWith('https://')
-                                            ? ResilientLogo(
-                                                value: image,
-                                                channelId: channel['id']
-                                                    ?.toString(),
-                                                fallback: const Icon(Icons.tv),
-                                              )
-                                            : const Icon(Icons.tv, size: 38),
+                                      // Consistent padded logo box on every
+                                      // card; contain fit, never stretched.
+                                      // White-background logos get rounded
+                                      // corners instead of a raw rectangle.
+                                      Padding(
+                                        padding: const EdgeInsets.all(14),
+                                        child: LayoutBuilder(
+                                          builder: (context, constraints) =>
+                                              ClipRRect(
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                            child: image.startsWith('https://')
+                                                ? ResilientLogo(
+                                                    value: image,
+                                                    channelId: channel['id']
+                                                        ?.toString(),
+                                                    width: constraints.maxWidth,
+                                                    height:
+                                                        constraints.maxHeight,
+                                                    fit: BoxFit.contain,
+                                                    fallback: Center(
+                                                      child: _initialsAvatar(
+                                                          title),
+                                                    ),
+                                                  )
+                                                : Center(
+                                                    child:
+                                                        _initialsAvatar(title),
+                                                  ),
+                                          ),
+                                        ),
                                       ),
                                       if (opening)
                                         ColoredBox(

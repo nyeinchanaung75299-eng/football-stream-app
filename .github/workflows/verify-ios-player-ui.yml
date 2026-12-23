@@ -4,19 +4,26 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - 'user_app/lib/screens/ios_player_page.dart'
-      - 'user_app/lib/widgets/ios_compact_player_controls.dart'
-      - 'user_app/lib/widgets/compact_stream_line_title.dart'
-      - 'user_app/lib/native_player_io.dart'
       - 'user_app/pubspec.yaml'
       - 'user_app/pubspec.lock'
       - 'user_app/lib/**'
+      - 'packages/**'
       - 'scripts/configure_ios_viewer.py'
+      - 'scripts/generate_embedded_player.py' # Q2-3
       - 'scripts/platform_versions.py'
-      - 'user_app/assets/embedded_player.html'
+      - 'scripts/fixtures/embedded_player.html'
       - 'user_app/web/index.html'
+      - 'admin_app/pubspec.yaml'
+      - 'admin_app/pubspec.lock'
+      - 'admin_app/lib/**'
+      - 'scripts/verify_generated_platform.py'
       - '.github/workflows/verify-ios-player-ui.yml'
+      - '.github/actions/**'
   workflow_dispatch:
+
+concurrency:
+  group: verify-ios-player-ui-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -48,12 +55,37 @@ jobs:
         run: |
           python3 scripts/generate_embedded_player.py --check
           node scripts/test_web_player.mjs
+      - name: Create iOS platform for Viewer
+        uses: ./.github/actions/generate-platform
+        with:
+          app-dir: user_app
+          platforms: ios
       - name: Compile native iOS viewer player for simulator
         working-directory: user_app
         run: |
-          HAD_WIDGET_TEST=false
-          if [ -e test/widget_test.dart ]; then HAD_WIDGET_TEST=true; fi
-          flutter create --platforms=ios .
-          if [ "$HAD_WIDGET_TEST" = false ]; then rm -f test/widget_test.dart; fi
-          flutter pub get
+          python3 ../scripts/configure_ios_viewer.py .
+          python3 ../scripts/verify_generated_platform.py ios-viewer .
+          flutter pub get --enforce-lockfile
           flutter build ios --simulator --debug --no-codesign
+      # A3-42: Admin iOS tree is generated, audited (no ATS exceptions)
+      # and compiled too; distribution stays de-scoped (no codesign).
+      - name: Create iOS platform for Admin
+        uses: ./.github/actions/generate-platform
+        with:
+          app-dir: admin_app
+          platforms: ios
+      - name: Compile Admin for iOS simulator
+        working-directory: admin_app
+        run: |
+          python3 ../scripts/verify_generated_platform.py ios-admin .
+          flutter pub get --enforce-lockfile
+          flutter build ios --simulator --debug --no-codesign
+      - name: Snapshot generated iOS platform files (A3-42)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: generated-ios-platform-snapshot
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            user_app/ios/Runner/Info.plist
+            admin_app/ios/Runner/Info.plist

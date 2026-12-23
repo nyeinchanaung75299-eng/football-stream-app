@@ -27,11 +27,11 @@ RAW = 'https://raw.githubusercontent.com/'
 # feeds are parsed two at a time, so concurrent decompression stays
 # bounded; retained programmes are capped per channel and in total
 # instead of keeping every programme dict until the end of the feed.
-MAX_XML_BYTES = 96 * 1024 * 1024
+MAX_XML_BYTES = 64 * 1024 * 1024
 MAX_XML_PROGRAMMES = 1_000_000
 MAX_XML_CHANNELS = 20_000
 MAX_RETAINED_PER_CHANNEL = 240
-MAX_RETAINED_PROGRAMMES = 250_000
+MAX_RETAINED_PROGRAMMES = 120_000
 EPG_FEED_WORKERS = 2
 ALLOWED_EPG_HOSTS = {'raw.githubusercontent.com', 'epgshare01.online'}
 CACHE_TTL_SECONDS = 6 * 60 * 60
@@ -57,6 +57,19 @@ SOURCE_COUNTRIES = {'US2':'US','UK1':'GB','AU1':'AU','CZ1':'CZ','SK1':'SK','MY1'
 # Publish their programme metadata too, so a cold regional API request does
 # not temporarily hide an already verified NBC/TNT channel.
 SAVED_FEEDS = {code:'share_'+code for code in ('US2','UK1','CZ1','SK1','MY1','BR1','AU1','MX1')}
+# AMC Sport 1/2 and Nova Sport run one shared Czech/Slovak schedule
+# (same Serie A/Supercoppa rights in both countries), but the Slovak
+# epgshare file sometimes publishes the station with no programmes at
+# all (Sport1.HD.sk was empty on 2026-12-22 while Sport1.cz carried
+# Inter-Lazio). When a saved Slovak binding has no fresh programmes,
+# publish the Czech twin's programmes under the saved Slovak identity
+# instead of dropping the guide or rebinding the channel to Czech.
+SIMULCAST_FALLBACKS = {
+    ('share_SK1', 'Sport1.HD.sk'): ('share_CZ1', 'Sport1.cz'),
+    ('share_SK1', 'Sport2.HD.sk'): ('share_CZ1', 'Sport2.cz'),
+    ('share_SK1', 'Nova.Sport.1.HD.sk'): ('share_CZ1', 'Nova.Sport.1.cz'),
+    ('share_SK1', 'Nova.Sport.2.HD.sk'): ('share_CZ1', 'Nova.Sport.2.cz'),
+}
 COUNTRY_LABELS = {'usa':'US','united states':'US','uk':'GB','united kingdom':'GB','australia':'AU',
                   'canada':'CA','malaysia':'MY','germany':'DE','italia':'IT','italy':'IT',
                   'portugal':'PT','spain':'ES','france':'FR','bangladesh':'BD','nepal':'NP',
@@ -290,7 +303,7 @@ def read_feed(spec, cache, now):
                     retained_count += 1
                     if len(bucket) > MAX_RETAINED_PER_CHANNEL:
                         # Stream-filter: keep only the earliest programmes
-                        # in the window (output publishes at most 60).
+                        # in the window (output publishes at most 200, B-40).
                         bucket.sort(key=lambda p:p['start'])
                         retained_count -= len(bucket) - MAX_RETAINED_PER_CHANNEL // 2
                         del bucket[MAX_RETAINED_PER_CHANNEL // 2:]
@@ -299,7 +312,7 @@ def read_feed(spec, cache, now):
                 node.clear();root.clear()
     for identity,row in channels.items():
         unique={(p['start'],p['title']):p for p in programmes[identity]}
-        row['programmes']=sorted(unique.values(),key=lambda p:p['start'])[:60]
+        row['programmes']=sorted(unique.values(),key=lambda p:p['start'])[:200]  # B-40
     return [row for row in channels.values() if row['programmes']]
 
 def candidate_index(feeds, official, aliases):
@@ -362,6 +375,13 @@ def propose_binding(channel,index,official,aliases):
 def saved_feed(source):
     return source[3:] if source.startswith('GH:') else SAVED_FEEDS.get(source)
 
+def simulcast_fallback(feed, identity, by_id):
+    twin = SIMULCAST_FALLBACKS.get((feed, identity))
+    if not twin:
+        return None
+    row = by_id.get(twin)
+    return row if row and row.get('programmes') else None
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--catalog',required=True)
@@ -383,23 +403,42 @@ def main():
             rows=read_feed(spec,cache,now)
             return rows,{'name':spec[0],'ok':bool(rows),'channels':len(rows)}
         except Exception:return [],{'name':spec[0],'ok':False,'channels':0}
+    # B3-44: normal refresh loads only feeds needed for saved bindings;
+    # full set only for --propose operator audits.
+    if options.propose:
+        feeds_to_load = FEEDS
+    else:
+        needed = {saved_feed(c.get('epg_source') or '') for c in channels}
+        needed.discard(None)
+        for channel in channels:
+            twin = SIMULCAST_FALLBACKS.get(
+                (saved_feed(channel.get('epg_source') or ''), channel.get('epg_id')))
+            if twin:
+                needed.add(twin[0])
+        feeds_to_load = [spec for spec in FEEDS if spec[0] in needed] or FEEDS
     with concurrent.futures.ThreadPoolExecutor(max_workers=EPG_FEED_WORKERS) as pool:
-        for rows,status in pool.map(load,FEEDS):all_rows.extend(rows);statuses.append(status)
+        for rows,status in pool.map(load,feeds_to_load):all_rows.extend(rows);statuses.append(status)
     index=candidate_index(all_rows,official,aliases)
     by_id={(r['feed'],r['id']):r for r in all_rows};output=[];audit=[]
     for channel in channels:
         source=channel.get('epg_source') or '';identity=channel.get('epg_id')
         feed=saved_feed(source)
+        fallback=False
         if feed:
             selected=by_id.get((feed,identity));reason='saved verified binding'
+            if not selected or not selected.get('programmes'):
+                twin=simulcast_fallback(feed,identity,by_id)
+                if twin:
+                    selected,fallback=twin,True
+                    reason='saved binding; shared CZ/SK schedule twin (Slovak feed empty)'
         elif options.propose and not source and not identity:
             selected,reason=propose_binding(channel,index,official,aliases)
         else:continue
         audit.append({'id':channel['id'],'name':channel['name'],'epg_source':source or 'GH:'+selected['feed'] if selected else None,
-                      'epg_id':selected['id'] if selected else None,'reason':reason})
-        if selected:output.append({'id':channel['id'],'name':channel['name'],'epg_name':selected['names'][0],'category':channel.get('category',''),
-                                  'matchedEPG':True,'region':selected['country'].lower(),'programmes':selected['programmes'],
-                                  'epg_id':selected['id'],'epg_source':source or 'GH:'+selected['feed'],'verified_at':now.isoformat()})
+                      'epg_id':identity if fallback else selected['id'] if selected else None,'reason':reason})
+        if selected:output.append({'id':channel['id'],'name':channel['name'],'epg_name':channel['name'] if fallback else (selected['names'] or [channel['name']])[0],'category':channel.get('category',''),
+                                  'matchedEPG':True,'region':SOURCE_COUNTRIES.get(source,selected['country']).lower() if fallback else selected['country'].lower(),'programmes':selected['programmes'],
+                                  'epg_id':identity if fallback else selected['id'],'epg_source':source or 'GH:'+selected['feed'],'verified_at':now.isoformat()})
     # Retain a still-fresh saved binding during a temporary provider outage.
     # A changed station/source never inherits the previous station's guide.
     if options.previous and Path(options.previous).exists():
@@ -418,6 +457,12 @@ def main():
                     output.append(row)
     result={'ok':True,'updated_at':now.isoformat(),'sources':statuses,'channels':output}
     encoded=json.dumps(result,separators=(',',':'),ensure_ascii=False)
+    # B-40: 200/channel within the 2MB budget; trim farthest programmes
+    # per channel progressively instead of failing the whole publish.
+    for cap in (160,120,90,60):
+        if len(encoded.encode())<=2*1024*1024:break
+        for row in output:row['programmes']=row.get('programmes',[])[:cap]
+        encoded=json.dumps(result,separators=(',',':'),ensure_ascii=False)
     if len(encoded.encode())>2*1024*1024:raise ValueError('Matched public EPG exceeds metadata budget')
     if not output:raise ValueError('No fresh verified channel guide; keep the previous feed')
     write_atomic(options.out, encoded)

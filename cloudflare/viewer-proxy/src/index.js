@@ -7,7 +7,7 @@ function notFound() {
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     // Static mirror only: no writes, no credential forwarding.
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: {
@@ -26,6 +26,14 @@ export default {
       });
     }
     const incoming = new URL(request.url);
+    // Q-1: deployed-SHA health for drift-check (stamp --var BUILD_SHA
+    // at deploy; null until the owner redeploys with the var).
+    if (incoming.pathname === "/health") {
+      return Response.json({ ok: true, service: "nca-viewer-proxy",
+        sha: env?.BUILD_SHA || null, now: new Date().toISOString() },
+        { headers: { "cache-control": "no-store",
+          "Access-Control-Allow-Origin": "*" } });
+    }
     // W-41: normalise before the prefix check so encoded traversal
     // (%2e%2e, %2f, backslashes) cannot slip past a literal ".." test.
     let decoded;
@@ -39,6 +47,8 @@ export default {
     }
     // W-47: deep links boot the correct shell (admin routes must not get
     // the viewer shell); real files (with an extension) pass through.
+    // B3-17: bare /admin (and /football-stream-app/admin) is the admin shell.
+    if (path === viewerBasePath + "admin") path = viewerBasePath + "admin/";
     const isAdmin = path.startsWith(viewerBasePath + "admin/");
     const lastSegment = path.split("/").pop() || "";
     let shellPath = null;
@@ -53,14 +63,22 @@ export default {
     // vendor), not just HTML, so a deploy never mixes old/new bundles.
     // All other query params are stripped (no cache pollution).
     const version = incoming.searchParams.get("v");
-    const stamped = Boolean(version && /^[A-Za-z0-9._-]{1,64}$/.test(version));
+    // B2-11: build stamp only on static assets (never HTML/JSON/shell),
+    // short stamp charset; arbitrary ?v= cannot fork the edge cache.
+    const stampable = /\.(?:js|css|wasm|png|jpe?g|webp|gif|svg|woff2?|ttf|otf)$/i.test(path);
+    const stamped = Boolean(stampable && version &&
+      /^[A-Za-z0-9._-]{1,32}$/.test(version));
     if (stamped) origin.search = "?v=" + version;
 
     const isHtml = Boolean(shellPath);
     const isJson = path.endsWith(".json");
-    const ttl = isHtml || isJson ? 60 : stamped ? 2592000 : 86400;
+    const isServiceWorker = path.endsWith("service_worker.js");
+    const ttl = isServiceWorker ? 0 : isHtml || isJson ? 60 : stamped ? 2592000 : 86400;
 
-    const forwardHeaders = { Accept: request.headers.get("Accept") || "*/*" };
+    const forwardHeaders = { Accept: (request.headers.get("Accept") || "*/*").slice(0, 256) };
+    // B2-12: Range requests bypass the shared edge cache (a cached 206
+    // must never answer a full GET); conditional headers still forward.
+    const hasRange = request.headers.has("Range");
     for (const name of ["Range", "If-None-Match", "If-Modified-Since", "If-Range"]) {
       if (request.headers.has(name)) forwardHeaders[name] = request.headers.get(name);
     }
@@ -71,10 +89,12 @@ export default {
       let upstream;
       for (let hop = 0; ; hop++) {
         upstream = await fetch(target, {
+          signal: AbortSignal.timeout(10000), // B3-17 origin deadline
           method: request.method,
           headers: forwardHeaders,
           redirect: "manual",
-          cf: {
+          cf: hasRange ? { cacheEverything: false,
+            cacheTtlByStatus: { "200-299": 0, "300-399": 0, "400-499": 0, "500-599": 0 } } : {
             cacheEverything: true,
             cacheTtl: ttl,
             // Never cache errors: a 404 asset may appear in the next deploy.
@@ -94,6 +114,14 @@ export default {
         target = next.toString();
       }
       const headers = new Headers(upstream.headers);
+      // B2-35: never leak an upstream redirect Location; a redirect we
+      // did not follow (hop limit / no Location) is a no-store 502.
+      if (upstream.status >= 300 && upstream.status < 400) {
+        await upstream.body?.cancel().catch(() => {});
+        return new Response("Upstream redirect refused.", { status: 502,
+          headers: { "cache-control": "no-store", "Access-Control-Allow-Origin": "*" } });
+      }
+      headers.delete("Location");
       headers.delete("Set-Cookie");
       headers.set("Access-Control-Allow-Origin", "*");
       headers.set("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length, ETag");
@@ -116,7 +144,13 @@ export default {
       } else {
         headers.set("Cache-Control", "no-store");
       }
-      return new Response(request.method === "HEAD" ? null : upstream.body, {
+      if (request.method === "HEAD" || upstream.status === 304) {
+        await upstream.body?.cancel().catch(() => {});
+        return new Response(null, {
+          status: upstream.status, statusText: upstream.statusText, headers,
+        });
+      }
+      return new Response(upstream.body, {
         status: upstream.status,
         statusText: upstream.statusText,
         headers,

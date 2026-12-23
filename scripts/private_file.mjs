@@ -17,7 +17,12 @@ export function writePrivateFileSync(path, text) {
   let fd;
   try {
     fd = openSync(temporary, 'wx', 0o600);
-    writeSync(fd, text);
+    // B3-61: loop until every byte is written.
+    const bytes = Buffer.from(text);
+    let written = 0;
+    while (written < bytes.length) {
+      written += writeSync(fd, bytes, written, bytes.length - written);
+    }
     fsyncSync(fd);
     closeSync(fd);
     fd = undefined;

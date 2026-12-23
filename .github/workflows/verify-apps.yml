@@ -1,0 +1,379 @@
+name: Verify Apps
+
+# Q2-01/Q2-06/Q2-14/Q2-30: the main PR gate for both apps plus the
+# quality guards. The workflow-level path filter that silently skipped
+# scripts/supabase/cloudflare/vercel/tools changes is gone; a changes
+# job decides which app jobs run, quality-guards always runs, and the
+# all-checks aggregator is the single required status check to enable
+# in branch protection (Q2-24). The admin-web-only fast path is a PR
+# label now, not a title magic string.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Detect changed surfaces
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      admin: ${{ steps.detect.outputs.admin }}
+      viewer: ${{ steps.detect.outputs.viewer }}
+    steps:
+      - name: Detect changed surfaces
+        id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Q3-11: compare via API instead of a full clone (logos/binaries).
+          # Q3-1: packages/** is a path dependency of BOTH apps, so it
+          # triggers both app jobs. Fail safe: >=300 files (API cap) or an
+          # API error runs both jobs rather than silently skipping gates.
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "admin=true" >> "$GITHUB_OUTPUT"
+            echo "viewer=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! files="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$HEAD_SHA" --jq '.files[] | .filename, (.previous_filename // empty)')"; then
+            echo "admin=true" >> "$GITHUB_OUTPUT"
+            echo "viewer=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "$files"
+          count="$(printf '%s\n' "$files" | grep -c . || true)"
+          admin=false
+          viewer=false
+          if [ "$count" -ge 300 ]; then admin=true; viewer=true; fi
+          if echo "$files" | grep -qE '^(admin_app/|packages/|scripts/|Makefile$|\.github/workflows/verify-apps\.yml|\.github/actions/)'; then
+            admin=true
+          fi
+          if echo "$files" | grep -qE '^(user_app/|packages/|scripts/|Makefile$|\.github/workflows/verify-apps\.yml|\.github/actions/)'; then
+            viewer=true
+          fi
+          echo "admin=$admin" >> "$GITHUB_OUTPUT"
+          echo "viewer=$viewer" >> "$GITHUB_OUTPUT"
+
+  quality-guards:
+    name: Quality guards and backend suites
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Node 24
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24.22.3"
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Set up Java 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Ratchet ceilings not raised vs PR base (Q2-7)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --depth=1 origin "$BASE_SHA"
+          python3 scripts/check_ratchet_base.py "$BASE_SHA"
+      - name: Quality guards via Makefile (local/CI parity)
+        run: make quality-guards
+      - name: Python suites
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Previously orphaned Node suites (Q2-01/W-58/T28)
+        run: |
+          node --test scripts/test_backend_hardening.mjs scripts/test_github_oidc.mjs
+          node --test scripts/test_audit3_backend.mjs
+          node --test scripts/test_imp_backend.mjs scripts/test_next_backend_audit.mjs
+          node --test scripts/test_telegram_audit2.mjs
+          node --test scripts/test_web_workers.mjs scripts/test_web_surfaces.mjs
+      - name: Native source session races (Q2-19)
+        run: java scripts/test_native_source_sessions.java
+      - name: Test website scanner API and network backup
+        run: |
+          node --test scripts/test_detector_resource_observer.mjs
+          bash scripts/test_ci_retry_gradle_429.sh
+          node --test scripts/test_website_stream_scanner.mjs
+          node --test scripts/test_browser_stream_scanner.mjs
+          node --test vercel/network-backup/test_proxy.mjs vercel/network-backup/test_proxy_web.mjs scripts/test_viewer_network_api.mjs
+          node --test scripts/test_website_sources.mjs
+          node --test scripts/test_experimental_football_sources.mjs scripts/test_public_source_adapters.mjs
+          node --test scripts/test_arena_source.mjs
+          node --test scripts/test_fawa_schedule_time.mjs scripts/test_fawa_source.mjs
+          node --test scripts/test_yyzb_schedule.mjs scripts/test_live2_gateway.mjs
+          node --test scripts/test_darkbyte_channel_source.mjs
+          node --test scripts/test_livetv_sports.mjs
+          node --test scripts/test_repository_mpd.mjs
+          node --test scripts/test_repository_matches.mjs scripts/test_repository_trees.mjs scripts/test_channel_media_probe.mjs scripts/test_channel_health_api.mjs
+          node --test scripts/test_connected_github_sources.mjs
+          node --test scripts/test_repository_from_hub.mjs scripts/test_combat_sports.mjs scripts/test_hub_request_scopes.mjs scripts/test_crichd_combat.mjs
+          node --test scripts/test_epg_host_match.mjs
+          node --test scripts/test_football_highlights.mjs
+          node --test scripts/test_public_highlights.mjs
+          node --test scripts/test_highlight_details_error.mjs scripts/test_repository_fixture_scope.mjs scripts/test_repository_mpd_sync.mjs scripts/test_viewer_notify.mjs
+          node --test supabase/functions/_shared/nca_private_admin_bot.test.mjs supabase/functions/_shared/audit2_backend.test.mjs
+  admin-check:
+    name: Admin analyze, test, web and debug APK
+    needs: changes
+    if: needs.changes.outputs.admin == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Java 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            admin_app/pubspec.lock
+            .github/workflows/verify-apps.yml
+      - name: Set up Flutter
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          channel: stable
+          flutter-version: "3.50.3"
+          cache: true
+      - name: Generate Android project
+        uses: ./.github/actions/generate-platform
+        with:
+          app-dir: admin_app
+          platforms: android
+      - name: Configure generated Admin Android project
+        working-directory: admin_app
+        run: |
+          python3 ../scripts/configure_gradle_distribution.py android/gradle/wrapper/gradle-wrapper.properties
+          python3 ../scripts/configure_admin_android.py .
+          python3 ../scripts/verify_generated_platform.py admin .
+      - name: Snapshot generated Admin platform files (A3-42)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: generated-admin-platform-snapshot
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            admin_app/android/app/src/main/AndroidManifest.xml
+            admin_app/android/app/build.gradle.kts
+            admin_app/android/settings.gradle.kts
+            admin_app/android/app/src/main/kotlin/com/example/football_admin/MainActivity.kt
+      - name: Install dependencies
+        working-directory: admin_app
+        run: flutter pub get --enforce-lockfile
+      - name: Analyze and test shared package (Q3-1/Q3-20)
+        working-directory: packages/nca_shared
+        run: |
+          # Library package: no committed pubspec.lock, so enforce-lockfile
+          # cannot pass; the apps' locks pin the resolved versions.
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test --coverage
+          python3 ../../scripts/check_coverage_floor.py --app nca_shared coverage/lcov.info
+      - name: Format check (non-blocking until format commit lands)
+        continue-on-error: true
+        working-directory: admin_app
+        run: dart format --output=none --set-exit-if-changed lib test
+      - name: Analyze Admin
+        working-directory: admin_app
+        run: flutter analyze --no-fatal-infos
+      - name: Test Admin with coverage (chunked, Q3-15)
+        id: admin-tests
+        run: |
+          bash scripts/run_admin_coverage_chunks.sh admin_app
+          echo 'coverage_collected=true' >> "$GITHUB_OUTPUT"
+      - name: Analyzer info ratchet (V45/A-78, blocking Q3-4)
+        working-directory: admin_app
+        run: |
+          dart analyze --format=machine > /tmp/admin-analyze.txt || true
+          python3 ../scripts/check_analyzer_infos.py admin_app < /tmp/admin-analyze.txt
+      - name: Coverage floor (fail-closed)
+        run: python3 scripts/check_coverage_floor.py --app admin_app admin_app/coverage/lcov.info
+      - name: Upload Admin coverage
+        if: steps.admin-tests.outputs.coverage_collected == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nca-admin-test-coverage
+          path: admin_app/coverage/lcov.info
+          retention-days: 7
+          if-no-files-found: error
+      - name: Verify Web-only Admin source cache in Chrome
+        if: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'admin-web-only') }}
+        working-directory: admin_app
+        run: |
+          CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -n "$CHROME_BIN"
+          CHROME_EXECUTABLE="$CHROME_BIN" flutter test --platform chrome test/admin_web_source_cache_test.dart
+      - name: Assert checked-in Admin Web shell (W-46)
+        run: |
+          grep -q 'nca-startup-shell' admin_app/web/index.html
+          test -f admin_app/web/manifest.json
+          test -f admin_app/web/flutter_bootstrap.js
+          test -f admin_app/web/icons/Icon-192.png
+          test -f admin_app/web/icons/Icon-512.png
+          test -f admin_app/web/favicon.png
+      - name: Compile Admin Web release
+        working-directory: admin_app
+        run: flutter build web --release --base-href "/football-stream-app/admin/"
+      - name: Verify cache stamping on generated Flutter Web build
+        working-directory: admin_app
+        run: |
+          python3 -m unittest discover -s ../scripts -p 'test_stamp_flutter_web_cache.py'
+          python3 ../scripts/stamp_flutter_web_cache.py build/web "$GITHUB_SHA"
+          grep -q 'main.dart.js?v=' build/web/flutter_bootstrap.js
+          grep -q 'flutter_bootstrap.js?v=' build/web/index.html
+      - name: Upload reviewable Admin Web preview
+        if: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'admin-web-only') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: admin-web-preview
+          path: admin_app/build/web/
+          retention-days: 3
+      - name: Compile debug APK
+        # Web-only PRs (admin-web-only label) must not build any APK.
+        if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.event.pull_request.labels.*.name, 'admin-web-only') }}
+        working-directory: admin_app
+        run: bash ../scripts/ci_retry_gradle_429.sh flutter build apk --debug --target-platform android-arm64
+
+  viewer-check:
+    name: Viewer analyze, test and debug APK
+    needs: changes
+    if: >-
+      needs.changes.outputs.viewer == 'true' &&
+      !(github.event_name == 'pull_request' &&
+        contains(github.event.pull_request.labels.*.name, 'admin-web-only'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Node 24
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24.22.3"
+      - name: Set up Java 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            user_app/pubspec.lock
+            .github/workflows/verify-apps.yml
+      - name: Set up Flutter
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          channel: stable
+          flutter-version: "3.50.3"
+          cache: true
+      - name: Generate Viewer Android project
+        uses: ./.github/actions/generate-platform
+        with:
+          app-dir: user_app
+          platforms: android
+      - name: Configure generated Viewer Android project
+        working-directory: user_app
+        run: python3 ../scripts/configure_gradle_distribution.py android/gradle/wrapper/gradle-wrapper.properties
+      - name: Verify compact Web and native player UI contracts
+        run: |
+          python3 scripts/generate_embedded_player.py --check
+          node --test scripts/test_android_player_web_parity.mjs
+          node scripts/test_web_player.mjs
+      # Compile the ACTUAL Kotlin player used by release builds, patched by
+      # the same script release uses (Q2-11/V46 parity), not a PR-only copy.
+      - name: Patch Viewer native Media3 player for PR compile
+        run: |
+          python3 scripts/configure_viewer_android.py user_app
+          python3 scripts/verify_generated_platform.py viewer user_app
+      - name: Snapshot generated Viewer platform files (A3-42)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: generated-viewer-platform-snapshot
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            user_app/android/app/src/main/AndroidManifest.xml
+            user_app/android/app/build.gradle.kts
+            user_app/android/settings.gradle.kts
+            user_app/android/app/src/main/kotlin/com/example/football_viewer/MainActivity.kt
+      - name: Install Viewer dependencies
+        working-directory: user_app
+        run: flutter pub get --enforce-lockfile
+      - name: Format check (non-blocking until format commit lands)
+        continue-on-error: true
+        working-directory: user_app
+        run: dart format --output=none --set-exit-if-changed lib test
+      - name: Analyze and test Viewer
+        working-directory: user_app
+        run: |
+          flutter analyze --no-fatal-infos
+          flutter test --coverage
+      - name: Analyzer info ratchet (V45/A-78, blocking Q3-4)
+        working-directory: user_app
+        run: |
+          dart analyze --format=machine > /tmp/viewer-analyze.txt || true
+          python3 ../scripts/check_analyzer_infos.py user_app < /tmp/viewer-analyze.txt
+      - name: Coverage floor (fail-closed)
+        run: python3 scripts/check_coverage_floor.py --app user_app user_app/coverage/lcov.info
+      - name: Upload Viewer coverage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nca-viewer-test-coverage
+          path: user_app/coverage/lcov.info
+          retention-days: 7
+          if-no-files-found: error
+      - name: Compile Viewer debug APK
+        working-directory: user_app
+        run: bash ../scripts/ci_retry_gradle_429.sh flutter build apk --debug --target-platform android-arm64
+
+  all-checks:
+    name: All checks
+    needs: [changes, quality-guards, admin-check, viewer-check]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every non-skipped gate to have passed
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          QUALITY_RESULT: ${{ needs.quality-guards.result }}
+          ADMIN_RESULT: ${{ needs.admin-check.result }}
+          VIEWER_RESULT: ${{ needs.viewer-check.result }}
+          ADMIN_NEEDED: ${{ needs.changes.outputs.admin }}
+          VIEWER_NEEDED: ${{ needs.changes.outputs.viewer }}
+          ADMIN_WEB_ONLY: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'admin-web-only') }}
+        run: |
+          echo "changes=$CHANGES_RESULT quality=$QUALITY_RESULT admin=$ADMIN_RESULT viewer=$VIEWER_RESULT"
+          # Q3-3: a skipped app job is only a pass when changes-detection
+          # said that surface was untouched; otherwise it is a gate hole.
+          if [ "$ADMIN_NEEDED" = "true" ] && [ "$ADMIN_RESULT" = "skipped" ]; then echo "admin-check skipped but needed" >&2; exit 1; fi
+          if [ "$VIEWER_NEEDED" = "true" ] && [ "$VIEWER_RESULT" = "skipped" ] && [ "$ADMIN_WEB_ONLY" != "true" ]; then echo "viewer-check skipped but needed" >&2; exit 1; fi
+          if [ "$CHANGES_RESULT" = "skipped" ] || [ "$QUALITY_RESULT" = "skipped" ]; then echo "changes/quality-guards must never skip" >&2; exit 1; fi
+          for result in "$CHANGES_RESULT" "$QUALITY_RESULT" "$ADMIN_RESULT" "$VIEWER_RESULT"; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "A required gate did not pass: $result" >&2; exit 1 ;;
+            esac
+          done

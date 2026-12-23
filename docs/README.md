@@ -15,7 +15,13 @@
 ## Operations and verification
 
 - [Backend ops checklist](BACKEND_OPS_CHECKLIST.md)
+- [Backend/API improvements](IMPROVEMENTS_BACKEND_API.md)
+- [Next-batch checklist gap notes](NEXT_BATCH_GAPS.md)
+- [Remaining web/backend partials](REMAIN_WEB_BACKEND.md)
+- [Web partials status](PARTIAL_WEB.md)
+- [Viewer cast/DVR/voice/widget](VIEWER_CAST_DVR_VOICE_WIDGET.md)
 - [Audit-2 remainders status](AUDIT2_REMAINDERS.md)
+- [Remaining items assessment](REMAINING_ITEMS.md) — inappwebview pin, native snapshot, dedupe, silent catches, goldens, settings, branch protection, old PRs, WAF
 - [Audit2 owner decisions](AUDIT2_OWNER_DECISIONS.md) — LICENSE, backup privacy, ops-secret status, branch protection
 - [Rollback runbook](ROLLBACK.md)
 - [Playback routes and cost](PLAYBACK_ROUTE_COST.md)
@@ -25,6 +31,7 @@
 
 ## Quality and architecture
 
+- [Operator scripts](OPERATOR_SCRIPTS.md) — local/manual tools index
 - [Quality gates](QUALITY_GATES.md) — lint/format/coverage/ratchet policy and deferred items
 - [Architecture](ARCHITECTURE.md) — current shape and the incremental target
 - [Channel logos](CHANNEL_LOGOS.md) — why `public/channel-logos/` stays in git for now

@@ -1,7 +1,9 @@
 # Audit-2 remainders (APK batch) — status
 
-Branch `audit2-apk-remainders` on base `b41a8dd`. Local commits only;
-nothing here is pushed/deployed/published until the owner says so.
+**Historical (Q3-21):** this batch was merged/deployed in the Audit2
+fix-all run (PRs #329/#332/#336, Viewer 9.8.37/Admin 2.5.55+, workflow/
+font/icon files included). Kept for the fix rationale/audit trail; do
+not read the status lines below as current state.
 Hard constraints kept: no new Vercel traffic (several fixes reduce it),
 no new Cloudflare KV writes, loading paths unchanged or faster, old-APK
 compatibility preserved (legacy inline ClearKey and legacy installation

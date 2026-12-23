@@ -89,7 +89,7 @@ void main() {
     expect(bases.last, vercelBackupBase);
     final logos = logoCandidates('https://img.sofascore.com/api/v1/team/123/image');
     expect(logos.first, independentImageUrl('/team-logos/123'));
-    expect(logos.last, '$vercelBackupBase/team-logos/123');
+    expect(logos.any((u) => u.contains('vercel.app')), isFalse); // V3-5
     VpnRoute.setForTest(null);
     resetRouteMemoryForTest();
   });

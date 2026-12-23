@@ -3,6 +3,8 @@ import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+import '../services/detector_ad_block.dart';
+
 /// Android/iOS pop-up-restricted source player.
 ///
 /// Loads the publisher page in an embedded WebView so its own player runs in
@@ -22,6 +24,9 @@ class SourcePlayerFrame extends StatefulWidget {
 class _SourcePlayerFrameState extends State<SourcePlayerFrame> {
   bool _loading = true;
   String? _error;
+  bool _initialLoadDone = false;
+  final _redirectDeadline =
+      DateTime.now().add(const Duration(seconds: 30));
 
   @override
   Widget build(BuildContext context) {
@@ -56,13 +61,28 @@ class _SourcePlayerFrameState extends State<SourcePlayerFrame> {
                 'Chrome/120.0.0.0 Mobile Safari/537.36',
           ),
           shouldOverrideUrlLoading: (controller, action) async {
-            final scheme = action.request.url?.scheme.toLowerCase() ?? '';
-            return const {'http', 'https', 'about'}.contains(scheme)
-                ? NavigationActionPolicy.ALLOW
-                : NavigationActionPolicy.CANCEL;
+            // A2-7: same intended-host / gambling-hijack guard as the
+            // Stream Detector; this player must not be walked onto an
+            // ad or betting page by script or a stolen tap.
+            final blocked = shouldBlockDetectorNavigation(
+              url: action.request.url,
+              isMainFrame: action.isForMainFrame,
+              currentHost: widget.sourceUrl.host,
+              intendedHost: widget.sourceUrl.host,
+              hasGesture: action.hasGesture,
+              isRedirect: action.isRedirect,
+              allowRedirect: !_initialLoadDone &&
+                  DateTime.now().isBefore(_redirectDeadline),
+            );
+            return blocked
+                ? NavigationActionPolicy.CANCEL
+                : NavigationActionPolicy.ALLOW;
           },
           onCreateWindow: (controller, action) async => false,
           onLoadStop: (controller, url) {
+            if (url != null && url.scheme != 'about') {
+              _initialLoadDone = true;
+            }
             if (mounted) setState(() => _loading = false);
           },
           onReceivedError: (controller, request, error) {

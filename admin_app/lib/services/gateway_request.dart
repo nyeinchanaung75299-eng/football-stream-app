@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../services/error_logging.dart';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -51,7 +52,15 @@ class GatewayRequest {
     final action = body is Map ? body['action'] : null;
     return switch (functionName) {
       'football-fixtures' => true,
-      'stream-health' => const {'job_status', 'preview'}.contains(action),
+      // start_job/pause_job/resume_job are idempotent server-side, so
+      // route failover is safe (cancel_job is not: a replay 404s).
+      'stream-health' => const {
+          'job_status',
+          'preview',
+          'start_job',
+          'pause_job',
+          'resume_job',
+        }.contains(action),
       'soco-links' || 'source-match-list' =>
         action == null || const {'catalog', 'details'}.contains(action),
       'channel-source-sync' => const {
@@ -65,6 +74,8 @@ class GatewayRequest {
           'github_backup',
         }.contains(action),
       'system-monitor' => action == 'summary',
+      // Audience preview is read-only; sends stay single-attempt.
+      'viewer-notify' => action == 'preview_audience',
       _ => false,
     };
   }
@@ -132,8 +143,12 @@ class GatewayRequest {
   }) async {
     final repeatable = canRetry(functionName, body);
     final monitor = functionName == 'system-monitor';
-    final limit = totalTimeout ?? Duration(seconds: monitor ? 25 : 20);
-    final perRoute = routeTimeout ?? Duration(seconds: monitor ? 12 : 6);
+    // T3-17: telegram-connect registers two bots; give it a real budget.
+    final connect = functionName == 'telegram-connect';
+    final limit = totalTimeout ??
+        Duration(seconds: connect ? 60 : monitor ? 25 : 20);
+    final perRoute = routeTimeout ??
+        Duration(seconds: connect ? 55 : monitor ? 12 : 6);
     final elapsed = Stopwatch()..start();
     String accessToken = token;
     bool refreshed = false;
@@ -186,11 +201,23 @@ class GatewayRequest {
         continue;
       }
 
+      // A2-19: cap response size before decoding.
+      if (response.bodyBytes.length > 32 * 1024 * 1024) {
+        if (!repeatable) {
+          throw StateError(
+            'Could not confirm the result. Refresh before trying again.',
+          );
+        }
+        onFallback?.call('gateway_response_too_large');
+        remaining();
+        continue;
+      }
       dynamic decoded;
       if (response.body.trim().isNotEmpty) {
         try {
           decoded = jsonDecode(response.body);
-        } catch (_) {
+        } catch (error, stack) {
+          logCaughtError('gateway request', error, stack);
           decoded = response.body;
         }
       }
@@ -259,7 +286,8 @@ class GatewayRequest {
     try {
       final timeout = remaining();
       directData = await direct().timeout(timeout);
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('gateway request', error, stack);
       if (!repeatable) {
         throw StateError(
           'Could not confirm the result. Refresh before trying again.',

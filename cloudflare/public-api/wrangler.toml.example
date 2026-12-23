@@ -1,8 +1,30 @@
+# Q3-35: shape of the real wrangler.toml (kept in sync 2026-12-21).
+# The committed wrangler.toml is the deploy source of truth; this
+# example exists only to document the bindings a fresh deploy needs.
 name = "football-public-api"
 main = "src/index.js"
-compatibility_date = "2026-10-01"
+compatibility_date = "2026-10-13"
+compatibility_flags = ["nodejs_compat"]
 
 [vars]
-SUPABASE_URL = "https://woggzixprvyjnfjzsglz.supabase.co"
+SUPABASE_URL = "https://<project-ref>.supabase.co"
+GITHUB_MIRROR_URL = "https://raw.githubusercontent.com/<owner>/<repo>/feed/public/matches.json"
+
+[[routes]]
+pattern = "<custom-domain>"
+custom_domain = true
+
+# Browser Run uses Workers Free quotas. Do not set
+# ENABLE_FREE_BROWSER_DETECT until confirming Workers Free plan.
+[browser]
+binding = "BROWSER"
+
+# One shared football metadata refresh, independent of Viewer visits.
+[triggers]
+crons = ["*/15 * * * *"]  # B3-07: match wrangler.toml; */10 burns KV puts
+
+[[kv_namespaces]]
+binding = "SOURCE_SNAPSHOTS"
+id = "<kv-namespace-id>"
 
 # Store SUPABASE_PUBLISHABLE_KEY and PLAYBACK_BACKEND_SECRET as Worker secrets.

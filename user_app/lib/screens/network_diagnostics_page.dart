@@ -8,9 +8,9 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../error_logging.dart';
 import '../playback_routes.dart';
 import '../app_update_service.dart';
-import '../backend_endpoint.dart';
 import '../network_endpoints.dart';
 import '../football_english.dart';
 import '../viewer_connectivity.dart';
@@ -52,7 +52,7 @@ class NetworkDiagnosticsPage extends StatefulWidget {
 }
 
 class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
-  static const _socoUrl = 'https://m.sutbongtv.com/match.html';
+  static const _socoUrl = socoDirectBase;
   // V1/V11: independent/Cloudflare first, Vercel last.
   List<String> get _publicApiUrls => [
     cloudflarePublicBase,
@@ -60,10 +60,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     cloudflarePublicBaseAlt,
     vercelBackupBase,
   ];
-  static const _mirrorUrl =
-      'https://raw.githubusercontent.com/'
-      'nyeinchanaung75299-eng/football-stream-app/'
-      'feed/public/matches.json';
+  static const _mirrorUrl = '$rawFeedBase/matches.json';
   Uri _mirrorMatchesUri() =>
       kIsWeb ? Uri.base.resolve('matches.json') : Uri.parse(_mirrorUrl);
 
@@ -73,12 +70,20 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
   // Vercel invocations or stream bandwidth. Generation cancels on dispose.
   int _generation = 0;
   int _activeGeneration = -1;
+  final Set<http.Client> _activeClients = {};
 
   @override
   void dispose() {
     _generation++;
+    // V2-33: closing clients cancels in-flight probes (incl. Vercel).
+    for (final client in _activeClients.toList()) {
+      client.close();
+    }
+    _activeClients.clear();
     super.dispose();
   }
+
+  bool get _cancelled => _activeGeneration != _generation;
 
   Future<void> _run() async {
     if (_running) return;
@@ -92,7 +97,12 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
       await Future.wait([_checkSupabase(), _checkSoco(), _checkStreams()])
           .timeout(const Duration(seconds: 25));
     } on TimeoutException {
-      if (mounted && generation == _generation) {
+      _generation++; // stop remaining probes after timeout
+      for (final client in _activeClients.toList()) {
+        client.close();
+      }
+      _activeClients.clear();
+      if (mounted) {
         _add(const _DiagResult(
           title: 'Connection check',
           detail: 'Checks timed out on this connection.',
@@ -100,9 +110,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
         ));
       }
     } finally {
-      if (mounted && generation == _generation) {
-        setState(() => _running = false);
-      }
+      if (mounted) setState(() => _running = false);
     }
   }
 
@@ -124,9 +132,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
         _DiagResult(
           title: 'Supabase',
           detail:
-              'Database connection OK • '
-              '${Uri.tryParse(selectedBackend ?? '')?.host ?? 'current backend'} • '
-              '${_ms(started)} ms',
+              'Database connection OK • ${_ms(started)} ms',
           status: _DiagStatus.ok,
         ),
       );
@@ -150,11 +156,13 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     }
   }
 
-  Future<List> _checkPublicApi() async {
+  Future<({List rows, String? base})> _checkPublicApi() async {
     Object? lastError;
     for (final base in _publicApiUrls) {
       final started = DateTime.now();
+      if (_cancelled) break;
       final client = http.Client();
+      _activeClients.add(client);
       try {
         final response = await client
             .get(
@@ -171,17 +179,17 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
             _DiagResult(
               title: base == vercelBackupBase ? 'Public API / Vercel' : 'Public API / Cloudflare',
               detail:
-                  'API connection OK • ${Uri.parse(base).host} • '
-                  'HTTP ${response.statusCode} • ${_ms(started)} ms',
+                  'API connection OK • HTTP ${response.statusCode} • ${_ms(started)} ms',
               status: _DiagStatus.ok,
             ),
           );
-          return rows;
+          return (rows: rows, base: base);
         }
         lastError = Exception('HTTP ${response.statusCode}');
       } catch (e) {
         lastError = e;
       } finally {
+        _activeClients.remove(client);
         client.close();
       }
     }
@@ -194,12 +202,13 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
         status: _DiagStatus.fail,
       ),
     );
-    return const [];
+    return (rows: const [], base: null);
   }
 
   Future<List> _checkMirror() async {
     final started = DateTime.now();
     final client = http.Client();
+    _activeClients.add(client);
     try {
       final response = await client
           .get(
@@ -248,14 +257,17 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
         ),
       );
     } finally {
+      _activeClients.remove(client);
       client.close();
     }
     return const [];
   }
 
   Future<void> _checkSoco() async {
+    if (_cancelled) return;
     final started = DateTime.now();
     final client = http.Client();
+    _activeClients.add(client);
     try {
       // V39: range request only; do not download the full HTML page, and
       // label it direct-only (the app normally uses its API route, so a
@@ -300,6 +312,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
         ),
       );
     } finally {
+      _activeClients.remove(client);
       client.close();
     }
   }
@@ -307,8 +320,12 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
   Future<void> _checkStreams() async {
     // A mirror can contain a retired match. Use the current API's ID and
     // only associate mirror links that belong to that exact match.
-    final feeds = await Future.wait([_checkPublicApi(), _checkMirror()]);
+    final publicApi = _checkPublicApi();
+    final mirror = _checkMirror();
+    final apiResult = await publicApi;
+    final mirrorRows = await mirror;
     if (!mounted) return;
+    final feeds = [apiResult.rows, mirrorRows];
     final matchId = diagnosticMatchId(feeds.first, feeds.last);
     final mirrorBackup = <Map<String, dynamic>>[];
     for (final row in feeds.last.whereType<Map>()) {
@@ -336,8 +353,19 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     }
 
     Object? lastError;
-    for (final base in _publicApiUrls) {
+    // V3-12: reuse the winning base; Vercel is probed at most once and
+    // only after every non-Vercel base has failed.
+    final winning = apiResult.base;
+    final streamBases = <String>[
+      if (winning != null) winning,
+      for (final base in _publicApiUrls)
+        if (base != winning && base != vercelBackupBase) base,
+      if (winning != vercelBackupBase) vercelBackupBase,
+    ];
+    for (final base in streamBases) {
+      if (_cancelled) return;
       final api = http.Client();
+      _activeClients.add(api);
       try {
         final response = await api
             .get(
@@ -372,8 +400,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
           _DiagResult(
             title: 'Protected stream API',
             detail:
-                'Protected playback URLs loaded • ${Uri.parse(base).host} • '
-                'HTTP ${response.statusCode}',
+                'Protected playback URLs loaded • HTTP ${response.statusCode}',
             status: _DiagStatus.ok,
           ),
         );
@@ -383,6 +410,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
       } catch (e) {
         lastError = e;
       } finally {
+        _activeClients.remove(api);
         api.close();
       }
     }
@@ -422,9 +450,11 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
     final label = sanitiseDiagnosticText(
       (sample['label'] ?? 'Line').toString(),
     );
-    final host = uri.host.isEmpty ? 'stream host' : uri.host;
+    const host = 'Stream host'; // V3-46: never show upstream hosts
+    if (_cancelled) return;
     final started = DateTime.now();
     final client = http.Client();
+    _activeClients.add(client);
 
     try {
       final request = http.Request('GET', uri)
@@ -449,7 +479,9 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
       // not video relaying or downloading.
       try {
         await response.stream.first.timeout(const Duration(seconds: 2));
-      } catch (_) {}
+      } catch (error, stack) {
+        logCaughtError('network diagnostics', error, stack);
+      }
 
       _add(
         _DiagResult(
@@ -483,6 +515,7 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
         ),
       );
     } finally {
+      _activeClients.remove(client);
       client.close();
     }
   }
@@ -523,10 +556,11 @@ class _NetworkDiagnosticsPageState extends State<NetworkDiagnosticsPage> {
       ...unknownNames.map((name) => '  $name'),
     ];
     await Clipboard.setData(ClipboardData(text: lines.join('\n')));
-    if (mounted)
+    if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(viewerText(context, 'Connection report copied.', 'ချိတ်ဆက်မှု အစီရင်ခံစာ ကူးပြီးပါပြီ။'))),
       );
+    }
   }
 
   static const _resultOrder = [

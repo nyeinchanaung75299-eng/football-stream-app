@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:football_admin/football_english.dart';
 import 'package:football_admin/screens/soco_import_page.dart';
 import 'package:football_admin/screens/live_links_page.dart';
 import 'package:football_admin/services/admin_web_source_cache.dart';
@@ -54,6 +55,27 @@ void main() {
   http.Response jsonResponse(Object? data) =>
       http.Response(jsonEncode(data), 200,
           headers: {'content-type': 'application/json'});
+
+  test('new unknown Chinese YYZB names auto-translate, curated names win', () {
+    expect(englishFootballName('斯莫尔'), 'Simoer');
+    expect(englishFootballName('迪拜祈祷'), 'Dubai Qidao');
+    expect(englishFootballName('茨普帕'), 'Chippa United');
+    expect(englishFootballName('黄安嘉莱'), 'Hoang Anh Gia Lai');
+    expect(englishFootballName('未知联赛', kind: 'league'), 'Weizhi League');
+    expect(englishFootballName('ရန်ကုန်'), 'ရန်ကုန်');
+  });
+
+  test('YYZB 2026-12-22 screenshot names display in English', () {
+    expect(englishFootballName('越南联', kind: 'league'),
+        'Vietnam V.League 1');
+    expect(englishFootballName('黄安嘉莱'), 'Hoang Anh Gia Lai');
+    expect(englishFootballName('河静红林'), 'Hong Linh Ha Tinh');
+    expect(englishFootballName('伊朗甲', kind: 'league'),
+        'Iran Azadegan League');
+    expect(englishFootballName('克尔曼'), 'Mes Kerman');
+    expect(englishFootballName('帕尔斯布什尔'),
+        'Pars Jonoubi Jam Bushehr');
+  });
 
   testWidgets(
       'legacy YYZB display changes without renaming unrelated manual lines',
@@ -219,12 +241,12 @@ void main() {
             expect(find.textContaining('YYZB Server 1 (Cantonese)'),
                 findsOneWidget);
           }
-          await tester.tap(find.text('ADD'));
+          await tester.tap(find.text('Add'));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 600));
           await tester.tap(find.text('Home vs Away'));
           await tester.pumpAndSettle();
-          expect(find.text('ADDED ✓'), findsOneWidget);
+          expect(find.text('Added ✓'), findsOneWidget);
           await tester.tap(find.text('Close').last);
           await tester.pumpAndSettle();
         }

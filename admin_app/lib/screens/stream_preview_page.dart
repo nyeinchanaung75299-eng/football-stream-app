@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
+import '../services/error_logging.dart';
 import '../widgets/admin_feedback.dart';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
@@ -19,7 +22,9 @@ class StreamPreviewPage extends StatefulWidget {
 }
 
 class _StreamPreviewPageState extends State<StreamPreviewPage> {
-  late final VideoPlayerController _player;
+  late VideoPlayerController _player;
+  Uri? _uri;
+  Map<String, String> _headers = const {};
   late Future<void> _ready;
   bool _valid = true;
 
@@ -44,6 +49,7 @@ class _StreamPreviewPageState extends State<StreamPreviewPage> {
         uri.userInfo.isEmpty &&
         headerOk(widget.stream.referer) &&
         headerOk(widget.stream.origin);
+    _uri = uri;
     final headers = <String, String>{
       if (widget.stream.referer.isNotEmpty) 'Referer': widget.stream.referer,
       if (widget.stream.origin.isNotEmpty) 'Origin': widget.stream.origin,
@@ -56,13 +62,18 @@ class _StreamPreviewPageState extends State<StreamPreviewPage> {
               'AppleWebKit/537.36 (KHTML, like Gecko) '
               'Chrome/120.0.0.0 Mobile Safari/537.36',
     };
-    _player = VideoPlayerController.networkUrl(
-      _valid ? uri! : Uri.parse('https://invalid.example/stream.m3u8'),
-      // Browsers prevent overriding Referer/Origin on video requests.
-      httpHeaders: kIsWeb ? const <String, String>{} : headers,
-    );
+    _headers = kIsWeb ? const <String, String>{} : headers;
+    _player = _newController();
     _ready = _initialize();
   }
+
+  VideoPlayerController _newController() => VideoPlayerController.networkUrl(
+        _valid && _uri != null
+            ? _uri!
+            : Uri.parse('https://invalid.example/stream.m3u8'),
+        // Browsers prevent overriding Referer/Origin on video requests.
+        httpHeaders: _headers,
+      );
 
   Future<void> _initialize() async {
     if (!_valid) throw const FormatException('Invalid stream URL.');
@@ -72,7 +83,13 @@ class _StreamPreviewPageState extends State<StreamPreviewPage> {
     if (mounted) setState(() {});
   }
 
-  void _retry() => setState(() => _ready = _initialize());
+  void _retry() {
+    // A2-27: a failed controller cannot reliably re-initialize.
+    final old = _player;
+    _player = _newController();
+    unawaited(old.dispose());
+    setState(() => _ready = _initialize());
+  }
 
   Future<void> _openSourcePage() async {
     final source = sourcePlayerPage(widget.stream.referer);
@@ -90,7 +107,8 @@ class _StreamPreviewPageState extends State<StreamPreviewPage> {
           const SnackBar(content: Text('Could not open source website.')),
         );
       }
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('stream preview page', error, stack);
       if (mounted) {
         (ScaffoldMessenger.of(context)..hideCurrentSnackBar()).showSnackBar(
           const SnackBar(content: Text('Could not open source website.')),
@@ -226,20 +244,15 @@ class _StreamPreviewPageState extends State<StreamPreviewPage> {
                   ),
                 ),
               ),
-              FilledButton.icon(
-                onPressed: _player.value.isInitialized ? () {
-                  setState(() {
-                    if (_player.value.isPlaying) {
-                      _player.pause();
-                    } else {
-                      _player.play();
-                    }
-                  });
-                } : null,
-                icon: Icon(_player.value.isPlaying
-                    ? Icons.pause
-                    : Icons.play_arrow),
-                label: const Text('Play / Pause'),
+              ValueListenableBuilder<VideoPlayerValue>(
+                valueListenable: _player,
+                builder: (context, value, _) => FilledButton.icon(
+                  onPressed: value.isInitialized
+                      ? () => value.isPlaying ? _player.pause() : _player.play()
+                      : null,
+                  icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow),
+                  label: const Text('Play / Pause'),
+                ),
               ),
               const SizedBox(height: 12),
               const Text(

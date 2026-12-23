@@ -18,8 +18,10 @@ export function parseFawaCatalog(html){
   if(!isFawaFootball(league))return;
   let page;try{page=new URL(href,'http://www.fawanews.sc/');}catch{return;}
   if(!['http:','https:'].includes(page.protocol)||page.username||page.password||!['fawanews.sc','www.fawanews.sc'].includes(page.hostname)||!page.pathname.endsWith('.html'))return;
-  const key=name.toLowerCase(),clock=fawaClock(playing);
-  const row=groups.get(key)||{source:'fawa',source_id:key,page_url:page.href,league,home_team:teams[0].trim(),away_team:teams[1].trim(),
+  const clock=fawaClock(playing);
+  // B2-29: same teams in another league/time are a different match.
+  const key=[name.toLowerCase(),league.toLowerCase(),clock??''].join('|');
+  const row=groups.get(key)||{source:'fawa',source_id:name.toLowerCase(),page_url:page.href,league,home_team:teams[0].trim(),away_team:teams[1].trim(),
    home_logo:null,away_logo:null,match_time:null,time_label:fawaMyanmarTimeLabel(playing,confirmed),source_time_label:clean(playing),source_timezone:confirmed?'GMT+1':'unverified',
    schedule_minutes:confirmed&&clock!==null?clock+330:null,sport:'football',schedule_date_verified:false,hot:false,anchors:[]};
   if(!row.anchors.some(a=>a.page_url===page.href))row.anchors.push({uid:href,nick_name:row.anchors.length?'CH '+(row.anchors.length+1):'Main',room_num:href,page_url:page.href,icon:null});

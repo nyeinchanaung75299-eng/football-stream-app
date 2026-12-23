@@ -1,8 +1,11 @@
+import '../services/error_logging.dart';
 import '../services/admin_identity.dart';
 import 'package:flutter/material.dart';
 
 import '../analytics_service.dart';
+import '../widgets/admin_chip_row.dart';
 import 'soco_import_page.dart';
+import 'source_sync_health_page.dart';
 import 'live_links_page.dart';
 import '../services/admin_web_source_cache.dart';
 import 'highlights_page.dart';
@@ -25,13 +28,26 @@ class StreamSourcePickerPage extends StatefulWidget {
 }
 
 class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
+  bool _opening = false; // A2-35: one pushed page at a time
+  Future<void> _push(Widget page, [String? name]) async {
+    if (_opening) return;
+    _opening = true;
+    try {
+      await Navigator.of(context).push<void>(MaterialPageRoute(
+          settings: name == null ? null : RouteSettings(name: name),
+          builder: (_) => page));
+    } finally {
+      _opening = false;
+      if (mounted) setState(() {});
+    }
+  }
   @override
   void initState() {
     super.initState();
     try {
       AdminWebSourceCache.bindUser(
           AdminIdentity.userId);
-    } catch (_) {}
+    } catch (error) { logCaughtError('source cache bind', error); }
   }
 
   static const _sources = <_SourceOption>[
@@ -43,24 +59,23 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
     _SourceOption('roxie', 'RoxieStreams', Icons.sports_soccer_rounded),
     _SourceOption('crichd', 'CricHD', Icons.sports_soccer_rounded),
     _SourceOption('highlights', 'Highlights', Icons.video_library_outlined),
+    _SourceOption('playz', 'Manual HLS', Icons.playlist_add_rounded),
   ];
 
   Future<void> _open(BuildContext context, _SourceOption source) async {
+    if (_opening) return;
     AdminWebSourceCache.rememberSource(source.id);
     AnalyticsService.capture(
       'admin source provider opened',
       properties: {'source': source.id, 'entry': 'source_picker'},
     );
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        settings: RouteSettings(name: '/admin/stream-sources/${source.id}'),
-        builder: (_) => source.id == 'highlights'
-            ? const HighlightsPage()
-            : SocoImportPage(
-                initialSource: source.id, onMutated: widget.onSourceMutated),
-      ),
+    await _push(
+      source.id == 'highlights'
+          ? const HighlightsPage()
+          : SocoImportPage(
+              initialSource: source.id, onMutated: widget.onSourceMutated),
+      '/admin/stream-sources/${source.id}',
     );
-    if (mounted) setState(() {});
     // Source previews do not change data. Successful imports explicitly
     // invalidate dependent guides via onSourceMutated on every platform.
   }
@@ -68,33 +83,38 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
   @override
   Widget build(BuildContext context) {
     final content = LayoutBuilder(builder: (context, constraints) {
-      final columns = constraints.maxWidth >= 360 &&
-              MediaQuery.textScalerOf(context).scale(16) < 24
-          ? 2
-          : 1;
+      final columns = constraints.maxWidth >= 560 ? 3 : 2;
       return CustomScrollView(
           key: const PageStorageKey('stream-source-picker'),
           slivers: [
             SliverPadding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
                 sliver: SliverToBoxAdapter(
-                    child: Wrap(
-                        alignment: WrapAlignment.spaceBetween,
-                        crossAxisAlignment: WrapCrossAlignment.center,
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                       Text('Stream Sources',
                           style: Theme.of(context)
                               .textTheme
-                              .headlineSmall
+                              .titleLarge
                               ?.copyWith(fontWeight: FontWeight.w900)),
-                      TextButton.icon(
-                          onPressed: () => Navigator.of(context).push<void>(
-                              MaterialPageRoute(
-                                  settings: const RouteSettings(
-                                      name: '/admin/stream-detector'),
-                                  builder: (_) => const StreamDetectorPage())),
-                          icon: const Icon(Icons.link_rounded),
-                          label: const Text('Player URL')),
+                      const SizedBox(height: 6),
+                      AdminChipRow(children: [
+                        ActionChip(
+                            avatar: const Icon(Icons.link_rounded, size: 18),
+                            label: const Text('Detect from web page'),
+                            onPressed: () => _push(const StreamDetectorPage(),
+                                '/admin/stream-detector')),
+                        // #25: one tap to OK/Partial/Down source badges.
+                        ActionChip(
+                            avatar: const Icon(
+                                Icons.monitor_heart_outlined,
+                                size: 18),
+                            label: const Text('Source status'),
+                            onPressed: () => _push(
+                                const SourceSyncHealthPage(),
+                                '/admin/source-status')),
+                      ]),
                     ]))),
             if (AdminWebSourceCache.recentSources.isNotEmpty ||
                 AdminWebSourceCache.recentMatchId != null)
@@ -102,26 +122,19 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                   sliver: SliverToBoxAdapter(
                       child: Wrap(spacing: 8, runSpacing: 8, children: [
-                    for (final id in AdminWebSourceCache.recentSources)
-                      for (final option in _sources.where((s) => s.id == id))
-                        ActionChip(
-                            label: Text('Recent • ${option.label}'),
-                            onPressed: () => _open(context, option)),
                     if (AdminWebSourceCache.recentMatchId != null)
                       ActionChip(
                           label: const Text('Last imported match'),
-                          onPressed: () => Navigator.of(context).push<void>(
-                              MaterialPageRoute(
-                                  builder: (_) => LiveLinksPage(
-                                      initialMatchId:
-                                          AdminWebSourceCache.recentMatchId)))),
+                          onPressed: () => _push(LiveLinksPage(
+                              initialMatchId:
+                                  AdminWebSourceCache.recentMatchId))),
                   ]))),
             SliverPadding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
                 sliver: SliverGrid(
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                         crossAxisCount: columns,
-                        mainAxisExtent: 120,
+                        mainAxisExtent: 64,
                         crossAxisSpacing: 10,
                         mainAxisSpacing: 10),
                     delegate: SliverChildBuilderDelegate((context, index) {
@@ -132,22 +145,32 @@ class _StreamSourcePickerPageState extends State<StreamSourcePickerPage> {
                           child: InkWell(
                               onTap: () => _open(context, source),
                               child: Padding(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Column(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  child: Row(
                                       mainAxisAlignment:
                                           MainAxisAlignment.center,
                                       children: [
                                         Icon(source.icon,
-                                            size: 30,
+                                            size: 22,
                                             color: Theme.of(context)
                                                 .colorScheme
                                                 .primary),
-                                        const SizedBox(height: 8),
-                                        Text(source.label,
-                                            maxLines: 2,
-                                            textAlign: TextAlign.center,
-                                            style: const TextStyle(
-                                                fontWeight: FontWeight.w800)),
+                                        const SizedBox(width: 8),
+                                        Flexible(child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(AdminWebSourceCache.recentSources.contains(source.id) ? '${source.label} · Recent' : source.label,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                textAlign: TextAlign.center,
+                                                style: const TextStyle(
+                                                    fontSize: 15, fontWeight: FontWeight.w800)),
+                                            if (source.id == 'tflix')
+                                              const Text('HLS (m3u8) only',
+                                                  maxLines: 1,
+                                                  style: TextStyle(fontSize: 11)),
+                                          ],
+                                        )),
                                       ]))));
                     }, childCount: _sources.length))),
           ]);

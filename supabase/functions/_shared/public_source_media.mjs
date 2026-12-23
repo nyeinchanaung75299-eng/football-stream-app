@@ -1,14 +1,14 @@
 import { readLimitedText } from './limited_body.mjs';
 // Bounded reads of public provider pages. No cookies, credentials, page JS or
 // authentication challenges are executed by this discovery code.
-export function publicSourceUrl(value, base) {
+export function publicSourceUrlStrict(value, base) { // B3-39 strict policy: string, no port/IP
   if (typeof value !== 'string' || !value.trim() || value.length > 4096) return null;
   try {
     const url = new URL(value.replace(/&amp;/gi, '&'), base);
     const host = url.hostname.toLowerCase().replace(/\.$/, '');
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port ||
         !host.includes('.') || host.includes(':') || /^[\d.]+$/.test(host) ||
-        /(?:^|\.)(?:localhost|local|internal|invalid|test|onion)$/.test(host)) return null;
+        /(?:^|\.)(?:localhost|local|internal|invalid|test|onion|example|lan|home|corp|alt|arpa)$/.test(host)) return null;
     url.hostname = host; url.hash = '';
     return url.toString();
   } catch (_) { return null; }
@@ -18,7 +18,7 @@ export async function readPublicSource(value, {fetcher = fetch, timeoutMs = 5000
   kind = 'html', allowedHosts = null, referer = null} = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(50, timeoutMs));
-  let url = publicSourceUrl(value);
+  let url = publicSourceUrlStrict(value);
   const allowed = candidate => !allowedHosts || allowedHosts.some(host =>
     candidate.hostname === host || candidate.hostname.endsWith('.' + host));
   try {
@@ -27,15 +27,15 @@ export async function readPublicSource(value, {fetcher = fetch, timeoutMs = 5000
       const response = await fetcher(url, {redirect: 'manual', signal: controller.signal,
         headers: {Accept: kind === 'json' ? 'application/json' : kind === 'text' ? 'text/plain' : 'text/html',
           'Cache-Control': 'no-cache',
-          ...(referer && publicSourceUrl(referer) ? {Referer:publicSourceUrl(referer)} : {})}});
+          ...(referer && publicSourceUrlStrict(referer) ? {Referer:publicSourceUrlStrict(referer)} : {})}});
       if (response.status >= 300 && response.status < 400) {
         const next = response.headers?.get?.('location');
         await response.body?.cancel?.().catch(() => {});
-        url = next ? publicSourceUrl(next, url) : null;
+        url = next ? publicSourceUrlStrict(next, url) : null;
         continue;
       }
       if (!response.ok) throw Error('Source page HTTP ' + response.status);
-      const finalUrl = publicSourceUrl(response.url || url);
+      const finalUrl = publicSourceUrlStrict(response.url || url);
       if (!finalUrl || !allowed(new URL(finalUrl))) throw Error('Source redirected outside configured provider');
       const type = response.headers?.get?.('content-type') || '';
       const mediaType = publicMediaMime(type);
@@ -57,7 +57,7 @@ export async function readPublicSource(value, {fetcher = fetch, timeoutMs = 5000
 // A player may preload a sponsor/preroll MP4 while the match is unavailable.
 // Public and reachable does not make that asset a programme stream.
 function programmeMediaUrl(value) {
-  const url=publicSourceUrl(value);
+  const url=publicSourceUrlStrict(value);
   if (!url) return null;
   const target=new URL(url);
   if (/(?:^|\.)(?:ads?|doubleclick|googlesyndication)(?:\.|$)/i.test(target.hostname) ||
@@ -74,7 +74,7 @@ export function publishedMediaUrls(html, page) {
     /["'](?:file|src|hls|dash|manifest|playlist|source|video)["']\s*:\s*["']([^"'<>\s]+\.(?:m3u8|mpd|mp4)(?:\?[^"'<>\s]*)?)["']/gi,
   ];
   for (const pattern of patterns) for (const hit of clean.matchAll(pattern)) {
-    const url = publicSourceUrl(hit[1] || hit[0], page);
+    const url = publicSourceUrlStrict(hit[1] || hit[0], page);
     if (url && programmeMediaUrl(url) && /\.(?:m3u8|mpd|mp4)$/i.test(new URL(url).pathname)) found.add(url);
   }
   // AlbaPlayer publishes a plain base64-encoded CSV of source URLs. This is
@@ -85,7 +85,7 @@ export function publishedMediaUrls(html, page) {
     if(!encoded || encoded.length>16000 || !/^[a-z0-9+/=_-]+$/i.test(encoded))continue;
     try {
       for(const value of atob(encoded.replace(/-/g,'+').replace(/_/g,'/')).split(',')) {
-        const url=publicSourceUrl(value.trim(),page);
+        const url=publicSourceUrlStrict(value.trim(),page);
         if(url && programmeMediaUrl(url) && /\.(?:m3u8|mpd|mp4)$/i.test(new URL(url).pathname))found.add(url);
       }
     }catch{/* Malformed public source data is ignored. */}
@@ -111,7 +111,7 @@ function attribute(markup,name) {
 export function publishedPlayerPages(html,page) {
   const found=new Map();
   const add=(raw,kind='page')=>{
-    const url=publicSourceUrl(raw,page);
+    const url=publicSourceUrlStrict(raw,page);
     if (url && !/youtube|discord|facebook|twitter|telegram|google|doubleclick|(?:^|\.)ads\./i.test(new URL(url).hostname)) {
       if(!found.has(url))found.set(url,{url,kind});
     }
@@ -140,7 +140,7 @@ export function publishedPlayerPages(html,page) {
   }
   // Prioritise the current player's script before trying alternative servers.
   for(const hit of html.matchAll(/<script\b([^>]*)>/gi)) {
-    const url=publicSourceUrl(attribute(hit[1],'src'),page);
+    const url=publicSourceUrlStrict(attribute(hit[1],'src'),page);
     if(!url)continue;
     const explicitBootstrap=attribute(hit[1],'data-play')!==null || attribute(hit[1],'data-player')!==null;
     if(explicitBootstrap || (new URL(url).origin===new URL(page).origin &&
@@ -187,3 +187,6 @@ export async function discoverPublicMedia(page,{fetcher=fetch,firstHtml=null,
   }
   return {lines:[...lines.values()],pagesChecked:seen.size,failures};
 }
+
+// Back-compat alias; new code should name the policy explicitly.
+export const publicSourceUrl = publicSourceUrlStrict;

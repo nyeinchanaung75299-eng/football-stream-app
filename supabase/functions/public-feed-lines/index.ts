@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { createClient } from "jsr:@supabase/supabase-js@2";
+import { createClient } from "jsr:@supabase/supabase-js@2.49.1";
 import { sameSecret, secretAttemptAllowed, noteSecretFailure } from "../_shared/secret_compare.mjs";
+import { verifyFeedSyncOidc } from "../_shared/github_oidc.mjs";
 
 // In-isolate cache + soft limit: the scheduled feed sync runs every few
 // minutes, so repeat calls must not re-query the database or re-publish
@@ -15,7 +16,7 @@ function allowFeed(req: Request): boolean {
   const now = Date.now();
   if (feedLimits.size > 4096) {
     for (const [key, value] of feedLimits) if (value.until <= now) feedLimits.delete(key);
-    while (feedLimits.size > 4096) feedLimits.delete(feedLimits.keys().next().value);
+    if (feedLimits.size >= 8192 && !feedLimits.has(ip)) return false; // shed, never evict unexpired
   }
   const entry = feedLimits.get(ip);
   if (!entry || entry.until <= now) {
@@ -54,15 +55,20 @@ Deno.serve(async (req) => {
       return json({ error: "Method not allowed." }, 405);
     }
 
-    // When FEED_SYNC_SECRET is configured (function secret + the sync
-    // workflow secret), only the scheduled publisher may call this.
+    // Only the scheduled publisher may call this. Primary auth is the
+    // workflow's GitHub OIDC token (no shared secret to pair); a paired
+    // FEED_SYNC_SECRET remains accepted when configured. Fail closed
+    // when neither proof is presented (B3-02).
     const feedSecret = Deno.env.get("FEED_SYNC_SECRET");
-    if (feedSecret) {
-      if (!secretAttemptAllowed("public-feed-lines", req) ||
-          !(await sameSecret(req.headers.get("x-feed-sync-secret"), feedSecret))) {
-        noteSecretFailure("public-feed-lines", req);
-        return json({ error: "Unauthorized." }, 401);
-      }
+    if (!secretAttemptAllowed("public-feed-lines", req)) {
+      return json({ error: "Unauthorized." }, 401);
+    }
+    const oidcOk = await verifyFeedSyncOidc(req.headers.get("x-feed-sync-oidc"));
+    const secretOk = !!feedSecret &&
+      await sameSecret(req.headers.get("x-feed-sync-secret"), feedSecret);
+    if (!oidcOk && !secretOk) {
+      noteSecretFailure("public-feed-lines", req);
+      return json({ error: "Unauthorized." }, 401);
     }
     if (!allowFeed(req)) return json({ error: "Too many requests." }, 429);
     if (cachedFeed && Date.now() - cachedFeed.at < 60000) {
@@ -87,11 +93,29 @@ Deno.serve(async (req) => {
     const matches: MatchRow[] = [];
     let matchesTruncated = false;
     for (let offset = 0; ; offset += 500) {
-      if (offset >= 2000) { matchesTruncated = true; break; }
+      if (offset >= 2000) {
+        // B-38 exact-boundary probe.
+        const { data: extra, error: extraError } = await admin
+          .from("matches").select("id")
+          .eq("is_active", true).eq("is_featured", true)
+          .eq("publish_state", "published").is("deleted_at", null)
+          .or("is_live.eq.true,and(kickoff_at.gte." +
+            new Date(Date.now() - 12 * 3600000).toISOString() + ",kickoff_at.lte." +
+            new Date(Date.now() + 7 * 86400000).toISOString() + ")")
+          .order("kickoff_at", { ascending: true }).order("id", { ascending: true })
+          .range(2000, 2000);
+        if (extraError) throw extraError;
+        matchesTruncated = (extra ?? []).length > 0;
+        break;
+      }
       const { data: page, error: pageError } = await admin
         .from("matches").select("id")
         .eq("is_active", true).eq("is_featured", true)
         .eq("publish_state", "published").is("deleted_at", null)
+        // B3-27 kickoff window (live rows always stay)
+        .or("is_live.eq.true,and(kickoff_at.gte." +
+          new Date(Date.now() - 12 * 3600000).toISOString() + ",kickoff_at.lte." +
+          new Date(Date.now() + 7 * 86400000).toISOString() + ")")
         .order("kickoff_at", { ascending: true }).order("id", { ascending: true })
         .range(offset, offset + 499);
       if (pageError) throw pageError;
@@ -110,22 +134,40 @@ Deno.serve(async (req) => {
 
     const streams: StreamRow[] = [];
     let streamsTruncated = false;
-    for (let offset = 0; ; offset += 1000) {
-      if (offset >= 5000) { streamsTruncated = true; break; }
-      const { data: page, error: pageError } = await admin
-        .from("stream_links")
-        .select("id,match_id,label,resolution,stream_type,stream_url,referer,origin,use_webview,is_active,priority,available_from,expires_at,health_status,key_id,key_data")
-        .in("match_id", matchIds).eq("is_active", true).eq("use_webview", false)
-        .order("priority", { ascending: true }).order("id", { ascending: true })
-        .range(offset, offset + 999);
-      if (pageError) throw pageError;
-      streams.push(...((page ?? []) as StreamRow[]));
-      if ((page ?? []).length < 1000) break;
-    }
-
+    // B3-27: chunked IN lists in parallel; order by match then priority
+    // so truncation cannot drop every line of some matches.
+    const chunks: string[][] = [];
+    for (let i = 0; i < matchIds.length; i += 200) chunks.push(matchIds.slice(i, i + 200));
+    const settled = await Promise.all(chunks.map(async (chunk) => {
+      const rows: StreamRow[] = [];
+      for (let offset = 0; ; offset += 1000) {
+        if (offset >= 5000) {
+          const { data: extra, error: extraError } = await admin
+            .from("stream_links").select("id")
+            .in("match_id", chunk).eq("is_active", true).eq("use_webview", false)
+            .order("match_id", { ascending: true })
+            .order("priority", { ascending: true }).order("id", { ascending: true })
+            .range(5000, 5000);
+          if (extraError) throw extraError;
+          if ((extra ?? []).length) streamsTruncated = true;
+          break;
+        }
+        const { data: page, error: pageError } = await admin
+          .from("stream_links")
+          .select("id,match_id,label,resolution,stream_type,stream_url,referer,origin,use_webview,is_active,priority,available_from,expires_at,health_status,key_id,key_data")
+          .in("match_id", chunk).eq("is_active", true).eq("use_webview", false)
+          .order("match_id", { ascending: true })
+          .order("priority", { ascending: true }).order("id", { ascending: true })
+          .range(offset, offset + 999);
+        if (pageError) throw pageError;
+        rows.push(...((page ?? []) as StreamRow[]));
+        if ((page ?? []).length < 1000) break;
+      }
+      return rows;
+    }));
     const now = Date.now();
-    const lines = streams
-      .filter((row) => {
+    // B2-13: validity first, then 20-per-match cap.
+    const validStreams = settled.flat().filter((row) => {
         if (!row.stream_url?.trim()) return false;
 
         const availableFrom = Date.parse(row.available_from ?? "");
@@ -135,8 +177,15 @@ Deno.serve(async (req) => {
         if (Number.isFinite(expiresAt) && now >= expiresAt) return false;
 
         return true;
-      })
-      .map((row) => {
+      });
+    const perMatch = new Map<string, number>();
+    for (const row of validStreams) {
+      const count = perMatch.get(row.match_id) || 0;
+      if (count >= 20) { streamsTruncated = true; continue; }
+      perMatch.set(row.match_id, count + 1);
+      streams.push(row);
+    }
+    const lines = streams.map((row) => {
         const protectedLine =
           Boolean(row.key_id?.trim()) || Boolean(row.key_data?.trim());
 
@@ -209,7 +258,8 @@ function normalizeType(type: string | null, url: string | null) {
   const declared = (type ?? "auto").trim().toLowerCase();
   if (declared === "m3u8") return "hls";
   if (declared === "mpd") return "dash";
-  if (declared !== "auto") return declared;
+  // B-38: type allowlist, never passthrough.
+  if (["hls", "dash", "mp4", "flv"].includes(declared)) return declared;
 
   const lower = (url ?? "").toLowerCase();
   if (lower.includes(".m3u8")) return "hls";

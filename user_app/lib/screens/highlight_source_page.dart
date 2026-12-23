@@ -3,13 +3,18 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../error_logging.dart';
 import '../playback_routes.dart';
 import '../analytics_service.dart';
 import '../highlight_source_service.dart';
 import '../native_player.dart';
 import '../viewer_navigation.dart';
 import '../viewer_language.dart';
+import '../viewer_helpers.dart';
+import '../viewer_preferences.dart';
 import '../widgets/premium_bottom_nav.dart';
+import '../widgets/hd_metered_guard.dart';
+import '../viewer_connectivity.dart';
 import '../widgets/premium_match_card.dart';
 import '../widgets/source_match_filters.dart';
 import 'channels_page.dart';
@@ -54,12 +59,32 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
   int _autoRetriesUsed = 0;
   int _offset = 0, _epoch = 0;
   String? _error;
+  DateTime? _lastLoadedAt;
+  bool? _pendingRetryMore; // V-8 retry that fired while inactive
   @override
   void initState() {
     super.initState();
     _scroll.addListener(_nearEnd);
     unawaited(_restoreLastGood());
     _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant HighlightsSourcePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // V-8: returning to the tab runs a pending retry / stale refresh.
+    if (widget.active && !oldWidget.active) {
+      final pending = _pendingRetryMore;
+      _pendingRetryMore = null;
+      if (pending != null) {
+        unawaited(_load(more: pending));
+      } else if (_error != null ||
+          _lastLoadedAt == null ||
+          DateTime.now().difference(_lastLoadedAt!) >
+              const Duration(minutes: 5)) {
+        unawaited(_load());
+      }
+    }
   }
 
   @override
@@ -116,8 +141,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
       if (saved == null ||
           saved.toUtc().isAfter(DateTime.now().toUtc()) ||
           DateTime.now().toUtc().difference(saved.toUtc()) >
-              const Duration(hours: 12) ||
-          saved.toUtc().isAfter(DateTime.now().toUtc())) {
+              const Duration(hours: 12)) {
         return;
       }
       final rows = (decoded['rows'] as List)
@@ -128,9 +152,13 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
       if (!mounted || _items.isNotEmpty || rows.isEmpty) return;
       setState(() {
         _items.addAll(rows);
-        _offset = rows.length;
+        // V2-18: restored rows are display-only; server pagination
+        // still starts at offset 0 so no page is skipped.
+        _offset = 0;
       });
-    } catch (_) {}
+    } catch (error, stack) {
+      logCaughtError('highlight source', error, stack);
+    }
   }
 
   String? _lastSavedEncoded;
@@ -144,20 +172,39 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
           .map(_metadataOnly)
           .toList();
       final contentKey = jsonEncode(capped);
-      if (contentKey == _lastSavedEncoded ||
-          contentKey.length > 512 * 1024) {
+      if (contentKey.length > 512 * 1024) return;
+      final prefs = await SharedPreferences.getInstance();
+      if (contentKey == _lastSavedEncoded) {
+        // V-26: refresh saved_at (throttled) for unchanged content.
+        final raw = prefs.getString(_cacheKey);
+        final decoded = raw == null ? null : jsonDecode(raw);
+        final saved = decoded is Map
+            ? DateTime.tryParse(decoded['saved_at']?.toString() ?? '')
+            : null;
+        if (saved == null ||
+            DateTime.now().toUtc().difference(saved.toUtc()) >
+                const Duration(hours: 1)) {
+          await prefs.setString(
+            _cacheKey,
+            jsonEncode({
+              'saved_at': DateTime.now().toUtc().toIso8601String(),
+              'rows': capped,
+            }),
+          );
+        }
         return;
       }
-      _lastSavedEncoded = contentKey;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
+      final written = await prefs.setString(
         _cacheKey,
         jsonEncode({
           'saved_at': DateTime.now().toUtc().toIso8601String(),
           'rows': capped,
         }),
       );
-    } catch (_) {}
+      if (written) _lastSavedEncoded = contentKey;
+    } catch (error, stack) {
+      logCaughtError('highlight source', error, stack);
+    }
   }
 
   void _scheduleAutoRetry({required bool more}) {
@@ -166,11 +213,21 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
     final delay = delays[_autoRetriesUsed++];
     _retryTimer?.cancel();
     _retryTimer = Timer(delay, () {
-      if (mounted && widget.active) _load(more: more);
+      if (!mounted) return;
+      if (widget.active) {
+        _load(more: more);
+      } else {
+        _pendingRetryMore = more; // V-8: run on tab return
+      }
     });
   }
 
-  Future<void> _load({bool more = false}) async {
+  Future<void> _load({bool more = false, bool manual = false}) async {
+    if (manual) {
+      // V3-29: manual load cancels auto-retry and resets its budget.
+      _retryTimer?.cancel();
+      _autoRetriesUsed = 0;
+    }
     if (_loading) {
       // V26: a filter change mid-load is queued, not lost; bumping the
       // epoch discards the stale in-flight result.
@@ -192,6 +249,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
           query: loadQuery, league: loadLeague, todayOnly: loadToday);
       final rows = page.rows;
       if (!mounted || epoch != _epoch) return;
+      _lastLoadedAt = DateTime.now();
       _autoRetriesUsed = 0;
       _retryTimer?.cancel();
       if (!more && _query.isEmpty && _league == null && !_todayOnly) {
@@ -202,20 +260,39 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
         _appliedQuery = loadQuery;
         _appliedLeague = loadLeague;
         _appliedTodayOnly = loadToday;
+        if (!more && loadQuery.isEmpty && loadLeague == null && !loadToday) {
+          _knownLeagues.clear(); // V3-29: no unbounded accumulation
+        }
         _knownLeagues.addAll(
             rows.map((row) => (row['league'] ?? 'Highlights').toString()));
+        String rowKey(Map<String, dynamic> row) {
+          final id = row['id']?.toString().trim() ?? '';
+          // V2-19: null-id rows get a stable fallback key, not 'null'.
+          return id.isNotEmpty && id != 'null'
+              ? id
+              : 'noid:${row['title']}|${row['kickoff_at']}|${row['home_team']}';
+        }
+        final before = _items.length;
         final map = <String, Map<String, dynamic>>{
           if (more)
-            for (final row in _items) row['id'].toString(): row,
-          for (final row in rows) row['id'].toString(): row,
+            for (final row in _items) rowKey(row): row,
+          for (final row in rows) rowKey(row): row,
         };
         _items
           ..clear()
           ..addAll(map.values);
         _offset = offset + rows.length;
         _hasMore = rows.length == PublicHighlightsService.pageSize;
+        // V-24: a full page of duplicates (new item pushed list down)
+        // advances to the next page instead of stalling pagination.
+        if (more && _hasMore && _items.length == before) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && widget.active && !_loading) _load(more: true);
+          });
+        }
       });
-    } catch (_) {
+    } catch (error, stack) {
+      logCaughtError('highlight_source_page', error, stack);
       if (mounted && epoch == _epoch) {
         setState(() {
           _retryMore = more;
@@ -252,37 +329,25 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
   }
 
   Future<List<Map>> _refetchLines(Map<String, dynamic> row) async {
-    final query =
-        (row['home_team'] ?? row['title'] ?? '').toString().trim();
-    final candidates = <Map<String, dynamic>>[];
+    // V3-28: by-id fetch finds highlights beyond the first search page.
     try {
-      if (query.isNotEmpty) {
-        candidates.addAll(
-            (await widget.service.search(0, query: query)).rows);
+      final found = await widget.service.byId(
+        row['id']?.toString() ?? '',
+        query: (row['home_team'] ?? row['title'] ?? '').toString().trim(),
+      );
+      if (found != null) {
+        row['lines'] = found['lines'];
+        return (found['lines'] as List? ?? []).whereType<Map>().toList();
       }
     } catch (error) {
-      debugPrint('[highlights] line refetch search failed: $error');
-    }
-    if (candidates.isEmpty) {
-      try {
-        candidates.addAll(await widget.service.list(0));
-      } catch (error) {
-        debugPrint('[highlights] line refetch list failed: $error');
-      }
-    }
-    for (final candidate in candidates) {
-      if (candidate['id']?.toString() == row['id']?.toString()) {
-        row['lines'] = candidate['lines'];
-        return (candidate['lines'] as List? ?? [])
-            .whereType<Map>()
-            .toList();
-      }
+      debugPrint('[highlights] line refetch failed: $error');
     }
     return const [];
   }
 
   Future<void> _play(Map<String, dynamic> row) async {
-    if (_openingId != null) return;
+    final rowId = row['id']?.toString() ?? 'opening';
+    if (_openingId == rowId) return; // V-24: per-card, not all cards
     final watchTappedAtMs = DateTime.now().millisecondsSinceEpoch;
     setState(() => _openingId = row['id']?.toString() ?? 'opening');
     try {
@@ -309,8 +374,18 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
               'clearkeyLicenseUrl':
                   (line['clearkey_license_url'] ?? '').toString(),
               'viewerTab': 'hl',
+              'resolution': (line['resolution'] ?? '').toString(),
+              'healthStatus': (line['health_status'] ?? 'unknown').toString(),
             },
       ], preferResponseRoute: true);
+      // V-24: rank before Recommended/auto-best (data-saver aware).
+      final ranked = rankLines(playerLines,
+          preferLowData: ViewerPreferences.instance.dataSaver ||
+              (ViewerPreferences.instance.wifiOnlyHd &&
+                  viewerConnectivityCached().metered));
+      playerLines
+        ..clear()
+        ..addAll(ranked);
       unawaited(
         AnalyticsService.capture(
           'viewer lines resolved',
@@ -324,7 +399,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
       );
       NativePlayer.prewarm(sources: playerLines);
       int? selected = 0;
-      if (playerLines.length > 1)
+      if (playerLines.length > 1 && !ViewerPreferences.instance.autoBestLine) {
         selected = await showModalBottomSheet<int>(
           context: context,
           showDragHandle: true,
@@ -350,8 +425,48 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
             ],
           ),
         );
+      }
       if (!mounted || selected == null) return;
+      // F1#32 resume from the saved position when the user agrees.
+      var startPositionSeconds = 0;
+      final savedPosition = ViewerPreferences
+          .instance.highlightPositions[row['id']?.toString()];
+      if (savedPosition != null && savedPosition > 10 && mounted) {
+        final resume = await showDialog<bool>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+            title: Text(viewerText(dialog, 'Resume highlight?',
+                'အနှစ်ချုပ် ဆက်ကြည့်မလား။')),
+            content: Text(viewerText(
+                dialog,
+                'Continue from ${savedPosition ~/ 60}:${(savedPosition % 60).toString().padLeft(2, '0')}?',
+                '${savedPosition ~/ 60}:${(savedPosition % 60).toString().padLeft(2, '0')} မှ ဆက်ကြည့်မလား။')),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(dialog, false),
+                  child: Text(viewerText(dialog, 'Start over', 'အစမှ'))),
+              FilledButton(
+                  onPressed: () => Navigator.pop(dialog, true),
+                  child: Text(viewerText(dialog, 'Resume', 'ဆက်ကြည့်မယ်'))),
+            ],
+          ),
+        );
+        if (resume == true) {
+          startPositionSeconds = savedPosition;
+        } else {
+          // V-24: start-over clears the saved resume position.
+          unawaited(ViewerPreferences.instance
+              .clearHighlightPosition(row['id']?.toString() ?? ''));
+        }
+      }
+      if (!mounted) return;
+      if (!await confirmHdOnMetered(context,
+              resolution: playerLines[selected]['resolution'] ?? playerLines[selected]['label']) ||
+          !mounted) {
+        return;
+      }
       await NativePlayer.open(
+        startPositionSeconds: startPositionSeconds,
         context: context,
         title: row['title']?.toString(),
         selectedIndex: selected,
@@ -359,15 +474,17 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
         watchTappedAtMs: watchTappedAtMs,
         sources: playerLines,
       );
-    } catch (_) {
-      if (mounted)
+    } catch (error, stack) {
+      logCaughtError('highlight_source_page', error, stack);
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'This highlight could not be opened. Refresh and retry.',
-            ),
+          SnackBar(
+            content: Text(viewerText(context,
+                'This highlight could not be opened. Refresh and retry.',
+                'ဒီအနှစ်ချုပ် ဖွင့်မရပါ။ ပြန်စမ်းပါ။')),
           ),
         );
+      }
     } finally {
       if (mounted) setState(() => _openingId = null);
     }
@@ -386,7 +503,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
   void _navigate(int index) {
     if(index!=7 && widget.onTabSelected!=null){widget.onTabSelected!(index);return;}
     if (index == 7) {
-      _load();
+      _load(manual: true);
       return;
     }
     if (index == 0) {
@@ -444,7 +561,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
             leagues: leagues,
             league: _league,
             visibleCount: visible.length,
-            onRefresh: () => _load(),
+            onRefresh: () => _load(manual: true),
             onQueryChanged: (value) {
               setState(() => _query = value);
               _scheduleFilterReload();
@@ -484,7 +601,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
                       'Highlights could not load.',
                       'အနှစ်ချုပ်များ ဖွင့်မရပါ။'))),
                   TextButton(
-                    onPressed: () => _load(more: _retryMore),
+                    onPressed: () => _load(more: _retryMore, manual: true),
                     child: Text(viewerText(context, 'Retry', 'ပြန်စမ်းမယ်')),
                   ),
                 ],
@@ -492,7 +609,7 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
             ),
           Expanded(
             child: RefreshIndicator(
-              onRefresh: () => _load(),
+              onRefresh: () => _load(manual: true),
               child: ListView.builder(
                 controller: _scroll,
                 physics: const AlwaysScrollableScrollPhysics(),
@@ -500,9 +617,10 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
                 itemCount: (visible.isEmpty ? 1 : visible.length) +
                     (_hasMore && _error == null ? 1 : 0),
                 itemBuilder: (context, index) {
-                  if (_items.isEmpty && _error != null)
+                  if (_items.isEmpty && _error != null) {
                     return const SizedBox.shrink();
-                  if (visible.isEmpty && index == 0)
+                  }
+                  if (visible.isEmpty && index == 0) {
                     return Padding(
                       padding: const EdgeInsets.all(24),
                       child: Semantics(
@@ -531,13 +649,16 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
                         ),
                       ),
                     );
-                  if (index >= visible.length)
+                  }
+                  if (index >= visible.length) {
                     return TextButton(
                       onPressed: _loading ? null : () => _load(more: true),
-                      child: Text(
-                        _loading ? 'Loading more…' : 'Load more highlights',
-                      ),
+                      child: Text(_loading
+                          ? viewerText(context, 'Loading more…', 'ဆက်ဖွင့်နေသည်…')
+                          : viewerText(context, 'Load more highlights',
+                              'အနှစ်ချုပ် ထပ်ပြမယ်')),
                     );
+                  }
                   final row = visible[index];
                   final score =
                       row['home_score'] == null || row['away_score'] == null
@@ -559,7 +680,8 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
                       isLive: false,
                       // Restored metadata rows (no lines key) refetch on
                       // tap (V7); authoritative empty lines stay not-ready.
-                      canWatch: _openingId == null &&
+                      canWatch: _openingId !=
+                              (row['id']?.toString() ?? 'opening') &&
                           ((row['lines'] as List? ?? const []).isNotEmpty ||
                               !row.containsKey('lines')),
                       actionLabel: _openingId ==
@@ -570,8 +692,20 @@ class _HighlightsSourcePageState extends State<HighlightsSourcePage> {
                               ? 'HIGHLIGHTS NOT READY'
                               : 'WATCH HIGHLIGHTS',
                       metaLabel: [
-                        if (score != null) score,
-                        if (row['is_finished'] == true) 'FT',
+                        // F2#49 spoiler-free hides the result.
+                        if (score != null &&
+                            !ViewerPreferences.instance.spoilerFree)
+                          score,
+                        if (row['is_finished'] == true &&
+                            !ViewerPreferences.instance.spoilerFree)
+                          'FT',
+                        // F2#50 duration/quality before opening.
+                        if (durationLabel(row) != null) durationLabel(row)!,
+                        if (ViewerPreferences.instance
+                                .highlightPositions[row['id']?.toString()] !=
+                            null)
+                          viewerText(context, 'Resume available',
+                              'ဆက်ကြည့်နိုင်သည်'),
                       ].join(' • '),
                       timeLabel: date == null ? 'HIGHLIGHTS' : null,
                       onWatch: () => _play(row),

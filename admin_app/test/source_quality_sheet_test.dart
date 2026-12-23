@@ -62,24 +62,24 @@ void main() {
                 onOpenMatch: (_) {}))));
     await tester.tap(find.text('Select all'));
     await tester.pump();
-    await tester.ensureVisible(find.text('ADD SELECTED (2)'));
-    await tester.tap(find.text('ADD SELECTED (2)'));
+    await tester.ensureVisible(find.text('Add selected (2)'));
+    await tester.tap(find.text('Add selected (2)'));
     await tester.pump();
     expect(
         tester
             .widget<FilledButton>(
-                find.widgetWithText(FilledButton, 'ADD SELECTED (2)'))
+                find.widgetWithText(FilledButton, 'Add selected (2)'))
             .onPressed,
         isNull);
     expect(calls, 1);
     gate.completeError(StateError('offline'));
     await tester.pumpAndSettle();
-    expect(find.text('ADD SELECTED (2)'), findsOneWidget);
-    await tester.tap(find.text('ADD SELECTED (2)'));
+    expect(find.text('Add selected (2)'), findsOneWidget);
+    await tester.tap(find.text('Add selected (2)'));
     await tester.pumpAndSettle();
     expect(calls, 2);
     expect(find.text('Select Stream Quality'), findsOneWidget);
-    expect(find.text('ADDED ✓'), findsNWidgets(2));
+    expect(find.text('Added ✓'), findsNWidgets(2));
     expect(find.text('Open match in Controls'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
