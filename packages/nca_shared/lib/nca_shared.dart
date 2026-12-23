@@ -6,3 +6,4 @@ export 'theme_controller.dart';
 export 'theme_mode_button.dart';
 export 'vpn_route.dart';
 export 'network_endpoints.dart';
+export 'football_chinese_fallback.dart';
