@@ -15,6 +15,16 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Admin 2.5.69
+
+- Fix Live 2 MPD import matching club name variants: Live "Hull vs
+  Liverpool FC" now matches the Live 2 "Hull City vs Liverpool" entry
+  (exact whole-name aliases such as Hull City/Hull, Tottenham/
+  Tottenham Hotspur, Leeds/Leeds United; Manchester City and
+  Manchester United still never collide), so its DASH lines import
+  instead of "MPD line မတွေ့ပါ". Kickoff window unchanged. The
+  all-matches button label is now English "＋ Add all MPD".
+
 ## Admin 2.5.68
 
 - Live Edit & Delete gains one-tap Live 2 MPD import: a compact

@@ -87,6 +87,85 @@ void main() {
         'repo:match:aaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       ]);
     });
+
+    test(
+      'matches Hull/Liverpool FC to Hull City/Liverpool at midnight MMT',
+      () {
+        // Regression 2026-12-26: Live match "Hull vs Liverpool FC"
+        // 27 Dec 12:00 AM MMT (= 2026-12-26T17:30:00Z), Live 2 entry
+        // "Hull City vs Liverpool" with 2 DASH lines showed no MPD.
+        final hullMatch = {
+          'id': 'm-hull',
+          'home_team': 'Hull',
+          'away_team': 'Liverpool FC',
+          'kickoff_at': '2026-12-26T17:30:00+00:00',
+        };
+        final found = live2EntriesForMatch(hullMatch, [
+          entry(
+            'repo:match:hull',
+            'Hull City',
+            'Liverpool',
+            '2026-12-26T17:30:00.000Z',
+          ),
+          entry(
+            'repo:match:other-day',
+            'Hull City',
+            'Liverpool',
+            '2026-12-27T17:30:00.000Z',
+          ),
+        ]);
+        expect(found.map((e) => e['id']), ['repo:match:hull']);
+      },
+    );
+
+    test('matches Tottenham/Bournemouth name variants, no City collision', () {
+      final spursMatch = {
+        'id': 'm-spurs',
+        'home_team': 'Tottenham Hotspur',
+        'away_team': 'Bournemouth',
+        'kickoff_at': '2026-12-26T15:00:00+00:00',
+      };
+      expect(
+        live2EntriesForMatch(spursMatch, [
+          entry(
+            'repo:match:spurs',
+            'Tottenham',
+            'AFC Bournemouth',
+            '2026-12-26T15:00:00.000Z',
+          ),
+        ]).map((e) => e['id']),
+        ['repo:match:spurs'],
+      );
+      // Manchester City must never alias-collide with Manchester United.
+      final cityMatch = {
+        'id': 'm-city',
+        'home_team': 'Newcastle',
+        'away_team': 'Manchester City',
+        'kickoff_at': '2026-12-26T20:00:00+00:00',
+      };
+      expect(
+        live2EntriesForMatch(cityMatch, [
+          entry(
+            'repo:match:united',
+            'Newcastle United',
+            'Manchester United',
+            '2026-12-26T20:00:00.000Z',
+          ),
+        ]),
+        isEmpty,
+      );
+      expect(
+        live2EntriesForMatch(cityMatch, [
+          entry(
+            'repo:match:city',
+            'Newcastle United',
+            'Man City',
+            '2026-12-26T20:00:00.000Z',
+          ),
+        ]).map((e) => e['id']),
+        ['repo:match:city'],
+      );
+    });
   });
 
   group('Live2MpdImporter', () {
@@ -157,6 +236,70 @@ void main() {
       expect(result.checked, 1);
       expect(result.added, 1);
       expect(result.alreadyExisted, 1);
+      expect(result.noMpdMatches, 0);
+      expect(result.failed, 0);
+    });
+
+    test('Hull vs Liverpool FC imports the 2 Live 2 DASH lines', () async {
+      Future<Map<String, dynamic>> request(
+        String action,
+        Map<String, dynamic> fields,
+      ) async {
+        switch (action) {
+          case 'catalog':
+            return {
+              'ok': true,
+              'total': 1,
+              'entries': [
+                entry(
+                  'repo:match:hull',
+                  'Hull City',
+                  'Liverpool',
+                  '2026-12-26T17:30:00.000Z',
+                ),
+              ],
+            };
+          case 'details':
+            return {
+              'ok': true,
+              'entry': {
+                'streams': [
+                  {
+                    'id': 'h1',
+                    'stream_type': 'hls',
+                    'stream_url': 'https://x/a.m3u8',
+                  },
+                  {
+                    'id': 'd1',
+                    'stream_type': 'dash',
+                    'stream_url': 'https://x/sky.mpd',
+                    'key_id': 'k1',
+                    'key_data': 'v1',
+                  },
+                  {
+                    'id': 'd2',
+                    'stream_type': 'dash',
+                    'stream_url': 'https://x/fubo.mpd',
+                    'key_id': 'k2',
+                    'key_data': 'v2',
+                  },
+                ],
+              },
+            };
+          case 'add_match':
+            return {'ok': true, 'already_exists': false};
+          default:
+            throw StateError(action);
+        }
+      }
+
+      final result = await Live2MpdImporter(request: request).importForMatch({
+        'id': 'm-hull',
+        'home_team': 'Hull',
+        'away_team': 'Liverpool FC',
+        'kickoff_at': '2026-12-26T17:30:00+00:00',
+      });
+      expect(result.added, 2);
       expect(result.noMpdMatches, 0);
       expect(result.failed, 0);
     });

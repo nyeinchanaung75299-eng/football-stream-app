@@ -365,7 +365,7 @@ class _EditLivePageState extends State<EditLivePage> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('အားလုံး MPD ထည့်'),
+        title: const Text('Add all MPD'),
         content: Text(
           'Live ပွဲ ${targets.length} ပွဲလုံးအတွက် Live2 က MPD line တွေကိုပဲ ထည့်မယ်။ '
           'ရှိပြီးသား line ထပ်မထည့်ဘူး။',
@@ -534,7 +534,7 @@ class _EditLivePageState extends State<EditLivePage> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.add, size: 18),
-                    label: const Text('အားလုံး MPD ထည့်'),
+                    label: const Text('Add all MPD'),
                   ),
                 ],
               ),
