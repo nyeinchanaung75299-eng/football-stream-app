@@ -46,6 +46,41 @@ void main() {
         isFalse,
       );
     });
+
+    test('accepts .mpd with query/fragment, rejects fake .mpd in query', () {
+      for (final url in [
+        'https://x/stream.mpd?token=abc',
+        'https://x/STREAM.MPD?token=abc&exp=1',
+        'https://x/stream.mpd#t=10',
+        'https://x/stream.mpd?token=abc#frag',
+      ]) {
+        expect(
+          isLive2MpdLine({'stream_type': 'auto', 'stream_url': url}),
+          isTrue,
+          reason: url,
+        );
+        expect(isLive2MpdLine({'stream_url': url}), isTrue, reason: url);
+      }
+      // DASH type field wins even without .mpd in the URL.
+      expect(
+        isLive2MpdLine({
+          'stream_type': 'application/dash+xml',
+          'stream_url': 'https://x/play?token=abc',
+        }),
+        isTrue,
+      );
+      for (final url in [
+        'https://x/stream.m3u8?token=abc',
+        'https://x/stream.m3u8?next=a.mpd',
+        'https://x/play?file=a.mpd',
+      ]) {
+        expect(
+          isLive2MpdLine({'stream_type': 'auto', 'stream_url': url}),
+          isFalse,
+          reason: url,
+        );
+      }
+    });
   });
 
   group('live2EntriesForMatch', () {

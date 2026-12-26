@@ -23,7 +23,9 @@ Versioning policy (Quality-6):
   Tottenham Hotspur, Leeds/Leeds United; Manchester City and
   Manchester United still never collide), so its DASH lines import
   instead of "MPD line မတွေ့ပါ". Kickoff window unchanged. The
-  all-matches button label is now English "＋ Add all MPD".
+  all-matches button label is now English "＋ Add all MPD". MPD
+  detection also accepts `.mpd?token=...` / `.mpd#...` URLs (path
+  check only, fake `.mpd` in an .m3u8 query still rejected).
 
 ## Admin 2.5.68
 

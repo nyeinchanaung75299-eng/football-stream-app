@@ -16,14 +16,22 @@ typedef Live2MpdRequest = Future<Map<String, dynamic>> Function(
 );
 
 /// True only for a DASH/MPD line. HLS (.m3u8) and webview lines are never
-/// imported by the MPD buttons.
+/// imported by the MPD buttons. A query string or fragment after `.mpd`
+/// (`.mpd?token=...`, `.mpd#...`) still counts: only the URL path is
+/// checked, so a fake `.mpd` inside an .m3u8 URL's query never counts.
 bool isLive2MpdLine(Map<dynamic, dynamic> line) {
   if (line['use_webview'] == true) return false;
-  final type = '${line['stream_type'] ?? ''}'.trim().toLowerCase();
-  if (type == 'dash' || type == 'mpd') return true;
-  if (type == 'hls' || type == 'm3u8') return false;
+  final type = '${line['stream_type'] ?? line['type'] ?? ''}'
+      .trim()
+      .toLowerCase();
+  if (type.contains('dash') || type == 'mpd') return true;
+  if (type.contains('hls') || type.contains('m3u8')) return false;
   final url = '${line['stream_url'] ?? line['url'] ?? ''}'.trim();
-  final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+  var path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+  if (path.isEmpty) {
+    // Unparseable/relative URL: strip query and fragment by hand.
+    path = url.split('?').first.split('#').first.toLowerCase();
+  }
   return path.endsWith('.mpd');
 }
 
