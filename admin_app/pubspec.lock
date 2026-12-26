@@ -651,10 +651,10 @@ packages:
     dependency: "direct main"
     description:
       name: posthog_flutter
-      sha256: "85ca8e349920267c438ab45ad6b2124a9c482534cec09c60ee585d4c860876c0"
+      sha256: c6f204afb0eac6a6eec377c495594f9ec7227f991a3d2fcb2e2e737cfa16408d
       url: "https://pub.dev"
     source: hosted
-    version: "5.53.0"
+    version: "6.7.0"
   pub_semver:
     dependency: transitive
     description:
