@@ -8,6 +8,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../admin_settings.dart';
 import '../analytics_service.dart';
 import '../services/match_paging.dart';
+import '../services/live2_mpd_import.dart';
 import '../services/myanmar_time.dart';
 import '../widgets/unsaved_changes_guard.dart';
 import '../services/repository_logo.dart';
@@ -309,6 +310,96 @@ class _EditLivePageState extends State<EditLivePage> {
     _reload();
   }
 
+  bool _mpdBusy = false;
+  String? _mpdMatchId;
+
+  String _mpdSummary(Live2MpdImportResult r, {required bool all}) {
+    if (!all && r.added == 0 && r.alreadyExisted == 0 && r.failed == 0) {
+      return 'MPD line မတွေ့ပါ';
+    }
+    return [
+      if (all) 'စစ်ပြီး ${r.checked} ပွဲ',
+      'MPD ထည့်ပြီး ${r.added} ခု',
+      'ရှိပြီး ${r.alreadyExisted} ခု',
+      if (all) 'MPD မတွေ့ ${r.noMpdMatches} ပွဲ',
+      if (r.failed > 0) 'မရတာ ${r.failed} ခု',
+    ].join(' · ');
+  }
+
+  Future<void> _importMpd(Map<String, dynamic> match) async {
+    if (_mpdBusy) return;
+    setState(() {
+      _mpdBusy = true;
+      _mpdMatchId = match['id'].toString();
+    });
+    try {
+      final result = await Live2MpdImporter().importForMatch(match);
+      _message(_mpdSummary(result, all: false));
+      _reload();
+    } catch (error) {
+      if (mounted) {
+        showAdminError(context, 'Live2 MPD ထည့်မရပါ။ ပြန်စမ်းပါ။', error);
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _mpdBusy = false;
+          _mpdMatchId = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _importAllMpd() async {
+    if (_mpdBusy) return;
+    final targets = (_allRows ?? const <Map<String, dynamic>>[])
+        .where((m) =>
+            !adminMatchIsFinished(m) &&
+            m['is_active'] != false &&
+            (m['publish_state'] ?? 'published') == 'published')
+        .toList();
+    if (targets.isEmpty) {
+      _message('MPD line မတွေ့ပါ');
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('အားလုံး MPD ထည့်'),
+        content: Text(
+          'Live ပွဲ ${targets.length} ပွဲလုံးအတွက် Live2 က MPD line တွေကိုပဲ ထည့်မယ်။ '
+          'ရှိပြီးသား line ထပ်မထည့်ဘူး။',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('မလုပ်သေး'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('ထည့်'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _mpdBusy = true;
+      _mpdMatchId = null;
+    });
+    try {
+      final result = await Live2MpdImporter().importForMatches(targets);
+      _message(_mpdSummary(result, all: true));
+      _reload();
+    } catch (error) {
+      if (mounted) {
+        showAdminError(context, 'Live2 MPD ထည့်မရပါ။ ပြန်စမ်းပါ။', error);
+      }
+    } finally {
+      if (mounted) setState(() => _mpdBusy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(
@@ -419,15 +510,33 @@ class _EditLivePageState extends State<EditLivePage> {
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    '${rows.length} ${rows.length == 1 ? 'result' : 'results'}',
-                    style: const TextStyle(fontSize: 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        '${rows.length} ${rows.length == 1 ? 'result' : 'results'}',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
                   ),
-                ),
+                  FilledButton.tonalIcon(
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    onPressed: _mpdBusy ? null : _importAllMpd,
+                    icon: _mpdBusy && _mpdMatchId == null
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.add, size: 18),
+                    label: const Text('အားလုံး MPD ထည့်'),
+                  ),
+                ],
               ),
             ),
             Expanded(
@@ -466,6 +575,9 @@ class _EditLivePageState extends State<EditLivePage> {
                             onDeleteMatch: () => _deleteMatch(match),
                             onEditLinks: () => _openLinks(id),
                             onDeleteLinks: () => _deleteLinks(match),
+                            onImportMpd:
+                                _mpdBusy ? null : () => _importMpd(match),
+                            mpdBusy: _mpdBusy && _mpdMatchId == id,
                           );
                         },
                       ),
@@ -486,6 +598,8 @@ class _LiveEditCard extends StatelessWidget {
     required this.onDeleteMatch,
     required this.onEditLinks,
     required this.onDeleteLinks,
+    required this.onImportMpd,
+    required this.mpdBusy,
   });
 
   final Map<String, dynamic> match;
@@ -493,6 +607,8 @@ class _LiveEditCard extends StatelessWidget {
   final VoidCallback onDeleteMatch;
   final VoidCallback onEditLinks;
   final VoidCallback onDeleteLinks;
+  final VoidCallback? onImportMpd;
+  final bool mpdBusy;
 
   @override
   Widget build(BuildContext context) {
@@ -652,6 +768,26 @@ class _LiveEditCard extends StatelessWidget {
                             : 'Links (${linkCount.toString()})',
                         maxLines: 1,
                       ),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                    ),
+                    onPressed: onImportMpd,
+                    icon: mpdBusy
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.add, size: 18),
+                    label: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('MPD', maxLines: 1),
                     ),
                   ),
                 ),
