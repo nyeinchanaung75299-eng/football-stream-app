@@ -1,4 +1,5 @@
 import 'connected_channel_source.dart';
+import 'error_logging.dart';
 import 'source_match_suggestions.dart';
 
 /// One-tap import of Live 2 (repository) MPD/DASH lines into Live matches.
@@ -129,7 +130,8 @@ class Live2MpdImporter {
         final detail = data['entry'];
         final streams = detail is Map ? detail['streams'] : null;
         lines = streams is List ? streams.whereType<Map>().toList() : const [];
-      } catch (_) {
+      } catch (error, stack) {
+        logCaughtError('live2 mpd details', error, stack);
         failed++;
         continue;
       }
@@ -156,7 +158,8 @@ class Live2MpdImporter {
           } else {
             added++;
           }
-        } catch (_) {
+        } catch (error, stack) {
+          logCaughtError('live2 mpd add_match', error, stack);
           failed++;
         }
       }
