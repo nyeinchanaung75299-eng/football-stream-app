@@ -15,6 +15,17 @@ Versioning policy (Quality-6):
 - Tag each published update `viewer-v<version>` / `admin-v<version>`
   and add an entry below in the same PR that bumps pubspec.
 
+## Admin 2.5.68
+
+- Live Edit & Delete gains one-tap Live 2 MPD import: a compact
+  "＋ MPD" button on each Live match and a "＋ အားလုံး MPD ထည့်"
+  button for all Live matches. It matches the same fixture in the
+  Live 2 (repository) catalogue by teams + kickoff, imports only
+  MPD/DASH lines (never HLS) through the existing add_match flow,
+  preserving key/referer/origin, dedupes existing lines, and reports
+  exact added/already-existed/no-MPD counts. No server change, no
+  added Vercel/KV usage.
+
 ## Viewer 9.8.49 / Admin 2.5.67
 
 - Remaining-46 batch: Viewer realtime local merge, notification image
