@@ -395,7 +395,7 @@ jobs:
       # W3-36/W3-37: attestation failure is loud (no continue-on-error,
       # which main had); Q3 SHA pin retained.
       - name: Attest web bundle provenance (Q2-15/W3-36/W3-37)
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: /tmp/nca-web-build.tar.gz
 
