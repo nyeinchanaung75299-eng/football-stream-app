@@ -6,6 +6,6 @@
     "verify": "wrangler deploy --dry-run --outdir /tmp/nca-worker-bundle"
   },
   "devDependencies": {
-    "wrangler": "4.176.0"
+    "wrangler": "4.177.0"
   }
 }
